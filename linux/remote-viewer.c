@@ -2,6 +2,8 @@
 #include "remote-viewer.h"
 #include "collection.h"
 #include "clipboard.h"
+#include "desktop-scans.h"
+#include "power.h"
 #include "controls.h"
 #include "input-text.h"
 #include "monitor-view.h"
@@ -21,14 +23,14 @@
 #include <unistd.h>
 
 /* 各連線程序與桌面共用本機畫面和輸入格式，兩種架構皆用小端序。 */
-enum { SIZE=1, PIXELS, COPY, FRAME, AUTH_ERROR, NO_DESKTOP, POINTER=1, KEY=2, REFRESH_FRAME=3, SELECT_DISPLAY=4 };
+enum { SIZE=1, PIXELS, COPY, FRAME, AUTH_ERROR, NO_DESKTOP, APPLICATION_ERROR, APPLICATION_EXIT, YD_CLIPBOARD, POINTER=1, KEY=2, REFRESH_FRAME=3, SELECT_DISPLAY=4 };
 enum { ADDRESS_BYTES=256, PASSWORD_BYTES=64, MAX_WIDTH=4096, MAX_HEIGHT=2160 };
 enum Field { ADDRESS, PASSWORD, SITE_NAME, SITE_SEARCH, SITE_GROUP };
 struct Packet { uint32_t kind, x, y, w, h; };
 struct StreamStats {
   uint64_t since, frames, bytes;
   unsigned fps, kib, display, count, pending, decoder;
-  bool measured, can_refresh;
+  bool measured, can_refresh,clipboard;
   unsigned codec;
 };
 #ifndef YOURDESK_SETTINGS_DIR
@@ -58,11 +60,14 @@ struct RemoteViewer {
   size_t origin[2];
   struct StreamStats stream;
   unsigned px, py;
-  uint32_t keys[128], *pixels;
+  uint32_t keys[DESKTOP_SCAN_COUNT], *pixels, *pending_pixels;
+  unsigned dirty_first,dirty_end;
   char address[ADDRESS_BYTES], password[PASSWORD_BYTES];
   struct Packet packet;
   size_t header_read, copied;
   uint16_t source[2];
+  uint64_t clip_revision;
+  char clip[CLIPBOARD_CAPACITY];
 };
 
 static struct RemoteViewer viewers[] = {
@@ -72,6 +77,8 @@ static struct RemoteViewer viewers[] = {
   {.window=WIN_YOURDESK,.binary=YOURDESK_ENGINE,
    .placeholder="192.0.2.20:47823",.title=T_yourdesk_title,.failed=T_yourdesk_connect_failed,
    .denied=T_yourdesk_auth_failed,.lost=T_yourdesk_connect_lost,.fd=-1},
+  {.window=WIN_ANDROID,.binary="/opt/agenticos/agenticos",.worker_argument="--android-worker",
+   .failed=T_android_failed,.lost=T_android_channel_closed,.fd=-1},
 };
 /* 只儲存顯示比例，不把連線資料或控制權限寫入偏好檔。 */
 static bool load_native_size(void) {
@@ -103,6 +110,7 @@ const char *yourdesk_decoder(void) {
 }
 
 struct RemoteViewer *remote_viewer(enum WinId id) {
+  if (id==WIN_ANDROID) return &viewers[2];
   if (id==WIN_VNC_VIEWER) return &viewers[0];
   if (id==WIN_YOURDESK) {
     static bool loaded;
@@ -120,6 +128,9 @@ bool remote_viewer_reaping(struct RemoteViewer *viewer) { return viewer->fd<0 &&
 
 static void free_frame(struct RemoteViewer *viewer) {
   if (viewer->pixels) linux_image_detach(viewer->pixels);
+  free(viewer->pending_pixels);
+  viewer->pending_pixels=NULL;
+  viewer->dirty_first=viewer->dirty_end=0;
   free(viewer->pixels);
   viewer->pixels=NULL;
   viewer->origin[0]=viewer->origin[1]=0;
@@ -127,12 +138,60 @@ static void free_frame(struct RemoteViewer *viewer) {
   viewer->width=viewer->height=0;
   viewer->ready=false;
 }
+// Android 目前只有一個桌面通道。保留最後一次結束狀態，不保存畫面或檔名。
+struct AndroidSession {
+  const char *state, *reason;
+  uint64_t start, elapsed, frames, check_at;
+  bool notice;
+};
+static struct AndroidSession android_session;
+
+static bool android_black_frame(const struct RemoteViewer *v) {
+  if (!v->ready || !v->pixels) return false;
+  for (size_t i=0;i<(size_t)v->width*v->height;++i)
+    if (v->pixels[i]&0xffffffu) return false;
+  return true;
+}
+
+size_t android_session_status(char *out,size_t capacity) {
+  const struct RemoteViewer *v=remote_viewer(WIN_ANDROID);
+  const char *state=android_session.state ? android_session.state : "idle";
+  const char *black="null";
+  uint64_t elapsed=android_session.elapsed;
+  if (v->fd>=0) {
+    elapsed=hal.millis()-android_session.start;
+    state="starting";
+    if (v->ready && v->pixels) {
+      state="streaming";
+      black=android_black_frame(v) ? "true":"false";
+    }
+  }
+  char reason[40]="null";
+  if (android_session.reason) snprintf(reason,sizeof reason,"\"%s\"",android_session.reason);
+  int n=snprintf(out,capacity,"{\"state\":\"%s\",\"frames\":%llu,\"width\":%u,\"height\":%u,"
+                 "\"black_frame\":%s,\"elapsed_ms\":%llu,\"end_reason\":%s}",state,
+                 (unsigned long long)android_session.frames,v->width,v->height,black,
+                 (unsigned long long)elapsed,reason);
+  return n>0 && (size_t)n<capacity ? (size_t)n : 0;
+}
+
 static void disconnect(struct RemoteViewer *viewer, unsigned status) {
+  if (viewer->window==WIN_ANDROID && viewer->fd>=0) {
+    android_session.notice=false;
+    android_session.check_at=0;
+    android_session.elapsed=hal.millis()-android_session.start;
+    android_session.reason=!status ? "window_closed" : status==T_android_system_exit ? "system_exit" :
+        status==T_android_done ? "process_exit" : status==T_android_channel_closed ? "channel_closed" :
+        status==T_android_incompatible ? "incompatible" : status==T_android_crash ? "runtime_abort" : NULL;
+    android_session.state=!status ? "closed" : status==T_android_incompatible ? "incompatible" :
+        status==T_android_crash ? "crashed" : (status==T_android_done ||
+        status==T_android_system_exit || status==T_android_channel_closed) ? "exited" : "failed";
+  }
   if (viewer->fd>=0) {
     close(viewer->fd);
     viewer->fd=-1;
     if (viewer->worker>0) {
-      kill(viewer->worker,SIGTERM);
+      if (viewer->window!=WIN_ANDROID) kill(viewer->worker,SIGTERM);
       viewer->stop_by=hal.millis()+750;
     }
   }
@@ -140,6 +199,7 @@ static void disconnect(struct RemoteViewer *viewer, unsigned status) {
   free_frame(viewer);
   viewer->stream=(struct StreamStats){0};
   viewer->header_read=viewer->copied=0;
+  explicit_bzero(viewer->clip,sizeof viewer->clip);
   viewer->left=viewer->moved=false;
   memset(viewer->keys,0,sizeof viewer->keys);
   explicit_bzero(viewer->password,sizeof viewer->password);
@@ -166,8 +226,32 @@ static bool send_pointer(struct RemoteViewer *viewer, unsigned x,unsigned y,unsi
   const struct Packet pointer={POINTER,x,y,buttons,viewer->stream.display};
   return send_message(viewer, &pointer,sizeof pointer);
 }
-static bool send_key(struct RemoteViewer *viewer, uint32_t key,bool down) {
-  const struct Packet event={KEY,key,down,0,viewer->stream.display};
+static bool send_clipboard(struct RemoteViewer *viewer,bool paste) {
+  if (viewer->window!=WIN_YOURDESK || !viewer->ready || !viewer->stream.clipboard || viewer->watch || screen_guard_active() ||
+      (!paste && viewer->clip_revision==clipboard_files.revision)) return true;
+  viewer->clip_revision=clipboard_files.revision;
+  struct { struct Packet header; char text[CLIPBOARD_CAPACITY]; } msg;
+  uint64_t revision;
+  if (!clipboard_paste_versioned(msg.text,&revision) || (!paste && !revision)) return true;
+  size_t length=strlen(msg.text);
+  msg.header=(struct Packet){YD_CLIPBOARD,(uint32_t)length,0,0,viewer->stream.display};
+  bool ok=send_message(viewer,&msg,sizeof msg.header+length);
+  explicit_bzero(msg.text,length);
+  return ok;
+}
+static bool send_key(struct RemoteViewer *viewer, uint32_t key,bool down,unsigned scan,bool repeat) {
+  uint32_t raw=0;
+  if (viewer->window==WIN_YOURDESK) {
+    const uint32_t *keys=viewer->keys;
+    unsigned mods=(keys[KEY_LEFT_SHIFT]||keys[KEY_RIGHT_SHIFT]) |
+      ((keys[KEY_LEFT_CTRL]||keys[KEY_RIGHT_CTRL])<<1) |
+      ((keys[KEY_LEFT_ALT]||keys[KEY_RIGHT_ALT])<<2) |
+      ((keys[KEY_LEFT_SUPER]||keys[KEY_RIGHT_SUPER])<<3);
+    raw=scan|(mods<<8)|((unsigned)repeat<<16);
+    if (down && !repeat && ((scan==KEY_PASTE && (mods&14)==2) || (scan==KEY_INSERT && mods==1)) &&
+        !send_clipboard(viewer,true)) return false;
+  }
+  const struct Packet event={KEY,key,down,raw,viewer->stream.display};
   return send_message(viewer, &event,sizeof event);
 }
 void remote_viewer_cancel_input(struct RemoteViewer *viewer) {
@@ -179,7 +263,7 @@ void remote_viewer_cancel_input(struct RemoteViewer *viewer) {
     uint32_t symbol=viewer->keys[scan];
     if (!symbol) continue;
     viewer->keys[scan]=0;
-    if (!send_key(viewer, symbol,false)) break;
+    if (!send_key(viewer, symbol,false,scan,false)) break;
   }
 }
 
@@ -212,7 +296,26 @@ static void site_finish_group(struct RemoteViewer *v,bool save) {
 static void site_filter_changed(void);
 #include "yourdesk-library.h"
 
+bool android_open(const char *path) {
+  if (!path || path[0]!='/') return false;
+  struct RemoteViewer *v=remote_viewer(WIN_ANDROID);
+  reap(v);
+  if (v->worker>0 || v->fd>=0) {
+    window_open(WIN_ANDROID);
+
+    return false;
+  }
+  char *args[]={(char *)v->binary,(char *)v->worker_argument,(char *)path,NULL};
+  v->worker=desktop_start_helper(v->binary,args,&v->fd,false);
+  android_session=(struct AndroidSession){.start=hal.millis(),.state=v->worker<0 ? "failed":"starting"};
+  v->status=v->worker<0 ? T_android_failed : T_android_start;
+  window_open(WIN_ANDROID);
+  desktop_invalidate();
+  return v->worker>=0;
+}
+
 bool remote_viewer_accept(struct RemoteViewer *viewer) {
+  if (viewer->window==WIN_ANDROID) return false;
   if (viewer->window==WIN_YOURDESK && viewer->fd<0 && (viewer->library || viewer->page)) {
     if (viewer->page==YD_EDIT) { yd_save(viewer); desktop_invalidate(); return false; }
     if (viewer->page==YD_HOME) {
@@ -261,6 +364,10 @@ bool remote_viewer_accept(struct RemoteViewer *viewer) {
   memcpy(config.password,viewer->password,sizeof config.password);
   explicit_bzero(viewer->password,sizeof viewer->password);
   bool sent=send_message(viewer, &config,sizeof config);
+  if (sent && viewer->window==WIN_YOURDESK) {
+    const struct Packet capabilities={.kind=YD_CLIPBOARD};
+    sent=send_message(viewer,&capabilities,sizeof capabilities);
+  }
   explicit_bzero(config.password,sizeof config.password);
   if (sent) {
     viewer->status=T_wifi_connecting_notice;
@@ -278,16 +385,24 @@ static bool resize(struct RemoteViewer *viewer, struct Packet p) {
   free_frame(viewer);
   viewer->pixels=calloc((size_t)p.w*p.h,sizeof *viewer->pixels);
   if (!viewer->pixels) return false;
+  if (viewer->window==WIN_ANDROID) {
+    android_session.notice=false;
+    android_session.check_at=0;
+    viewer->pending_pixels=calloc((size_t)p.w*p.h,sizeof *viewer->pixels);
+    if (!viewer->pending_pixels) { free_frame(viewer); return false; }
+    viewer->dirty_first=p.h;
+  }
   viewer->width=p.w;
   viewer->height=p.h;
   return true;
 }
 static void copy_rect(struct RemoteViewer *viewer, struct Packet p) {
+  uint32_t *buffer=viewer->pending_pixels ? viewer->pending_pixels : viewer->pixels;
   const bool back=p.y>viewer->source[1];
   for (unsigned i=0;i<p.h;++i) {
     unsigned row=back ? p.h-1-i : i;
-    uint32_t *from=viewer->pixels+(size_t)(viewer->source[1]+row)*viewer->width+viewer->source[0];
-    uint32_t *to=viewer->pixels+(size_t)(p.y+row)*viewer->width+p.x;
+    uint32_t *from=buffer+(size_t)(viewer->source[1]+row)*viewer->width+viewer->source[0];
+    uint32_t *to=buffer+(size_t)(p.y+row)*viewer->width+p.x;
     memmove(to,from,p.w*sizeof *to);
   }
 }
@@ -306,8 +421,25 @@ static void receive_updates(struct RemoteViewer *viewer) {
       if (viewer->header_read<sizeof viewer->packet) continue;
     }
     struct Packet p=viewer->packet;
-    if (p.kind==SIZE) {
+    if (p.kind==YD_CLIPBOARD && viewer->window==WIN_YOURDESK && p.x && p.x<sizeof viewer->clip) {
+      ssize_t n=recv(viewer->fd,viewer->clip+viewer->copied,p.x-viewer->copied,MSG_DONTWAIT);
+      if (n<0 && (errno==EAGAIN || errno==EINTR)) return;
+      if (n<=0) break;
+      viewer->copied+=(size_t)n;
+      budget=budget>(size_t)n ? budget-(size_t)n : 0;
+      if (viewer->copied<p.x) continue;
+      viewer->clip[p.x]=0;
+      if (viewer->ready && !viewer->watch && !screen_guard_active() && clipboard_copy(viewer->clip))
+        viewer->clip_revision=clipboard_files.revision;
+      explicit_bzero(viewer->clip,p.x);
+    } else if (p.kind==SIZE) {
       if (!resize(viewer, p)) break;
+    } else if (p.kind==APPLICATION_EXIT && viewer->window==WIN_ANDROID && p.x<=1) {
+      disconnect(viewer,p.x ? T_android_system_exit : T_android_done);
+      return;
+    } else if (p.kind==APPLICATION_ERROR && viewer->window==WIN_ANDROID) {
+      disconnect(viewer,p.x==2 ? T_android_incompatible : T_android_crash);
+      return;
     } else if (p.kind==AUTH_ERROR) {
       disconnect(viewer, viewer->denied);
       return;
@@ -328,6 +460,7 @@ static void receive_updates(struct RemoteViewer *viewer) {
         if (!viewer->ready || changed || stream->count!=p.h || stream->can_refresh!=(bool)(p.y&1) || (p.y&2) ||
             stream->decoder!=((p.y>>2)&3) || stream->codec!=((p.y>>4)&3))
           desktop_invalidate();
+        stream->clipboard=(p.y&64)!=0;
         stream->can_refresh=(p.y&1)!=0;
         stream->decoder=(p.y>>2)&3;
         stream->codec=(p.y>>4)&3;
@@ -339,21 +472,44 @@ static void receive_updates(struct RemoteViewer *viewer) {
         stream->bytes+=p.x;
         if (p.x) stream->measured=true;
       }
+      /* 工作程序可分多輪送達同一幀，完成後才將變更列交給桌面。 */
+      if (viewer->pending_pixels && viewer->dirty_first<viewer->dirty_end) {
+        size_t first=(size_t)viewer->dirty_first*viewer->width;
+        size_t length=(size_t)(viewer->dirty_end-viewer->dirty_first)*viewer->width;
+        memcpy(viewer->pixels+first,viewer->pending_pixels+first,length*sizeof *viewer->pixels);
+        viewer->dirty_first=viewer->height;
+        viewer->dirty_end=0;
+      }
+      if (viewer->window==WIN_ANDROID) {
+        // 僅檢查停在首幀的啟動過程，影片中的黑色過場不觸發。
+        android_session.check_at=++android_session.frames==1 ? hal.millis()+12000 : 0;
+        if (android_session.notice) {
+          android_session.notice=false;
+          desktop_invalidate();
+        }
+      }
       if (window_content_visible(viewer->window)) {
         const bool retained=viewer->ready && window_focus()==viewer->window &&
             linux_refresh_image_layer(viewer->pixels,viewer->pixels,viewer->width*viewer->height);
         if (!retained) desktop_invalidate();
       }
+      if (!viewer->ready) viewer->clip_revision=clipboard_files.revision;
       viewer->ready=true;
       viewer->status=0;
     } else if (p.kind==PIXELS || p.kind==COPY) {
       if (!fit(viewer, p.x,p.y,p.w,p.h)) break;
+      uint32_t *buffer=viewer->pixels;
+      if (viewer->pending_pixels) {
+        buffer=viewer->pending_pixels;
+        if (p.y<viewer->dirty_first) viewer->dirty_first=p.y;
+        if (p.y+p.h>viewer->dirty_end) viewer->dirty_end=p.y+p.h;
+      }
       const size_t row_bytes=p.w*sizeof *viewer->pixels;
       size_t count, total;
       void *out;
       if (p.kind==PIXELS) {
         const size_t row=viewer->copied/row_bytes, col=viewer->copied%row_bytes;
-        out=(char *)(viewer->pixels+(p.y+row)*viewer->width+p.x)+col;
+        out=(char *)(buffer+(p.y+row)*viewer->width+p.x)+col;
         count=row_bytes-col;
         total=row_bytes*p.h;
         if (p.w==viewer->width) count=total-viewer->copied;
@@ -401,6 +557,16 @@ void remote_viewer_poll(struct RemoteViewer *viewer, short events,bool active) {
   }
   if (window_focus()!=viewer->window) remote_viewer_cancel_input(viewer);
   if (viewer->fd>=0 && events) receive_updates(viewer);
+  if (viewer->watch || screen_guard_active()) viewer->clip_revision=clipboard_files.revision;
+  else if (viewer->fd>=0 && window_focus()==viewer->window) send_clipboard(viewer,false);
+  if (viewer->window==WIN_ANDROID && android_session.check_at && hal.millis()>=android_session.check_at) {
+    android_session.check_at=0;
+    if (android_black_frame(viewer)) {
+      android_session.notice=true;
+      linux_image_detach(viewer->pixels);
+      desktop_invalidate();
+    }
+  }
   if (viewer->stream.since) sample_stream(viewer,hal.millis());
 }
 
@@ -588,7 +754,8 @@ static bool site_tap(struct RemoteViewer *v,int x,int y,int w,int h) {
 }
 static struct ControlRect viewport(struct RemoteViewer *viewer, int w,int h) {
   if (!viewer->ready || w<=8 || h<=54) return (struct ControlRect){0};
-  int width=w-8, height=h-54;
+  int top=viewer->window==WIN_ANDROID ? 0 : 50;
+  int width=w-8, height=h-top-4;
   if (viewer->native_size) {
     if (width<=42 || height<=42) return (struct ControlRect){0};
     int sw=(int)viewer->width, sh=(int)viewer->height;
@@ -607,9 +774,46 @@ static struct ControlRect viewport(struct RemoteViewer *viewer, int w,int h) {
   if ((uint64_t)width*viewer->height>(uint64_t)height*viewer->width)
     width=(int)((uint64_t)height*viewer->width/viewer->height);
   else height=(int)((uint64_t)width*viewer->height/viewer->width);
-  return (struct ControlRect){(w-width)/2,50+(h-50-height)/2,width,height};
+  return (struct ControlRect){(w-width)/2,top+(h-top-height)/2,width,height};
 }
+static struct ControlRect android_notice_box(int w,int h) {
+  if (!android_session.notice || w<220 || h<104) return (struct ControlRect){0};
+  int span=w<464 ? w-24 : 440;
+  return (struct ControlRect){(w-span)/2,h-92,span,76};
+}
+static struct ControlRect android_notice_close(struct ControlRect box) {
+  return (struct ControlRect){box.x+box.w-46,box.y+20,36,36};
+}
+
 void remote_viewer_draw(struct RemoteViewer *viewer, int w,int h) {
+  if (viewer->window==WIN_ANDROID) {
+    if (!viewer->ready) {
+      if (viewer->fd>=0) linux_activity(12,h/2-8,ACCENT);
+      bool ended=viewer->fd<0 && viewer->status && h>=96;
+      int y=h/2-(ended ? 30:16);
+      row_label(38,y,w-48,32,tr(viewer->status ? viewer->status:T_android_done),DIM,1,false);
+      if (ended) {
+        char line[128];
+        snprintf(line,sizeof line,tr(T_android_ended),(unsigned long long)android_session.frames,
+                 (unsigned long long)(android_session.elapsed/1000));
+        row_label(38,y+32,w-48,26,line,DIM,1,false);
+      }
+      return;
+    }
+    struct ControlRect view=viewport(viewer,w,h);
+    if (!view.w || !view.h) return;
+    struct ControlRect box=android_notice_box(w,h);
+    if (box.w) {
+      rounded(view.x,view.y,view.w,view.h,0,0xff000000u);
+      control_card(box.x,box.y,box.w,box.h);
+      row_label(box.x+14,box.y+7,box.w-66,30,tr(T_android_black),INK,1,false);
+      row_label(box.x+14,box.y+37,box.w-66,30,tr(T_android_first_frame),DIM,1,false);
+      control_icon_action(android_notice_close(box),IC_CLOSE,T_android_dismiss,false);
+    } else if (window_focus()==WIN_ANDROID)
+      linux_image_blit_scaled(view.x,view.y,view.w,view.h,viewer->pixels,viewer->width,viewer->height);
+    else linux_blit_rgb(view.x,view.y,view.w,view.h,viewer->pixels,viewer->width,viewer->height);
+    return;
+  }
   if (viewer->window==WIN_YOURDESK && !viewer->ready) {
     viewer->library=w>=600;
     if (viewer->library || viewer->page) { yd_library(viewer,w,h); return; }
@@ -733,7 +937,7 @@ bool remote_viewer_focus_input(struct RemoteViewer *viewer, int x,int y,int w) {
   }
   return false;
 }
-bool remote_viewer_editing(struct RemoteViewer *viewer) { return viewer->fd<0; }
+bool remote_viewer_editing(struct RemoteViewer *viewer) { return viewer->window!=WIN_ANDROID && viewer->fd<0; }
 const char *remote_viewer_copy_text(struct RemoteViewer *viewer) {
   if (!remote_viewer_editing(viewer) || viewer->field==PASSWORD) return NULL;
   if (viewer->field==SITE_GROUP) return viewer->group_name;
@@ -880,6 +1084,18 @@ size_t yourdesk_view_request(const char *action,char *out,size_t capacity) {
 }
 
 void remote_viewer_tap(struct RemoteViewer *viewer, int x,int y,int w,int h) {
+  if (viewer->window==WIN_ANDROID) {
+    struct ControlRect box=android_notice_box(w,h);
+    if (box.w && control_contains(box,x,y)) {
+      if (control_contains(android_notice_close(box),x,y)) {
+        android_session.notice=false;
+        desktop_invalidate();
+      }
+      return;
+    }
+    if (locate(viewer,x,y,w,h,false)) viewer->left=send_pointer(viewer,viewer->px,viewer->py,1);
+    return;
+  }
   if (viewer->window==WIN_YOURDESK && viewer->fd>=0 && !viewer->ready && (w>=600 || viewer->page)) {
     if (control_contains((struct ControlRect){w/2-60,(h-222)/2+171,120,34},x,y)) disconnect(viewer,0);
     return;
@@ -1048,16 +1264,24 @@ static uint32_t keysym(unsigned scan,bool shift) {
   default: return (unsigned char)text_key(scan,shift);
   }
 }
+bool yourdesk_keyboard_active(void) {
+  struct RemoteViewer *viewer=remote_viewer(WIN_YOURDESK);
+  return viewer->ready && !viewer->watch && viewer->fd>=0;
+}
 bool remote_viewer_key(struct RemoteViewer *viewer, unsigned key,bool down,bool shift,bool modified) {
   if (viewer->ready) {
-    if (viewer->watch || viewer->stream.pending || key>=sizeof viewer->keys/sizeof *viewer->keys) return true;
+    if (viewer->watch || viewer->stream.pending || !desktop_scan_supported(key)) return true;
     uint32_t symbol=viewer->keys[key];
-    if (down && !symbol) symbol=keysym(key,shift && viewer->window==WIN_VNC_VIEWER);
+    bool repeat=down && symbol;
+    if (down && !symbol) {
+      symbol=keysym(key,shift && viewer->window!=WIN_YOURDESK);
+      if (!symbol && viewer->window==WIN_YOURDESK) symbol=0x10000u+key;
+    }
     viewer->keys[key]=down ? symbol : 0;
-    if (symbol) send_key(viewer, symbol,down);
+    if (symbol) send_key(viewer, symbol,down,key,repeat);
     return true;
   }
-  if (!down || modified) return true;
+  if (viewer->window==WIN_ANDROID || !down || modified) return true;
   if (key==KEY_ESCAPE) {
     if (viewer->fd<0 && viewer->page) { yd_close_sheet(viewer); return true; }
     if (viewer->fd<0 && viewer->field==SITE_GROUP) { site_finish_group(viewer,false); return true; }

@@ -88,6 +88,23 @@ with tempfile.TemporaryDirectory() as root:
     # 分段在所有排除時段合併後執行，逐段對齊並保留完整的所需時間。
     options=dict(fixed_slots=True,start="09:05",end="13:15",minutes=45,align_minutes=30,
                  breaks=[dict(start="11:20",end="11:40")])
+    # 每個起點可獨立安排，重疊只發生在候選之間，不得跨越已排除的時段。
+    rolling=dict(options,all_starts=True)
+    expected=[("09:30","10:15"),("10:00","10:45"),("10:30","11:15"),("12:00","12:45"),("12:30","13:15")]
+    assert windows(query(**rolling))==expected
+    assert windows(query(**rolling,to="2028-03-01",common_only=True))==expected
+    assert windows(query(meeting=shared,minutes=90,fixed_slots=True,all_starts=True,align_minutes=30))==[
+        ("14:00","15:30"),("14:30","16:00"),("15:00","16:30"),("15:30","17:00")]
+    invited=[dict(date=day,time=a,end=b) for a,b in expected[:2]]
+    text=query(**rolling,revision=revision,proposal=dict(locale="zh-TW",times=invited))["draft"]["body"]
+    assert "09:30–10:15" in text and "10:00–10:45" in text
+    ui(op,False,**{"from":day,"all_starts":True})
+    ui(op,False,**{"from":day,**options,"all_starts":"true"})
+    ui(op,False,**{"from":day,**options,"revision":revision,"proposal":dict(locale="en",times=invited)})
+    dense=dict(fixed_slots=True,all_starts=True,minutes=30,start="09:00",end="10:00")
+    assert query(**dense)["total"]==31
+    assert windows(query(**dense,revision=revision,offset=12))[0]==("09:12","09:42")
+    assert windows(query(**dense,revision=revision,offset=24))[-1]==("09:30","10:00")
     divided=query(**options)
     assert windows(divided)==[("09:30","10:15"),("10:30","11:15"),("12:00","12:45")]
     assert all(s["minutes"]==45 and s["end"]==s["suggested_end"] for s in divided["slots"])
@@ -156,6 +173,17 @@ with tempfile.TemporaryDirectory() as root:
                    buffer_minutes=10,minutes=40,align_minutes=15)
     assert [(s["time"],s["end"]) for s in combined["slots"]]==[
         ("13:00","13:50"),("14:45","15:30"),("16:00","16:50")],combined
+    separate=dict(buffer_before_minutes=15,buffer_after_minutes=5)
+    expected=[("12:35","13:45"),("14:35","16:45")]
+    assert windows(query(**separate))==expected
+    assert windows(query(buffer_minutes=5,buffer_before_minutes=15))==expected
+    assert windows(query(buffer_minutes=15,buffer_after_minutes=5))==expected
+    assert windows(query(buffer_minutes=15,buffer_after_minutes=0))==[("12:30","13:45"),("14:30","16:45")]
+    assert windows(query(buffer_minutes=5,buffer_before_minutes=0))==[("12:35","14:00"),("14:35","17:00")]
+    assert windows(query(**separate,to="2028-03-02",common_only=True,ignore_all_day=True,
+                         align_minutes=15,minutes=45,fixed_slots=True))==[
+        ("12:45","13:30"),("14:45","15:30"),("15:30","16:15")]
+    assert query(buffer_before_minutes=1440,buffer_after_minutes=1440)["total"]==0
     buffered=query(buffer_minutes=10,align_minutes=30,minutes=45)
     assert [(s["time"],s["end"],s["minutes"]) for s in buffered["slots"]]==[
         ("13:00","13:50",50),("15:00","16:50",110)],buffered
@@ -176,6 +204,8 @@ with tempfile.TemporaryDirectory() as root:
     assert next_page["slots"][0]["date"]=="2028-03-11",next_page
     for bad in [{"offset":1},{"from":"2027-02-29"},{"to":"2028-03-31"},{"to":"2028-02-28"},
                 {"align_minutes":0},{"align_minutes":7},{"buffer_minutes":-1},{"buffer_minutes":1441},
+                {"buffer_before_minutes":-1},{"buffer_after_minutes":1441},{"buffer_before_minutes":1441},
+                {"buffer_after_minutes":-1},{"buffer_before_minutes":"10"},{"buffer_after_minutes":1.5},
                 {"weekdays":[]},{"weekdays":[1,1]},{"weekdays":[8]},{"weekdays":[0]},
                 {"weekdays":[2],"weekdays_only":True},{"weekdays":["1"]},{"weekdays_only":"true"},{"start":"24:00"},{"minutes":0},{"point_minutes":0},{"minutes":541},{"category":1}]:
         ui(op,False,**{"from":day,**bad})
@@ -195,6 +225,8 @@ with tempfile.TemporaryDirectory() as root:
     assert early["slots"]==[dict(date=day,time="00:30",end="01:00",minutes=30,suggested_end="01:00")]
     assert query(**{"from":"2028-02-28","to":day,"weekdays":[2],"start":"00:00","end":"01:00",
                     "buffer_minutes":10,"align_minutes":15})["slots"]==early["slots"]
+    assert windows(query(start="00:00",end="01:00",buffer_before_minutes=15,buffer_after_minutes=5))==[("00:25","01:00")]
+    assert windows(query(start="22:00",end="23:59",buffer_before_minutes=25,buffer_after_minutes=5))==[("22:00","23:40")]
     late=query(start="22:00",end="23:59",buffer_minutes=15)
     assert late["slots"][0]["end"]=="23:50",late
     print("跨日、對齊、緩衝、工作日、日曆空檔、重疊合併、全天與時間點、閏日、分頁、過期防寫與 MCP 通過")

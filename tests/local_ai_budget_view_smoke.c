@@ -46,6 +46,8 @@ int main(void) {
     assert(info.y+info.h<runtime_refresh().y);
     assert(runtime_gpu().y+runtime_gpu().h<LOCAL_TOP);
     assert(text_width(tr(T_local_ai_image_limit))<=WIDTH/2-32);
+    assert(text_width(tr(T_gpu_vram_capacity))<=WIDTH/2-40);
+    assert(text_width("16384 / 24576 MiB")<=WIDTH/2-32);
     for (int i=1;i<=3;i++) assert(text_width(tr(image_limits[i].caption))<=WIDTH/2-40);
     assert(text_width(tr(T_local_ai_budget)) < budget_copy(WIDTH).x-28);
     assert(budget_copy(WIDTH).x+budget_copy(WIDTH).w < budget_refresh(WIDTH).x);
@@ -103,13 +105,27 @@ int main(void) {
   used=strlen(line);
   result_line();
   assert(!error && !pool_busy && !strcmp(pool_free,"0") && strstr(pool_models,"ernie"));
+  assert(!pool_total[0]);
+  pool_models[0]=pool_free[0]=0;
+  for (const char **bad=(const char *[]){"P 1/0 x","P 3/2 x","P -/10 x","P /2 x",
+       "P 1/4294967296 x","P 1/2/3 x","P 4/ x",NULL};*bad;bad++) {
+    strcpy(line,*bad);
+    used=strlen(line);
+    result_line();
+    assert(error==T_monitor_unavailable && !pool_models[0]);
+    error=0;
+  }
+  strcpy(line,"P 0/24576 qwen4 + ernie");
+  used=strlen(line);
+  result_line();
+  assert(!error && !strcmp(pool_free,"0") && !strcmp(pool_total,"24576"));
   op=IDLE;
   for (unsigned lang=0;lang<UI_LANGUAGE_COUNT;lang++) {
     desktop_set_language(lang);
     render();
   }
   op=INFERENCE_BUDGET;
-  pool_models[0]=pool_free[0]=0;
+  pool_models[0]=pool_free[0]=pool_total[0]=0;
   offload_state=-1;
   for (const char **s=(const char *[]){"I pressure 1","I available 0","I reserve -1",
        "I unknown 18446744073709551616","I invalid 0","I pressure 0 extra",NULL};*s;s++) {

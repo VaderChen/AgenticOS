@@ -137,6 +137,11 @@ int main(int argc,char **argv) {
   for (;;) {
     desktop_open_waiters(fds);
     assert(poll(fds,DESKTOP_OPEN_FDS,30000)>0);
+    bool before=view.pinned_only;
     desktop_open_poll(fds,hal.millis(),strcmp(argv[1],"locked")!=0);
+    if (before!=view.pinned_only) {
+      puts(view.pinned_only?"pinned":"all");
+      fflush(stdout);
+    }
   }
 }

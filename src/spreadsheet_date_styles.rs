@@ -1,20 +1,22 @@
-//! 只為 ISO 日期增補原始活頁簿的數字格式。既有樣式索引與其他格式原樣保留。
+//! 為 ISO 日期與帶引號文字轉數值增補樣式。既有樣式索引與其他格式原樣保留。
 use super::*;
 
 #[derive(Default)]
 pub(super) struct DateStyles {
     // (部件路徑、原始 XML、新樣式起始索引)
     source: Option<(String, String, usize)>,
-    formats: BTreeMap<usize, usize>,
+    formats: BTreeMap<(usize, bool), usize>,
+    quoted: HashSet<usize>,
     existing: HashMap<usize, usize>,
 }
 
 impl DateStyles {
     pub(super) fn new(archive: &mut Package, book: &Node, edits: &[Edit]) -> Result<Self> {
-        if !edits.iter().any(|edit| iso(&edit.input)) {
+        let has_dates = edits.iter().any(|edit| iso(&edit.input));
+        if !has_dates && !edits.iter().any(|e| super::super::paste::decimal_input(&e.input).is_some()) {
             return Ok(Self::default());
         }
-        if let Some(props) = book.child("workbookPr") {
+        if has_dates && let Some(props) = book.child("workbookPr") {
             ensure!(
                 !matches!(props.attr("date1904")?.as_deref(), Some("1" | "true")),
                 "不支援寫入 1904 日期系統"
@@ -41,9 +43,13 @@ impl DateStyles {
             }
         }
         let styles = root.child("cellXfs").context("缺少儲存格樣式")?;
+        let mut quoted = HashSet::new();
         let mut signatures = Vec::new();
         let mut by_format = HashMap::new();
         for xf in styles.children.iter().filter(|n| n.named("xf")) {
+            if matches!(xf.attr("quotePrefix")?.as_deref(), Some("1" | "true")) {
+                quoted.insert(signatures.len());
+            }
             let key = xf.wrap(
                 &[("numFmtId", None), ("applyNumberFormat", None)],
                 &xml[xf.inner..xf.close],
@@ -66,6 +72,7 @@ impl DateStyles {
             .collect();
         Ok(Self {
             existing,
+            quoted,
             source: Some((path, xml, count)),
             formats: BTreeMap::new(),
         })
@@ -85,21 +92,23 @@ impl DateStyles {
         if result.attr("s")?.as_deref().unwrap_or("0") == old {
             return Ok(None);
         }
+        let base: usize = old.parse()?;
+        let unquote = self.quoted.contains(&base)
+            && super::super::paste::decimal_input(&edit.input).is_some();
         ensure!(
-            iso(&edit.input)
+            (unquote || iso(&edit.input))
                 && matches!(result.attr("t")?.as_deref(), None | Some("n"))
                 && result.child("f").is_none()
                 && result.child("v").is_some(),
             "此修改需要更新活頁簿樣式"
         );
         let (_, _, count) = self.source.as_ref().context("缺少活頁簿樣式")?;
-        let base: usize = old.parse()?;
         ensure!(base < *count, "來源樣式超出範圍");
-        if let Some(index) = self.existing.get(&base) {
+        if !unquote && let Some(index) = self.existing.get(&base) {
             return Ok(Some(index.to_string()));
         }
         let next = count + self.formats.len();
-        let index = *self.formats.entry(base).or_insert(next);
+        let index = *self.formats.entry((base, unquote)).or_insert(next);
         ensure!(index < 65536, "樣式數量過多");
         Ok(Some(index.to_string()))
     }
@@ -131,22 +140,26 @@ impl DateStyles {
                 used.insert(value.parse()?);
             }
         }
+        let needs_date = self.formats.keys().any(|&(_, unquote)| !unquote);
         let new_id =
             id.unwrap_or_else(|| (164..65536).find(|v| !used.contains(v)).unwrap_or(65536));
-        ensure!(new_id < 65536, "日期格式索引已用完");
+        ensure!(!needs_date || new_id < 65536, "日期格式索引已用完");
         let mut body = xml[xfs.inner..xfs.close].to_owned();
         let mut ordered: Vec<_> = self.formats.into_iter().collect();
         ordered.sort_by_key(|&(_, index)| index);
         let total = count + ordered.len();
-        for (base, _) in ordered {
+        for ((base, unquote), _) in ordered {
             let xf = styles[base];
-            body.push_str(&xf.wrap(
+            let date_id = new_id.to_string();
+            let attrs = if unquote {
+                &[("quotePrefix", None)][..]
+            } else {
                 &[
-                    ("numFmtId", Some(&new_id.to_string())),
+                    ("numFmtId", Some(date_id.as_str())),
                     ("applyNumberFormat", Some("1")),
-                ],
-                &xml[xf.inner..xf.close],
-            )?);
+                ][..]
+            };
+            body.push_str(&xf.wrap(attrs, &xml[xf.inner..xf.close])?);
             ensure!(body.len() <= XML_LIMIT, "儲存格樣式過大");
         }
         let mut output = xml.clone();
@@ -154,7 +167,7 @@ impl DateStyles {
             xfs.start..xfs.end,
             &xfs.wrap(&[("count", Some(&total.to_string()))], &body)?,
         );
-        if id.is_none() {
+        if needs_date && id.is_none() {
             let list = root.child("numFmts");
             let prefix = list.unwrap_or(&root).prefix();
             let fmt = format!(r#"<{prefix}numFmt numFmtId="{new_id}" formatCode="yyyy-mm-dd"/>"#);

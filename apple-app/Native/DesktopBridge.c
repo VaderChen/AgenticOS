@@ -1,5 +1,6 @@
 #include "DesktopBridge.h"
 #include "../../kernel/system.h"
+#include "DesktopSnapshot.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -24,7 +25,7 @@ static struct Event inputs[QUEUE_SIZE];
 static struct Message outputs[QUEUE_SIZE];
 static unsigned input_start, input_count, output_start, output_count;
 static uint32_t panel_pixels[PIXELS], snapshot[PIXELS];
-static uint64_t revision;
+static uint64_t revision, row_versions[AOS_DESKTOP_HEIGHT];
 static uint64_t allocated_pages;
 static int volume_fd = -1;
 static BlockDevice volume_device;
@@ -136,15 +137,59 @@ int aos_desktop_receive(char *payload, size_t capacity) {
     return (unsigned char)message.type;
 }
 
-static void host_idle(void) {
-    if (memcmp(snapshot, panel_pixels, sizeof snapshot)) {
+static size_t publish_desktop_snapshot(void) {
+    // 桌面執行緒是唯一寫入者。先在鎖外比較，讓畫面讀取及輸入佇列不必等候。
+    uint8_t changed[AOS_DESKTOP_HEIGHT];
+    const size_t stride = AOS_DESKTOP_WIDTH * sizeof(*panel_pixels);
+    if (aos_snapshot_scan((const uint8_t *)panel_pixels, (const uint8_t *)snapshot,
+                          stride, AOS_DESKTOP_HEIGHT, changed)) {
         pthread_mutex_lock(&host_lock);
-        memcpy(snapshot, panel_pixels, sizeof snapshot);
-        revision++;
+        uint64_t previous = revision++;
+        for (size_t y = 0; y < AOS_DESKTOP_HEIGHT; ++y)
+            if (changed[y]) row_versions[y] = revision;
+        size_t top, bottom;
+        size_t copied = aos_snapshot_copy((uint8_t *)snapshot, (const uint8_t *)panel_pixels, stride,
+                          AOS_DESKTOP_HEIGHT, row_versions, previous, revision, &top, &bottom);
         pthread_mutex_unlock(&host_lock);
+        return copied;
     }
+    return 0;
+}
+
+static void host_idle(void) {
+    publish_desktop_snapshot();
     const struct timespec pause = {.tv_nsec = 16666667};
     nanosleep(&pause, NULL);
+}
+
+uint64_t aos_desktop_sync_pixels(uint32_t *destination, uint64_t after, size_t *top, size_t *bottom) {
+    return aos_desktop_sync_frame(destination, after, after, top, bottom);
+}
+
+uint64_t aos_desktop_sync_frame(uint32_t *destination, uint64_t stored, uint64_t displayed,
+                                size_t *top, size_t *bottom) {
+    pthread_mutex_lock(&host_lock);
+    uint64_t latest = revision;
+    *top = AOS_DESKTOP_HEIGHT;
+    *bottom = 0;
+    if (displayed != latest) {
+        aos_snapshot_copy((uint8_t *)destination, (const uint8_t *)snapshot,
+                          AOS_DESKTOP_WIDTH * sizeof(*snapshot), AOS_DESKTOP_HEIGHT,
+                          row_versions, stored, latest, top, bottom);
+        if (!displayed || displayed > latest) {
+            *top = 0;
+            *bottom = AOS_DESKTOP_HEIGHT;
+        } else if (stored != displayed) {
+            // 槽位可能落後數幀，或先前建立影像失敗而超前。僅重繪螢幕尚未顯示的列。
+            size_t first = 0, end = AOS_DESKTOP_HEIGHT;
+            while (first < end && row_versions[first] <= displayed) ++first;
+            while (end > first && row_versions[end-1] <= displayed) --end;
+            *top = first;
+            *bottom = end;
+        }
+    }
+    pthread_mutex_unlock(&host_lock);
+    return latest;
 }
 
 uint64_t aos_desktop_pixels(uint32_t *destination, uint64_t after) {

@@ -211,7 +211,7 @@ int main(void) {
   preview(getenv("AOS_CONVERSION_PREVIEW"));
   for (int i=0;i<5;++i) key(KEY_PAGEUP);
   assert(conversion_page==0 && !strcmp(calculator.answer,"2048"));
-  const char *results[]={"0.125","8.388608","1000","1000","3.6","1013.25"};
+  const char *results[]={"0.125","8.388608","1000","1000","3.6","1013.25","100","100","0.1"};
   for (unsigned i=0;i<sizeof conversions/sizeof conversions[0];++i) {
     for (int j=0;j<auxiliary_count();++j) {
       struct ControlRect r=auxiliary_box(j,window->min_w-4);

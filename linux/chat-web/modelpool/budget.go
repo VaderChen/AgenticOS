@@ -73,10 +73,14 @@ func (b launchBudget) textArgs(original []string) []string {
 
 const imageWorkspaceMiB = 2048
 
+func (b launchBudget) canOffload(weights int) bool {
+	return !b.BlockOffload && weights > 0 && uint64(weights) <= b.ImageLimit
+}
+
 func (b launchBudget) imageArgs(args []string, free, weights int) ([]string, bool) {
 	if free < weights+imageWorkspaceMiB {
 		// 新舊版混用或取樣失敗時，缺少上限不代表可以任意轉移權重。
-		if b.BlockOffload || weights <= 0 || uint64(weights) > b.ImageLimit {
+		if !b.canOffload(weights) {
 			if free >= 0 {
 				return nil, false
 			}

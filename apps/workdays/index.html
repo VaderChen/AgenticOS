@@ -34,13 +34,18 @@ p{margin:8px 0}
 #message:empty{display:none}
 #jump{color:var(--accent)}
 @media(max-width:670px){article{grid-template-columns:1fr}main{padding:9px}section{padding:10px}strong{font-size:1.2rem}#summary{gap:4px;font-size:.89rem}}
-#monthly summary{cursor:pointer;font-weight:600;color:var(--accent)}
+#planner summary,#monthly summary{cursor:pointer;font-weight:600;color:var(--accent)}
 #monthly table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums}
 #monthly th,#monthly td{padding:6px 3px;border-bottom:1px solid var(--line)}
 #monthly th:first-child{text-align:left}
 #monthly thead{font-size:.88rem}
 #monthly tbody button{color:var(--accent);white-space:nowrap;padding:5px 7px}
 #monthly nav{margin-top:10px}
+#ordinal{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:10px}
+#ordinal select{max-width:100%}
+#monthly .due{display:block;font-weight:500;font-size:.86rem;margin-top:4px}
+#monthly button.due{background:var(--aos-canvas,#f4f8fc)}
+#monthly table{overflow-wrap:anywhere}
 #monthly [hidden]{display:none}
 #monthly summary:focus-visible{outline:2px solid var(--accent)}
 #schedule,#preset,#period{display:block;width:100%;margin:4px 0 12px}
@@ -49,6 +54,14 @@ p{margin:8px 0}
 #pattern button{padding:6px 0;font-variant-numeric:tabular-nums}
 #pattern button[aria-pressed=false]{text-decoration:line-through}
 #cycle-note{font-size:.9rem}
+#streaks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));gap:8px;margin-bottom:12px}
+#streaks button{display:grid;gap:3px;font-variant-numeric:tabular-nums}
+#streaks strong{color:var(--accent)}
+#planner{margin-bottom:12px}
+#planner label,#leave-dates{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0}
+#leave-result{font-variant-numeric:tabular-nums}
+#leave-result button{color:var(--accent)}
+#leave-result strong{font-size:1rem}
 </style></head>
 <body><main>
 <header><h1 data-t="0"></h1><select id="mode"><option value="range" data-t="1"></option><option value="offset" data-t="2"></option></select></header>
@@ -90,9 +103,16 @@ p{margin:8px 0}
 <div><span data-t="13"></span><strong id="days"></strong></div>
 </section>
 <section id="breakdown" hidden>
-<details id="monthly"><summary data-t="23"></summary>
-<p data-t="24"></p>
-<table><thead><tr><th scope="col" data-t="25"></th><th scope="col" data-t="11"></th><th scope="col" data-t="12"></th><th scope="col" data-t="13"></th></tr></thead>
+<div id="streaks"></div>
+<details id="planner"><summary></summary>
+<label><span></span><select id="leave-budget"></select></label>
+<div id="leave-result" aria-live="polite"></div></details>
+<details id="monthly"><summary id="period-label" data-t="28"></summary>
+<nav><select id="grouping" aria-labelledby="period-label">
+<option value="month" data-t="23"></option><option value="week" data-t="29"></option>
+</select><p id="period-note" data-t="24"></p></nav>
+<div id="ordinal"><label for="direction"></label><select id="direction"></select><select id="rank" hidden></select></div>
+<table><thead><tr><th scope="col" id="period-heading" data-t="25"></th><th scope="col" data-t="11"></th><th scope="col" data-t="12"></th><th scope="col" data-t="13"></th></tr></thead>
 <tbody id="months"></tbody></table>
 <nav id="pages" hidden><button id="earlier" data-t="26"></button><span id="position" aria-live="polite"></span><button id="later" data-t="27"></button></nav>
 </details>

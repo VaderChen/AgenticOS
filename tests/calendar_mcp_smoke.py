@@ -24,7 +24,7 @@ def local(name="calendar_query", ok=True, **fields):
     return json.loads(result) if ok else None
 
 
-def mcp(name, allow=None, **fields):
+def mcp(name, allow=None, expect_error=False, **fields):
     calls = [
         dict(id=1, method="initialize", params={"protocolVersion": "2025-11-25"}),
         dict(method="notifications/initialized"),
@@ -35,7 +35,7 @@ def mcp(name, allow=None, **fields):
     if allow:
         assert "error" in reply or reply["result"]["isError"], reply
         return
-    assert not reply["result"]["isError"], reply
+    assert reply["result"]["isError"] is expect_error, reply
     return reply["result"]["structuredContent"]
 
 
@@ -182,6 +182,13 @@ with tempfile.TemporaryDirectory() as root:
     assert "DTSTART:20280229T093000\r\nDTEND:20280229T110000" in plain
     assert "DTSTART:20280229T120000" in plain and plain.count("DTEND:")==1
     assert plain.index(holiday)<plain.index(timed)<plain.index(point)
+    taipei = dict(args, icalendar=dict(args["icalendar"], calendar_zone="台北"))
+    fixed = mcp("calendar_query", **taipei)["icalendar"]
+    assert "DTSTART;VALUE=DATE:20280229\r\n" in fixed
+    assert "DTSTART:20280229T013000Z\r\nDTEND:20280229T030000Z" in fixed
+    assert "DTSTART:20280229T040000Z" in fixed and fixed.count("DTEND:")==1
+    assert local(revision=rev, icalendar=dict(ids=[timed],calendar_zone="Invalid/Zone"))["error"]=="invalid_zone"
+    local(revision=rev, icalendar=dict(ids=[timed],fold="later"), ok=False)
     for fields in [dict(icalendar=args["icalendar"]), dict(args, category=0), dict(args,offset=1),
                    dict(args,icalendar=dict(ids=[point,point])),dict(args,icalendar=dict(ids=[])),
                    dict(args,summary=dict(ids=[holiday],locale="en"))]:
@@ -202,3 +209,27 @@ with tempfile.TemporaryDirectory() as root:
     assert not os.path.exists(path+".ics")
     assert not run("--calendar-ics",data=raw.decode(),ok=False)
     print("日曆匯出、折行、特殊符號、過期版本、同名檔保護與 MCP 通過")
+
+with tempfile.TemporaryDirectory() as root:
+    env = dict(os.environ, HOME=root, XDG_DATA_HOME=root)
+    leap = add("跨日","2028-03-01","00:30","01:00")
+    spring = add("換日光時間","2026-03-08","01:30","03:30")
+    gap = add("不存在的結束時間","2026-03-08","01:30","02:15")
+    autumn = add("重複時段","2026-11-01","01:30","02:00")
+    rev = local()["revision"]
+    def export(ids, zone="America/New_York", **opts):
+        return dict(revision=rev, icalendar=dict(ids=ids, calendar_zone=zone, **opts))
+    raw = json.dumps(export([leap],"Asia/Kathmandu"))
+    assert "DTSTART:20280229T184500Z" in run("--calendar-ics",data=raw)
+    assert "DTSTART:20260308T063000Z\r\nDTEND:20260308T073000Z" in local(**export([spring]))["icalendar"]
+    path = os.path.join(root,"timed.ics")
+    raw = json.dumps(export([spring,gap]))
+    result = json.loads(run("--calendar-ics",path,data=raw))
+    assert result["error"]=="nonexistent_time" and result["field"]=="DTEND" and result["id"]==gap
+    assert not os.path.exists(path) and not run("--calendar-ics",data=raw,ok=False)
+    assert mcp("calendar_query",expect_error=True,**export([autumn]))["error"]=="ambiguous_time"
+    for fold,expected in [("earlier","053000"),("later","063000")]:
+        data = local(**export([autumn],fold=fold))["icalendar"]
+        assert f"DTSTART:20261101T{expected}Z\r\nDTEND:20261101T070000Z" in data
+    assert local()["revision"]==rev
+    print("跨日、閏日、夏令時間、歧義選擇與整批匯出保護通過")

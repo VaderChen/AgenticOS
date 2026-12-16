@@ -58,10 +58,96 @@ int main(int argc, char **argv) {
     puts("整分鐘拒絕、剩餘一毫秒及複製調整後時長通過。");
     return 0;
   }
+  if (!strcmp(argv[1],"restart-set") || !strcmp(argv[1],"reset-group")) {
+    FILE *fixture=fopen("/tmp/timers.state","wx");
+    assert(fixture);
+    assert(fputs("v1\tprevious\t3\n1\t120\t0\t0\t0\t煮麵\n"
+                 "2\t90\t0\t0\t42123\t休息\n3\t300\t0\t0\t0\t泡茶\n",fixture)>=0);
+    assert(!fclose(fixture));
+  }
   clock_timer_init();
   desktop_set_language(1);
   render();
   if (window_get(WIN_WIFI)->open) window_close(WIN_WIFI);
+  if (!strcmp(argv[1],"reset-group") || !strcmp(argv[1],"reset-group-reopen")) {
+    if (!strcmp(argv[1],"reset-group")) {
+      char out[CLOCK_TIMER_REPLY];
+      assert(clock_timer_request("start\t180\t閱讀",out,sizeof out));
+      linux_status_tap(WIDTH-32,WIDTH);
+      tap_time_icon(T_countdown_timer);
+      for (unsigned lang=0;lang<UI_LANGUAGE_COUNT;++lang) {
+        desktop_set_language(lang);
+        render();
+        struct ControlRect resume=occlusion_hint_box(WIN_TIME,T_timer_resume_all);
+        struct ControlRect reset=occlusion_hint_box(WIN_TIME,T_timer_reset_paused);
+        struct ControlRect restart=occlusion_hint_box(WIN_TIME,T_timer_restart_finished);
+        assert(reset.w>=20 && resume.x+resume.w<reset.x && reset.x+reset.w<restart.x);
+      }
+      tap_time_icon(T_timer_reset_paused);
+    }
+    expect("1\t120\t0\tfinished\t煮麵\n");
+    expect("2\t90\t90000\tpaused\t休息\n");
+    expect("3\t300\t0\tfinished\t泡茶\n");
+    expect("\trunning\t閱讀\n");
+    return 0;
+  }
+  if (!strcmp(argv[1],"restart-set") || !strcmp(argv[1],"restart-reopen")) {
+    if (!strcmp(argv[1],"restart-set")) {
+      assert(clock_timer_finished());
+      linux_status_tap(WIDTH-32,WIDTH);
+      tap_time_icon(T_countdown_timer);
+      for (unsigned lang=0;lang<UI_LANGUAGE_COUNT;++lang) {
+        desktop_set_language(lang);
+        render();
+        struct ControlRect restart=occlusion_hint_box(WIN_TIME,T_timer_restart_finished);
+        struct ControlRect clear=occlusion_hint_box(WIN_TIME,T_timer_clear_finished);
+        assert(restart.w>=20 && restart.x+restart.w<clear.x);
+      }
+      tap_time_icon(T_timer_restart_finished);
+    }
+    assert(!clock_timer_finished());
+    expect("1\t120\t");
+    expect("\trunning\t煮麵\n");
+    expect("2\t90\t42123\tpaused\t休息\n");
+    expect("3\t300\t");
+    expect("\trunning\t泡茶\n");
+    return 0;
+  }
+  if (!strcmp(argv[1],"reset-reopen")) {
+    expect("1\t90\t90000\tpaused\t泡茶\n");
+    return 0;
+  }
+  if (!strcmp(argv[1],"reset")) {
+    char out[CLOCK_TIMER_REPLY];
+    assert(clock_timer_request("start\t90\t泡茶",out,sizeof out));
+    linux_status_tap(WIDTH-32,WIDTH);
+    tap_time_icon(T_countdown_timer);
+    const struct Window *clock=window_get(WIN_TIME);
+    int x=clock->x+clock->w-1, y=clock->y+clock->h/2+LINUX_STATUS_HEIGHT;
+    int delta=clock->w-clock->min_w;
+    linux_pointer(x,y,true,true);
+    linux_pointer(x-delta,y,true,true);
+    linux_pointer(x-delta,y,false,true);
+    assert(clock->w==clock->min_w);
+    for (unsigned lang=0;lang<UI_LANGUAGE_COUNT;++lang) {
+      desktop_set_language(lang);
+      render();
+      struct ControlRect name=occlusion_hint_box(WIN_TIME,T_files_rename);
+      struct ControlRect reset=occlusion_hint_box(WIN_TIME,T_timer_reset);
+      struct ControlRect copy=occlusion_hint_box(WIN_TIME,T_timer_duplicate);
+      assert(name.w>=32 && name.h>=18 && name.x+name.w<=reset.x);
+      assert(reset.w>=30 && reset.x+reset.w<=copy.x);
+    }
+    tap_time_icon(T_timer_reset);
+    expect("1\t90\t90000\tpaused\t泡茶\n");
+    key_time(KEY_SPACE);
+    expect("\trunning\t泡茶\n");
+    key_time(KEY_R);
+    expect("1\t90\t90000\tpaused\t泡茶\n");
+    key_time(KEY_R);
+    expect("1\t90\t90000\tpaused\t泡茶\n");
+    return 0;
+  }
   if (!strcmp(argv[1],"rename")) {
     char out[CLOCK_TIMER_REPLY];
     assert(clock_timer_request("start\t90\t泡茶",out,sizeof out));

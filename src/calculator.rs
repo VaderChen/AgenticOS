@@ -6,12 +6,15 @@ use std::fmt;
 mod programmer;
 pub(crate) use programmer::evaluate_word;
 mod units;
-pub(crate) use units::GROUPS;
+pub(crate) mod transfer;
+pub(crate) use units::{ECONOMY, GROUPS, convert_all};
 
 const MAX_BYTES: usize = 512;
 const MAX_DEPTH: usize = 32;
 const USAGE: &str = "用法  agenticos --calculate [--json] [--] '算式'\n\
   agenticos --calculate --programmer [--bits 8|16|32|64] [--base 2|8|10|16] [--signed] [--json] -- '算式'\n\
+  agenticos --calculate --transfer 數值 單位 數值 單位 [可用頻寬百分比]（容量、速率、時間任兩項，預設 100）\n\
+  agenticos --calculate --all-units 數值 來源單位（以 JSON 列出同類別的全部換算結果）\n\
   支援括號、四則、次方、百分比、平方根與科學記號。\n\
   sin cos tan asin acos atan 使用弧度，加 d 使用角度，例如 sind(30)、acosd(0)。\n\
   ln 為自然對數，log 為常用對數，log2 為二進位對數，exp 為自然指數。\n\
@@ -20,6 +23,7 @@ const USAGE: &str = "用法  agenticos --calculate [--json] [--] '算式'\n\
   bit B KB MB GB TB KiB MiB GiB TiB / m2 km2 ha ft2 acre / mps kmh mph\n\
   bps kbps Mbps Gbps Tbps B/s KB/s MB/s GB/s KiB/s MiB/s GiB/s\n\
   Hz kHz MHz GHz THz / mW W kW MW GW / J kJ MJ Wh kWh MWh / Pa hPa kPa MPa mbar bar atm / deg rad turn grad arcmin arcsec\n\
+  油耗 km/L L/100km mpgUS mpgUK / 電耗 km/kWh kWh/100km Wh/km mi/kWh。反向換算須大於零。\n\
   在 Linux 可用 --open 開啟原生計算機。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,6 +317,17 @@ pub fn cli(args: &[String]) -> Result<()> {
     {
         return programmer::cli(rest);
     }
+    if let [flag, a, unit_a, b, unit_b, rest @ ..] = args
+        && flag == "--transfer" && rest.len() <= 1
+    {
+        let percent = rest.first().map_or("100", String::as_str);
+        println!("{}", transfer::estimate(a, unit_a, b, unit_b, percent)?);
+        return Ok(());
+    }
+    if let [flag, value, from] = args && flag == "--all-units" {
+        println!("{}", convert_all(value, from)?);
+        return Ok(());
+    }
     let mut args = args.iter().map(String::as_str);
     let mut mode = args.next();
     if matches!(mode, Some("--help" | "-h")) && args.next().is_none() {
@@ -355,6 +370,13 @@ mod tests {
     #[test]
     fn converts_units_in_expressions() {
         for (input, expected) in [
+            ("convert(5,L/100km,km/L)", "20"),
+            ("convert(20,km/L,L/100km)", "5"),
+            ("convert(3.785411784,mpgUS,km/L)", "1.609344"),
+            ("convert(4.54609,mpgUK,km/L)", "1.609344"),
+            ("convert(200,Wh/km,kWh/100km)", "20"),
+            ("convert(200,Wh/km,km/kWh)", "5"),
+            ("convert(0,mi/kWh,km/kWh)", "0"),
             ("convert(68,F,C)", "20"),
             ("convert(-40,C,F)", "-40"),
             ("convert(0,C,K)", "273.15"),
@@ -379,6 +401,9 @@ mod tests {
             assert_eq!(evaluate(input).unwrap().result, expected, "{input}");
         }
         for bad in [
+            "convert(1,km/L,km/kWh)",
+            "convert(-1,mpgUS,mpgUK)",
+            "convert(0,Wh/km,km/kWh)",
             "convert(1,m,s)",
             "convert(1,W,Wh)",
             "convert(1,MB,MB/s)",

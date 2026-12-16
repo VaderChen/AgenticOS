@@ -52,6 +52,12 @@ WebView 從唯讀映像啟動、Chrome 已有共用設定檔時，直接建立�
 
 Chrome 接收端只在已收齊的 RFB 區塊改變畫素時通知桌面，並持續要求下一批更新。在 ARM64 與 x64 的 Linux socketpair 測試中，連續送出 120 張相同的 960 × 520 畫格，重繪通知由 120 次降至零。接收這批重複畫格的中位數由 21 毫秒增至約 30 毫秒，平均每張增加約 0.08 毫秒。逐張變更畫素的測試維持每張一次通知。分段測試也核對了 RRE、Hextile 和 CopyRect 的重複區塊，以及資料通道等待期間的重繪行為。
 
+Chrome 預設開啟 Google。首次啟動會為新設定檔和仍沿用英文預設值的設定檔填入 17 個語言項目，保留自訂清單。之後可在 `chrome://settings/languages` 調整。Linux 工作階段在 `/dev/shm` 可寫且可用容量至少 128 MiB 時使用共用記憶體，容量不足時改用暫存檔。
+
+Chrome 在同一批更新中略過未變動的矩形，單色區塊也會排除上下未變動的列。分段接收的合併等待從 48 降到 16 毫秒，後續中途通知至少相隔 100 毫秒。Linux ARM64 離線測試五輪，從開始到第一次、第二次通知的中位數分別從 50、304 毫秒降至 17、120 毫秒。這項測試量測接收端通知延遲，無法推算實機 FPS。
+
+另以啟動、捲動和分區更新的錄製資料回放，118 批畫面逐批雜湊一致。九輪測試每輪回放 15 次，捲動資料每次回放的接收執行緒 CPU 時間中位數從 6.04 增至 6.19 毫秒，未觀察到捲動加速。
+
 Chrome 候選封裝使用 Debian 13 的 TigerVNC 1.15。Xvnc 可透過 DRI3 將 DRM render node 交給 Chromium。每個工作階段向 Xvnc 要求裝置描述符並核對實際節點，確認後才讓 Chrome 依自身的相容性設定選擇 GPU。節點無法交接時，依序試用其他可讀寫裝置，最後回退到軟體繪製。無 render node 的客體直接從軟體模式啟動。[TigerVNC 發行說明](https://github.com/TigerVNC/tigervnc/releases/tag/v1.14.0) · [Xvnc 的 DRI3 選項](https://tigervnc.org/doc/Xvnc.html)
 
 在 Local_NVidia 的 `6.18.66-0-lts` 上，以 Bubblewrap 啟動候選 Chrome `158.0.8127.107`。分別驗證了 AMD Radeon 與 GeForce RTX 4060 Ti 的 WebGL 繪圖。只掛入 NVIDIA 節點時，瀏覽器回報的渲染器是 `ANGLE (Mesa, NV196, OpenGL 4.3)`。測試頁從點擊到畫面更新的單次結果為 AMD 15 毫秒、Nouveau 28 毫秒、軟體模式 16 毫秒。兩種 GPU 工作階段均出現 GLX 更新率查詢警告，仍可開頁與點擊。[Nouveau 晶片代號](https://nouveau.freedesktop.org/CodeNames.html#nv190-family-ada-lovelace)
@@ -306,6 +312,8 @@ Agent 和背景計畫可透過 `cli.calculate_integer` 執行相同運算。範�
 
 「系統選單 → 應用程式 → 郵件」與 `agenticos --mail` 都會開啟內建郵件。郵件列出 IMAP 郵件夾，提供夾內搜尋、較早郵件分頁、已讀狀態切換和純文字閱讀。撰寫與回覆可填入多位收件者，確認後才會透過 SMTP 寄出。附件一律經過系統檔案選擇器，單次寄送最多四個檔案，合計 8 MiB，單封下載上限為 12 MiB。郵件密語、憑證和附件路徑由桌面專用管道交給 Rust 處理。 [郵件帳號與服務授權](docs/accounts.md) · [IMAP 協定](https://datatracker.ietf.org/doc/html/rfc9051)
 
+在「快速搜尋」用 F6 勾選多個系統工具，藍色數字表示群組順序。點數字左側的上箭頭或選取該列按 Shift+F6，可把該視窗移到首位，其餘視窗維持相對順序。點數字或再按 F6 可取消勾選。切換關鍵字仍會保留順序。按 F7 左右並排兩個視窗時，第一個在左側。按 F8 上下並排時，第一個在上方。終端機的 `agenticos --windows arrange` 與 MCP 的 `desktop_arrange_group` 按傳入的視窗 ID 順序排列。
+
 從左上系統選單選「快速搜尋」，或按 Alt+Space、Super+Space 開啟。可依檔名、App 名稱與識別碼，或系統工具的常用詞搜尋。用方向鍵或 Tab 選擇，按 Enter 或點選開啟。找到檔案或資料夾後，按 Shift+Enter 或點右側「在資料夾中顯示」圖示，會在檔案管理員的新分頁載入命中項目所在頁並選取該項目。這與終端機 `agenticos --reveal 路徑` 共用定位流程。按 Esc 關閉。輸入沿用目前的系統輸入法及 Ctrl+C、Ctrl+V。[Apple Spotlight 快捷鍵](https://support.apple.com/en-euro/guide/mac-help/mh26783/mac) · [Windows 搜尋](https://support.microsoft.com/en-gb/windows/experience/storage-filemanagement/find-your-files-and-apps-in-windows?nochrome=true)
 
 系統工具在桌面即時比對，已安裝的 App 由本機套件服務比對。檔名查詢在背景逐筆回傳個人資料夾內的可見項目，最多顯示十六筆，查詢時間上限為八秒。等待時顯示動畫，輸入變動或關閉後會取消舊檔案查詢。搜尋限定檔名，略過隱藏項目，符號連結可列為結果。搜尋詞只供本機查詢。終端機用 `agenticos --files search-home 關鍵字` 或 `--files search-home-json 關鍵字` 取得相同範圍的結果，Agent 可在 `cli.host_name_search` 將 `path` 設為 `~`。這個唯讀工具沿用桌面帳號及檔案管理員的搜尋服務，並回報結果是否截斷或逾時。
@@ -344,6 +352,8 @@ Linux 傳統桌面的內建程序桌布會在本機輸入時暫緩更新相位�
 
 「系統選單 → 虛擬桌面」或 Super+Tab 可新增、切換及關閉桌面，最多八個。在視窗標題按右鍵後選「移至虛擬桌面」，可將視窗移到指定位置並留在目前桌面。按 Ctrl+Super+Page Up／Page Down 可切換相鄰桌面，加按 Shift 可把目前視窗移到相鄰桌面。關閉桌面時，原視窗會移到相鄰桌面，應用程式可繼續執行。 [macOS 空間管理](https://support.apple.com/en-ie/guide/mac-help/mh14112/27/mac/27) · [Windows 多桌面](https://support.microsoft.com/en-us/windows/experience/how-to-multitask-in-windows)
 
+按 Super+Tab 開啟虛擬桌面選單後，按 1 至 8 可直接切換到已存在的桌面。按 Shift 加編號會移動目前視窗，使用者留在原桌面。Ctrl+Super+N 會建立並切換到新桌面，Ctrl+Super+Shift+N 會將目前視窗移至新背景桌面。Ctrl+Super+W 會關閉目前桌面並將視窗併入相鄰桌面，最後一個桌面會保留。
+
 每個虛擬桌面有自己的視窗、貼齊比例與全螢幕狀態。Alt+Tab 和最小化視窗清單只列目前桌面的視窗。從 Dock 開啟另一個桌面上的既有視窗會切過去。網路、音量等系統面板可跨桌面使用。虛擬桌面的配置保留在本次登入工作階段。
 
 在已解鎖的桌面，可執行 `agenticos --windows desktop list --json` 查詢目前桌面與各桌面的視窗，用 `new` 建立並切換、`switch 2` 切換、`close 2` 關閉，或用 `move terminal 2` 移動。這些操作都接在 `agenticos --windows desktop` 後面。以 `focused` 代替視窗 ID 可移動目前聚焦的視窗。
@@ -355,6 +365,10 @@ Linux 傳統桌面的內建程序桌布會在本機輸入時暫緩更新相位�
 按 Alt+F4 可關閉目前作用中的視窗，與點選標題列的關閉圖示相同。文字編輯器會先詢問如何處理未儲存的變更。檔案選擇器位於前景時，快捷鍵會關閉選擇器，回到原先的視窗。[Windows 鍵盤快捷鍵](https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows)
 
 點終端機、檔案管理員、活動監視器等應用程式視窗標題列上的圖釘，即可切換「永遠置頂」。也可從標題列選單操作，或按 Ctrl+Super+T，Super 為 Windows 鍵或 Command。置頂時圖釘會變藍，視窗切換器也會加上圖示。鍵盤焦點可切換至其他視窗。多個置頂視窗重疊時，最近操作的置頂視窗在最上方。檔案選擇器與系統對話框仍可顯示在置頂視窗上方。最小化後還原會保留設定，關閉視窗後清除。[Microsoft Windows PowerToys 永遠置頂](https://learn.microsoft.com/en-us/windows/powertoys/always-on-top)
+
+在系統選單的工作區中選「最小化其他視窗」，或按 `Ctrl+Super+Home`，可保留焦點視窗並最小化目前桌面的其他應用程式。再按一次或選「還原其他視窗」會還原這批視窗。原先已最小化、手動重新開啟、已移往其他桌面或已關閉的視窗不參與還原。視窗位置與置頂偏好保留。
+
+終端機用 `agenticos --windows minimize-others terminal --json` 或 `agenticos --windows restore-others terminal --json`。MCP 的 `desktop_window_action` 使用同名操作及視窗 ID，例如 `{"id":"terminal","action":"minimize-others"}`。指定 ID 必須仍在前景且可管理，回傳的 `changed` 陣列列出有變動的視窗。重複同一操作不會反轉狀態。
 
 從桌面帳號執行 `agenticos --windows list` 可取得已開啟且可置頂的視窗 ID。執行 `agenticos --windows list --all --json` 可查到所有開啟的原生視窗，包括設定與對話框，並取得 `pinned`、`minimized` 和 `active` 狀態。Agent 可透過 `cli.desktop_windows` 唯讀查詢同一份完整清單。用 `agenticos --windows pin terminal` 或 `agenticos --windows unpin terminal` 可操作可置頂的視窗。
 
@@ -422,6 +436,8 @@ Wi-Fi 設定頁開啟時訂閱 `wpa_supplicant` 的基地台新增、移除與�
 
 「應用程式 → 生產力 → 文件編輯器」以 WebView 編輯 UTF-8 檔案，單檔上限 512 KiB。HTML 在隔離畫面預覽內嵌版面，Markdown 支援表格、核取清單與註腳，JSON 可格式化預覽，常見程式碼可套用語法著色。開啟及另存沿用系統檔案選擇器。儲存時檢查磁碟上的版本並保留既有 BOM 與換行格式。
 
+簡報可用 Ctrl 或 ⌘ 點選多個物件，觸控操作可在「物件格式」開啟「多選」。單選對齊投影片，多選對齊選取範圍的邊緣或中心。選取三個以上物件後，↔ 與 ↕ 可依原位置排序並平均分配物件間的空隙。空間不足時保留原位置。拖曳選取物件或按方向鍵可整組移動，按住 Shift 搭配方向鍵可加大步距。一次復原可還原整批位置。CLI 與 MCP 可用 `office_read` 取得 `slide_geometry`，再以同一份 `revision` 將各物件的 `part、id、x、y、w、h`（EMU）一起傳入 `office_update` 的 `slide_objects`。
+
 「應用程式 → 生產力 → Agentic Office」集中新增與開啟 Word 文件（.docx）、Excel 活頁簿（.xlsx）與 PowerPoint 簡報（.pptx）。也可以從應用程式庫或 Dock 分別啟動文件、試算表、簡報編輯器，或在檔案管理員直接開檔。三款編輯器採用「檔案、常用、檢視」頁籤。Ctrl+N 新增同類型檔案，Ctrl+O 開啟。Ctrl+S 儲存原檔，首次儲存時選擇位置。Ctrl+Shift+S 另存新檔。若其他程式已變更原檔，儲存時會提示版本衝突，並保留畫面上的編輯內容。
 
 三款編輯器都能從「檔案 → 匯出 PDF」選擇新檔名。按匯出按鈕右側的箭頭，可輸入單頁或多段頁碼，例如 `1, 3-5, 8`，對話框會即時顯示選取頁數。頁碼依序排列，不能重複或重疊，也可使用全形逗號或頓號分隔。頁碼從 1 起算，最大為 99999。試算表依列印分頁計算。指定範圍時會先以 Poppler 核對輸出頁數，頁數不符便取消寫入。系統會先在暫存資料夾套用目前的編輯，再以本機 LibreOffice Writer、Impress 或 Calc 產生 PDF。簡報預設略過隱藏投影片，試算表會重算公式。匯出不會改變原始文件、已開啟的路徑或復原紀錄。PDF 限 64 MiB，目的地已存在時會拒絕寫入。若缺少元件，請依 README 的安裝指令補齊。
@@ -452,13 +468,14 @@ agenticos --spreadsheet pdf "$HOME/budget.xlsx" "$HOME/budget.pdf"
 | 操作 | 動作 |
 | --- | --- |
 | 從頭或從目前頁開始 | `start`、`current` |
-| 前進、後退、首張、末張 | `next`、`previous`、`first`、`last` |
+| 按頁碼前進、後退、首張、末張 | `next`、`previous`、`first`、`last` |
+| 依放映瀏覽紀錄返回、前進 | `back`、`forward` |
 | 設定換頁間隔或回到手動 | `3s`、`5s`、`10s`、`15s`、`30s`、`60s`、`manual` |
 | 暫停或繼續自動換頁 | `pause`、`resume` |
 | 黑屏、白屏或恢復畫面 | `black`、`white`、`reveal` |
 | 雷射筆、畫筆或一般指標 | `laser`、`pen`、`pointer` |
 | 選色並開啟手寫標註 | `pen-red`、`pen-blue`、`pen-green`、`pen-yellow`、`pen-white`、`pen-black` |
-| 復原最後一筆或清除本頁筆跡 | `undoink`、`clearink` |
+| 復原、重做或清除本頁筆跡 | `undoink`、`redoink`、`clearink` |
 | 循環或停在末張 | `loop`、`once` |
 | 結束放映並返回原編輯頁 | `end` |
 
@@ -468,9 +485,15 @@ agenticos --spreadsheet pdf "$HOME/budget.xlsx" "$HOME/budget.pdf"
 
 在支援畫筆指令的桌面和 WebView 上，可用 `agenticos --slide-show pen` 開啟畫筆。MCP 可透過 `desktop_slide_show` 傳入 `{"action":"undoink"}` 復原本頁最後一筆。
 
+第 43 版簡報編輯器支援用工具列的 ↩、↪ 或鍵盤的 `[`、`]` 依瀏覽紀錄切換。例如從第 3 張跳到第 20 張後，`agenticos --slide-show back` 會回到第 3 張，`forward` 再到第 20 張。返回後改看其他頁會清除原有的前進紀錄。每次放映只在記憶體保留最近 100 筆已載入的頁碼，結束放映即清除。CLI 和 MCP 需搭配支援瀏覽紀錄的 WebView。
+
 例如放映中可執行 `agenticos --slide-show 10s`，再用 `agenticos --slide-show loop` 開啟循環。MCP 傳入 `{"action":"pause"}` 可暫停自動換頁。除開始放映外，其餘動作僅在放映期間生效。收到 `dispatched: true` 代表桌面已派送，頁面可能仍在載入或已離開放映模式。請核對畫面，未確認前避免重送相對翻頁指令。這些操作不會儲存文件。
 
 在「常用」頁籤可於文件末端新增段落，或於簡報末端新增投影片。簡報也可按 Ctrl+M，新增後可直接輸入文字。儲存前可復原或重做新增操作。成功儲存後，仍可復原最後一次新增之後所做的文字編輯。
+
+文件與簡報可選取文字，在「常用」按「英數轉半形」或「英數轉全形」。試算表可選取矩形範圍，從「文字整理」選擇同一操作。只會轉換 A 到 Z、a 到 z 及 0 到 9 和對應的全形字元，保留空白、標點、假名與中文。試算表只整理文字常數，保留前導零並略過公式、數字及布林值。
+
+Linux CLI 與本機 MCP 的 Office 讀取、另存或更新操作沿用原檔的 `revision`。文件及簡報傳入 `edits` 項目，例如 `{"part":1,"id":"body/1","before":"ＡＢＣ１２３","width":"halfwidth"}`，其中 `part`、`id`、`before` 依讀取結果填入。轉換範圍為整個文字區塊，保留原始文字節點和樣式。試算表可用 `"text_transform":{"sheet":0,"row":1,"column":1,"bottom":10,"right":2,"mode":"fullwidth"}` 轉換第一張工作表的 A1 至 B10。兩者都接受 `halfwidth` 與 `fullwidth`。
 
 文件及簡報可選取文字，再按「常用」的「切換大小寫」或 `Shift+F3`。混合大小寫或小寫會轉成大寫，全大寫則轉為小寫。轉換沿用各字的格式並保留選取範圍。部分字元轉換後會展開，例如 `ß` 會變成 `SS`，要還原原字請用「復原」。
 
@@ -578,7 +601,9 @@ CLI 與 Agent 可在試算表讀取請求傳入 `{"go_to":"季度合計","sugges
 
 本機 CLI 的 `--office read`、`save`、`update` 和對應 Agent 工具可在一筆修改中使用 `{"part":1,"id":"body/1","before":"甲😀乙","replace":{"start":3,"end":4,"matched":"乙","text":"丙"}}`。保留原檔 revision。從搜尋結果複製 start、end 和 matched，位置使用 UTF-16，從 0 開始且不含 end。before 取自該段完整原文。每個區塊一次傳一筆，省略同層的 text 和 runLengths。若另附 marks，範圍仍以修改後的 Unicode 碼點計算。
 
-三款編輯器都能從「常用 → 尋找」或 Ctrl+F 搜尋目前檔案。輸入文字後按 Enter，每批顯示 32 筆摘要，選取結果會跳至對應段落、投影片或儲存格。搜尋會納入未儲存的文字，預設忽略大小寫。勾選「區分大小寫」可限定英文字母大小寫。文件與簡報的「全字拼寫須相符」要求前後緊鄰的字元都不是 Unicode 字母、數字或底線，連續漢字也視為同一串。試算表的「符合整個儲存格」要求查詢文字與完整顯示值或輸入內容（含公式）相同。試算表搜尋所有可見工作表的顯示值及公式。CLI 與 Agent 的 Office 讀取工具接受 `{"search":{"query":"關鍵字"}}`。可在 search 內加入布林值 `case_sensitive`，文件及簡報另支援 `whole_word` 和 `ignore_width`，試算表另支援 `whole_cell`，預設均為 false。變更搜尋選項時須捨棄舊游標重新查詢。回應包含 `revision`、`matches` 與 `next_cursor`。繼續搜尋時沿用同一版本、關鍵字與編輯內容，並將游標傳入 `search.cursor`。每批可用 `search.limit` 指定 1 至 100 筆。[Microsoft Word 尋找操作](https://support.microsoft.com/en-gb/word/find-text-in-a-document) · [Microsoft Excel 尋找操作](https://support.microsoft.com/en-us/excel/get-started/find-or-replace-text-and-numbers-on-a-worksheet)
+三款編輯器都能從「常用 → 尋找」或 Ctrl+F 搜尋目前檔案。輸入文字後按 Enter，每批顯示 32 筆摘要，選取結果會跳至對應段落、投影片或儲存格。搜尋會納入未儲存的文字，預設忽略大小寫。勾選「區分大小寫」可限定英文字母大小寫。文件與簡報的「全字拼寫須相符」要求前後緊鄰的字元都不是 Unicode 字母、數字或底線，連續漢字也視為同一串。試算表的「符合整個儲存格」要求查詢文字與完整顯示值或輸入內容（含公式）相同。試算表搜尋所有可見工作表的顯示值及公式。CLI 與 Agent 的 Office 讀取工具接受 `{"search":{"query":"關鍵字"}}`。可在 search 內加入布林值 `case_sensitive`，文件及簡報另支援 `whole_word`、`ignore_width` 和 `flexible_spaces`，試算表另支援 `whole_cell`，預設均為 false。變更搜尋選項時須捨棄舊游標重新查詢。回應包含 `revision`、`matches` 與 `next_cursor`。繼續搜尋時沿用同一版本、關鍵字與編輯內容，並將游標傳入 `search.cursor`。每批可用 `search.limit` 指定 1 至 100 筆。[Microsoft Word 尋找操作](https://support.microsoft.com/en-gb/word/find-text-in-a-document) · [Microsoft Excel 尋找操作](https://support.microsoft.com/en-us/excel/get-started/find-or-replace-text-and-numbers-on-a-worksheet)
+
+文件與簡報勾選「彈性空白」後，搜尋 `Q1 報告` 可同時找到使用多個空格、全形空格、不換行空格或定位字元分隔的文字。仍須至少一個水平空白，不會跨行比對。查詢與全部取代共用此選項，CLI 和 MCP 可傳入 `{"search":{"query":"Q1 報告","flexible_spaces":true}}`。
 
 文件與簡報勾選「忽略英數符號全半形」後，搜尋 `ABC-123` 也能找到 `ＡＢＣ－１２３` 或 `AＢC-１２3`。比對範圍是可列印的 ASCII 英數、標點、符號與空格及其全形對應字元，不含假名。搜尋結果保留原文，取代只改動命中範圍，替換文字沿用輸入的字形。CLI 與 MCP 的 `office_read` 可傳入 `{"search":{"query":"ABC-123","ignore_width":true}}`。
 
@@ -635,6 +660,8 @@ agenticos --media-queue fullscreen on
 agenticos --media-queue fullscreen --json
 agenticos --media-queue fullscreen off
 ```
+
+原生播放器可點喇叭或按 M 切換靜音，取消靜音時恢復上次非零音量。上下鍵每次調整 5 個百分點，佇列開啟時保留選曲操作。`agenticos --media-queue volume --json` 查詢音量，傳入 0 到 100、`mute` 或 `unmute` 可設定。Agent 使用 `cli.desktop_media_volume` 和 `cli.media_set_volume`，例如 `{"volume":"37"}`。桌面確認僅表示已接受設定。這些操作不改動系統總音量，Mac 宿主代播會透過 `volume-v1` 同步 AVPlayer 滑桿及靜音狀態。回報攜帶曲目編號與獨立的音量序號，主機回報前查詢會暫時顯示未就緒。舊版宿主和網頁串流不提供此功能。
 
 使用者要求切換時，Agent 可呼叫 `cli.media_set_fullscreen`，傳入 `{"fullscreen":"on"}` 或 `{"fullscreen":"off"}`。只有 `desktop_acknowledged` 為真且回傳狀態符合要求時，才可回報切換成功。無法確認時先用 `cli.desktop_media_fullscreen` 核對，避免重送。腳本可用 `agenticos --media-queue fullscreen set on --json` 取得桌面回覆，`outcome` 分為 `acknowledged`、`rejected`、`not_dispatched` 與 `outcome_unknown`。
 
@@ -827,6 +854,16 @@ CLI 與 Agent 查詢提供合成送出耗時，JSON 欄位為 `composition.last_
 
 切換 Vulkan、色彩濾鏡或面板模式需要整屏重繪時，桌面直接同步來源歷史，供下一幀的局部更新使用。邏輯解析度相同時，會沿用畫素配置與未變動列的圖層索引。ARM64 主機在 1280 × 800 桌面交錯量測十一輪，每輪 96 幀。保留外部圖層並交替旋轉面板時，來源準備時間中位數由每幀 130.77 降至 86.73 微秒，畫素歷史配置由每輪 96 次降至 0 次。量測範圍為 CPU 同步來源歷史，GPU 合成與面板送顯另計。
 
+同尺寸且保留外部圖層時，歷史同步會先比對每組 16 列。局部改動只複製每列從第一個到最後一個差異像素，並在變更涉及圖層引用時重建該列索引。若整組首尾和中點都已改變，則整組複製。沒有外部圖層時仍沿用整組複製。
+
+下表為 ARM64 主機的 1440 × 900 合成前測試，右半部使用外部圖層，左半部為原生畫面。每版交錯量測 11 輪，每輪 96 幀，取每輪平均時間的中位數。複製量由另一輪計數取得，只計算寫入畫面歷史的像素資料。未計入 GPU 合成、面板送顯或一般局部重繪。
+
+| 變動範圍 | 原同步時間 | 新同步時間 | 原複製量 | 新複製量 |
+| --- | ---: | ---: | ---: | ---: |
+| 每 16 列改一個原生像素 | 301.51 µs | 166.29 µs | 5,184,000 B | 228 B |
+| 每列改一個原生像素 | 388.22 µs | 217.06 µs | 5,184,000 B | 3,600 B |
+| 全部像素改變 | 393.21 µs | 399.08 µs | 5,184,000 B | 5,184,000 B |
+
 Chrome、WebView 和原生視窗共用同一套 Vulkan 合成器。來源與輸出緩衝區的綁定會在大小和範圍相同的畫格間重用。分段讀回各自保存綁定，釋放緩衝區時同步清除舊紀錄。Apple M4 Pro 上交錯比對了 48 張測試畫格，涵蓋外部圖層、局部更新、旋轉與回收後重繪，前後的像素雜湊相同。[Vulkan 描述元更新規格](https://docs.vulkan.org/refpages/latest/refpages/source/vkUpdateDescriptorSets.html)
 
 軟體合成期間可在「螢幕」視窗的繪圖卡片點選「重試 Vulkan」，或於桌面帳號執行 `agenticos --display-info --retry`。桌面會立即在背景重新嘗試，並持續用軟體繪圖直到工作程序就緒。加上 `--json` 可取得 `started`、`starting`、`active` 或 `unavailable`。`started` 代表已提出重試，可用 `agenticos --display-info --json` 確認最後的合成狀態。
@@ -990,6 +1027,19 @@ Apple M4 Pro 每個場景交錯測量 12 輪、每輪 128 幀。四個更新區�
 在離線 QEMU 的 ARM64 與 x64 Linux，以 llvmpipe 核對一般批次、共用來源、反鋸齒、旋轉及外部圖層。閒置回收後改變區塊數量與順序，再切換批次與單區塊，輸出與全幅合成逐像素一致。兩種架構各通過 864 組輪廓與色彩調整的逐像素比對，以及描述元重用與緩衝區重建測試。模擬測試延長等待時間，以容納首次編譯著色器的成本。
 
 游標和等待動畫提供已改寫的矩形。外部圖層與光球維持同一畫格時，變更偵測會跳過這些矩形以外的列。使用 960 × 600 邏輯畫布交錯量測七輪，每輪 2,100 幀，兩個分離的 26 × 35 更新區域在 ARM64 的每幀 CPU 時間中位數由 2.38 降至 1.24 微秒，在 OrbStack 的 x64 執行環境由 3.19 降至 1.93 微秒。另以變動的外部圖層、光球、旋轉和空白更新核對完整掃描與局部掃描的結果。
+
+視窗外框從長橫邊轉入窄側邊時，若新區段寬度至多為原來的一半且縮短至少 32 個邏輯像素，先結束上一段，再由矩形合併程序按面積決定是否接回。這能減少外框內部背景的重繪，維持每幀最多四個區塊。
+
+以本機 Metal 在 1440 × 900 畫布合成移動外框，新舊版交錯各六輪，每輪暖機六幀後量測 120 幀，逐幀比對 RGB。下表列出移動時的代表幀更新面積，以及每輪平均耗時的中位數。耗時包含變更偵測、資料複製、合成和讀回，未包含顯示器呈現或遠端傳輸。
+
+| 合成場景 | 更新像素（原版 → 新版） | 微秒（原版 → 新版） |
+| --- | ---: | ---: |
+| 1120 × 640，6 像素外框斜移 | 27,952 → 25,740 | 561 → 559 |
+| 同尺寸，僅上邊與左邊斜移 | 15,154 → 12,926 | 552 → 495 |
+| 同尺寸，12 像素外框斜移 | 49,674 → 46,392 | 615 → 560 |
+| 540 × 640，6 像素外框水平移動 | 10,240 → 10,240 | 490 → 511 |
+
+水平移動未減少更新面積，本輪耗時略增。不同場景的計時波動較大，上述結果僅適用於合成測試。
 
 同一列有多個已標記的改寫矩形時，桌面逐塊比對，並保留雙線性取樣與半透明狀態列需要的邊界。以 960 × 600 桌面旋轉 90° 並放大兩倍的場景，依 Vulkan 區塊計算每幀上傳與讀回的畫素資料，三處分散變動由 554,752 降至 45,760 位元組，四處由 385,376 降至 53,312 位元組。OrbStack 的 ARM64 與 x64 分別交錯量測七輪，每輪各 64,000 幀。三處變動的 CPU 判定時間中位數在 ARM64 由 10.75 降至 6.29 微秒，在 x64 由 18.04 降至 13.27 微秒。單處變動的中位數差距低於 0.1 微秒。計時涵蓋變更判定與歷史畫素更新，Vulkan 執行和面板刷新另計。
 
@@ -1360,7 +1410,7 @@ agenticos --clipboard-history all
 agenticos --clipboard-history status --json
 ```
 
-前兩條指令開啟對應的篩選頁。記錄關閉時會顯示啟用提示。唯讀工具 `desktop_clipboard_history_status` 和 `status --json` 只會傳回開關 `enabled`、總筆數 `count`、釘選筆數 `pinned` 和容量 `limit`，不會取得文字、檔名、圖片或搜尋詞。這些操作均要求桌面已解鎖，且不會自動啟用記錄。
+前兩條指令開啟對應的篩選頁。Agent 可透過本機工具或 MCP 呼叫 `desktop_open_clipboard_history`，指定 `view` 為 `all` 或 `pinned`。工具只回傳開啟結果與請求的檢視，不提供記錄內容或清除操作。記錄關閉時會顯示啟用提示。唯讀工具 `desktop_clipboard_history_status` 和 `status --json` 只會傳回開關 `enabled`、總筆數 `count`、釘選筆數 `pinned` 和容量 `limit`，不會取得文字、檔名、圖片或搜尋詞。這些操作均要求桌面已解鎖，且不會自動啟用記錄。
 
 點項目右側的圖釘，或選取後按 F6，可釘選或取消釘選。釘選項目排在最前方，後續複製會優先淘汰最舊的未釘選項目。20 筆都已釘選時，新複製的文字仍可正常貼上，取消釘選即可讓後續複製加入記錄。可移除單筆、清除全部，或點工具列的時鐘圖示只清除未釘選項目。在已解鎖的桌面帳號可執行 `agenticos --clipboard-history clear` 或 `agenticos --clipboard-history clear-unpinned`，指令只回報操作狀態。所有記錄都暫存於記憶體，鎖定螢幕、關閉記錄或結束桌面工作階段時會一併清除。
 
@@ -1415,7 +1465,9 @@ AgenticOS 防火牆開啟時會依實際監聽狀態加入或移除 TCP 17866 �
 
 在「系統語言」、「鍵盤 → 輸入方式」和「語音設定」中，可用方向鍵或 Tab／Shift+Tab 移動焦點。按 Enter 或空白鍵套用反白項目，Esc 關閉視窗。在輸入方式分頁選取其他輸入法或「顯示螢幕鍵盤」後，仍可繼續操作鍵盤視窗。藍色外框代表鍵盤焦點，勾號代表目前正在使用的選項。
 
-注音（大千式）可輸入聲調後按 1 至 5 選字，按 Tab 翻頁。智慧注音沿用大千鍵位，每個音節以聲調收尾，一聲按空白鍵。它使用內建詞頻判斷前後詞組，預覽會隨後續輸入重新選字。按 Enter 確認組字，也可在音節結束後再按一次空白。日文按 Tab 切換假名，日文與韓文按 Enter 或空白鍵確認組字。桌面的可編輯欄位可用 Ctrl+C 和 Ctrl+V。終端機的剪貼簿捷徑見[終端機常用命令](#終端機常用命令)。
+倉頡與注音（大千式）組字時可用 ↑、↓ 前後翻頁，或用 Tab 前往下一頁。按 1 至 5 選取當頁的字。一般注音輸入聲調或手動翻頁後才把數字當作選字鍵。智慧注音沿用大千鍵位，每個音節以聲調收尾，一聲按空白鍵。它使用內建詞頻判斷前後詞組，預覽會隨後續輸入重新選字。按 ↑ 或 ↓ 循環切換最後一個音節的同音字，方括號標示目前選擇。Tab 或螢幕鍵盤的「›」開啟候選列，再按可翻頁。按 1 至 5 或點選候選字可直接確認整段。按 Enter 或空白確認，Esc 先取消選字，再按一次取消組字。未選字時，音節結束後再按一次空白也可確認。日文按 Tab 切換假名，日文與韓文按 Enter 或空白鍵確認組字。桌面的可編輯欄位可用 Ctrl+C 和 Ctrl+V。終端機的剪貼簿捷徑見[終端機常用命令](#終端機常用命令)。
+
+使用螢幕鍵盤組字時，點候選列的「‹」「›」可往前、往後翻頁，點字即可確認。日文的「ア」會把組字切到片假名，「あ」切回平假名。點候選列右側的「×」取消組字。智慧注音選字中先回到原本的整句預覽，再點一次才取消整段。組字時按完成鍵會先確認文字，保留鍵盤供繼續輸入。
 
 ### 檔案管理
 
@@ -1515,7 +1567,7 @@ CLI 與 Agent 的 JSON 包含整份差異的 `additions`、`deletions`、`hunk_c
 
 掛載於 `/media`、`/mnt` 或 `/run/media` 的一般磁碟區可從側欄圖示或右鍵選單卸載。確認視窗顯示掛載路徑，預設選項為「取消」。卸載時會核對掛載 ID，遇到使用中的磁碟區會顯示提示，已卸載的位置會從側欄移除，正在瀏覽該位置的分頁會回到個人資料夾。安裝套件媒體與平板韌體掛載位置受保護。管理員也可使用 `agenticos-monitor unmount-volume MOUNT_ID PATH` 卸載。[Linux 卸載介面](https://man7.org/linux/man-pages/man2/umount2.2.html)
 
-右側分頁列可同時開啟最多八個分頁。點新增圖示或按 Ctrl+T 可在新分頁開啟目前的資料夾。按 Ctrl+Tab 切換分頁，搭配 Shift 可反向切換。按 Ctrl+W 或點分頁的關閉圖示可關閉分頁。每個分頁各自保留資料夾、捲動位置、搜尋結果和預覽，並共用左側目錄樹與檔案剪貼簿。資料夾讀取和搜尋可在分頁切換後繼續。
+右側分頁列可同時開啟最多八個分頁。點新增圖示或按 Ctrl+T 可在新分頁開啟目前的資料夾。按 Ctrl+Tab 切換分頁，搭配 Shift 可反向切換。Ctrl+Page Up 和 Ctrl+Page Down 也可循環切換，Ctrl+Shift+1 至 Ctrl+Shift+8 可按目前順序直達指定分頁。編號超出已開啟的分頁數時維持原選取。按 Ctrl+W 或點分頁的關閉圖示可關閉分頁。每個分頁各自保留資料夾、捲動位置、搜尋結果和預覽，並共用左側目錄樹與檔案剪貼簿。資料夾讀取和搜尋可在分頁切換後繼續。
 
 可用滑鼠或觸控左右拖曳分頁標籤，藍色線會標出放置位置。拖曳時可把分頁放到左右箭頭，向該方向移到相鄰的隱藏分頁。按 Esc 可取消拖曳。用鍵盤時，按 Ctrl+Shift+Page Up／Page Down（也可用 Command）可左右移動目前分頁。移動會保留作用中分頁，以及各分頁的捲動位置、排序和已開啟的內容。終端機可用 `agenticos --file-tabs move 3 1` 將第 3 個分頁移到第 1 個位置。[macOS 分頁排列](https://support.apple.com/en-sg/guide/mac-help/mchla4695cce/mac)
 
@@ -1887,7 +1939,9 @@ Agent 可搜尋「檔案內容正規表示式」找到 `cli.host_pattern_search`
 
 ### 桌面番茄鐘
 
-桌面番茄鐘 Widget、終端機與本機 MCP 共用一個 25 分鐘的專注時段。隱藏卡片仍會計時，到期時桌面會顯示通知。桌面重新啟動後回到待命。操作前需解鎖桌面。
+桌面番茄鐘 Widget、終端機與本機 MCP 共用同一個專注時段，預設 25 分鐘。隱藏卡片仍會計時，到期時桌面會顯示通知。桌面重新啟動後回到待命。操作前需解鎖桌面。
+
+待命或完成時，點選卡片右下角的時長按鈕，可循環切換 5、15、25、45、60 分鐘。終端機使用 `agenticos --focus-timer set-45` 選擇 45 分鐘，MCP 的 `desktop_control_focus_timer` 也接受 `set-5`、`set-15`、`set-25`、`set-45` 和 `set-60`。選擇後會等待手動開始。進行中及暫停時不可更換時長。重設及下一輪沿用選擇，重新啟動桌面後恢復 25 分鐘。
 
 執行 `agenticos --focus-timer start` 開始。用 `pause` 暫停、`resume` 繼續，或用 `reset` 取消本輪並回到待命。暫停保留毫秒精度。到期後以 `start` 開始新一輪。一般倒數計時器的批次指令不會影響番茄鐘。
 
@@ -1895,7 +1949,7 @@ Agent 可搜尋「檔案內容正規表示式」找到 `cli.host_pattern_search`
 
 ### 倒數計時器
 
-倒數清單上的「全部暫停」、「全部繼續」和「清除已到期」分別作用於進行中、已暫停和已到期的倒數。「全部繼續」包含先前個別暫停的項目。終端機可用 `agenticos --timer pause-all --json`，也可改用 `resume-all` 或 `clear-finished`。本機 MCP 的 `desktop_timer_group` 接受相同的 `action`，回傳操作後各狀態筆數。
+倒數清單上的「全部暫停」、「全部繼續」和「清除已到期」分別作用於進行中、已暫停和已到期的倒數。「重設已暫停的計時器」會將暫停中的項目還原為各自的完整時長，保留暫停狀態。仍在倒數與已到期的項目不受影響。終端機與 MCP 可使用 `reset-paused`。「全部繼續」包含先前個別暫停的項目。終端機可用 `agenticos --timer pause-all --json`，也可改用 `resume-all` 或 `clear-finished`。本機 MCP 的 `desktop_timer_group` 接受相同的 `action`，回傳操作後各狀態筆數。
 
 點狀態列時鐘，或在快速啟動搜尋「計時器」，即可從「日期與時間」同時執行最多八個倒數。用加減按鈕設定 1 秒至 24 小時，可在標題旁輸入計時器名稱，再按「開始計時」。名稱限單行、最多 80 個 UTF-8 位元組。輸入時按 Enter 可直接啟動，使用輸入法時會先確認組字。切換分頁保留草稿，啟動成功或關閉視窗會清空名稱。已建立的名稱會出現在倒數清單、到期通知、`agenticos --timer list --json` 和本機 MCP `desktop_timers` 的 `title` 欄位。每筆可暫停、繼續或移除。點選常用時間後，按 Enter 即可啟動。倒數結束後，點選該列的循環箭頭即可沿用名稱、編號與目前設定的總時長重新開始。用 Home、End、Page Up 或 Page Down 移動選取列，空白鍵依狀態暫停、繼續或重新開始。到期時會顯示通知橫幅，狀態列時鐘會加上提醒點，直到所有已結束的項目都已移除或重新開始。橫幅沿用系統的勿擾與鎖定畫面規則。[macOS 時鐘的計時器](https://support.apple.com/guide/clock-mac/set-timers-apdw3d5aebf9/mac)
 
@@ -1911,7 +1965,7 @@ Agent 可搜尋「檔案內容正規表示式」找到 `cli.host_pattern_search`
 
 Agent 可呼叫 `desktop_control_timer` 並傳入 `{"id":"2","action":"duplicate"}`。回覆中的 `source_id` 是原編號，`id` 和 `timer` 對應新增的倒數。每次成功都會建立新項目。若回覆未確認，先用 `desktop_timers` 查詢，再決定是否重試。
 
-終端機可用 `agenticos --timer start 300 '泡茶' --json` 新增有名稱的計時器，也可用 `list`、`pause ID`、`resume ID`、`add-minute ID`、`subtract-minute ID`、`duplicate ID` 或 `cancel ID`。`agenticos --timer restart ID --json` 僅適用於已結束的倒數，重複送出不會重設進行中或已暫停的計時器。Agent 透過 `cli.desktop_timers` 查詢相同清單。設定隨桌面保存在本機。同一次開機以 Linux 開機時計算剩餘時間，跨開機時依已保存的截止時間恢復，暫停的項目保留原剩餘時間。x64 與 ARM64 Linux Smoke 測試涵蓋原生面板、CLI、到期橫幅、服務重啟與模擬跨開機讀取。[Linux CLOCK_BOOTTIME](https://man7.org/linux/man-pages/man3/clock_gettime.3.html)
+終端機可用 `agenticos --timer start 300 '泡茶' --json` 新增有名稱的計時器，也可用 `list`、`pause ID`、`resume ID`、`add-minute ID`、`subtract-minute ID`、`reset ID`、`duplicate ID` 或 `cancel ID`。`agenticos --timer restart ID --json` 僅適用於已結束的倒數，重複送出不會重設進行中或已暫停的計時器。Agent 透過 `cli.desktop_timers` 查詢相同清單。設定隨桌面保存在本機。同一次開機以 Linux 開機時計算剩餘時間，跨開機時依已保存的截止時間恢復，暫停的項目保留原剩餘時間。x64 與 ARM64 Linux Smoke 測試涵蓋原生面板、CLI、到期橫幅、服務重啟與模擬跨開機讀取。[Linux CLOCK_BOOTTIME](https://man7.org/linux/man-pages/man3/clock_gettime.3.html)
 
 本機 MCP 可分別開放 `desktop_timers` 查詢、`desktop_start_timer` 建立、`desktop_rename_timer` 改名、`desktop_control_timer` 操作。這四項需要已解鎖的 Linux 桌面。只允許查詢時，請使用 `agenticos --mcp --allow desktop_timers`。
 
@@ -1920,7 +1974,7 @@ agenticos --local-tool desktop_start_timer '{"seconds":"300","title":"泡茶"}'
 agenticos --local-tool desktop_timers '{}'
 ```
 
-建立時 `seconds` 為 1 到 86400 的整數字串，無名稱時傳 `"title":""`。控制時提供實際回傳的編號，例如 `{"id":"2","action":"add-minute"}` 會將編號 2 的倒數延長一分鐘。使用 `subtract-minute` 可減一分鐘。`pause` 暫停，`resume` 繼續，`restart` 重新開始已到期的倒數，`cancel` 移除指定項目。
+建立時 `seconds` 為 1 到 86400 的整數字串，無名稱時傳 `"title":""`。控制時提供實際回傳的編號，例如 `{"id":"2","action":"add-minute"}` 會將編號 2 的倒數延長一分鐘。使用 `subtract-minute` 可減一分鐘。`pause` 暫停，`resume` 繼續，`reset` 將任一狀態的倒數恢復為完整時長並暫停，保留名稱與編號。桌面可按「重設並暫停」或選取該列後按 R，重複操作不會開始計時。`restart` 重新開始已到期的倒數，`cancel` 移除指定項目。
 
 建立與控制工具只回傳目標項目。桌面確認後回傳 `state_verified`，取消成功另有 `removed:true`。若回傳 `not_dispatched`，表示要求未送出。若為 `outcome_unknown`，應先用 `desktop_timers` 核對編號、名稱與狀態。內建 Agent 在同一任務收到未確認結果後會攔下相同要求，外部 MCP 用戶端也應避免自動重送。
 
@@ -2146,7 +2200,7 @@ CLI 直接輸出一張卡的 JSON。本機工具與 MCP 的 `gpu_adapter_status`
 
 程序搜尋支援部分名稱、精確 PID、`pid:123` 和直接子程序 `ppid:123`。搜尋數字名稱時可寫 `name:123`。在前面加上 `uid:1000 ` 即可限定有效使用者，例如 `uid:1000 worker`。在終端機執行 `agenticos-monitor processes --state all --search 'uid:1000 worker' --json`，或呼叫 `cli.process_search` 並傳入 `query`、`filter` 及 `cursor`，都能取得相符的程序與狀態統計。續頁時請保留原搜尋文字。
 
-活動監視器、終端機與本機 Agent 的程序搜尋可組合五種資源門檻。先寫選用的 `uid:1000`，再以空格分隔各條件，最後可接名稱、PID 或 `ppid:123`。每項門檻限填一次，數值為非負整數，符合全部條件才列出。程序樹會保留符合項目的上層程序，方便追溯來源。
+活動監視器、終端機與本機 Agent 的程序搜尋可組合七種資源門檻。先寫選用的 `uid:1000`，再以空格分隔各條件，最後可接名稱、PID 或 `ppid:123`。每項資源可各填一次下限 `>=` 和上限 `<=`，兩端都包含在內。除 Nice 外，數值為非負整數。下限不能大於上限。符合全部條件才列出。程序樹會保留符合項目的上層程序，方便追溯來源。
 
 | 條件 | 意義 |
 | --- | --- |
@@ -2155,8 +2209,18 @@ CLI 直接輸出一張卡的 JSON。本機工具與 MCP 的 `gpu_adapter_status`
 | `rss>=512` | 常駐記憶體至少 512 MiB |
 | `virt>=1024` | 虛擬記憶體至少 1024 MiB |
 | `threads>=8` | 至少有 8 個執行緒 |
+| `nice>=5` | Nice 值至少為 5，找出一般排程下相對低優先權的程序 |
+| `age<=300` | 自程序啟動以來經過的完整秒數不超過 300，包含等待和系統休眠時間 |
 
-例如執行 `agenticos-monitor processes --state all --search 'rss>=512 threads>=8' --json`，或向 `process_search` 傳入 `{"filter":"all","cursor":"0","query":"rss>=512 threads>=8"}`。有使用資源門檻時，結果的 `resources` 提供 `rss_kib`、`virtual_kib`、`cpu_seconds` 和 `threads`。僅指定 `cpu>=` 時才額外取樣一秒並附上 `cpu_percent`。兩次取樣之間新增、啟動時間改變或沒有完整讀值的程序不會符合該 CPU 條件。若名稱剛好以門檻文字開頭，請用 `name:` 指定名稱。
+門檻可在整數後直接加單位，英文不分大小寫。記憶體支援 `KiB`、`MiB`、`GiB`、`TiB`，省略時使用 MiB。時間支援秒 `s`、分鐘 `m`、小時 `h`、天 `d`，省略時使用秒。CPU 使用率可加 `%`，執行緒數只接受整數。每個數字最大為 4294967295，每個門檻只使用一種單位。例如一個半小時可填 `90m`。上下限可以用不同單位，系統會先換算再檢查範圍。
+
+Nice 可填 −20 至 19 的整數，不加單位。搜尋 `nice>=-20 nice<=-1` 可找出 Nice 為負的程序。搜尋 `nice>=5 cpu>=20%` 可找出 Nice 較高且 CPU 用量達門檻的程序。指定 Nice 條件時，終端機增加 `NICE` 欄，JSON 與 MCP 在 `entries[].resources.nice` 回傳原始數值。搜尋不會改變排程。
+
+搜尋 `age>=1h time<=10s` 可找出已啟動至少一小時、累計 CPU 時間不超過十秒的程序。使用 `age` 時，終端機會增加 `AGE_S` 欄，JSON 與 MCP 則在 `entries[].resources.age_seconds` 回傳秒數。
+
+搜尋 `rss>=128MiB rss<=1GiB cpu<=5%` 可找出常駐記憶體介於 128 MiB 和 1 GiB、CPU 使用率不超過 5% 的程序。比較時使用 KiB 和十分之一百分點，1 GiB 多 1 KiB 或 5.1% 都超過上限。搜尋 `threads>=4 threads<=4` 可限定為剛好 4 個執行緒。
+
+例如執行 `agenticos-monitor processes --state all --search 'rss>=512 threads>=8' --json`，或向 `process_search` 傳入 `{"filter":"all","cursor":"0","query":"rss>=512 threads>=8"}`。有使用資源門檻時，結果的 `resources` 提供 `rss_kib`、`virtual_kib`、`cpu_seconds` 和 `threads`。指定 `cpu>=` 或 `cpu<=` 時才額外取樣一秒並附上 `cpu_percent`。兩次取樣之間新增、啟動時間改變或沒有完整讀值的程序不會符合該 CPU 條件。若名稱剛好以門檻文字開頭，請用 `name:` 指定名稱。
 
 在搜尋欄輸入 `uid:1000` 可依有效使用者 ID 篩選，再搭配狀態或程序樹。寬視窗可點選藍色使用者名稱套用篩選，點欄名則依 UID 數值排序。未知身分排在最後，不會被當成 UID 0。
 
@@ -2183,6 +2247,8 @@ CLI 直接輸出一張卡的 JSON。本機工具與 MCP 的 `gpu_adapter_status`
 程序詳情的「身分與隔離」顯示 UID／GID、補充群組、NoNewPrivs、Seccomp 模式和過濾器數、Linux 能力遮罩及命名空間編號。空間較窄時，分頁顯示為「身分」。進入分頁或按 F5 時會在背景查詢，可用 Ctrl+C 或工具列圖示複製資料。查詢核對程序啟動時間，並從同一程序目錄讀取資料。命名空間權限不足時會標示原因。大量補充群組可用 `agenticos-monitor process-identity PID --json` 查閱完整清單，命名空間可用 `agenticos-monitor namespaces PID --json` 查詢。[Linux 程序狀態](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html) · [Linux 命名空間](https://man7.org/linux/man-pages/man5/proc_pid_ns.5.html)
 
 程序概覽的 CPU 與常駐記憶體曲線共用最近 42 筆有效的程序快照，切換程序即清空。兩張圖各自從零起算，常駐記憶體圖以這段期間的最高值為上緣。視窗過窄時優先顯示數值。
+
+程序詳情的「記憶體」可比較私有與共享常駐量（`private_rss`、`shared_rss`），各自合計同類的乾淨頁與髒頁，缺少任一項時省略合計。`pinned` 取自 VmPin，與 VmLck 的鎖定量分列。私有資料、堆疊、程式碼和共享函式庫程式碼的虛擬區段大小依序對應 `virtual_data`、`virtual_stack`、`virtual_code`、`virtual_library`。這些數字都以 KiB 計，不能與常駐量相加。
 
 程序詳情的「記憶體」上方並列 MEM 與 PSS，下方列出常駐及虛擬記憶體峰值、私有及共享頁、匿名記憶體、PSS 分類、交換空間和 HugeTLB。MEM 是程序的常駐記憶體，PSS 將共享頁按比例分攤。進入分頁或按 F5 時才在背景讀取，並在查詢前後核對 PID 的啟動時間。核心有 `smaps_rollup` 時直接使用彙總，否則加總 `smaps` 的逐映射計數。終端機執行 `agenticos-monitor process-memory PID --json` 或由 Agent 呼叫 `cli.process_memory`，可讀取 `kib.peak_rss` 與 `kib.peak_virtual`。兩者取自同一程序的 `status` 中的 `VmHWM` 與 `VmPeak`，與概覽取樣期間無關。缺少時 JSON 省略對應欄位。核心未提供的細項顯示「—」，數值為零時顯示「0 KiB」。[Linux procfs 記憶體欄位](https://docs.kernel.org/filesystems/proc.html#process-specific-subdirectories)
 
@@ -2620,11 +2686,15 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 
 「應用程式 → 工具程式」提供三個獨立入口。YourDesk 以原生配對和 WebRTC 連線及分享桌面。VNC Viewer 以標準 RFB 連接 VNC 伺服器。VNC 螢幕共享保留原有的畫面分享和鍵鼠控制，接受標準 VNC Viewer 連入。各入口使用自己的連線程序，共用桌面端的繪圖與輸入元件。
 
-在「應用程式 → 工具程式」開啟 YourDesk，輸入已開啟 IP 直連的遠端主機位址及 YourDesk 連線密碼。可省略預設連接埠 `47823`，或指定 `IP:連接埠` 與 `[IPv6]:連接埠`。視窗可接收遠端 JPEG 畫面，支援基本鍵盤、滑鼠、拖曳與滾輪。WebRTC 與加密配對使用 YourDesk 上游程式庫。關閉視窗或鎖定螢幕會終止連線並回收畫面緩衝。
+在「應用程式 → 工具程式」開啟 YourDesk，使用裝置 ID 或 IP 連線。直連預設使用 TCP `47823`，可指定 `IP:連接埠` 或 `[IPv6]:連接埠`。Windows 和 macOS 可從 [YourDesk 開源專案](https://github.com/VaderChen/YourDesk) 安裝原生程式，與 AgenticOS 互連。
 
-若要分享 AgenticOS 桌面，點 YourDesk 視窗右上角的螢幕圖示，再按「開始共享」。狀態列圖示可回到共享視窗。本機視窗會顯示 IPv4 位址與臨時連線密碼，請從遠端 YourDesk Viewer 輸入這組資料。每次啟動都會建立新密碼。對方驗證後可操作鍵盤、滑鼠與滾輪。斷線會釋放按著的鍵與滑鼠按鈕。關閉共享視窗、鎖定或關閉螢幕會停止分享。被控端從原生畫面擷取，靜止時不重新編碼，局部變動時送出對應的 JPEG 區塊。圖形直連使用 TCP `47823` 協調連線，畫面與鍵鼠經 YourDesk WebRTC 傳輸。
+被控端須先設定預設密碼，再開啟常駐共享。共享設定會記住 ID 配對或 IP 直連模式。斷線時會釋放按住的鍵和滑鼠按鈕。畫面依雙方能力選用 HEVC、H.264 或 JPEG。
 
-YourDesk 後端是獨立選用的應用程式元件，須搭配含 YourDesk 視窗的新版 AgenticOS 桌面。以正確架構建置後，將產出的目錄移至 AgenticOS，再由管理員執行其中的 `install`。本機封裝可先解壓縮，再執行包內同一個安裝程式。建置目錄包含對應的 YourDesk 原始提交和授權。此版的 AgenticOS 被控端支援一個圖形連線，使用 JPEG 畫面與鍵鼠操作。
+鍵盤沿用原生 YourDesk 的 `keyboard-capabilities` 和 `raw-key`。AgenticOS 將 Linux 實體鍵轉為上游支援的 PC 掃描碼，由上游處理跨平台修飾鍵。未宣告實體鍵支援的對端沿用一般按鍵事件。桌面鎖定時停止同步剪貼簿，控制端僅觀看時也不讀寫本機剪貼簿。
+
+雙向文字同步沿用原生 `clipboard-capabilities` 和 `clipboard-text`，每筆最多 16 KiB UTF-8。連線時記錄剪貼簿版本，之後傳送新複製的文字。控制端按 Ctrl+V 或 Shift+Insert 時先送文字再送按鍵。這條通道不含圖檔和目錄。桌面和連線引擎會先確認彼此支援文字傳輸，升級時請一併更新兩者。
+
+YourDesk 連線引擎可依目標架構建置。將產出的目錄移至 AgenticOS，再由管理員執行其中的 `install`。建置目錄包含對應的 YourDesk 原始提交和授權。
 
 系統缺少機器識別碼時，YourDesk 安裝程式會沿用既有的 D-Bus 識別碼，或建立這台裝置專用的 `/etc/machine-id`，供直連主機首次建立 TLS 憑證使用。[Linux machine-id 格式](https://www.freedesktop.org/software/systemd/man/latest/machine-id.html)
 
@@ -2702,6 +2772,8 @@ sudo /opt/agenticos/agenticos --conversation-export --current /var/lib/agenticos
 `agenticos --reply-history --json` 顯示目前對話最近 12 次回覆嘗試，可用 `--thread` 改查其他對話。用 `agenticos --reply-history --run 執行識別碼 --wait 30 --json` 等待已保存的嘗試到達完成、停止、失敗、保存補充指示或復原。逾時會輸出最後可查的紀錄並回傳非零結束碼。每筆紀錄包含 `run_id`、上次嘗試的 `previous_run_id`、原提問索引、狀態，以及可取得的時間資料。每個對話保留最近 96 次已結束的嘗試。待接續回覆會在桌面顯示上次的結果。 [Codex App Server](https://developers.openai.com/codex/app-server)
 
 助理模式中，待接續回覆的「查看此提問的工具紀錄」圖示會開啟該則提問的歷次執行紀錄，包含成功、失敗、未派送和結果未知的工具。可先核對證據再繼續回覆，已移出待接續清單的提問也可查看。終端機從 `--reply-status --json` 取得 `thread_id` 與 `question_index` 後，可用 `agenticos --tool-log --thread 對話識別碼 --question 訊息索引 --json` 查同一則提問。提問尚未提交到對話或舊存檔缺少關聯時，`question_index` 會是 `null`。查詢正在執行的新提問可用 `--latest-question`。
+
+在「搜尋對話」按 Shift+F3 或點暫停圖示，能依標題與最後一則提問搜尋已移出待接續清單的回覆。選取後只開啟原對話，按「加回待接續清單」才恢復待接續狀態。執行 `agenticos --conversation-search --parked --json` 列出結果，或執行 `agenticos --conversation-search 磁碟 --parked --json` 限定關鍵字。用結果的 `id` 和 `parked_run_id` 呼叫 `agenticos --reply-queue restore 對話識別碼 執行識別碼 --json`。已封存對話不列入。
 
 桌面側欄的「待接續回覆」圖示會開啟跨對話搜尋。可搜尋待接續的提問或對話標題，選取結果會回到該對話的最新訊息，再由使用者按「繼續回覆」。在「搜尋對話」也可點篩選圖示或按 F3 切換範圍。終端機可執行 `agenticos --conversation-search --resumable --json` 列出結果，或用 `agenticos --conversation-search '關鍵字' --resumable --json` 縮小範圍。輸出附上 `resume_run_id` 與原提問的查閱位置，續頁沿用 `--cursor`。篩選在服務端執行，參考 NR-Intern 依工作狀態查詢紀錄的做法。
 
@@ -2793,7 +2865,7 @@ Agent 詢問等待回答時，會在對話與「執行中的工具」顯示狀�
 
 點狀態列的聲波圖示即可開啟「語音設定」。在「朗讀語速」滑桿上拖曳或點選位置，或在滑桿取得焦點時用左右方向鍵逐格調整。範圍是 0.50 至 1.50 倍，每格 0.05 倍，1.00 倍是預設速度。可用 Home／End 設為最低或最高。調整會保存供下一次朗讀使用。
 
-在已解鎖的 Linux 桌面執行 `agenticos --language-settings --json`，可查閱系統語言、目前輸入方式、實際的語音辨識與朗讀語言，以及朗讀語速。辨識語言是否跟隨系統會個別回報。用 `agenticos --language-settings set zh-TW` 可切換桌面語言，支援 `en`、`zh-TW`、`ja` 及 `ko`。使用 `agenticos --language-settings set-input smart-zhuyin` 可切換目前語言的輸入法，與狀態列選單共用偏好設定。可用代碼列於 `--json` 回覆的 `available_input_methods`。Agent 可透過 `cli.desktop_language_settings` 讀取同一份資料。
+在已解鎖的 Linux 桌面執行 `agenticos --language-settings --json`，可查閱系統語言、目前輸入方式、實際的語音辨識與朗讀語言，以及朗讀語速。辨識語言是否跟隨系統會個別回報。用 `agenticos --language-settings set zh-TW` 可切換桌面語言，支援 `en`、`zh-TW`、`ja` 及 `ko`。使用 `agenticos --language-settings set-input smart-zhuyin` 可切換目前語言的輸入法，與狀態列選單共用偏好設定。可用代碼列於 `--json` 回覆的 `available_input_methods`。Agent 可透過 `cli.desktop_language_settings` 讀取同一份資料。使用 `cli.desktop_set_input_method` 並指定 `method`，或執行 `agenticos --language-settings set-input smart-zhuyin --json`，即可切換並核對實際生效的 `input_method.id`。組字期間只接受目前的輸入法，以保留尚未送出的文字。
 
 Linux 繁體中文朗讀使用離線的 PrimeTTS 台灣華語女聲與小麥注音詞典。等待 Agent 回覆時會先載入語音模型和詞典。第一個語句合成後即送至播放器，後續語句可在前一句播放時合成。中文播報單獨提高音訊增益並保留峰值餘裕，側邊音量鍵仍可調整喇叭。「23°C」會念成「攝氏二十三度」，「0%」會念成「百分之零」。畫面保留原本的數字與單位。使用經典光球外觀時，收到回覆後光球會上移，文字區可上下滑動，也可用方向鍵或翻頁鍵閱讀。按麥克風會聽到短促的上行音，結束收音時則會聽到下行音。
 
@@ -2932,7 +3004,11 @@ Linux 終端機內建 `lsblk`、`findmnt`、`lscpu` 與 `jq`。Agent 可搜尋�
 
 在 Agent 詢問「虛擬記憶體」、「磁碟吞吐量」或「每核使用率」，可分別查詢 `vmstat`、`iostat`、`mpstat`。前兩項會列出開機以來的平均值及接下來一秒的取樣，`mpstat` 會逐核列出一秒內的使用率。終端機可直接使用指令自訂取樣間隔。
 
-要單看寫入或讀取，可執行 `agenticos-monitor top-io --sort write --json` 或 `agenticos-monitor top-io --sort read --json`。Agent 和 MCP 可呼叫 `rank_io_processes`，參數 `metric` 支援 `read`、`write` 和 `total`。結果的 `sort_by` 標示排行依據，`active_processes` 計算該指標非零的程序數。每次切換都會重新取樣，兩次排行的時間區間會不同。
+要單看寫入或讀取，可執行 `agenticos-monitor top-io --sort write --json` 或 `agenticos-monitor top-io --sort read --json`。Agent 和 MCP 可呼叫 `rank_io_processes`，儲存傳輸量的 `metric` 支援 `read`、`write` 和 `total`。結果的 `sort_by` 標示排行依據，`active_processes` 計算該指標非零的程序數。每次切換都會重新取樣，兩次排行的時間區間會不同。
+
+在排行頁點選右上角的單位按鈕或按 Tab，可依序切換磁碟傳輸量、讀寫系統呼叫次數及邏輯讀寫量。左右鍵切換讀取、寫入或合計。要找出頻繁小量讀寫的程序，可用 `agenticos-monitor top-io --sort calls --json`，或以 `agenticos --local-tool rank_io_processes '{"metric":"calls"}'` 查詢。CLI 與 MCP 也支援 `read_calls` 和 `write_calls`。這三種排行會附上 `read_calls_per_sec`、`write_calls_per_sec` 和 `total_calls_per_sec`。數值來自 Linux 的 `syscr`、`syscw`，涵蓋快取、管線與通訊端，不能當成實體磁碟 IOPS。
+
+若程式大量讀寫但磁碟活動很低，可用 `agenticos-monitor top-io --sort logical_total --json`。CLI 和本機 MCP 工具 `rank_io_processes` 的 `metric` 支援 `logical_read`、`logical_write`、`logical_total`。邏輯讀寫量依 `rchar`、`wchar` 差值計算，包含快取與管線等來源。結果的 `logical_read_bytes_per_sec`、`logical_write_bytes_per_sec` 和 `logical_total_bytes_per_sec` 可與同一筆的儲存層速率 `total_bytes_per_sec` 對照。兩者的差值不能直接當作快取命中量。
 
 可問 Agent「哪個程序正在讀寫磁碟？」或執行 `agenticos-monitor top-io`。工具實際取樣一秒，按 Linux 核心記在各程序名下的儲存讀寫速率排序，列出最活躍的十個 PID。加上 `--json` 可取得個別速率、取樣間隔，以及因權限或程序結束而無法比較的數量。
 
@@ -2971,6 +3047,10 @@ Agent 根據目前與近期提問選出相關工具。需要其他能力時，�
 已知工具時可用完整識別碼，例如 `cli.ip_route`。搜尋也接受相容模型使用的 `cli__ip_route`。用 `cli:free` 可只找 Linux 工具，`system:` 可限定 AgenticFS 與客體核心，`desktop:` 則限定桌面工具。查無結果時會列出可用工具總數及最多 32 個完整識別碼，供模型縮小範圍。
 
 終端機執行 `agenticos --find-tools '網路介面'` 可查工具名稱、說明與參數。可傳入 `cli.current_identity` 等完整識別碼，或用 `cli:`、`desktop:`、`system:` 瀏覽分類。加上 `--json` 會輸出與 Agent 相同的參數定義，`--limit` 可調整結果筆數，預設六筆、最多 32 筆。主機工具依本機安裝與核心介面篩選。從已解鎖的 Linux 桌面帳號執行時，會讀取該桌面公布的核心工具。無法取得核心目錄時，仍可查主機工具和內建桌面工具。前景對話依該次工作階段額外提供的互動工具由 Agent 自行登錄。查找全程只讀取工具定義。
+
+多步工作可用 `agenticos --find-tools 'multi:app:development.json | app:development.table | cli.data_codec' --json`。桌面工具目錄、Agent 的 `find_tools` 和 `list_tools`、一般 MCP 及按需模式的 `agenticos.search` 共用此語法。每次最多六項，以 `|` 分隔。各項按用途、應用程式、參數或工具 ID 分開搜尋，每輪各取一個尚未出現的工具，再依合併結果分頁。`cli:multi:文字統計 | 計算機` 會將全部項目限制在 CLI。搜尋沿用各連線的權限與可用性檢查，不執行工具。空項目、超過六項或巢狀查詢不回傳工具。
+
+內建 Agent 收到整則都是 2 至 6 項清單的新提問時，也會分項挑選工具。每行用 `- `、`* `、`• `、`1. `、`1) ` 或 `1、` 開頭。含直線符號或混合一般段落的訊息沿用原本的整則搜尋。
 
 工具目錄、Agent 的 `find_tools`／`list_tools`、終端機與 MCP 的 `agenticos.search` 共用參數篩選語法。已有一組參數時，用 `agenticos --find-tools 'cli:args:text,mode=sort app:development.json'` 可找出只需要 `text` 和 `mode` 且明列支援 `sort` 的工具。欄位順序不限，名稱不可重複。用 `args:()` 只列無參數工具。若只知道部分欄位，改用 `param:text param:mode=sort`，或以 `param:*=sort` 查任一欄位有該選項的工具。未列舉的自由輸入值不做推測。搜尋不會執行工具，MCP 仍只回傳該連線獲准使用的項目。
 

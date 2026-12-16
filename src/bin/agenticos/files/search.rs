@@ -254,13 +254,15 @@ fn calendar_period(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate
 
 #[derive(Default)]
 struct Extensions {
+    // 僅按最後一個點後是否有內容判定，保留非 UTF-8 檔名。
+    suffix: Option<bool>,
     include: Vec<OsString>,
     exclude: Vec<OsString>,
 }
 
 impl Extensions {
     fn is_empty(&self) -> bool {
-        self.include.is_empty() && self.exclude.is_empty()
+        self.suffix.is_none() && self.include.is_empty() && self.exclude.is_empty()
     }
 
     fn add(&mut self, value: &str, exclude: bool) -> io::Result<()> {
@@ -287,7 +289,11 @@ impl Extensions {
             return false;
         }
         let path = Path::new(name);
-        let Some(ext) = path.extension() else {
+        let ext = path.extension().filter(|value| !value.is_empty());
+        if self.suffix.is_some_and(|required| kind != 'f' || required != ext.is_some()) {
+            return false;
+        }
+        let Some(ext) = ext else {
             return self.include.is_empty();
         };
         // 一般副檔名直接比對位元組。非 ASCII 名稱只需正規化一次。
@@ -315,7 +321,32 @@ fn compile_globs(patterns: Vec<String>) -> io::Result<Option<regex::Regex>> {
         .map_err(|_| ErrorKind::InvalidInput.into())
 }
 
+// 只檢查一般檔案的中繼資料，不代表目前使用者的有效權限。
+#[derive(Default)]
+struct FileTraits {
+    readonly: bool,
+    executable: bool,
+    linked: bool,
+    compact: bool,
+}
+
+impl FileTraits {
+    fn active(&self) -> bool {
+        self.readonly || self.executable || self.linked || self.compact
+    }
+
+    fn matches(&self, stat: &Stat) -> bool {
+        (!self.readonly || stat.st_mode & 0o222 == 0)
+            && (!self.executable || stat.st_mode & 0o111 != 0)
+            && (!self.linked || stat.st_nlink > 1)
+            // Linux st_blocks 以 512 位元組為單位，壓縮與稀疏檔都可能符合。
+            && (!self.compact || (stat.st_blocks >= 0
+                && i128::from(stat.st_blocks) * 512 < i128::from(stat.st_size)))
+    }
+}
+
 pub(super) struct Criteria {
+    traits: FileTraits,
     kind: Option<char>,
     categories: Vec<Category>,
     extensions: Extensions,
@@ -348,6 +379,7 @@ impl Criteria {
         let normalized = normalized_query(query, true)?;
         let mut name = normalized.as_str();
         let mut kind = None;
+        let mut traits = FileTraits::default();
         let mut categories = Vec::new();
         let mut extensions = Extensions::default();
         let mut included_dirs = Vec::new();
@@ -381,6 +413,21 @@ impl Criteria {
                         _ => return Err(ErrorKind::InvalidInput.into()),
                     });
                 }
+                Some(("suffix", value)) => {
+                    let present = match value {
+                        "none" => false,
+                        "present" => true,
+                        _ => return Err(ErrorKind::InvalidInput.into()),
+                    };
+                    if extensions.suffix.replace(present).is_some_and(|old| old != present) {
+                        return Err(ErrorKind::InvalidInput.into());
+                    }
+                }
+                Some(("perm", "readonly")) => traits.readonly = true,
+                Some(("perm", "executable")) => traits.executable = true,
+                Some(("storage", "linked")) => traits.linked = true,
+                Some(("storage", "compact")) => traits.compact = true,
+                Some(("perm" | "storage", _)) => return Err(ErrorKind::InvalidInput.into()),
                 Some(("type", value)) => {
                     let category = Category::from_filter(value).ok_or(ErrorKind::InvalidInput)?;
                     if !categories.contains(&category) {
@@ -431,16 +478,19 @@ impl Criteria {
             }
             name = name[boundary..].trim_start();
         }
-        if (kind.is_none() && categories.is_empty() && extensions.is_empty() && included_dirs.is_empty() && excluded_dirs.is_empty()
+        if (kind.is_none() && !traits.active() && categories.is_empty() && extensions.is_empty() && included_dirs.is_empty() && excluded_dirs.is_empty()
             && include.is_empty() && exclude.is_empty() && depth.is_none() && !same_mount
             && size.is_none() && modified.is_none() && accessed.is_none() && sort.is_none())
             || (kind == Some('d') && !extensions.is_empty())
-            || ((size.is_some() || !categories.is_empty()) && kind.is_some_and(|kind| kind != 'f'))
+            || (extensions.suffix == Some(false) && !extensions.include.is_empty())
+            || (extensions.suffix.is_some() && kind == Some('l'))
+            || ((size.is_some() || traits.active() || !categories.is_empty()) && kind.is_some_and(|kind| kind != 'f'))
         {
             return Err(ErrorKind::InvalidInput.into());
         }
         Ok(Self {
             kind,
+            traits,
             categories,
             extensions,
             included_dirs,
@@ -459,7 +509,7 @@ impl Criteria {
 
     fn matches(&self, name: &OsStr, kind: char) -> bool {
         self.kind.is_none_or(|expected| kind == expected)
-            && (self.size.is_none() || kind == 'f')
+            && ((self.size.is_none() && !self.traits.active()) || kind == 'f')
             && (self.categories.is_empty()
                 || (kind == 'f' && self.categories.contains(&Category::for_name(name.as_bytes()))))
             && self.extensions.matches(name, kind)
@@ -481,11 +531,11 @@ impl Criteria {
     }
 
     fn needs_stat(&self) -> bool {
-        self.size.is_some() || self.modified.is_some() || self.accessed.is_some()
+        self.traits.active() || self.size.is_some() || self.modified.is_some() || self.accessed.is_some()
     }
 
     fn matches_stat(&self, stat: &Stat) -> bool {
-        self.size.as_ref().is_none_or(|bounds| {
+        self.traits.matches(stat) && self.size.as_ref().is_none_or(|bounds| {
             u64::try_from(stat.st_size).is_ok_and(|bytes| bounds.contains(bytes))
         }) && [(self.modified.as_ref(), stat.st_mtime), (self.accessed.as_ref(), stat.st_atime)]
             .into_iter()

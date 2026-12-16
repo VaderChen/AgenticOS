@@ -12,12 +12,18 @@ document.documentElement.lang = locale === "zh" ? "zh-TW" : locale in locales ? 
 ["open","new-heading","word","sheet","slides","setup-heading","copy","check"].forEach((id,index) => { $(id).textContent = labels[index]; });
 
 const host = window.webkit?.messageHandlers?.documentEditor;
-const actions = ["open","new-docx","new-xlsx","new-pptx","copy","check"];
+const [installLabel,installStarted,installFailed] = ({
+  zh:["在終端機安裝 Office 與 Python 3","請在終端機完成驗證，安裝後按「重新檢查」。","無法開啟安裝分頁，請檢查終端機分頁數量後重試。"],
+  ja:["端末で Office と Python 3 をインストール","端末で認証し、インストール後に再確認してください。","端末のタブ数を確認して再試行してください。"],
+  ko:["터미널에서 Office 및 Python 3 설치","터미널에서 인증하고 설치 후 다시 확인하세요.","터미널 탭 수를 확인하고 다시 시도하세요."]
+})[locale] || ["Install Office and Python 3 in Terminal","Authenticate in Terminal, then check again after installation.","Could not open Terminal. Check the tab limit and try again."];
+$("install-office").textContent = installLabel;
+const actions = ["open","new-docx","new-xlsx","new-pptx","copy","check","install-office"];
 let busy = false, runtime = {};
 function enable() {
   for (const id of actions) $(id).disabled = !host || busy ||
     (id === "new-docx" && !runtime.docx) || (id === "new-pptx" && !runtime.pptx) ||
-    (id === "copy" && !runtime.install);
+    ((id === "copy" || id === "install-office") && !runtime.install);
 }
 async function request(command) {
   if (!host || busy) return;
@@ -30,15 +36,17 @@ async function request(command) {
       runtime = JSON.parse(response);
       if (runtime.error) throw new Error(runtime.error);
       $("install").textContent = runtime.install || "";
-      $("setup").hidden = !!(runtime.docx && runtime.pptx);
+      $("setup").hidden = !!(["docx","pptx","python3","calc","pdf"].every(key => runtime[key] !== false) && runtime.docx && runtime.pptx);
     } else {
       if (response !== "OK") throw new Error(labels[8]);
+      if (command === "install-office") $("state").textContent = installStarted;
       if (command.startsWith("clip\n")) $("state").textContent = labels[9];
     }
-  } catch { $("state").textContent = labels[8]; }
+  } catch { $("state").textContent = command === "install-office" ? installFailed : labels[8]; }
   finally { busy = false; enable(); }
 }
 for (const id of actions.slice(0,4)) $(id).onclick = () => request(id);
+$("install-office").onclick = () => request("install-office");
 $("copy").onclick = () => request("clip\n" + runtime.install);
 $("check").onclick = () => request("status");
 window.addEventListener("keydown",event => {

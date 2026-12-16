@@ -1,0 +1,26 @@
+--- a/DexConverter.java
++++ b/DexConverter.java
+@@ -755,5 +755,5 @@
+             // attribute encodes as inner_name_index 0.
+             String simple = nameV == null || nameV.isNull() ? null : nameV.asString();
+-            int flags = flagsV == null ? cls.accessFlags() : flagsV.asInt();
++            int flags = innerFlags(cls.accessFlags(), flagsV == null ? cls.accessFlags() : flagsV.asInt());
+             cw.addInnerClass(cls.name(),
+                              outerDescriptor == null ? null : DexFile.internalName(outerDescriptor),
+@@ -787,7 +787,15 @@
+             cw.addInnerClass(nested.name(), isMember ? cls.name() : null,
+                              nameV == null || nameV.isNull() ? null : nameV.asString(),
+-                             (flagsV == null ? nested.accessFlags() : flagsV.asInt())
++                             innerFlags(nested.accessFlags(), flagsV == null ? nested.accessFlags() : flagsV.asInt())
+                                  & INNER_CLASS_FLAGS_MASK);
+         }
++    }
++
++    // 內外兩份 InnerClasses 必須一致。註解若同時宣告 final 與 abstract，
++    // 僅從 DEX 類別定義取回這兩個位元。定義本身若有衝突，仍交由驗證器拒絕。
++    static int innerFlags(int definition, int annotation) {
++        int mask = ClassFileWriter.ACC_FINAL | ClassFileWriter.ACC_ABSTRACT;
++        if ((annotation & mask) != mask) return annotation;
++        return (annotation & ~mask) | (definition & mask);
+     }
+ 

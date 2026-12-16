@@ -8,6 +8,7 @@
 void occlusion_begin(uint32_t *,int,int);
 void occlusion_finish(uint32_t *);
 void occlusion_draw_scene(void);
+void occlusion_test_composition(bool);
 
 static void tap_language_row(int index) {
   const struct Window *win=window_get(WIN_LANGUAGE);
@@ -24,7 +25,12 @@ static void menu_key(unsigned key) {
 }
 
 int main(int argc,char **argv) {
-  if (argc==2 && (!strcmp(argv[1],"serve") || !strcmp(argv[1],"locked"))) {
+  bool composing_test = argc==2 && !strcmp(argv[1],"composing");
+  if (composing_test || (argc==2 && (!strcmp(argv[1],"serve") || !strcmp(argv[1],"locked")))) {
+    if (composing_test) {
+      desktop_select_input(1);
+      occlusion_test_composition(true);
+    }
     desktop_open_start();
     struct pollfd fds[DESKTOP_OPEN_FDS];
     desktop_open_waiters(fds);
@@ -34,7 +40,8 @@ int main(int argc,char **argv) {
     for (;;) {
       desktop_open_waiters(fds);
       assert(poll(fds,DESKTOP_OPEN_FDS,5000)>0);
-      desktop_open_poll(fds,hal.millis(),!strcmp(argv[1],"serve"));
+      desktop_open_poll(fds,hal.millis(),strcmp(argv[1],"locked")!=0);
+      if (composing_test) assert(desktop_input_composing());
     }
   }
   assert(argc==5 && linux_font_load("/fonts")>=2);

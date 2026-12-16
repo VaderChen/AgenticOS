@@ -25,6 +25,11 @@ bool aos_desktop_text(const char *text);
 bool aos_desktop_scroll(int lines);
 bool aos_desktop_message(char type, const char *text);
 int aos_desktop_receive(char *payload, size_t capacity);
+// destination 必須保有 after 版內容，新緩衝區傳 0。更新列範圍為 [top, bottom)。
+uint64_t aos_desktop_sync_pixels(uint32_t *destination, uint64_t after, size_t *top, size_t *bottom);
+// 輪替緩衝區以 stored 版本補齊像素，重繪範圍則以 displayed 版本計算。
+uint64_t aos_desktop_sync_frame(uint32_t *destination, uint64_t stored, uint64_t displayed,
+                                size_t *top, size_t *bottom);
 uint64_t aos_desktop_pixels(uint32_t *destination, uint64_t after);
 
 int aos_ipad_unpack(const char *home, const char *modules, const char *engine, const char *archive, const char *destination);

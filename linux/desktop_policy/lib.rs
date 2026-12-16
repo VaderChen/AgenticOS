@@ -28,3 +28,14 @@ pub unsafe extern "C" fn desktop_parse_timecode(data: *const u8, len: usize) -> 
     media_time::parse_timecode_bytes(unsafe { core::slice::from_raw_parts(data, len) })
         .map_or(-1, i64::from)
 }
+
+#[path = "../../src/terminal_draft.rs"]
+mod terminal_draft;
+
+/// # Safety
+/// data 必須指向至少 len 個可讀位元組。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn desktop_valid_terminal_draft(data: *const u8, len: usize) -> bool {
+    !data.is_null() && len <= 1024 &&
+        terminal_draft::valid(unsafe { core::slice::from_raw_parts(data, len) })
+}

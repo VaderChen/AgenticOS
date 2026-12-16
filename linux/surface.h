@@ -1,8 +1,10 @@
 #pragma once
 #include "../kernel/ui.h"
 #include "display-cursor.h"
+void linux_draw_behind_chat(void);
 void linux_surface_draw(int width, int height);
 bool linux_surface_tap(int x, int y, int width, int height);
+bool desktop_chat_framed(void);
 struct DockWorkspace desktop_chat_workspace(int width,int height);
 int agent_sidebar_width(int width);
 void linux_draw_desktop_toolbar(int side,int height);
@@ -113,6 +115,7 @@ void desktop_workbench_draw_input(int x,int y,int right,bool focused);
 void desktop_workbench_send(void);
 const char *desktop_quote_target(void);
 bool desktop_pending_reply_search(void);
+bool desktop_parked_reply_search(void);
 bool desktop_archived_conversation_search(void);
 bool desktop_quote_excerpt(const char *target,const char *title,size_t message,const char *snippet);
 bool desktop_reply_busy(void);
@@ -231,10 +234,15 @@ bool desktop_input_composing(void), desktop_commit_input(void), desktop_zhuyin_k
 void desktop_discard_input(void);
 const char *desktop_keyboard_method(unsigned index);
 unsigned desktop_keyboard_candidates(void);
+unsigned desktop_candidate_index(void);
 void desktop_keyboard_candidate(unsigned index,char *buf,size_t cap);
 void desktop_choose_candidate(unsigned index);
 bool desktop_more_candidates(void);
-void desktop_page_candidates(void);
+bool desktop_candidate_paged(void);
+const char *desktop_kana_target(void);
+void desktop_toggle_kana(void);
+void desktop_page_candidates(bool previous);
+void desktop_cancel_candidate(void);
 void desktop_input_preview(char *buf, size_t cap);
 unsigned desktop_key_legend(char key);
 void desktop_cancel_input_shift(void), desktop_reset_input_keys(void);
@@ -245,6 +253,8 @@ void desktop_set_language(unsigned index), desktop_set_voice(unsigned index);
 enum { LANGUAGE_SETTINGS_REPLY_LIMIT = 256 };
 size_t linux_language_settings_line(char *reply, size_t capacity);
 const char *desktop_account_label(void);
+const char *desktop_provider_name(void);
+const char *linux_status_wifi_name(void);
 void linux_usage_frame(const char *text);
 enum { PROMPT_USAGE_FRAME = 0x0b };
 void linux_prompt_usage_frame(const char *text);

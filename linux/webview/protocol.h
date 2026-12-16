@@ -35,6 +35,11 @@ enum {
   WEB_SLIDE_ACTION,
   WEB_SLIDE_RANGE,
   WEB_SLIDE_INK_SUPPORT = 131072,
+  WEB_SLIDE_HIGHLIGHT_SUPPORT = 524288,
+  WEB_SLIDE_BOOKMARK_SUPPORT = 8388608,
+  WEB_SLIDE_REDO_SUPPORT = 4194304,
+  WEB_SLIDE_SHUFFLE_SUPPORT = 2097152,
+  WEB_SLIDE_HISTORY_SUPPORT = 1048576,
   WEB_SLIDE_COLOR_SUPPORT = 262144,
   WEB_SLIDE_POINTER_SUPPORT = 65536,
   WEB_SLIDE_RANGE_SUPPORT = 32768,
@@ -77,7 +82,7 @@ enum {
 };
 /* 只傳固定動作的編號，服務端不執行外部提供的程式碼。 */
 static inline const char *web_slide_action(unsigned index) {
-  static const char *const actions[] = {"start", "current", "next", "previous", "first", "last", "pause", "resume", "black", "reveal", "loop", "once", "manual", "3s", "5s", "10s", "15s", "30s", "60s", "end", "white", "laser", "pointer", "pen", "undoink", "clearink", "pen-red", "pen-blue", "pen-green", "pen-yellow", "pen-white", "pen-black"};
+  static const char *const actions[] = {"start", "current", "next", "previous", "first", "last", "pause", "resume", "black", "reveal", "loop", "once", "manual", "3s", "5s", "10s", "15s", "30s", "60s", "end", "white", "laser", "pointer", "pen", "undoink", "clearink", "pen-red", "pen-blue", "pen-green", "pen-yellow", "pen-white", "pen-black", "highlighter", "back", "forward", "shuffle", "ordered", "redoink", "bookmark", "unbookmark", "nextmark", "prevmark"};
   return index < sizeof actions/sizeof *actions ? actions[index] : NULL;
 }
 static inline unsigned web_command_limit(uint32_t kind) {

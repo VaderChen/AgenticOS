@@ -251,45 +251,8 @@ impl<'a> Node<'a> {
     }
 }
 
-// 只對已驗證的十進位詞元做比較。指數逐位相減，不轉浮點數或展開巨大次方。
 fn equal_numbers(a: &str, b: &str) -> bool {
-    fn split(raw: &str) -> (String, i64, &str) {
-        let (base, exp) = raw.split_once(['e', 'E']).unwrap_or((raw, ""));
-        let fraction = base.split_once('.').map_or(0, |(_, digits)| digits.len());
-        let digits = base.trim_start_matches('-').replace('.', "");
-        let trimmed = digits.trim_end_matches('0');
-        let shift = (digits.len() - trimmed.len()) as i64 - fraction as i64;
-        (trimmed.trim_start_matches('0').to_owned(), shift, exp)
-    }
-    fn digits(exp: &str) -> impl Iterator<Item = i64> + '_ {
-        let sign = if exp.starts_with('-') { -1 } else { 1 };
-        exp.trim_start_matches(['-', '+'])
-            .bytes()
-            .rev()
-            .map(move |d| sign * i64::from(d - b'0'))
-    }
-    let (left, x, e) = split(a);
-    let (right, y, f) = split(b);
-    if left != right {
-        return false;
-    }
-    if left.is_empty() {
-        return true;
-    }
-    if a.starts_with('-') != b.starts_with('-') {
-        return false;
-    }
-    let mut carry = x - y;
-    let mut first = digits(e);
-    let mut second = digits(f);
-    for _ in 0..e.len().max(f.len()) {
-        carry += first.next().unwrap_or(0) - second.next().unwrap_or(0);
-        if carry % 10 != 0 {
-            return false;
-        }
-        carry /= 10;
-    }
-    carry == 0
+    super::scalar_order::Number::new(a) == super::scalar_order::Number::new(b)
 }
 
 fn parts(path: &str) -> Result<Vec<String>> {

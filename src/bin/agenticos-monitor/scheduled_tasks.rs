@@ -45,6 +45,7 @@ fn ui_job(out: &mut impl Write, job: &Job) -> io::Result<()> {
     row("job_source", &source)?;
     for (key, value) in [
         ("job_schedule", job.schedule.as_deref()),
+        ("job_estimate", job.estimated_next_local.as_deref()),
         ("job_account", job.account.as_deref()),
         ("job_target", job.target.as_deref()),
         ("job_state", job.state.as_deref()),

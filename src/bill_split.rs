@@ -13,10 +13,22 @@ struct Bill {
     people: Vec<Person>,
     #[serde(default)]
     reduce_transfers: bool,
+    coordinator: Option<String>,
     #[serde(default)]
     groups: Vec<Group>,
     #[serde(default)]
     payments: Vec<Payment>,
+    #[serde(default)]
+    expenses: Vec<Expense>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Expense {
+    name: String,
+    payer: String,
+    beneficiary: Option<String>,
+    amount: String,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +45,8 @@ struct Group {
     name: String,
     amount: String,
     members: Vec<String>,
+    payer: Option<String>,
+    shares: Option<Vec<u8>>,
 }
 
 #[derive(Deserialize)]
@@ -130,20 +144,35 @@ fn settle(debt: &[Entry], mut credit: Vec<Entry>) -> Vec<(usize, usize, i64)> {
     transfers
 }
 
+// 金額與份數均已驗證。穩定排序讓餘數相同者依原名單順序取得零頭。
+fn allocate(cost: i64, weights: &[i64]) -> Vec<i64> {
+    let divisor = weights.iter().sum::<i64>().max(1);
+    let mut parts: Vec<_> = weights.iter().map(|w| cost * w / divisor).collect();
+    let mut order: Vec<_> = (0..weights.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(cost * weights[i] % divisor));
+    let extra = cost - parts.iter().sum::<i64>();
+    for &i in order.iter().take(extra as usize) {
+        parts[i] += 1;
+    }
+    parts
+}
+
 pub(crate) fn calculate(input: &str) -> Result<Value> {
     ensure!(input.len() <= 16384, "分帳資料過長");
     let Bill {
         decimals,
         mut people,
+        expenses,
         groups,
         payments,
         reduce_transfers,
+        coordinator,
     } = serde_json::from_str(input)?;
     ensure!(
         matches!(decimals, 0 | 2) && (2..=32).contains(&people.len()),
         "請選擇 0 或 2 位小數，並輸入 2 至 32 人"
     );
-    let mut names = std::collections::BTreeSet::new();
+    let mut names = std::collections::BTreeMap::new();
     let mut amounts = Vec::new();
     let mut personal = Vec::new();
     let mut weights = Vec::new();
@@ -152,7 +181,7 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
         ensure!(
             (1..=32).contains(&person.name.chars().count())
                 && !person.name.chars().any(char::is_control)
-                && names.insert(person.name.clone()),
+                && names.insert(person.name.clone(), amounts.len()).is_none(),
             "姓名不可空白、重複或超過 32 字"
         );
         amounts.push(amount(&person.paid, decimals)?);
@@ -161,10 +190,33 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
         ensure!(weight <= 99, "每人份數為 0 至 99");
         weights.push(i64::from(weight));
     }
-    let total: i64 = amounts.iter().sum();
+    ensure!(expenses.len() <= 32, "逐筆代墊最多 32 筆");
+    let mut receipts = Vec::with_capacity(expenses.len());
+    for expense in expenses {
+        let name = expense.name.trim();
+        ensure!(
+            (1..=32).contains(&name.chars().count()) && !name.chars().any(char::is_control),
+            "代墊項目名稱須為 1 至 32 字"
+        );
+        let &payer = names.get(expense.payer.trim())
+            .ok_or_else(|| anyhow::anyhow!("代墊人須在名單內"))?;
+        let value = amount(&expense.amount, decimals)?;
+        ensure!(value > 0, "代墊金額須為正數");
+        amounts[payer] += value;
+        let beneficiary = expense.beneficiary.as_deref().map(|person| {
+            names.get(person.trim()).copied()
+                .ok_or_else(|| anyhow::anyhow!("負擔人須在名單內"))
+        }).transpose()?;
+        if let Some(i) = beneficiary {
+            personal[i] += value;
+        }
+        receipts.push((name.to_owned(), payer, value, beneficiary));
+    }
     let sum: i64 = weights.iter().sum();
     ensure!(groups.len() <= 32, "分組費用最多 32 筆");
     let mut grouped = vec![0i64; people.len()];
+    let details = groups.iter().any(|g| g.shares.is_some() || g.payer.is_some());
+    let mut breakdown = Vec::new();
     for group in &groups {
         let name = group.name.trim();
         ensure!(
@@ -172,26 +224,39 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
             "分組項目名稱須為 1 至 32 字"
         );
         let cost = amount(&group.amount, decimals)?;
-        let members: std::collections::BTreeSet<_> =
-            group.members.iter().map(|s| s.trim()).collect();
         ensure!(
-            cost > 0
-                && members.len() >= 2
-                && members.len() == group.members.len()
-                && members.iter().all(|&m| names.contains(m)),
+            cost > 0 && (2..=people.len()).contains(&group.members.len()),
             "分組費用須為正數，且至少選兩位不同的名單成員"
         );
-        // 零頭依原始名單順序分配，不受勾選順序影響。
-        let count = members.len() as i64;
-        for (rank, (i, _)) in people
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| members.contains(p.name.as_str()))
-            .enumerate()
-        {
-            grouped[i] += cost / count + i64::from((rank as i64) < cost % count);
+        if let Some(shares) = &group.shares {
+            ensure!(
+                shares.len() == group.members.len() && shares.iter().all(|v| (1..=99).contains(v)),
+                "分組份數須與成員一一對應，每人 1 至 99 份"
+            );
+        }
+        let mut units = vec![0i64; people.len()];
+        for (j, member) in group.members.iter().enumerate() {
+            let &i = names.get(member.trim())
+                .ok_or_else(|| anyhow::anyhow!("分組成員須在名單內"))?;
+            ensure!(units[i] == 0, "同組成員不可重複");
+            units[i] = group.shares.as_ref().map_or(1, |v| i64::from(v[j]));
+        }
+        let payer = if let Some(raw) = &group.payer {
+            let &index = names.get(raw.trim()).ok_or_else(|| anyhow::anyhow!("分組代墊人須在名單內"))?;
+            amounts[index] += cost;
+            Some(index)
+        } else {
+            None
+        };
+        let parts = allocate(cost, &units);
+        for (subtotal, part) in grouped.iter_mut().zip(&parts) {
+            *subtotal += part;
+        }
+        if details {
+            breakdown.push((name, cost, units, parts, payer));
         }
     }
+    let total: i64 = amounts.iter().sum();
     let group_total: i64 = grouped.iter().sum();
     let shared = total - personal.iter().sum::<i64>() - group_total;
     ensure!(shared >= 0, "個人與分組消費合計不可超過已付總額");
@@ -212,17 +277,10 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
         }
     };
     // 全額指定給個人或分組時，即使沒有共同份數也能結算。
-    let divisor = sum.max(1);
-    let mut owed: Vec<_> = weights.iter().map(|w| shared * w / divisor).collect();
-    let mut order: Vec<_> = (0..people.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(shared * weights[i] % divisor));
-    let extra = shared - owed.iter().sum::<i64>();
-    for &i in order.iter().take(extra as usize) {
-        owed[i] += 1;
-    }
+    let mut owed = allocate(shared, &weights);
     ensure!(payments.len() <= 32, "已轉帳紀錄最多 32 筆");
     let index = |name: &str| {
-        people.iter().position(|p| p.name == name.trim())
+        names.get(name.trim()).copied()
             .ok_or_else(|| anyhow::anyhow!("轉帳雙方須在名單內"))
     };
     let mut sent = vec![0i64; people.len()];
@@ -238,7 +296,8 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
     }
     let mut debt = Vec::new();
     let mut credit = Vec::new();
-    let has_personal = people.iter().any(|person| person.personal.is_some());
+    let has_personal = people.iter().any(|person| person.personal.is_some())
+        || receipts.iter().any(|entry| entry.3.is_some());
     let mut rows = Vec::new();
     for (i, p) in people.iter().enumerate() {
         let portion = owed[i];
@@ -265,7 +324,29 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
         }
         rows.push(row);
     }
-    let mut plan = settle(&debt, credit.clone());
+    let coordinator = if let Some(name) = coordinator {
+        ensure!(!reduce_transfers, "指定收付人與減少轉帳不能同時使用");
+        Some(*names.get(name.trim()).ok_or_else(|| anyhow::anyhow!("收付人須為名單成員"))?)
+    } else {
+        None
+    };
+    // 先收後付。收付人本身的餘額由收付差額結清。
+    let mut plan = if let Some(hub) = coordinator {
+        let mut via = Vec::with_capacity(people.len() - 1);
+        for &(i, value) in &debt {
+            if i != hub {
+                via.push((i, hub, value));
+            }
+        }
+        for &(i, value) in &credit {
+            if i != hub {
+                via.push((hub, i, value));
+            }
+        }
+        via
+    } else {
+        settle(&debt, credit.clone())
+    };
     let original = plan.len();
     let lower_bound = debt.len().max(credit.len());
     let exact = debt.len() + credit.len() <= 16;
@@ -280,12 +361,35 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
         json!({"from":people[i].name,"to":people[j].name,"amount":money(payment)})
     }).collect();
     let mut result = json!({"total":money(total),"people":rows,"transfers":transfers});
+    if let Some(hub) = coordinator {
+        result["coordinator"] = json!(people[hub].name);
+    }
+    if !receipts.is_empty() {
+        result["expenses"] = Value::Array(receipts.into_iter().map(|(name, payer, value, beneficiary)| {
+            let mut row = json!({"name":name,"payer":people[payer].name,"amount":money(value)});
+            if let Some(i) = beneficiary {
+                row["beneficiary"] = json!(people[i].name);
+            }
+            row
+        }).collect());
+    }
     if !history.is_empty() {
         result["payments"] = Value::Array(history);
     }
     if reduce_transfers {
         result["settlement"] = json!({"original":original,"count":plan.len(),
             "optimal":exact || plan.len()==lower_bound});
+    }
+    if details {
+        result["groups"] = Value::Array(breakdown.into_iter().map(|(name, cost, units, parts, payer)| {
+            let members: Vec<_> = people.iter().enumerate().filter(|(i, _)| units[*i] > 0)
+                .map(|(i,p)| json!({"name":p.name,"shares":units[i],"owed":money(parts[i])})).collect();
+            let mut row = json!({"name":name,"amount":money(cost),"members":members});
+            if let Some(i) = payer {
+                row["payer"] = json!(people[i].name);
+            }
+            row
+        }).collect());
     }
     if group_total > 0 {
         result["grouped"] = json!(money(group_total));
@@ -300,9 +404,11 @@ pub fn cli(args: &[String]) -> Result<()> {
     if matches!(args, [flag] if flag=="--help" || flag=="-h") {
         println!(
             r#"agenticos --split-bill [JSON|-]  省略時讀取標準輸入
+expenses 可逐筆加入最多 32 筆代墊，例如 [{{"name":"車資","payer":"甲","amount":"80"}}]，另加到 paid，請勿重複輸入。
 personal 為個人消費金額字串。groups 選填最多 32 筆，例如 [{{"name":"飲料","amount":"30","members":["甲","乙"]}}]。
-各組至少兩人均分，零頭依名單順序分配。扣除個人與分組消費後再按 shares 分攤共同費用。
+各組至少兩人，預設均分。填 payer 會另加到該人的已付金額，省略表示已計入。可在各組填 shares 陣列，例如 [2,1]，依 members 順序各填 1 至 99 份。扣除個人與分組消費後再按 shares 分攤共同費用。
 payments 可記錄最多 32 筆已轉帳，例如 [{{"from":"乙","to":"甲","amount":"20"}}]，只調整餘額。
+coordinator 可指定名單內一人統收統付，先收款再付款，不能與 reduce_transfers:true 並用。
 reduce_transfers 設為 true 可減少轉帳，非零餘額不超過 16 人時保證最少筆數。
 範例  {{"decimals":0,"people":[{{"name":"甲","paid":"100","personal":"25"}},{{"name":"乙","paid":"0","shares":2}}]}}"#
         );

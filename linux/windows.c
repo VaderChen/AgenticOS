@@ -61,7 +61,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 static struct Window windows[WIN_COUNT];
-static uint64_t open_windows;
+enum { WINDOW_WORDS = (WIN_COUNT+63)/64 };
+static uint64_t open_windows[WINDOW_WORDS];
 static enum WinId order[WIN_COUNT], drag = WIN_NONE;
 static enum WinId visual_order[WIN_COUNT];
 static bool layers_dirty = true;
@@ -85,6 +86,7 @@ static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] 
   [WIN_DISPLAY]={"display",false}, [WIN_HARDWARE]={"hardware",true}, [WIN_BLUETOOTH]={"bluetooth",false},
   [WIN_INSTALL]={"installer",false}, [WIN_OTA]={"software-update",false}, [WIN_PROVIDER]={"ai-provider",false},
   [WIN_DEVELOPMENT]={"development",true}, [WIN_POWER_ACTIONS]={"power-actions",false}, [WIN_VAULT]={"vault",false},
+  [WIN_PDF_READER]={"pdf-reader",true}, [WIN_IMAGE_VIEWER]={"image-viewer",true},
   [WIN_FILES]={"files",true}, [WIN_TOOL_LOG]={"tool-log",true}, [WIN_SCREENSHOT]={"screenshot",false},
   [WIN_VIDEO]={"video",true}, [WIN_FILE_PICKER]={"file-picker",false}, [WIN_APP_REVIEW]={"app-review",false},
   [WIN_TEXT_EDITOR]={"text-editor",true}, [WIN_MEDIA]={"media",true}, [WIN_QUICK_LAUNCH]={"quick-launch",false},
@@ -93,7 +95,7 @@ static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] 
   [WIN_REPLY_QUESTION]={"reply-question",false}, [WIN_CHARACTERS]={"characters",true},
   [WIN_CALCULATOR]={"calculator",true}, [WIN_COLOR_METER]={"color-meter",true}, [WIN_GIT_STATUS]={"git-status",true},
   [WIN_VNC_SHARE]={"vnc-share",true}, [WIN_PRINT]={"print-center",true},
-  [WIN_YOURDESK]={"yourdesk",true}, [WIN_VNC_VIEWER]={"vnc-viewer",true},
+  [WIN_YOURDESK]={"yourdesk",true}, [WIN_VNC_VIEWER]={"vnc-viewer",true}, [WIN_ANDROID]={"android",true},
   [WIN_YOURDESK_HOST]={"yourdesk-sharing",true},
   [WIN_MOUSE]={"mouse",false}, [WIN_MEMORY]={"global-memory",false},
   [WIN_STARTUP_APPS]={"startup-apps",false},
@@ -141,7 +143,15 @@ static const enum WindowPlacement pair_placements[SPLIT_AXES][2] = {
 struct RectBounds { int left, top, right, bottom; };
 struct SplitRange { int first, last; };
 enum DesktopReveal { SHOW_WINDOWS, SHOW_DESKTOP, SHOW_CONVERSATION };
+// 對話沿用桌面輸入焦點 WIN_NONE，不佔用應用程式視窗或最小化圖示。
+struct ChatLayer {
+  struct Window frame;
+  bool positioned;
+  bool behind[WIN_COUNT];
+};
+static bool chat_drag;
 struct VirtualDesktop {
+  struct ChatLayer chat;
   int split_ratios[SPLIT_AXES];
   enum WinId fullscreen;
   enum DesktopReveal reveal;
@@ -151,6 +161,7 @@ static struct VirtualDesktop desktops[VIRTUAL_DESKTOP_LIMIT] = {
 };
 static unsigned desktop_count = 1, current_desktop;
 static uint8_t window_desktops[WIN_COUNT];
+static bool hidden_by_group[WIN_COUNT];
 static struct {
   enum SplitAxis axis;
   int start, preview;
@@ -217,6 +228,8 @@ const char *window_title(enum WinId id) {
   if (id == WIN_ABOUT)
     return tr(T_about);
   switch (id) {
+  case WIN_PDF_READER: return tr(T_pdf_reader);
+  case WIN_IMAGE_VIEWER: return tr(T_image_viewer);
   case WIN_FILES: return tr(T_files_title);
   case WIN_FILE_TRANSFERS: return tr(T_files_transfers_title);
   case WIN_SVN: return tr(T_svn_title);
@@ -227,6 +240,7 @@ const char *window_title(enum WinId id) {
   case WIN_VNC_SHARE: return tr(T_vnc_share_title);
   case WIN_YOURDESK: return tr(T_yourdesk_title);
   case WIN_YOURDESK_HOST: return tr(T_yd_settings_title);
+  case WIN_ANDROID: return "Android";
   case WIN_VNC_VIEWER: return tr(T_vnc_view_title);
   case WIN_QUICK_LAUNCH: return tr(quick_launch_title());
   case WIN_THREAD_OPTIONS: return tr(T_thread_options);
@@ -242,7 +256,7 @@ const char *window_title(enum WinId id) {
   case WIN_SCREENSHOT: return tr(T_screenshot_title);
   case WIN_MONITOR: return tr(T_monitor);
   case WIN_DEVELOPMENT: return tr(T_dev_tools);
-  case WIN_PROVIDER: return tr(T_provider_title);
+  case WIN_PROVIDER: return tr(T_provider_choose);
   case WIN_OTA: return tr(T_ota_title);
   case WIN_INSTALL: return tr(T_setup_title);
   case WIN_HARDWARE: return tr(T_hardware_info);
@@ -726,12 +740,15 @@ void windows_size(int w, int h) {
   sw = w;
   sh = h;
   workspace = area;
+  if (area.w<720 || area.h<440) {
+    for (unsigned n=0;n<desktop_count;++n) desktops[n].chat=(struct ChatLayer){0};
+  }
   for (unsigned desktop=0;desktop<desktop_count;++desktop) fit_desktop_windows(desktop);
 }
 const struct Window *window_get(enum WinId id) { return &windows[id]; }
 static void window_changed(enum WinId id) {
-  _Static_assert(WIN_COUNT <= 64, "視窗通知位元不足");
-  desktop_message_publish(DESKTOP_WINDOW_CHANGED,UINT64_C(1) << id);
+  /* 舊版通知只帶 64 位元，超出範圍時通知所有訂閱者重新查詢。 */
+  desktop_message_publish(DESKTOP_WINDOW_CHANGED,id<64 ? UINT64_C(1) << id : UINT64_MAX);
 }
 
 void windows_receive_message(uint32_t topic,uint64_t changed) {
@@ -744,7 +761,29 @@ void windows_receive_message(uint32_t topic,uint64_t changed) {
   }
 }
 
+static struct ChatLayer *chat_layer(void) { return &desktops[current_desktop].chat; }
+
+static bool chat_visible(void) {
+  return chat_layer()->frame.open && !windows_desktop_showing() && desktop_chat_framed();
+}
+
+static bool behind_chat(enum WinId id) {
+  return chat_visible() && !windows[id].pinned && chat_layer()->behind[id];
+}
+
+struct DockWorkspace windows_chat_area(struct DockWorkspace initial) {
+  struct Window *p=&chat_layer()->frame;
+  if (!p->open || !chat_layer()->positioned) {
+    *p=(struct Window){.x=initial.x,.y=initial.y,.w=initial.w,.h=initial.h,
+                       .min_w=680,.min_h=412,.pinned=true,.open=true};
+  } else if (p->placement==WINDOW_MAXIMIZED) {
+    p->x=workspace.x; p->y=workspace.y; p->w=workspace.w; p->h=workspace.h;
+  } else if (workspace.w && workspace.h) fit_workspace(p);
+  return (struct DockWorkspace){p->x+2,p->y+CHAT_CAPTION_HEIGHT,p->w-4,p->h-CHAT_CAPTION_HEIGHT-4};
+}
+
 static void raise_window(enum WinId id) {
+  chat_layer()->behind[id]=false;
   unsigned j = 0;
   while (j < WIN_COUNT && order[j] != id)
     j++;
@@ -851,13 +890,18 @@ bool windows_background_place(enum WinId id,enum WindowPlacement placement,bool 
 }
 
 enum WinId window_focus_excluding(enum WinId excluded) {
-  if (!open_windows || desktops[current_desktop].reveal) return WIN_NONE;
-  if (!(open_windows & (open_windows - 1))) {
-    enum WinId only = (enum WinId)__builtin_ctzll(open_windows);
-    return only != excluded && window_visible(only) ? only : WIN_NONE;
+  if (desktops[current_desktop].reveal) return WIN_NONE;
+  enum WinId only=WIN_NONE;
+  for (unsigned i=0;i<WINDOW_WORDS;++i) {
+    uint64_t bits=open_windows[i];
+    if (!bits) continue;
+    if (only!=WIN_NONE || (bits & (bits-1))) goto multiple;
+    only=(enum WinId)(i*64+__builtin_ctzll(bits));
   }
+  return only!=WIN_NONE && only!=excluded && window_visible(only) && !behind_chat(only) ? only : WIN_NONE;
+multiple:
   for (int i = WIN_COUNT - 1; i >= 0; i--)
-    if (order[i] != excluded && window_visible(order[i]))
+    if (order[i] != excluded && window_visible(order[i]) && !behind_chat(order[i]))
       return order[i];
   return WIN_NONE;
 }
@@ -877,6 +921,7 @@ static bool window_activate(enum WinId id) {
 static bool window_minimize(enum WinId id) {
   struct Window *p = &windows[id];
   if (!p->open || file_picker_belongs_to(id) || screen_guard_active() || power_waiting()) return false;
+  hidden_by_group[id]=false;
   if (p->minimized) return true;
   if (id == window_focus()) {
     desktop_discard_input();
@@ -1013,6 +1058,61 @@ static size_t desktop_request(const char *request,char *reply,size_t capacity) {
   return length;
 }
 
+// 只追蹤這次批次最小化的視窗。手動開啟、移動或關閉會取消其還原資格。
+static int other_windows(enum WinId keep,bool restore,enum WinId *ids) {
+  if (!windows_desktop_switch_available() || !window_can_pin(keep) || window_focus()!=keep ||
+      desktops[current_desktop].fullscreen!=WIN_NONE) return -1;
+  int count=0;
+  for (enum WinId id=0;id<WIN_COUNT;++id) {
+    if (id==keep || window_desktop(id)!=current_desktop+1) continue;
+    if (restore ? hidden_by_group[id] && windows[id].minimized : !windows[id].minimized)
+      ids[count++]=id;
+  }
+  return count;
+}
+
+static void apply_other_windows(enum WinId keep,bool restore,const enum WinId *ids,int count) {
+  if (!count) return;
+  windows_switcher_cancel();
+  windows_cancel_move();
+  locker.animating=false;
+  for (int i=0;i<count;++i) {
+    enum WinId id=ids[i];
+    hidden_by_group[id]=windows[id].minimized=!restore;
+  }
+  layers_dirty=true;
+  if (restore && window_focus()!=keep) raise_window(keep);
+  desktop_message_publish(DESKTOP_WINDOW_CHANGED,UINT64_MAX);
+  desktop_invalidate();
+}
+
+enum OtherWindowsAction windows_other_action(bool apply) {
+  enum WinId keep=window_focus(), ids[WIN_COUNT];
+  int count=other_windows(keep,true,ids);
+  bool restore=count>0;
+  if (!count) count=other_windows(keep,false,ids);
+  if (count<=0) return OTHERS_NONE;
+  if (apply) apply_other_windows(keep,restore,ids,count);
+  return restore ? OTHERS_RESTORE : OTHERS_MINIMIZE;
+}
+
+static size_t other_request(const char *request,enum WinId keep,bool restore,char *reply,size_t capacity) {
+  enum WinId ids[WIN_COUNT];
+  int count=other_windows(keep,restore,ids);
+  int n=count<0 ? snprintf(reply,capacity,"E\tunavailable\n") :
+                  snprintf(reply,capacity,"others\t%s\n",request);
+  if (n<0 || (size_t)n>=capacity) return 0;
+  size_t length=n;
+  if (count<0) return length;
+  for (int i=0;i<count;++i) {
+    n=snprintf(reply+length,capacity-length,"%s\n",window_key(ids[i]));
+    if (n<0 || (size_t)n>=capacity-length) return 0;
+    length+=n;
+  }
+  apply_other_windows(keep,restore,ids,count);
+  return length;
+}
+
 size_t windows_request(const char *request,char *reply,size_t capacity) {
   if (!strncmp(request,"desktop\t",8)) return desktop_request(request+8,reply,capacity);
   if (!strncmp(request,"split\t",6)) return split_request(request+6,reply,capacity);
@@ -1032,6 +1132,10 @@ size_t windows_request(const char *request,char *reply,size_t capacity) {
     bool minimize = !tile && op_length == 8 && !memcmp(request,"minimize",8);
     if (id == WIN_NONE) error = "unknown";
     else if (!windows[id].open) error = "closed";
+    else if (!tile && !strncmp(request,"minimize-others\t",16))
+      return other_request(request,id,false,reply,capacity);
+    else if (!tile && !strncmp(request,"restore-others\t",15))
+      return other_request(request,id,true,reply,capacity);
     else if (focus || minimize) {
       if (windows[WIN_INSTALL].open || !(focus ? window_activate(id) : window_minimize(id)))
         error = "unavailable";
@@ -1220,6 +1324,7 @@ static const char *move_windows(const enum WinId *ids,size_t count,unsigned numb
     unsigned origin = window_desktops[id];
     if (origin == number-1) continue;
     if (desktops[origin].fullscreen == id) desktops[origin].fullscreen = WIN_NONE;
+    hidden_by_group[id]=false;
     window_desktops[id] = (uint8_t)(number-1);
   }
   fit_desktop_windows(number-1);
@@ -1248,7 +1353,10 @@ bool windows_desktop_close(unsigned number) {
   }
   unsigned destination = neighbor - (neighbor > removed);
   for (enum WinId id=0;id<WIN_COUNT;++id) {
-    if (window_desktops[id] == removed) window_desktops[id] = (uint8_t)destination;
+    if (window_desktops[id] == removed) {
+      hidden_by_group[id]=false;
+      window_desktops[id] = (uint8_t)destination;
+    }
     else if (window_desktops[id] > removed) --window_desktops[id];
   }
   --desktop_count;
@@ -1308,7 +1416,7 @@ static void prepare_background_window(enum WinId id,unsigned number) {
   reset_window_layout(id);
   windows[id].open = true;
   windows[id].minimized = false;
-  open_windows |= UINT64_C(1) << id;
+  open_windows[id/64] |= UINT64_C(1) << (id%64);
   raise_window(id);
 }
 
@@ -1361,7 +1469,8 @@ void window_open(enum WinId id) {
   }
   if (window_is_content(id)) app_view_bind(id);
   p->open = true;
-  open_windows |= UINT64_C(1) << id;
+  open_windows[id/64] |= UINT64_C(1) << (id%64);
+  hidden_by_group[id]=false;
   p->minimized = false;
   raise_window(id);
   if (file_picker_belongs_to(id)) {
@@ -1429,8 +1538,9 @@ void window_close(enum WinId id) {
   if (id == WIN_FOLLOWUPS) desktop_followup_close();
   for (unsigned desktop=0;desktop<desktop_count;++desktop)
     if (desktops[desktop].fullscreen == id) desktops[desktop].fullscreen = WIN_NONE;
+  hidden_by_group[id]=false;
   windows[id].open = windows[id].minimized = false;
-  open_windows &= ~(UINT64_C(1) << id);
+  open_windows[id/64] &= ~(UINT64_C(1) << (id%64));
   windows[id].pinned = false;
   layers_dirty = true;
   windows[id].placement = WINDOW_FLOATING;
@@ -1458,6 +1568,7 @@ void window_close(enum WinId id) {
   if (id == WIN_QUICK_LAUNCH) quick_launch_close();
   if (id == WIN_CLIPBOARD_HISTORY) clipboard_view_close();
   if (id == WIN_CHARACTERS) character_view_close();
+  if (id == WIN_PDF_READER || id == WIN_IMAGE_VIEWER) files_reader_close(id);
   if (id == WIN_CALCULATOR) calculator_close();
   if (id == WIN_THREAD_OPTIONS) thread_options_close();
   if (id == WIN_NOTIFICATIONS) notification_view_close();
@@ -1475,7 +1586,10 @@ enum WinId window_at(int x,int y) {
   const enum WinId *layers = window_layers();
   for (int i = WIN_COUNT-1; i >= 0; --i) {
     const struct Window *p = &windows[layers[i]];
-    if (window_visible(layers[i]) && has(x,y,p->x,p->y,p->w,p->h)) return layers[i];
+    if (!window_visible(layers[i]) || !has(x,y,p->x,p->y,p->w,p->h)) continue;
+    const struct Window *chat=&chat_layer()->frame;
+    if (behind_chat(layers[i]) && has(x,y,chat->x,chat->y,chat->w,chat->h)) continue;
+    return layers[i];
   }
   return WIN_NONE;
 }
@@ -1629,6 +1743,7 @@ static void commit_layout(unsigned desktop,const enum WinId *ids,size_t count,
     // 只調整目標桌面的堆疊，保留前景組字、拖曳及鍵盤狀態。
     desktops[desktop].reveal = SHOW_WINDOWS;
     for (size_t i=count;i>0;--i) {
+      hidden_by_group[ids[i-1]]=false;
       windows[ids[i-1]].minimized = false;
       raise_window(ids[i-1]);
     }
@@ -1660,6 +1775,10 @@ static const struct {
   size_t count;
   enum WindowPlacement slots[4];
 } group_layouts[GROUP_LAYOUT_COUNT] = {
+  [GROUP_LEFT_MAIN]={"left-main",2,{WINDOW_LEFT_TWO_THIRDS,WINDOW_RIGHT_THIRD}},
+  [GROUP_RIGHT_MAIN]={"right-main",2,{WINDOW_RIGHT_TWO_THIRDS,WINDOW_LEFT_THIRD}},
+  [GROUP_TOP_MAIN]={"top-main",2,{WINDOW_TOP_TWO_THIRDS,WINDOW_BOTTOM_THIRD}},
+  [GROUP_BOTTOM_MAIN]={"bottom-main",2,{WINDOW_BOTTOM_TWO_THIRDS,WINDOW_TOP_THIRD}},
   [GROUP_ROWS]={"rows",3,{WINDOW_TOP_THIRD,WINDOW_MIDDLE_THIRD,WINDOW_BOTTOM_THIRD}},
   [GROUP_THIRDS]={"thirds",3,{WINDOW_LEFT_THIRD,WINDOW_CENTER_THIRD,WINDOW_RIGHT_THIRD}},
   [GROUP_LEFT_STACK]={"left-stack",3,{WINDOW_LEFT,WINDOW_TOP_RIGHT,WINDOW_BOTTOM_RIGHT}},
@@ -2272,20 +2391,20 @@ static void draw_keyboard_adjustment(void) {
   row_label(x+12,58,width-24,21,confirm,DIM,1,false);
 }
 
-void windows_draw(void (*content)(enum WinId, int, int)) {
+static void draw_layer(void (*content)(enum WinId, int, int),bool below) {
   enum WinId focus = window_focus();
   const enum WinId *layers = window_layers();
   for (int i = 0; i < WIN_COUNT; i++) {
     enum WinId id = layers[i];
     const struct Window *p = &windows[id];
-    if (!window_visible(id))
+    if (!window_visible(id) || behind_chat(id)!=below)
       continue;
     if (window_is_content(id)) app_view_bind(id);
     control_hint_owner(id);
     linux_protect_retained_rect(p->x-1,p->y-1,p->w+2,p->h+2);
     draw_frame(id,p,id == focus ? TITLE_SURFACE : ROW_SURFACE,true);
     int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
-    bool draws_image = id == WIN_BROWSER || window_is_content(id) || (id == WIN_FILES && files_image_visible());
+    bool draws_image = id == WIN_PDF_READER || id == WIN_IMAGE_VIEWER || id == WIN_BROWSER || window_is_content(id) || (id == WIN_FILES && files_image_visible());
     if (draws_image && content_covered(layers,i)) {
       /* 客體仍接收新尺寸與畫格。3D 場景則保留原本的渲染回呼。 */
       if (!window_is_content(id) || app_view_prepare_web(w, h))
@@ -2300,6 +2419,12 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
     linux_viewport(0, 0, 0, 0, 0, 0);
   }
   control_hint_owner(WIN_NONE);
+}
+void windows_draw_behind_chat(void (*content)(enum WinId, int, int)) {
+  if (!chat_layer()->frame.pinned) draw_layer(content,true);
+}
+void windows_draw(void (*content)(enum WinId, int, int)) {
+  draw_layer(content,false);
   int index = 0;
   for (int i = 0; i < WIN_COUNT; i++)
     if (minimized_tile_visible(i)) {
@@ -2316,11 +2441,58 @@ void windows_draw(void (*content)(enum WinId, int, int)) {
   }
   draw_locker();
 }
+static struct ControlRect chat_button(const struct Window *p,bool zoom) {
+  return (struct ControlRect){p->x+p->w-(zoom ? 40 : p->pinned ? 40 : 78),3+p->y,33,26};
+}
+void windows_chat_controls(void) {
+  const struct Window *p=&chat_layer()->frame;
+  struct ControlRect pin=chat_button(p,false);
+  rounded(pin.x,pin.y,pin.w,pin.h,8,p->pinned ? TINT : WINDOW_CONTROL);
+  linux_icon(IC_PIN,pin.x+8,pin.y+5,16,p->pinned ? ACCENT : DIM,0);
+  control_hint(pin,p->pinned ? T_chat_float : T_chat_fix);
+  if (!p->pinned) {
+    struct ControlRect zoom=chat_button(p,true);
+    bool full=p->placement==WINDOW_MAXIMIZED;
+    frame_button(zoom.x,zoom.y,theme_drawing(),full ? IC_RESTORE : IC_MAXIMIZE,WINDOW_CONTROL,DIM);
+    control_hint(zoom,full ? T_window_restore : T_window_maximize);
+  }
+}
+
+static bool chat_at(int x,int y) {
+  const struct Window *p=&chat_layer()->frame;
+  return chat_visible() && has(x,y,p->x,p->y,p->w,p->h);
+}
+static bool press_chat(int x,int y) {
+  struct ChatLayer *layer=chat_layer();
+  struct Window *p=&layer->frame;
+  if (control_contains(chat_button(p,false),x,y)) {
+    p->pinned=!p->pinned;
+    if (p->pinned) memset(layer->behind,0,sizeof layer->behind);
+    else layer->positioned=true;
+    desktop_invalidate();
+    return true;
+  }
+  if (p->pinned) return false;
+  if (window_focus()!=WIN_NONE) desktop_commit_input();
+  for (enum WinId i=0;i<WIN_COUNT;++i)
+    layer->behind[i]=window_visible(i) && !windows[i].pinned && i!=WIN_FILE_PICKER && i!=WIN_INSTALL && !file_picker_belongs_to(i);
+  layers_dirty=true;
+  desktop_invalidate();
+  if (control_contains(chat_button(p,true),x,y)) {
+    place_window(p,p->placement==WINDOW_MAXIMIZED ? WINDOW_FLOATING : WINDOW_MAXIMIZED,window_bounds(p));
+    return true;
+  }
+  unsigned edges=edge_at(p,x-p->x,y-p->y);
+  if (!edges && y-p->y>=CHAT_CAPTION_HEIGHT) return false;
+  grab_window(WIN_NONE,p,x,y,edges);
+  chat_drag=true;
+  return true;
+}
 static enum CursorShape edge_cursor(unsigned edges) {
   return cursor_for_edges(edges&EDGE_LEFT,edges&EDGE_RIGHT,edges&EDGE_TOP,edges&EDGE_BOTTOM);
 }
 enum CursorShape windows_drag_cursor(void) {
-  if (drag!=WIN_NONE) return edge_cursor(resize_edges);
+  if (chat_drag || drag!=WIN_NONE) return edge_cursor(resize_edges);
   if (windows_splitting()) return split_drag.axis==SPLIT_COLUMNS ? POINTER_HORIZONTAL : POINTER_VERTICAL;
   enum CursorShape widget=desktop_design_drag_cursor();
   return widget!=POINTER_ARROW ? widget : files_drag_cursor();
@@ -2331,6 +2503,12 @@ enum CursorShape windows_cursor_shape(int x,int y) {
   enum SplitAxis axis=split_hit(x,y);
   if (axis!=SPLIT_AXES) return axis==SPLIT_COLUMNS ? POINTER_HORIZONTAL : POINTER_VERTICAL;
   enum WinId id=window_at(x,y);
+  if (id==WIN_NONE && chat_at(x,y)) {
+    const struct Window *p=&chat_layer()->frame;
+    if (control_contains(chat_button(p,false),x,y) ||
+        (!p->pinned && control_contains(chat_button(p,true),x,y))) return POINTER_HAND;
+    if (!p->pinned) return edge_cursor(edge_at(p,x-p->x,y-p->y));
+  }
   if (id==WIN_NONE) return desktop_design_cursor(x,y);
   if (file_picker_belongs_to(id)) return POINTER_ARROW;
   const struct Window *p=&windows[id];
@@ -2354,8 +2532,9 @@ bool windows_press(int x, int y,
     window_activate(minimized);
     return true;
   }
-  if (grab_split(x,y)) return true;
   enum WinId id = window_at(x,y);
+  if (id==WIN_NONE && chat_at(x,y)) return press_chat(x,y);
+  if (grab_split(x,y)) return true;
   if (id != WIN_NONE) {
     const struct Window *p = &windows[id];
     int xx = x - p->x, yy = y - p->y;
@@ -2431,7 +2610,8 @@ static enum WindowPlacement placement_at(const struct Window *p, int x, int y) {
 bool window_resizing(enum WinId id) { return id != WIN_NONE && drag == id && resize_edges; }
 
 void windows_cancel_move(void) {
-  if (drag == WIN_NONE && !windows_adjusting() && !windows_splitting()) return;
+  if (!chat_drag && drag == WIN_NONE && !windows_adjusting() && !windows_splitting()) return;
+  chat_drag=false;
   adjust.window = WIN_NONE;
   drag = WIN_NONE;
   snap_preview = WINDOW_FLOATING;
@@ -2584,9 +2764,8 @@ bool windows_move(int x, int y, bool down) {
     }
     return true;
   }
-  if (drag == WIN_NONE)
-    return false;
-  struct Window *p = &windows[drag];
+  if (!chat_drag && drag == WIN_NONE) return false;
+  struct Window *p = chat_drag ? &chat_layer()->frame : &windows[drag];
   if (!p->open || p->minimized) {
     windows_cancel_move();
     return true;
@@ -2622,13 +2801,13 @@ bool windows_move(int x, int y, bool down) {
     }
     p->x = bound(grabbed.left+delta_x,workspace.x,workspace.x+workspace.w-p->w);
     p->y = bound(grabbed.top+delta_y,workspace.y,workspace.y+workspace.h-p->h);
-    snap_preview = placement_at(p,x,y);
-  } else if (title_dragged) {
+    if (!chat_drag) snap_preview = placement_at(p,x,y);
+  } else if (!chat_drag && title_dragged) {
     enum WindowPlacement placement = placement_at(p,x,y);
     if (placement != WINDOW_FLOATING) place_window(p,placement,drag_restore);
   }
   if (!down) {
-    if (title_dragged || resize_edges) {
+    if (!chat_drag && (title_dragged || resize_edges)) {
       save_window_layout(drag);
       window_changed(drag);
     }
@@ -2765,8 +2944,10 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_VIDEO: return IC_PLAY;
   case WIN_MEDIA: return media_host_spotify() ? IC_VOLUME : media_host_streaming() ? IC_FILM : IC_PLAY;
   case WIN_VNC_SHARE: case WIN_YOURDESK: return IC_MONITOR;
+  case WIN_PDF_READER: return IC_FILE;
+  case WIN_IMAGE_VIEWER: return IC_IMAGE;
   case WIN_YOURDESK_HOST: case WIN_VNC_VIEWER: return IC_LINK;
-  case WIN_CONTENT: case WIN_CONTENT_2: case WIN_CONTENT_3: case WIN_CONTENT_4: case WIN_APP_REVIEW: case WIN_STARTUP_APPS: return IC_APPS;
+  case WIN_CONTENT: case WIN_CONTENT_2: case WIN_CONTENT_3: case WIN_CONTENT_4: case WIN_ANDROID: case WIN_APP_REVIEW: case WIN_STARTUP_APPS: return IC_APPS;
   case WIN_BROWSER: return browser_service() == BROWSER_SPOTIFY ? IC_VOLUME : browser_streaming() ? IC_FILM : IC_BROWSER;
   case WIN_NOTIFICATIONS: return IC_BELL;
   case WIN_THREAD_OPTIONS: case WIN_REPLY_QUESTION: return IC_CHAT;

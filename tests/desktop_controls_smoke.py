@@ -55,7 +55,7 @@ def check_focus():
     control = "desktop_control_focus_timer"
     with server("serve"):
         for query, name in [("查詢番茄鐘", status), ("開始番茄鐘", control),
-                            ("pause focus timer", control), ("pomodoro status", status)]:
+                            ("設定番茄鐘時長", control), ("pause focus timer", control), ("pomodoro status", status)]:
             first = call("--find-tools", query, "--limit", "1", "--json")["matches"][0]
             assert first["tool"]["name"] == name, first
         idle = dict(state="idle", duration_ms=1500000, remaining_ms=1500000)
@@ -72,15 +72,30 @@ def check_focus():
         assert call("--focus-timer", "--json")["state"] == "running"
         assert mcp(control, {"action": "reset"}) == idle
         assert call("--focus-timer", "status", "--json") == idle
+        for minutes in (5, 15, 45, 60, 25):
+            expected = dict(state="idle", duration_ms=minutes*60000, remaining_ms=minutes*60000)
+            assert mcp(control, {"action": f"set-{minutes}"}) == expected
+            assert call("--focus-timer", "--json") == expected
+        call("--focus-timer", "set-30", "--json", fail=True)
+        selected = call("--focus-timer", "set-45", "--json")
+        assert selected["duration_ms"] == 2700000
+        assert mcp(control, {"action": "start"})["duration_ms"] == 2700000
+        mcp(control, {"action": "set-15"}, fail=True)
+        paused = call("--focus-timer", "pause", "--json")
+        mcp(control, {"action": "set-5"}, fail=True)
+        assert mcp(status, {}) == paused
+        assert mcp(control, {"action": "reset"}) == selected
     with server("locked"):
         call("--focus-timer", "start", "--json", fail=True)
         mcp(status, {}, fail=True)
+        mcp(control, {"action": "set-5"}, fail=True)
         mcp(control, {"action": "start"}, fail=True)
     print("番茄鐘探索、狀態轉換、毫秒保留與鎖定檢查通過", flush=True)
 
 
 check_focus()
 if "--focus-only" in sys.argv:
+    subprocess.run(["/host", "focus-widget"], timeout=10, check=True)
     sys.exit(0)
 
 
@@ -182,3 +197,5 @@ with server("small"):
     assert "空間" in call("--widgets", "show", "calendar", "--json", fail=True)
     assert not call("--theme", "status", "--json")["widgets"]["calendar"]
     print("小螢幕空間不足時維持設定通過", flush=True)
+
+subprocess.run(["/host", "focus-widget"], timeout=10, check=True)

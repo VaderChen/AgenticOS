@@ -1,0 +1,14 @@
+#!/bin/sh
+# 桌面共用帳號可能使用 runaspw 與 runas_default 驗證管理者密碼。
+# 僅為執行指令指定 root。帳號、密碼及允許的命令仍由系統 sudo 驗證。
+for arg do
+    case "$arg" in
+        --) break ;;
+        -u*|--user|--user=*|-l|-ll|--list|-v|--validate|-k|-K|--reset-timestamp|--remove-timestamp|-V|--version|-h|--help|-e|--edit)
+            exec /usr/bin/sudo "$@" ;;
+        -n|-S|-A|-E|-H|-i|-s|-b|--non-interactive|--stdin|--askpass|--preserve-env|--set-home|--login|--shell|--background) ;;
+        -*) exec /usr/bin/sudo "$@" ;;
+        *) break ;;
+    esac
+done
+exec /usr/bin/sudo -u root "$@"

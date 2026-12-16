@@ -35,3 +35,16 @@ assert.equal(small.releases[0].applications.apps[0].source.url, undefined);
 assert.deepEqual(small.releases.map(releaseAssets), rows.map(releaseAssets));
 assert.deepEqual(small.releases.at(-1), rows.at(-1));
 console.log('舊版下載網址可還原，跨站檔案及最新版維持完整');
+
+const history = structuredClone(small.releases);
+for (const row of history) {
+    for (const app of row.applications.apps) delete app.source.url;
+    row.repositories.arm = {path:'arm/index',url:'https://example.org/arm/index',sha256:'索引'};
+    row.packages.arm = [{path:'arm/desktop',url:'https://example.org/arm/desktop',sha256:'桌面'},
+        {path:'arm/tool',url:'https://other.example.org/arm/tool',sha256:'工具'}];
+}
+const packed = JSON.parse(encodeCatalog(history, Buffer.byteLength(encodeCatalog(history))-1));
+assert.equal(packed.releases[0].packages.arm[0].url, undefined);
+assert.deepEqual(packed.releases.map(releaseAssets), history.map(releaseAssets));
+assert.deepEqual(packed.releases.at(-1), history.at(-1));
+console.log('舊版系統套件網址可還原，跨站及當版網址不變');

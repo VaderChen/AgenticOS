@@ -49,7 +49,7 @@ async function check(engine,locale) {
     const ready=()=>page.waitForSelector("#text:not([readonly])");
     const showing=n=>page.waitForFunction(index=>{
       const img=document.querySelector("#slide-show img");
-      return img?.naturalWidth>0 && document.querySelector("#slide-show output").textContent===index+" / 2";
+      return img?.naturalWidth>0 && img.closest("#slide-show").getAttribute("aria-busy")==="false" && document.querySelector("#slide-show output").textContent===index+" / 2";
     },n);
     await page.goto("https://office.test/");
     await page.evaluate(()=>window.dispatchEvent(new CustomEvent("agenticos-slide",{detail:"1-2"})));
@@ -268,6 +268,7 @@ async function check(engine,locale) {
     await command("next");
     await showing(2);
     assert.equal(await pixels(),0);
+    assert(await page.isDisabled("#show-redo"));
     await line(210);
     assert.deepEqual(await colors(),[0xffda29]);
     assert(await pixels()>100);
@@ -277,6 +278,9 @@ async function check(engine,locale) {
     await showing(1);
     assert.equal(await pixels(),firstInk);
     assert.deepEqual(await colors(),[0xed243e]);
+    await command("redoink");
+    assert.deepEqual(await colors(),[0xed243e,0x2574ff].sort());
+    assert(await page.isDisabled("#show-redo"));
     await command("laser");
     assert(await page.isHidden("#show-pen-color"));
     assert.equal(await page.getAttribute("#show-pen","aria-pressed"),"false");
@@ -284,10 +288,62 @@ async function check(engine,locale) {
     assert.equal(await page.getAttribute("#show-laser","aria-pressed"),"false");
     await page.keyboard.press("e");
     assert.equal(await pixels(),0);
+    await command("highlighter");
+    assert.equal(await page.getAttribute("#show-highlighter","aria-pressed"),"true");
+    assert.equal(await page.getAttribute("#show-pen","aria-pressed"),"false");
+    assert.equal(await page.inputValue("#show-pen-color"),"pen-yellow");
+    await page.mouse.move(230,177);
+    await page.mouse.down();
+    await page.mouse.move(470,177,{steps:8});
+    await page.mouse.move(230,177,{steps:8});
+    await page.mouse.up();
+    const maxAlpha=()=>page.locator("#show-ink").evaluate(c=>{
+      const rgba=c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+      let max=0;
+      for(let i=3;i<rgba.length;i+=4) max=Math.max(max,rgba[i]);
+      return max;
+    });
+    assert((await maxAlpha())>=100 && (await maxAlpha())<=104);
+    assert((await pixels())>firstInk);
+    const toolbarSize=()=>page.locator("#show-highlighter").evaluate(button=>{
+      const bar=button.parentElement, rect=bar.getBoundingClientRect();
+      return {fits:rect.left>=0 && rect.right<=innerWidth && bar.scrollWidth<=bar.clientWidth+1,
+              height:rect.height};
+    });
+    const wide=await toolbarSize();
+    assert(wide.fits && wide.height<90,JSON.stringify(wide));
+    await page.setViewportSize({width:360,height:540});
+    const compact=await toolbarSize();
+    assert(compact.fits && compact.height<160,JSON.stringify(compact));
+    await page.setViewportSize({width:780,height:540});
+    if(process.env.AOS_MARKER_CAPTURE && locale==="zh-TW")
+      await page.screenshot({path:process.env.AOS_MARKER_CAPTURE});
+    await page.selectOption("#show-pen-color","pen-green");
+    await command("next");
+    await showing(2);
+    assert.equal(await pixels(),0);
+    await command("previous");
+    await showing(1);
+    assert((await maxAlpha())>=100 && (await maxAlpha())<=104);
+    await page.click("#show-highlighter");
+    assert.equal(await page.getAttribute("#show-highlighter","aria-pressed"),"false");
+    await page.keyboard.press("h");
+    assert.equal(await page.inputValue("#show-pen-color"),"pen-green");
+    await command("undoink");
+    assert.equal(await pixels(),0);
+    await page.keyboard.press("y");
+    assert((await maxAlpha())>=100 && (await maxAlpha())<=104);
+    await command("undoink");
+    await command("clearink");
+    assert(await page.isDisabled("#show-redo"));
+    await command("pen");
+    assert.equal(await page.inputValue("#show-pen-color"),"pen-yellow");
     await line(200);
     await page.keyboard.press("z");
     assert.equal(await pixels(),0);
+    assert(await page.isEnabled("#show-redo"));
     await line(196);
+    assert(await page.isDisabled("#show-redo"));
     await command("pointer");
     await page.mouse.click(184,160);
     await showing(2);
@@ -320,6 +376,7 @@ async function check(engine,locale) {
     await page.keyboard.press("End");
     await showing(2);
     assert.equal(await page.getAttribute("#slide-show img","src"),second);
+    assert(await page.isDisabled("#show-back"),"尚未顯示的頁面不能納入紀錄");
     await page.keyboard.press("Escape");
     await ready();
     await page.keyboard.press("F5");
@@ -343,10 +400,122 @@ async function check(engine,locale) {
     }
     const within=n=>page.waitForFunction(n=>document.querySelector("#slide-show img")?.naturalWidth>0 &&
       document.querySelector("#slide-show output").textContent===n+" / 4",n);
+    // 非連續跳頁、返回後另開路徑、跨快取回看，不可混入前一次放映。
+    await command("start");
+    const visited=async n=>{
+      await within(n);
+      await page.waitForSelector('#slide-show[aria-busy="false"]');
+    };
+    await visited(1);
+    assert(await page.isDisabled("#show-back") && await page.isDisabled("#show-forward"));
+    await command(4);
+    await visited(4);
+    await page.click("#show-back");
+    await visited(1);
+    assert(await page.isDisabled("#show-back"));
+    await command("forward");
+    await visited(4);
+    await page.keyboard.press("[");
+    await visited(1);
+    await page.keyboard.press("]");
+    await visited(4);
+    await command("back");
+    await visited(1);
+    await command(2);
+    await visited(2);
+    assert(await page.isDisabled("#show-forward"));
+    await command(3);
+    await visited(3);
+    await command(4);
+    await visited(4);
+    for (const n of [3,2,1]) {
+      await command("back");
+      await visited(n);
+    }
+    await page.click("#show-forward");
+    await visited(2);
+    await command("end");
+    await ready();
+    // 標記順序與原始頁序不同。檢查重送指令、跳轉、循環、取消及退出清理。
+    await command("2-4");
+    await visited(2);
+    const marks=page.locator("#show-bookmarks");
+    assert(await marks.isHidden());
+    await command("nextmark");
+    await visited(2);
+    await command(4);
+    await visited(4);
+    await command("bookmark");
+    await command("bookmark");
+    assert.equal(await page.getAttribute("#show-bookmark","aria-pressed"),"true");
+    await command(2);
+    await visited(2);
+    await page.keyboard.press("m");
+    assert.deepEqual(await marks.locator("option").evaluateAll(nodes=>nodes.map(n=>n.value)),["","2","4"]);
+    await command("prevmark");
+    await visited(4);
+    await page.keyboard.press("n");
+    await visited(2);
+    await command("nextmark");
+    await visited(4);
+    await marks.selectOption("2");
+    await visited(2);
+    await page.keyboard.press("Shift+n");
+    await visited(4);
+    await command("unbookmark");
+    await command("unbookmark");
+    assert.equal(await marks.inputValue(),"");
+    await command("nextmark");
+    await visited(2);
+    await page.click("#show-bookmark");
+    assert(await marks.isHidden());
+    await command("bookmark");
+    await command("end");
+    await ready();
+    // 固定亂數，讓三頁的順序可重現，檢查自動循環、跳頁與瀏覽紀錄。
+    await command("2-4");
+    await visited(2);
+    assert(await marks.isHidden());
+    await command(3);
+    await visited(3);
+    await page.evaluate(()=>{
+      const random=Math.random;
+      Math.random=()=>0;
+      try { document.querySelector("#show-shuffle").click(); }
+      finally { Math.random=random; }
+    });
+    await command("shuffle");
+    assert.equal(await page.getAttribute("#show-shuffle","aria-pressed"),"true");
+    await command("next");
+    await visited(4);
+    await page.keyboard.press("ArrowRight");
+    await visited(2);
+    await command("loop");
+    await command("3s");
+    await page.clock.fastForward(3100);
+    await visited(3);
+    await command("manual");
+    await command("back");
+    await visited(2);
+    await page.keyboard.press("Home");
+    await visited(3);
+    await command(1);
+    await visited(3);
+    await command("last");
+    await visited(2);
+    await command("ordered");
+    await command("ordered");
+    await command("next");
+    await visited(3);
+    await page.keyboard.press("s");
+    assert.equal(await page.getAttribute("#show-shuffle","aria-pressed"),"true");
+    await command("end");
+    await ready();
     const initial=requests.length;
     await span.fill("2-3");
     await page.click("#show-range + button");
-    await within(2);
+    await visited(2);
+    assert(await page.isDisabled("#show-back"));
     await page.keyboard.press("Home");
     await command(4);
     await within(2);
@@ -365,6 +534,7 @@ async function check(engine,locale) {
     assert.deepEqual(requests.slice(initial).map(r=>r.page),[2,3]);
     await command("3-3");
     await within(3);
+    assert(await page.isDisabled("#show-shuffle"));
     await command("loop");
     await command("3s");
     await page.clock.fastForward(6100);
@@ -377,7 +547,7 @@ async function check(engine,locale) {
     await page.click("#view-tab");
     assert.ok(await page.isHidden("#show-current") && await page.isHidden("#show-start"));
     assert.deepEqual(errors,[]);
-    console.log(engine.name(),locale,"範圍放映、自動放映、暫停、背景、循環、草稿、黑白屏、雷射筆、逐頁畫筆、復原、清除、快取、退出與文件模式通過");
+    console.log(engine.name(),locale,"瀏覽紀錄、範圍放映、自動放映、暫停、背景、循環、草稿、黑白屏、雷射筆、逐頁畫筆、螢光筆、復原、清除、快取、退出與文件模式通過");
   } finally { await browser.close(); }
 }
 (async()=>{

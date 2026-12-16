@@ -2,6 +2,61 @@
 
 在「開發工具」開啟「文字比對」。將原文放在左側、新版放在右側，按「比對」或 Ctrl + Enter。Mac 也能用 ⌘ + Enter。可選前後各 0 到 20 行，使用「上一處」和「下一處」檢視不同區塊。
 
+## 搜尋變更內容
+
+有兩處以上的變更時，在「區塊」下拉選單切換到「全部變更」、「只搜新增」或「只搜刪除」。輸入文字後會選取含有該文字的完整區塊。「上一處」和「下一處」只走訪符合的區塊。清空搜尋文字恢復全選，按 Esc 則保留搜尋結果並切回編號模式。可再按「反選」排除這些區塊。
+
+搜尋會逐行比對原始增刪文字，區分大小寫並保留空白，不搜尋未改動的前後文。比對時的忽略大小寫及空白選項只影響哪些行算作變更。只搜新增時，複製差異檔仍會保留同一區塊中的刪除行，以便套用。若只需要新增文字，請另選「新增行」複製格式。
+
+CLI 的 `--hunks`、MCP 的 `text_diff_select` 和 `text_diff` 轉換步驟的 `hunks` 均支援 `changed:文字`、`added:文字`、`removed:文字`。第一個冒號後為非空單行原文，可包含冒號和逗號。前置 `!` 可排除命中區塊。第一例只套用新增行含有「到期日」的區塊，第二例排除刪除行含有「備註」的區塊。
+
+```sh
+agenticos --text-diff --context 0 --hunks 'added:到期日' --output merged old.txt new.txt
+agenticos --text-diff --context 0 --hunks '!removed:備註' old.txt new.txt
+```
+
+## 批次選取區塊
+
+比對結果有兩處以上變更時，在「區塊」欄輸入編號就會即時更新選取範圍。「反選」會交換已選和未選的區塊。手動勾選時，欄位會自動把連續編號縮寫成範圍。
+
+| 輸入 | 選取結果 |
+|---|---|
+| `1-3,6` | 第 1 至 3 處和第 6 處 |
+| `!2-4,7` | 除了第 2 至 4 處和第 7 處以外的所有變更 |
+
+編號從 1 起算。範圍包含頭尾，驚嘆號只放在整串開頭。編號不可超出區塊總數，區間不能倒序或重疊。輸入無效時會暫停複製，按 Esc 可回到最近一次有效的選取。調整前後行數可能合併或拆開區塊，重新比對時會恢復全選。
+
+CLI 的 `--hunks`、MCP 的 `text_diff_select` 和 `text_diff` 轉換步驟都支援相同語法。例如保留第二至第四處的原文，套用其他變更。
+
+```sh
+agenticos --text-diff --context 0 --hunks '!2-4' --output merged old.txt new.txt
+```
+
+若排除全部區塊，桌面會停用複製。命令列的差異檔為空，合併結果為原文。JSON 中的 `equal` 表示原始比對結果是否相同，`hunks` 是選取後的區塊數。
+
+## 只取得變更行號
+
+在「複製格式」選「變更行號 (JSONL)」，勾選要檢查的區塊再複製。每段連續變更輸出一行 JSON，不包含原文。若同一區塊中間有未修改的行，會分成多筆紀錄。
+
+```sh
+agenticos --text-diff --context 0 --output ranges old.txt new.txt
+```
+
+例如原文是兩行 `甲`、`乙`，新版在最前面插入一行，再把 `乙` 換成兩行。輸出如下。
+
+```jsonl
+{"hunk":1,"old_start":1,"old_count":0,"new_start":1,"new_count":1}
+{"hunk":2,"old_start":2,"old_count":1,"new_start":3,"new_count":2}
+```
+
+`hunk` 是區塊編號。`old_start` 與 `new_start` 是原文與新版各自的起始行，從 1 起算。`old_count` 與 `new_count` 為各自的行數。行數為 0 代表該行前的插入位置，檔尾則為總行數加 1。使用 `--hunks 2` 時只會得到第二筆，原本的編號和行號都會保留。
+
+本機 MCP 可用 `text_diff_ranges`，從結果的 `text` 讀取 JSONL。相同內容回傳空字串。要篩選區塊或忽略空白，可在 `data_pipeline` 的 `text_diff` 步驟設定 `"output":"ranges"`。
+
+```json
+{"name":"text_diff_ranges","arguments":{"left":"甲\n乙\n","right":"新\n甲\n丙\n丁\n","context":"0"}}
+```
+
 ## 取得合併後的全文
 
 把「複製格式」設成「合併結果」，勾選要採用的區塊後按「複製」。未選取的區塊保留原文，已選取的區塊採用新版的增刪。原文與新版輸入欄不會被覆寫。若只想採用部分相鄰變更，可把前後行數調成 0 再選取。
@@ -54,16 +109,21 @@ agenticos --text-diff --ignore-case --whitespace trailing old.txt new.txt
 | 桌面選項 | CLI 與 MCP 的 `whitespace` | 比對方式 |
 | --- | --- | --- |
 | 精確比對 | `exact` | 預設，保留所有差異 |
+| 忽略行首空白 | `leading` | 只忽略行首的半形空格與 Tab，仍比對行內與行尾空白 |
+| 縮排寬度 · Tab 2、4、8 | `tabs2`、`tabs4`、`tabs8` | 依定位點比較行首縮排的寬度，保留行內和行尾空白 |
 | 忽略行尾空白 | `trailing` | 保留縮排，略過行尾的半形空格與 Tab |
 | 忽略首尾空白 | `edges` | 略過縮排與行尾空白，保留行內空白 |
 | 合併連續空白 | `collapse` | 將連續的半形空格與 Tab 當成一個空格，忽略行尾空白。行首或詞間從有空白變成無空白時仍會標示差異 |
 | 忽略所有空白 | `all` | 略過整行內的半形空格與 Tab，包括詞與詞之間的空格 |
 
-四種非精確模式都把 CRLF 和 LF 視為相同，仍會辨別新增的空白行、全形空格與檔尾有無換行。Python 等依賴縮排的程式碼建議採用精確比對或只忽略行尾空白。
+非精確模式都把 CRLF 和 LF 視為相同，仍會辨別新增的空白行、全形空格與檔尾有無換行。Python 等依賴縮排的程式碼建議採用精確比對或只忽略行尾空白。
+
+例如選 Tab 4，行首一個空格加一個 Tab 會前進到第 4 欄，與四個空格等寬。四個空格後再加一個 Tab 則會前進到第 8 欄。輸入區及差異預覽會一起調整 Tab 寬度。
 
 差異檔會保留原文中比對相同的行，實際變更的行則完整採用新版。反向還原時，請用套用差異檔後的結果。變更量過大而整段替換時，替換區內的空白也會一起更新。
 
 ```sh
+agenticos --text-diff --whitespace tabs4 old.txt new.txt
 agenticos --text-diff --whitespace trailing old.txt new.txt
 agenticos --text-diff --whitespace edges --context 0 --hunks 1,3 old.txt new.txt
 ```
@@ -112,7 +172,7 @@ agenticos --text-patch --reverse new.txt change.diff
 
 ## 本機 Agent 和 MCP
 
-先用 `text_diff` 取得所有變更，再把相同的文字與前後行數交給 `text_diff_select`。`hunks` 是以逗號分隔的編號字串。重複或不存在的編號會使整次查詢失敗。下例會插入第一行並更改末行，保留中間的 `b`。使用 `--transform` 或 `data_pipeline` 時，也能在 `text_diff` 步驟加上 `"hunks":"1,3"`。
+先用 `text_diff` 取得所有變更，再把相同的文字與前後行數交給 `text_diff_select`。`hunks` 是以逗號分隔的編號或範圍字串。重複或不存在的編號會使整次查詢失敗。下例會插入第一行並更改末行，保留中間的 `b`。使用 `--transform` 或 `data_pipeline` 時，也能在 `text_diff` 步驟加上 `"hunks":"1,3"`。
 
 ```json
 {"name":"text_diff_select","arguments":{"left":"a\nb\nc\nold","right":"insert\na\nc\nnew","context":"0","hunks":"1,3"}}

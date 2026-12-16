@@ -1,6 +1,7 @@
 "use strict";
 // 順序為繁體中文、英文、日文、韓文。僅翻譯介面，不修改訊息或使用者命名。
 const translations=new Map(`提問已結束，請重新整理。|Question closed. Refresh the chat.|質問は終了しました。更新してください。|질문이 종료되었습니다. 새로 고침하세요.
+比較驗收|Compare verification|確認結果を比較|검증 비교
 查看計畫|List plans|計画一覧|계획 목록
 交接摘要|Handoff summary|引き継ぎ概要|인수인계 요약
 維持臉部|Keep face|顔を維持|얼굴 유지
@@ -11,6 +12,8 @@ const translations=new Map(`提問已結束，請重新整理。|Question closed
 清除範圍|Clear area|範囲を解除|영역 지우기
 套用|Apply|適用|적용
 模型|Model|モデル|모델
+本地對話已關閉，請在設備的 AI 供應商設定中開啟。|Local chat is off. Enable it in AI provider settings on the device.|ローカルチャットはオフです。端末の AI プロバイダー設定で有効にしてください。|로컬 대화가 꺼져 있습니다. 기기의 AI 공급자 설정에서 켜세요.
+本地圖片生成已關閉，請在設備的 AI 供應商設定中開啟。|Local image generation is off. Enable it in AI provider settings on the device.|ローカル画像生成はオフです。端末の AI プロバイダー設定で有効にしてください。|로컬 이미지 생성이 꺼져 있습니다. 기기의 AI 공급자 설정에서 켜세요.
 所選模型無法使用，請重新整理。|Selected model unavailable. Refresh the page.|選択したモデルを利用できません。再読み込みしてください。|선택한 모델을 사용할 수 없습니다. 새로 고침하세요.
 新增附件|Add attachment|添付ファイルを追加|첨부 파일 추가
 一次只能加入一個附件。|Attach one file at a time.|添付できるのは一度に1件です。|한 번에 파일 하나만 첨부하세요.
@@ -49,6 +52,7 @@ HTTP 連線未加密。請僅在可信任的區域網路登入。|HTTP is unencr
 橫向|Landscape|横長|가로
 直向|Portrait|縦長|세로
 解析度|Resolution|解像度|해상도
+尚未安裝本地對話模型。|No local chat model installed.|ローカルチャットモデルがインストールされていません。|로컬 대화 모델이 설치되어 있지 않습니다.
 尚未設定生圖模型|No image model configured|画像モデル未設定|이미지 모델 미설정
 原圖預覽|Source preview|元画像のプレビュー|원본 미리보기
 輸入訊息|Message|メッセージ|메시지

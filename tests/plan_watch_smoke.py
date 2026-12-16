@@ -91,6 +91,45 @@ def smoke(binary, root):
         for ref,state in [(new,"ok"),(reference,"failed")]:
             raw=subprocess.check_output([binary,"--plan-evidence",ref,"--data-dir",root])
             assert json.loads(raw)["state"]==state
+    pending = plan["steps"][1]
+    with watch(key, "--until", "failure", "--tool", "SYSTEM_LOAD") as proc:
+        assert "new_readings" not in read(proc)
+        # 忽略重送、不同工具的失敗、無法判斷的回覆與成功結果。
+        pending["readings"].extend([second, dict(first, output='{"exit_code":3}'),
+                                    dict(second, output="not-json"), dict(second, output='{"exit_code":0}')])
+        save()
+        assert "new_readings" not in read(proc)
+        plan["inspection"] = dict(target="host_batch", calls=[dict(name="system_load", arguments={})],
+                                  readings=[dict(second, output='{"exit_code":1}')])
+        save()
+        failed = read(proc)
+        assert failed["new_readings"] == [failed["steps"][1]["batch"][0]["reference"]]
+        finished(proc)
+    with watch(key, "--tool", "cli.system_load", "--until", "success") as proc:
+        assert "new_readings" not in read(proc)
+        pending["readings"].extend(plan.pop("inspection")["readings"])
+        pending["readings"].append(dict(first, output='{"exit_code":0,"value":3}'))
+        save()
+        assert "new_readings" not in read(proc)
+        ok = dict(second, output='{"exit_code":0,"value":7}')
+        pending["readings"].extend([ok, ok, dict(ok, output='{"exit_code":0,"value":8}')])
+        save()
+        successful = read(proc)
+        assert len(set(successful["new_readings"])) == len(successful["new_readings"]) == 2
+        finished(proc)
+        for ref in successful["new_readings"]:
+            raw = subprocess.check_output([binary, "--plan-evidence", ref, "--data-dir", root])
+            evidence = json.loads(raw)
+            assert evidence["state"] == "ok" and "system_load" in str(evidence)
+    with watch(key, "--until", "reading", "--tool", "current_identity") as proc:
+        assert "new_readings" not in read(proc)
+        pending["readings"].append(dict(second, output='{"exit_code":5}'))
+        save()
+        assert "new_readings" not in read(proc)
+        pending["readings"].append(dict(first, output='{"exit_code":2}'))
+        save()
+        assert len(read(proc)["new_readings"]) == 1
+        finished(proc)
     with watch(key, "--until", "attention") as proc:
         assert read(proc)["next_action"] == "wait"
         plan["state"] = "paused"
@@ -118,6 +157,40 @@ def smoke(binary, root):
         finished(proc)
 
     plan["state"] = "running"
+    pending = plan["steps"][1]
+    pending["readings"] = [dict(command="cli.system_load", path="", output='{"exit_code":1}')]
+    save()
+    with watch("--state", "unresolved", "--until", "empty", "--timeout", "4") as proc:
+        assert read(proc)[0]["matched_step"]["step"] == 2
+        pending["readings"].append(dict(command="cli.system_load", path="", output='{"exit_code":0}'))
+        save()
+        assert read(proc) == []
+        finished(proc)
+    pending["readings"].pop()
+    save()
+    with watch("--state", "repeated", "--query", "tool:system_load", "--until", "match", "--timeout", "4") as proc:
+        assert read(proc) == []
+        pending["readings"].append(dict(command="cli.system_load", path="", output='{"exit_code":2}'))
+        save()
+        pair = read(proc)[0]["matched_step"]
+        assert pair["failure_reference"] != pair["reading_reference"]
+        finished(proc)
+    with watch("--state", "recovered", "--until", "match", "--timeout", "4") as proc:
+        assert read(proc) == []
+        pending["readings"].append(dict(command="cli.system_load", path="", output='{"exit_code":0}'))
+        save()
+        pair = next(row["matched_step"] for row in read(proc) if row["id"] == key)
+        assert pair["failure_reference"] != pair["reading_reference"]
+        finished(proc)
+    with watch("--state", "regressed", "--query", "tool:system_load", "--until", "match", "--timeout", "4") as proc:
+        assert read(proc) == []
+        pending["readings"].append(dict(command="cli.system_load", path="", output='{"exit_code":3}'))
+        save()
+        hit = next(row["matched_step"] for row in read(proc) if row["id"] == key)
+        assert hit["success_reference"] == pair["reading_reference"]
+        assert hit["failure_reference"] == hit["reading_reference"] != hit["success_reference"]
+        finished(proc)
+    del pending["readings"]
     plan["provider_retry"] = dict(attempts=1, at_ms=int(time.time()*1000)+700)
     save()
     before = (root / "desktop.json").read_bytes()
@@ -143,12 +216,15 @@ def smoke(binary, root):
         save()
         assert read(proc)["state"] == "cancelled"
         finished(proc)
-    for bad in [["--watch","--until","reading"], [key,"--until","reading"], ["--timeout", "1"], [key, "--until", "step"], ["--watch", "--until", "attention"],
+    for bad in [["--watch","--until","failure"], [key,"--until","success"],
+                [key,"--watch","--tool","system_load"], [key,"--watch","--until","step","--tool","system_load"],
+                [key,"--watch","--until","reading","--tool",""], [key,"--watch","--until","success","--tool","--json"],
+                ["--watch","--until","reading"], [key,"--until","reading"], ["--timeout", "1"], [key, "--until", "step"], ["--watch", "--until", "attention"],
                 [key, "--watch", "--until", "match"], ["--watch", "--until", "empty"],
                 ["--watch", "--timeout", "0"], ["--watch", "--timeout", "86401"]]:
         result = subprocess.run([*args, *bad], capture_output=True, timeout=3)
         assert result.returncode != 0 and not result.stdout, bad
-    print("計畫步驟、提問、篩選、重試到期、追蹤逾時與終止通過")
+    print("計畫步驟、提問、指定工具成功與失敗、篩選、重試到期、追蹤逾時與終止通過")
 
 
 if __name__ == "__main__":

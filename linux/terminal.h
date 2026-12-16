@@ -4,7 +4,7 @@
 #include <stdint.h>
 enum { TERMINAL_TAB_STRIP = 38, TERMINAL_CONTENT_TOP = TERMINAL_TAB_STRIP + 46,
        TERMINAL_TABS = 8, TERMINAL_PANES = 2,
-       TERMINAL_POLL_FDS = TERMINAL_TABS * TERMINAL_PANES + 3, TERMINAL_TABS_REPLY = 1280,
+       TERMINAL_POLL_FDS = TERMINAL_TABS * TERMINAL_PANES + 4, TERMINAL_TABS_REPLY = 1280,
        TERMINAL_TAB_LAYOUT_LIMIT = 6 + 102 + TERMINAL_PANES * 4098,
        TERMINAL_LAYOUT_LIMIT = 6 + TERMINAL_TABS * (TERMINAL_TAB_LAYOUT_LIMIT - 6) };
 struct pollfd;
@@ -12,6 +12,8 @@ int terminal_fd(bool vault);
 size_t terminal_waiters(struct pollfd *waiters);
 bool terminal_reap_pending(void);
 void terminal_open(bool vault, const char *request);
+unsigned char terminal_open_draft(const char *draft, size_t size);
+bool terminal_install_office(void);
 bool terminal_can_open_tab(void);
 void terminal_open_directory(const char *directory);
 uint64_t terminal_open_editor(const char *file);
@@ -94,3 +96,22 @@ bool terminal_copy_selection(char *text, size_t capacity);
 bool terminal_can_export(bool selection);
 void terminal_export(bool selection);
 bool terminal_export_tap(int x, int y, int width);
+
+void terminal_agent_close(void);
+void terminal_agent_retry(void);
+bool terminal_agent_link_at(int x,int y,bool open);
+bool terminal_agent_copy_link(bool copy);
+bool terminal_agent_copied(void);
+bool terminal_agent_copy_shortcut(void);
+unsigned terminal_agent_notice(void);
+bool terminal_agent_cursor(int *x,int *y,int *height);
+bool terminal_agent_root(void);
+bool terminal_agent_draw(const char *id,int w,int h,int top);
+void terminal_agent_key(unsigned key,bool shift,bool control,bool alt);
+void terminal_agent_scroll(int delta);
+void terminal_agent_text(const char *text,bool paste);
+void terminal_agent_login(const char *id);
+
+enum TerminalBarAction { BAR_IGNORE, BAR_HANDLED, BAR_DO_COPY, BAR_DO_PASTE };
+enum TerminalBarAction terminal_bar_tap(int x,int y,int w);
+bool terminal_settings_hit(int x,int y,int w);

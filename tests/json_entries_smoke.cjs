@@ -35,7 +35,11 @@ bad.push(["strip-nulls",nested(129)],["strip-nulls-jsonl",dirty+"\n\n[1,]"]);
 const sourceKeys=String.raw`{"HTTPServer2ID":9007199254740993,"user_names":[{"Full Name":-0,"_API_KEY_":1e999,"__proto__":null}],"not.a.key":"keep_Me","中文名":2,"\u0061":1,"x-y":true}`;
 const camel=String.raw`{"httpServer2Id":9007199254740993,"userNames":[{"fullName":-0,"_apiKey_":1e999,"__proto__":null}],"not.a.key":"keep_Me","中文名":2,"\u0061":1,"xY":true}`;
 const snake=String.raw`{"http_server2_id":9007199254740993,"user_names":[{"full_name":-0,"_api_key_":1e999,"__proto__":null}],"not.a.key":"keep_Me","中文名":2,"\u0061":1,"x_y":true}`;
-for(const [mode,want] of [["camel-keys",camel],["snake-keys",snake]]) {
+const pascal=String.raw`{"HttpServer2Id":9007199254740993,"UserNames":[{"FullName":-0,"_ApiKey_":1e999,"__Proto__":null}],"not.a.key":"keep_Me","中文名":2,"A":1,"XY":true}`;
+const kebab=String.raw`{"http-server2-id":9007199254740993,"user-names":[{"full-name":-0,"_api-key_":1e999,"__proto__":null}],"not.a.key":"keep_Me","中文名":2,"\u0061":1,"x-y":true}`;
+const constant=String.raw`{"HTTP_SERVER2_ID":9007199254740993,"USER_NAMES":[{"FULL_NAME":-0,"_API_KEY_":1e999,"__PROTO__":null}],"not.a.key":"keep_Me","中文名":2,"A":1,"X_Y":true}`;
+const styles=[["camel-keys",camel],["snake-keys",snake],["pascal-keys",pascal],["kebab-keys",kebab],["constant-keys",constant]];
+for(const [mode,want] of styles) {
     valid.push([mode,sourceKeys,want],[mode+"-jsonl",sourceKeys+"\n\nnull\n"+sourceKeys,want+"\nnull\n"+want]);
     const collision=String.raw`[{"user_id":null,"user\u0049d":1}]`;
     bad.push([mode,collision],[mode,'{"x":0,"x":1}'],[mode,nested(129)],[mode+"-jsonl",sourceKeys+"\n\n"+collision]);
@@ -49,12 +53,15 @@ for(const [mode,text,want] of valid) {
     assert.equal(JSON.parse(reply.split("\n").at(-1)).result.structuredContent.text,want);
 }
 for(const [mode,text] of bad) run(["--json-tools",mode],text,true);
-for(const mode of ["entries","from-entries","strip-nulls","strip-nulls-jsonl","camel-keys","snake-keys","camel-keys-jsonl","snake-keys-jsonl"])
+for(const mode of ["entries","from-entries","strip-nulls","strip-nulls-jsonl",...styles.flatMap(([mode])=>[mode,mode+"-jsonl"])])
     assert.match(run(["--find-tools","app:development.json param:mode="+mode]),/cli\.json_tools/);
+for(const query of ["JSON 鍵名轉大駝峰","JSON kebab-case","JSON SCREAMING_SNAKE_CASE","JSON キーをパスカルケースに変換","JSON 키 케밥 케이스"]){
+    assert.equal(JSON.parse(run(["--find-tools",query,"--limit","1","--json"])).matches[0].tool.name,"json_tools");
+}
 console.log("內建套件雜湊、CLI、轉換流程、MCP 和工具探索通過");
 (async()=>{
     for(const engine of [chromium,webkit]){
-        const browser=await engine.launch();
+        const browser=await engine.launch(engine===webkit && process.env.WEBKIT_BIN?{executablePath:process.env.WEBKIT_BIN}:{});
         try {
             for(const [locale,width] of [["zh-TW",820],["en",360],["ja",620],["ko",360]]){
                 const page=await browser.newPage({locale,viewport:{width,height:720}});
@@ -69,7 +76,11 @@ console.log("內建套件雜湊、CLI、轉換流程、MCP 和工具探索通過
                 for(const [mode,text,want] of [...valid,...bad]){
                     if(mode.endsWith("-jsonl") && await page.isHidden("#lines"))await page.click("#jsonl");
                     await page.fill("#source",text);
-                    await page.click("#"+mode);
+                    if(mode.includes("-keys")){
+                        const menu=mode.endsWith("-jsonl")?"#key-style-jsonl":"#key-style";
+                        await page.selectOption(menu,mode);
+                        assert.equal(await page.inputValue(menu),"");
+                    }else await page.click("#"+mode);
                     assert.equal(await page.inputValue("#result"),want??"",text);
                     assert.equal(await page.inputValue("#source"),text);
                     assert.equal(await page.isDisabled("#copy"),want===undefined);

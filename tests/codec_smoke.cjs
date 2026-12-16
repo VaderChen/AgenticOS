@@ -13,16 +13,16 @@ const pkg=JSON.parse(apps.find(app=>app.id==="development.codec").package);
 assert.equal(pkg.category,"development");
 const dumpOnly=process.env.CODEC_TEST_DUMP==="1";
 const xmlOnly=process.env.CODEC_TEST_XML==="1";
-const formats=["utf8","base64","base64url","base32","base32hex","hex","url","form","json-string","xml-text","codepoints","unicode-escape","binary","octal","json-bytes","hex-array","hex-escape","utf8-lf","utf8-crlf","utf8-cr","hexdump","quoted-printable"];
+const formats=["utf8","base64","base64url","base32","base32hex","base58","ascii85","base85","z85","hex","url","form","json-string","xml-text","codepoints","unicode-escape","binary","octal","json-bytes","hex-array","hex-escape","utf8-lf","utf8-crlf","utf8-cr","hexdump","quoted-printable","utf16le-hex","utf16be-hex"];
 const lookup=JSON.parse(invoke(["--find-tools","解碼 Base64","--limit","1","--json"])).matches[0];
 assert.equal(lookup.tool.name,"data_codec");
 for(const field of ["from","to"])assert.deepEqual(lookup.tool.parameters.properties[field].enum,formats);
 const raw=Buffer.from(Array.from({length:256},(_,i)=>i));
-if(!xmlOnly && !dumpOnly) for(const format of formats.filter(f=>!f.startsWith("utf8-")&&!["utf8","json-string","xml-text","codepoints","unicode-escape"].includes(f))) {
+if(!xmlOnly && !dumpOnly) for(const format of formats.filter(f=>!f.startsWith("utf8-")&&!f.startsWith("utf16")&&!["utf8","json-string","xml-text","codepoints","unicode-escape"].includes(f))) {
   const encoded=invoke(["--codec","raw",format],raw);
   assert.deepEqual(invoke(["--codec",format,"raw"],encoded),raw);
 }
-assert.equal(pkg.revision,9);
+assert.equal(pkg.revision,12);
 const eol={"utf8-lf":"\n","utf8-crlf":"\r\n","utf8-cr":"\r"};
 const mixed="\uFEFF甲\r\n\r🧩\nB\r";
 for(const [format,sep] of Object.entries(eol)){
@@ -40,6 +40,8 @@ if(!xmlOnly && !dumpOnly) for(const [format,expected] of [["base32","MZXW6YTBOI=
   assert.equal(invoke(["--codec",format,"utf8"],expected.toLowerCase()).toString(),"foobar");
 }
 const invalid=[
+  ["utf16le-hex","41"],["utf16be-hex","D800"],["utf16le-hex","00DC"],
+  ["utf16be-hex","D8000041"],["utf16le-hex","FFFF0"],["utf16be-hex","00GG"],
   ...["&nbsp;","<tag/>","&amp","&#0;","&#xD800;","&#x110000;","&#xFFFE;","&#x+41;","&#-1;","&#; ","]]>"].map(input=>["xml-text",input]),
   ["codepoints","U+D800"],["codepoints","U+110000"],["codepoints","U+123"],["codepoints","U+0041U+0042"],
   ["unicode-escape","\\uD800"],["unicode-escape","\\uDC00"],["unicode-escape","\\uD800\\u0041"],
@@ -50,12 +52,15 @@ for(const [format,input] of [...invalid,["utf8","a".repeat(1048577)]]) {
   assert.notEqual(run.status,0);
   assert.equal(run.stdout.length,0);
 }
-const text="中文 + /? &~*=\"\\\t 🧩\n日本語 한국어";
+const original="中文 + /? &~*=\"\\\t 🧩\n日本語 한국어";
+// 讓 LF 與 CRLF 版本的位元組長度皆為 4 的倍數，以便測試嚴格的 Z85。
+const lines=original+"\nA\nB\nC";
+const text=lines+".".repeat((4-Buffer.byteLength(lines)%4)%4);
 const expected=Object.fromEntries(formats.map(format=>[format,invoke(["--codec","utf8",format],text).toString()]));
 assert.equal(expected.form,new URLSearchParams({x:text}).toString().slice(2));
 assert.equal(expected["json-string"],JSON.stringify(text));
 async function check(engine) {
-  const browser=await engine.launch();
+  const browser=await engine.launch(engine===webkit && process.env.WEBKIT_PATH ? {executablePath:process.env.WEBKIT_PATH} : {});
   try {
     for(const [locale,width] of [["zh-TW",820],["en",360],["ko",620],["ja",360]]) {
       const page=await browser.newPage({locale,viewport:{width,height:620}});
@@ -68,6 +73,37 @@ async function check(engine) {
       await page.goto("https://codec.test/");
       assert.equal(await page.title(),pkg.name[locale]);
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      for(const format of ["utf16le-hex","utf16be-hex"]){
+        const sample="\uFEFF中文🧩日本語한국어";
+        const bytes=Buffer.from(sample,"utf16le");
+        if(format==="utf16be-hex") bytes.swap16();
+        await page.selectOption("#from","utf8");
+        await page.selectOption("#to",format);
+        await page.fill("#source",sample);
+        await page.click("#convert");
+        assert.equal(await page.inputValue("#result"),bytes.toString("hex").toUpperCase());
+        await page.click("#swap");
+        assert.equal(await page.inputValue("#result"),sample);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      }
+      for(const format of ["base58","ascii85","base85","z85"]){
+        await page.selectOption("#from","hex");
+        await page.selectOption("#to",format);
+        const sample=Buffer.concat([Buffer.alloc(4),raw,Buffer.from(format==="z85"?[255,1,3,0]:[255,1,3])]);
+        await page.fill("#source",sample.toString("hex"));
+        await page.click("#convert");
+        assert.equal(await page.inputValue("#result"),invoke(["--codec","raw",format],sample).toString());
+        await page.click("#swap");
+        assert.equal(await page.inputValue("#result"),sample.toString("hex").toUpperCase());
+        await page.fill("#source",format==="ascii85"?"!z":format==="z85"?"#####":"~~~~~");
+        await page.click("#convert");
+        assert.ok(await page.locator("#status.invalid").count());
+      }
+      if(process.env.CODEC_TEST_85==="1"){
+        assert.deepEqual(errors,[]);
+        await page.close();
+        continue;
+      }
       const qp="quoted-printable";
       await page.selectOption("#from","hex");
       await page.selectOption("#to",qp);
@@ -211,6 +247,7 @@ async function check(engine) {
       assert.deepEqual(errors,[]);
       await page.close();
     }
+    if(process.env.CODEC_TEST_85==="1")return console.log(engine.name(),"四語 Base58、ASCII85、Base85、Z85、交換和錯誤輸入通過");
     if(process.env.CODEC_TEST_MAIL==="1")return console.log(engine.name(),"四語郵件本文編解碼、長行、交換、錯誤輸入通過");
     const pairs=xmlOnly||dumpOnly?2*formats.length-1:formats.length**2;
     const scope=dumpOnly?"十六進位傾印":xmlOnly?"XML":"編解碼";

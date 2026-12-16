@@ -369,7 +369,7 @@ bool clipboard_has_text(void) {
   /* 主機是否有文字由 VirtualBox 當下的分享模式及剪貼簿決定。 */
   return local || (host_formats & FORMAT_TEXT) || clipboard_guest_available();
 }
-bool clipboard_copy(const char *text) {
+static bool clipboard_write(const char *text,bool history) {
   if (!text || !*text) return false;
   if (!local) local = malloc(CLIPBOARD_CAPACITY);
   if (!local) return false;
@@ -378,7 +378,7 @@ bool clipboard_copy(const char *text) {
   explicit_bzero(local, CLIPBOARD_CAPACITY);
   clipboard_append(local, CLIPBOARD_CAPACITY, text);
   recalled = false;
-  remember(local);
+  if (history) remember(local);
   if (!*local) return false;
   if (linux_host_fullscreen_supported()) {
     send_frame((char)HOST_CLIPBOARD_FRAME,local);
@@ -392,6 +392,8 @@ bool clipboard_copy(const char *text) {
   guest_formats = call(REPORT_FORMATS, &format, 1) >= 0 ? FORMAT_TEXT : 0;
   return true;
 }
+bool clipboard_copy(const char *text) { return clipboard_write(text,true); }
+bool clipboard_copy_private(const char *text) { return clipboard_write(text,false); }
 bool clipboard_copy_formatted(enum ClipboardFormat format,const char *packet) {
   if (format != CLIP_GRID && format != CLIP_OFFICE) return false;
   // 首行為編輯器的 JSON，換行後為可分享的純文字。

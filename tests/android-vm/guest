@@ -1,0 +1,22 @@
+#!/bin/sh
+# 由測試映像內的 init 呼叫，APK 僅以一般使用者身分執行。
+set -eu
+test "${AOS_APK_TEST_GUEST:-}" = 1
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+chgrp video /dev/dri/*
+chmod g+rw /dev/dri/*
+mkdir -p /run/user/1000
+chown ubuntu /run/user/1000
+chmod 700 /run/user/1000
+test -s /etc/machine-id || tr -d '-' </proc/sys/kernel/random/uuid >/etc/machine-id
+cd /home/ubuntu
+set -- /samples/*.apk
+test "$#" = 1 && test -f "$1"
+du -sk /usr/lib/apklayer /usr/lib/jvm /usr /opt/agenticos/agenticos /bundle.tar.zst "$1"
+rc=0
+runuser -u ubuntu -- env HOME=/home/ubuntu USER=ubuntu LANG=C.UTF-8 timeout 360 \
+    sh /probe.sh /opt/agenticos/agenticos "$1" "$(cat /package)" /bundle.tar.zst || rc=$?
+if [ "$rc" != 0 ]; then
+    find .local/state/apklayer -type f -name '*.log' -print -exec tail -n 30 {} \; || true
+fi
+echo "APKLAYER_TEST_EXIT=$rc"

@@ -355,7 +355,18 @@ pub fn render(plan: &Plan, language: &str) -> Result<String> {
     Ok(out)
 }
 
-fn render_comparison(comparison: &Comparison, language: &str) -> Result<String> {
+// 對話只能比較同一對話內保存的兩次執行。CLI 的本機報告仍依資料目錄選取。
+pub(crate) fn conversation_comparison<'a>(
+    plans: &'a [Plan], thread: &str, id: &str, language: &str,
+) -> Result<(&'a Plan, &'a Plan, String)> {
+    let current = super::status::conversation_plan(plans, thread, id)?;
+    let pair = Comparison::new(plans, current)
+        .ok().filter(|pair| pair.source.thread == thread)
+        .ok_or_else(|| crate::fault("plan_not_found"))?;
+    Ok((pair.source, current, render_comparison(&pair, language, false)?))
+}
+
+fn render_comparison(comparison: &Comparison, language: &str, include_results: bool) -> Result<String> {
     let [title, condition, source, current] = match language {
         "zh-TW" => ["比較驗收", "項目", "來源計畫", "本次計畫"],
         "ja" => ["確認結果を比較", "項目", "コピー元の計画", "今回の計画"],
@@ -379,7 +390,7 @@ fn render_comparison(comparison: &Comparison, language: &str) -> Result<String> 
         out,
         "| {condition} | {source} | {current} |\n| --- | --- | --- |"
     )?;
-    for section in comparison.sections(language) {
+    for section in comparison.report_sections(language, include_results) {
         for row in section {
             let label = heading_text(&row.label);
             let label = if row.section {
@@ -436,7 +447,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         let report = if brief {
             handoff(plan, &desktop.language)?
         } else if compare {
-            render_comparison(&Comparison::new(&desktop.plans, plan)?, &desktop.language)?
+            render_comparison(&Comparison::new(&desktop.plans, plan)?, &desktop.language, true)?
         } else {
             render(plan, &desktop.language)?
         };

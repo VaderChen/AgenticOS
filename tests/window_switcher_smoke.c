@@ -22,6 +22,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <poll.h>
+#include <sys/wait.h>
 #include <pwd.h>
 #include <unistd.h>
 #ifdef AOS_TEST_YOURDESK_HOST
@@ -604,6 +605,9 @@ static void verify_yourdesk_host(void) {
     int ready=poll(&state,1,25);
     yourdesk_host_poll(ready>0 ? state.revents : 0,true);
     if (!fixture_changed && screen_share_key_held(KEY_A) && (host.stream.buttons&1u)) {
+      char text[CLIPBOARD_CAPACITY];
+      assert(clipboard_paste(text) && !strcmp(text,"原生端🍎"));
+      assert(clipboard_copy("桌面端🖥"));
       fixture_changed=true;
       yourdesk_host_presented(&(struct DamageRegions){.count=1,.areas={{16,24,12,12}}});
     }
@@ -1743,35 +1747,50 @@ static void verify_window_groups(void) {
     {WINDOW_TOP,WINDOW_BOTTOM_LEFT,WINDOW_BOTTOM_RIGHT},
     {WINDOW_BOTTOM,WINDOW_TOP_LEFT,WINDOW_TOP_RIGHT},
     {WINDOW_TOP_THIRD,WINDOW_MIDDLE_THIRD,WINDOW_BOTTOM_THIRD},
-    {WINDOW_TOP_LEFT,WINDOW_TOP_RIGHT,WINDOW_BOTTOM_LEFT,WINDOW_BOTTOM_RIGHT}};
+    {WINDOW_TOP_LEFT,WINDOW_TOP_RIGHT,WINDOW_BOTTOM_LEFT,WINDOW_BOTTOM_RIGHT},
+    {WINDOW_LEFT_TWO_THIRDS,WINDOW_RIGHT_THIRD},
+    {WINDOW_RIGHT_TWO_THIRDS,WINDOW_LEFT_THIRD},
+    {WINDOW_TOP_TWO_THIRDS,WINDOW_BOTTOM_THIRD},
+    {WINDOW_BOTTOM_TWO_THIRDS,WINDOW_TOP_THIRD}};
   for (int pass=0;pass<2;pass++) for (int mode=0;mode<GROUP_LAYOUT_COUNT;mode++) {
     quick_launch_open();
-    int count=mode==GROUP_GRID?4:3;
+    int count=mode>=GROUP_LEFT_MAIN?2:mode==GROUP_GRID?4:3;
     for (int i=0;i<count;i++) {
       strcpy(quick_launch_editor(),names[i]);
       draw_group_desktop();
       key(KEY_F6);
     }
+    if (pass) {
+      on_key(KEY_LEFT_SHIFT,true);
+      key(KEY_F6);
+      on_key(KEY_LEFT_SHIFT,false);
+    }
     draw_group_desktop();
     occlusion_draw_scene();
     unsigned hints[]={T_window_group_thirds,T_window_group_left_stack,T_window_group_right_stack,
-                      T_window_group_top_stack,T_window_group_bottom_stack,T_window_group_rows,T_window_group_grid};
+                      T_window_group_top_stack,T_window_group_bottom_stack,T_window_group_rows,T_window_group_grid,
+                      T_window_group_left_main,T_window_group_right_main,T_window_group_top_main,T_window_group_bottom_main};
     struct ControlRect box=occlusion_hint_box(WIN_QUICK_LAUNCH,hints[mode]);
     assert(box.w==40);
     if (pass) tap(box.x+20,box.y+17);
     else {
-      const unsigned keys[]={KEY_F7,KEY_F8,KEY_F8,KEY_F9,KEY_F9,KEY_F7,KEY_F7};
-      bool shift=mode==2 || mode==4 || mode==GROUP_ROWS;
+      const unsigned keys[]={KEY_F7,KEY_F8,KEY_F8,KEY_F9,KEY_F9,KEY_F7,KEY_F7,KEY_F7,KEY_F8,KEY_F9,KEY_F9};
+      bool shift=mode==GROUP_RIGHT_STACK || mode==GROUP_BOTTOM_STACK || mode==GROUP_ROWS ||
+                 mode==GROUP_LEFT_MAIN || mode==GROUP_RIGHT_MAIN || mode==GROUP_BOTTOM_MAIN;
       if (shift) on_key(KEY_LEFT_SHIFT,true);
       key(keys[mode]);
       if (shift) on_key(KEY_LEFT_SHIFT,false);
     }
     assert(window_focus()==WIN_TERMINAL && windows_desktop_current()==1 && windows_desktop_count()==8);
     for (int i=0;i<count;i++) {
-      assert(window_desktop(ids[i])==2 && windows[ids[i]].placement==expected[mode][i]);
+      // 第二輪將末位移到首位，其他視窗應保持原相對順序。
+      int slot=pass ? (i+1)%count : i;
+      assert(window_desktop(ids[i])==2 && windows[ids[i]].placement==expected[mode][slot]);
       assert(!windows[ids[i]].minimized);
     }
   }
+  assert(windows_request("arrange\tgrid\tclock,text-editor,files,development",reply,sizeof reply));
+  assert(!strncmp(reply,"layout\t2\n",9));
   int height=windows[WIN_FILES].min_h;
   windows[WIN_FILES].min_h=1200;
   assert(windows_request("arrange\trows\tclock,text-editor,files",reply,sizeof reply));
@@ -1975,9 +1994,10 @@ static void verify_settings_navigation(void) {
 
   int x = origin_x+30, y = bottom-35;
   pointer(x,y,false,true);
-  linux_pointer_wheel(-12);
+  int wheel = (int)(layout.bar.last/layout.grid.row)+1;
+  linux_pointer_wheel(-wheel);
   assert(settings_offset == layout.bar.last);
-  linux_pointer_wheel(12);
+  linux_pointer_wheel(wheel);
   assert(!settings_offset);
 
   const int travel = 105;
@@ -2002,7 +2022,7 @@ static void verify_settings_navigation(void) {
   draw(COMPACT_HEIGHT,getenv("AOS_SETTINGS_SCREENSHOT"));
   occlusion_draw_scene();
   struct ControlRect fixed_search = occlusion_hint_box(WIN_SETTINGS,T_settings_search);
-  assert(fixed_search.y == origin_y+5 && fixed_search.h == 36);
+  assert(fixed_search.y == origin_y+settings_search_button(w).y && fixed_search.h == 36);
 
   key(KEY_END);
   for (int i = 0; i < settings[SETTINGS_SYSTEM].count; ++i) {
@@ -2447,6 +2467,30 @@ static void verify_virtual_desktops(void) {
   char reply[WINDOWS_REPLY_LIMIT];
   assert(windows_desktop_count() == 1 && windows_desktop_current() == 1);
   window_open(WIN_TERMINAL);
+  desktop_shortcut(KEY_W,false);
+  assert(windows_desktop_count()==1 && window_focus()==WIN_TERMINAL);
+  desktop_shortcut(KEY_N,true);
+  assert(windows_desktop_current()==1 && window_desktop(WIN_TERMINAL)==2);
+  desktop_shortcut(KEY_N,true);
+  assert(windows_desktop_count()==2);
+  open_virtual_desktop_menu();
+  key(KEY_3);
+  assert(shell_menu_active() && windows_desktop_count()==2 && windows_desktop_current()==1);
+  key(KEY_2);
+  assert(!shell_menu_active() && windows_desktop_current()==2 && window_focus()==WIN_TERMINAL);
+  open_virtual_desktop_menu();
+  on_key(KEY_LEFT_SHIFT,true);
+  key(KEY_1);
+  on_key(KEY_LEFT_SHIFT,false);
+  assert(!shell_menu_active() && windows_desktop_current()==2 && window_desktop(WIN_TERMINAL)==1);
+  on_key(KEY_LEFT_CTRL,true); on_key(KEY_LEFT_SUPER,true);
+  on_key(KEY_N,true); on_key(KEY_N,true); on_key(KEY_N,false);
+  assert(windows_desktop_count()==3 && windows_desktop_current()==3);
+  on_key(KEY_W,true); on_key(KEY_W,true);
+  on_key(KEY_LEFT_SUPER,false); on_key(KEY_LEFT_CTRL,false); on_key(KEY_W,false);
+  assert(windows_desktop_count()==2 && windows_desktop_current()==2);
+  desktop_shortcut(KEY_W,false);
+  assert(windows_desktop_count()==1 && window_focus()==WIN_TERMINAL);
   assert(window_place(WIN_TERMINAL,WINDOW_LEFT));
   window_open(WIN_TIME);
   assert(window_place(WIN_TIME,WINDOW_RIGHT));
@@ -2544,6 +2588,14 @@ static void verify_virtual_desktops(void) {
   assert(window_desktop(WIN_TERMINAL)==3 && windows_desktop_current()==1);
   for (unsigned i=3;i<VIRTUAL_DESKTOP_LIMIT;++i) assert(windows_desktop_create());
   assert(windows_desktop_current()==8 && windows_desktop_count()==8);
+  open_virtual_desktop_menu();
+  key(KEY_3);
+  assert(windows_desktop_current()==3 && window_focus()==WIN_TERMINAL);
+  desktop_shortcut(KEY_N,true);
+  assert(windows_desktop_count()==8 && window_desktop(WIN_TERMINAL)==3);
+  open_virtual_desktop_menu();
+  key(KEY_8);
+  assert(windows_desktop_current()==8);
   assert(windows_request("desktop\tmove\tterminal\tnew",reply,sizeof reply) && !strcmp(reply,"E\tdesktop-limit\n"));
   assert(window_desktop(WIN_TERMINAL)==3);
   assert(!windows_desktop_create() && windows_desktop_count() == VIRTUAL_DESKTOP_LIMIT);
@@ -2581,6 +2633,38 @@ int main(int argc,char **argv) {
   draw(HEIGHT,NULL);
   window_close(WIN_WIFI);
   assert(!windows_switcher_available());
+  if (getenv("AOS_SETTINGS_OVERVIEW_SMOKE")) {
+    draw(800,NULL);
+    window_open(WIN_SETTINGS);
+    draw(800,getenv("AOS_SETTINGS_OVERVIEW_SHOT"));
+    const struct Window *win = window_get(WIN_SETTINGS);
+    struct SettingsLayout wide = settings_layout(win->w-4,win->h-40);
+    assert(wide.grid.columns == 2 && !wide.bar.last);
+    struct SettingsLayout narrow = settings_layout(360,420);
+    assert(narrow.grid.columns == 1 && narrow.bar.last);
+    for (int i=0; i<LENGTH(settings); ++i) {
+      struct ControlRect a = settings_card(wide,i), b = settings_card(wide,i^1);
+      assert(a.y == b.y && a.h == b.h && a.y+a.h <= wide.pane.y+wide.pane.h);
+      if (i) {
+        struct ControlRect prev = settings_card(narrow,i-1), next = settings_card(narrow,i);
+        assert(prev.x == next.x && prev.y+prev.h < next.y);
+      }
+    }
+    windows_size(380,480);
+    assert(settings_columns(win->w-4) == 1);
+    key(KEY_HOME);
+    for (int j=0;j<settings[SETTINGS_CONNECTIONS].count;j++) key(KEY_DOWN);
+    assert(settings_focus_group == SETTINGS_INTERACTION && settings_focus_row == 0);
+    key(KEY_UP);
+    assert(settings_focus_group == SETTINGS_CONNECTIONS && settings_focus_row == settings[0].count-1);
+    key(KEY_END);
+    assert(settings_offset > 0);
+    key(KEY_HOME);
+    window_close(WIN_SETTINGS);
+    verify_settings_navigation();
+    verify_settings_search();
+    return 0;
+  }
   on_key(KEY_LEFT_ALT,true);
   key(KEY_TAB);
   on_key(KEY_LEFT_ALT,false);
@@ -2757,14 +2841,22 @@ int main(int argc,char **argv) {
     draw(SPLIT_HEIGHT,NULL);
     key(KEY_F6);
     occlusion_draw_scene();
+    assert(quick_launch_shortcuts_request("search\tquick-launch-group-first",reply,sizeof reply) &&
+           strstr(reply,"Shift+F6"));
+    struct ControlRect first = occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_group_first);
+    struct ControlRect remove = occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_group_remove);
+    assert(first.w==36 && first.x+first.w<remove.x);
+    tap(first.x+18,first.y+18);
+    occlusion_draw_scene();
+    assert(!occlusion_hint_box(WIN_QUICK_LAUNCH,T_quick_launch_group_first).w);
     struct ControlRect pair = occlusion_hint_box(WIN_QUICK_LAUNCH,T_window_pair_columns);
     assert(pair.w==40);
     tap(pair.x+20,pair.y+17);
     assert(window_focus()==WIN_TERMINAL && windows_desktop_current()==1 && windows_desktop_count()==4);
-    assert(windows[WIN_CALCULATOR].placement==WINDOW_LEFT && windows[WIN_TEXT_EDITOR].placement==WINDOW_RIGHT);
+    assert(windows[WIN_TEXT_EDITOR].placement==WINDOW_LEFT && windows[WIN_CALCULATOR].placement==WINDOW_RIGHT);
     assert(split_position(SPLIT_COLUMNS)==original);
     assert(windows_request("pair\trows\tcalculator\tclock",reply,sizeof reply) && !strcmp(reply,"E\tunavailable\n"));
-    assert(windows[WIN_CALCULATOR].placement==WINDOW_LEFT);
+    assert(windows[WIN_CALCULATOR].placement==WINDOW_RIGHT);
     while (windows_desktop_count()<VIRTUAL_DESKTOP_LIMIT) assert(windows_desktop_create_background());
     quick_launch_open();
     strcpy(quick_launch_editor(),"text editor");
@@ -2773,9 +2865,13 @@ int main(int argc,char **argv) {
     strcpy(quick_launch_editor(),"calculator");
     draw(SPLIT_HEIGHT,NULL);
     key(KEY_F6);
+    on_key(KEY_LEFT_SHIFT,true);
+    key(KEY_F6);
+    key(KEY_F6); // 已在首位時維持原順序
+    on_key(KEY_LEFT_SHIFT,false);
     key(KEY_F8);
     assert(window_focus()==WIN_TERMINAL && windows_desktop_current()==1 && windows_desktop_count()==8);
-    assert(windows[WIN_TEXT_EDITOR].placement==WINDOW_TOP && windows[WIN_CALCULATOR].placement==WINDOW_BOTTOM);
+    assert(windows[WIN_CALCULATOR].placement==WINDOW_TOP && windows[WIN_TEXT_EDITOR].placement==WINDOW_BOTTOM);
     assert(window_desktop(WIN_TEXT_EDITOR)==4 && window_desktop(WIN_CALCULATOR)==4);
     for (int action=0;action<4;action++) {
       quick_launch_open();
@@ -2939,6 +3035,35 @@ int main(int argc,char **argv) {
     verify_center_window();
     return 0;
   }
+  if (getenv("AOS_WINDOW_OTHERS")) {
+    draw(HEIGHT,NULL);
+    window_open(WIN_CALCULATOR);
+    assert(window_minimize(WIN_CALCULATOR));
+    window_open(WIN_TIME);
+    assert(window_set_pinned(WIN_TIME,true));
+    window_open(WIN_TERMINAL);
+    assert(windows_other_action(false)==OTHERS_MINIMIZE);
+    arrange_key(KEY_HOME);
+    assert(windows[WIN_TIME].minimized && windows[WIN_CALCULATOR].minimized);
+    assert(window_focus()==WIN_TERMINAL && windows_other_action(false)==OTHERS_RESTORE);
+    linux_status_tap(16,WIDTH);
+    choose_workspace_item(MENU_OTHER_WINDOWS);
+    assert(!windows[WIN_TIME].minimized && windows[WIN_TIME].pinned);
+    assert(windows[WIN_CALCULATOR].minimized && window_focus()==WIN_TERMINAL);
+    linux_status_tap(16,WIDTH);
+    choose_workspace_item(MENU_OTHER_WINDOWS);
+    assert(windows[WIN_TIME].minimized);
+    window_open(WIN_TIME);
+    assert(window_minimize(WIN_TIME));
+    assert(!windows_other_action(false));
+    window_open(WIN_TIME);
+    arrange_key(KEY_HOME);
+    assert(windows[WIN_TERMINAL].minimized);
+    window_close(WIN_TERMINAL);
+    assert(!windows_other_action(false));
+    puts("快捷鍵、選單、置頂、事先最小化與手動還原通過");
+    return 0;
+  }
   if (getenv("AOS_WINDOW_PAIR_IPC")) {
     verify_window_pair_ipc();
     return 0;
@@ -2962,6 +3087,145 @@ int main(int argc,char **argv) {
   }
   if (getenv("AOS_FIREWALL_EDITOR_SMOKE")) {
     verify_firewall_editor();
+    return 0;
+  }
+  if (getenv("AOS_ANDROID_UI_SMOKE")) {
+    const char *apk=getenv("AOS_ANDROID_UI_SMOKE");
+    desktop_open_start();
+    pid_t cli=fork();
+    assert(cli>=0);
+    if (!cli) {
+      unsetenv("DISPLAY");
+      unsetenv("WAYLAND_DISPLAY");
+      const char *mcp=getenv("AOS_ANDROID_MCP_SMOKE");
+      if (mcp) execl("/bin/sh","sh",mcp,"launch",(char *)NULL);
+      else execl("/opt/agenticos/agenticos","agenticos","--android",apk,(char *)NULL);
+      _exit(127);
+    }
+    int status=0;
+    bool received=false;
+    for (unsigned i=0;i<100 && !received;++i) {
+      struct pollfd fds[DESKTOP_OPEN_FDS];
+      desktop_open_waiters(fds);
+      assert(poll(fds,DESKTOP_OPEN_FDS,50)>=0 || errno==EINTR);
+      desktop_open_poll(fds,i*50,true);
+      received=waitpid(cli,&status,WNOHANG)==cli;
+    }
+    assert(received && WIFEXITED(status) && WEXITSTATUS(status)==0 && window_focus()==WIN_ANDROID);
+    struct RemoteViewer *viewer=remote_viewer(WIN_ANDROID);
+    const struct Window *w=window_get(WIN_ANDROID);
+    assert(remote_viewer_fd(viewer)>=0 && !android_open(apk));
+    window_open(WIN_WIFI);
+    assert(window_focus()==WIN_WIFI && window_focus_excluding(WIN_WIFI)==WIN_ANDROID);
+    window_close(WIN_WIFI);
+    assert(window_focus()==WIN_ANDROID);
+    bool drawn=false;
+    const char *duration=getenv("AOS_ANDROID_OBSERVE");
+    bool observe=duration!=NULL;
+    long seconds=observe ? strtol(duration,NULL,10) : 0;
+    if (seconds<2 || seconds>180) seconds=30;
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC,&start);
+    for (int i=0;i<(observe ? seconds*100 : 220) && remote_viewer_fd(viewer)>=0;++i) {
+      struct pollfd state={remote_viewer_fd(viewer),POLLIN,0};
+      int ready=poll(&state,1,100);
+      remote_viewer_poll(viewer,ready>0 ? state.revents : 0,true);
+      draw(HEIGHT,NULL);
+      struct timespec now;
+      clock_gettime(CLOCK_MONOTONIC,&now);
+      if (observe) {
+        if (now.tv_sec-start.tv_sec>=seconds) break;
+        continue;
+      }
+      if (now.tv_sec-start.tv_sec<3) continue;
+      // AdaptiveIconDemo 在兩個引擎都要顯示藍圓，另核對各自的底色。
+      int blue=0, red=0;
+      for (int y=w->y+70;y<w->y+w->h-40;y+=4)
+        for (int x=w->x+8;x<w->x+w->w/2;x+=4) {
+          uint32_t rgb=pixels[(y+LINUX_STATUS_HEIGHT)*WIDTH+x]&0xffffff;
+          if (rgb==0x0000ff) ++blue;
+          if (rgb==0xff0000) ++red;
+        }
+      bool shiraz=getenv("AOS_ANDROID_SHIRAZ_SMOKE")!=NULL;
+      if (blue>150 && (shiraz ? red==0 : red>30)) {
+        uint32_t lower=pixels[(w->y+LINUX_STATUS_HEIGHT+w->h-80)*WIDTH+w->x+w->w/2];
+        assert((lower&0xffffff)>0xe0e0e0);
+        drawn=true;
+        break;
+      }
+    }
+    draw(HEIGHT,getenv("AOS_ANDROID_CAPTURE"));
+    char summary[256];
+    assert(android_session_status(summary,sizeof summary)>0);
+    printf("Android session %s\n",summary);
+    const char *reason=getenv("AOS_ANDROID_EXPECT_END");
+    if (reason) {
+      char match[64];
+      assert(strlen(reason)<32);
+      snprintf(match,sizeof match,"\"end_reason\":\"%s\"",reason);
+      assert(strstr(summary,match) && remote_viewer_fd(viewer)<0);
+    }
+    if (drawn) {
+      assert(strstr(summary,"\"state\":\"streaming\"") && strstr(summary,"\"black_frame\":false"));
+      assert(!strstr(summary,"\"frames\":0,"));
+    }
+    if (getenv("AOS_ANDROID_NOTICE")) {
+      assert(strstr(summary,"\"black_frame\":true") && strstr(summary,"\"frames\":1,"));
+      // 點擊提示卡的關閉鈕，確認原視窗仍在，且底下的黑色畫格恢復。
+      const int cx=w->x+w->w/2, cy=w->y+w->h-54;
+      assert(w->w>=464 && w->h>=180);
+      size_t index=(size_t)(cy+LINUX_STATUS_HEIGHT)*WIDTH+cx;
+      assert((pixels[index]&0xffffffu)!=0);
+      tap(cx+192,cy);
+      draw(HEIGHT,NULL);
+      assert((pixels[index]&0xffffffu)==0 && remote_viewer_fd(viewer)>=0);
+      puts("Android 黑畫面提示已顯示並可關閉");
+    }
+    if (getenv("AOS_ANDROID_DIAG")) {
+      pid_t query=fork();
+      assert(query>=0);
+      if (!query) {
+        execl("/bin/sh","sh",getenv("AOS_ANDROID_DIAG"),"session",summary,(char *)NULL);
+        _exit(127);
+      }
+      bool done=false;
+      for (unsigned i=0;i<150 && !done;++i) {
+        struct pollfd fds[DESKTOP_OPEN_FDS];
+        desktop_open_waiters(fds);
+        assert(poll(fds,DESKTOP_OPEN_FDS,50)>=0 || errno==EINTR);
+        desktop_open_poll(fds,hal.millis(),true);
+        done=waitpid(query,&status,WNOHANG)==query;
+      }
+      assert(done && WIFEXITED(status) && WEXITSTATUS(status)==0);
+    }
+    if (observe) {
+      bool alive=remote_viewer_fd(viewer)>=0;
+      printf("Android 觀察結果  %s\n",alive ? "通道仍在運作，請核對實際畫面" : "通道提前結束");
+      window_close(WIN_ANDROID);
+      for (unsigned i=0;i<160 && remote_viewer_reaping(viewer);++i) {
+        usleep(10000);
+        remote_viewer_poll(viewer,0,true);
+      }
+      return (alive || reason) ? 0 : 1;
+    }
+    assert(drawn && remote_viewer_fd(viewer)>=0);
+    tap(w->x+w->w/2,w->y+w->h/2);
+    key(KEY_A);
+    for (int i=0;i<6;++i) {
+      struct pollfd state={remote_viewer_fd(viewer),POLLIN,0};
+      int ready=poll(&state,1,50);
+      remote_viewer_poll(viewer,ready>0 ? state.revents : 0,true);
+    }
+    assert(remote_viewer_fd(viewer)>=0);
+    window_close(WIN_ANDROID);
+    for (unsigned i=0;i<160 && remote_viewer_reaping(viewer);++i) {
+      usleep(10000);
+      remote_viewer_poll(viewer,0,true);
+    }
+    assert(remote_viewer_fd(viewer)<0 && !remote_viewer_reaping(viewer));
+    assert(android_session_status(summary,sizeof summary)>0 && strstr(summary,"\"state\":\"closed\""));
+    assert(strstr(summary,"\"end_reason\":\"window_closed\""));
+    puts("Android 原生視窗收到畫面、送出點擊與按鍵並關閉");
     return 0;
   }
   if (getenv("AOS_VNC_VIEWER_UI_SMOKE")) {

@@ -95,3 +95,34 @@ func TestRemember(t *testing.T) {
 		post(`{"op":"resume"}`, 401)
 	}
 }
+
+func TestLocalChatAccess(t *testing.T) {
+	for _, scheme := range []string{"http", "https"} {
+		b := broker{map[string]loginSession{}, map[string][]time.Time{}, func(request) bool { return false }, func(request) response { return ok() }}
+		h := handler(scheme, "192.168.1.12:8080", b.handle)
+		for _, tc := range []struct {
+			host, peer, origin, forwarded, op string
+			want                              int
+		}{
+			{"localhost", "127.0.0.1", "", "", "resume", 200},
+			{"127.0.0.1", "127.0.0.1", scheme + "://127.0.0.1:8080", "", "state", 200},
+			{"localhost", "192.168.1.15", "", "", "resume", 403},
+			{"localhost", "127.0.0.1", "https://example.org", "", "state", 403},
+			{"localhost", "127.0.0.1", "", "10.0.0.1", "state", 403},
+			{"192.168.1.12", "192.168.1.15", scheme + "://192.168.1.12:8080", "127.0.0.1", "state", 401},
+		} {
+			r := httptest.NewRequest("POST", scheme+"://"+tc.host+":8080/api", strings.NewReader(`{"op":"`+tc.op+`","IP":"127.0.0.1"}`))
+			r.RemoteAddr = tc.peer + ":22123"
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Origin", tc.origin)
+			if tc.forwarded != "" {
+				r.Header.Set("X-Forwarded-For", tc.forwarded)
+			}
+			w := httptest.NewRecorder()
+			h(w, r)
+			if w.Code != tc.want || w.Header().Get("X-Chat-Session") != "" || len(w.Result().Cookies()) > 0 {
+				t.Fatalf("%s %+v status=%d", scheme, tc, w.Code)
+			}
+		}
+	}
+}

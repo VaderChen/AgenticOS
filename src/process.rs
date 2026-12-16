@@ -327,7 +327,6 @@ pub(crate) fn observe_output(
     observe_streams(command.stdin(stdin), input, stop, limit, deadline, observe, None)
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn bounded_output_with_stderr(
     command: &mut Command,
     stop: Option<&AtomicBool>,
@@ -347,7 +346,6 @@ pub(crate) fn bounded_file_output(
     capture_streams(command.stdin(file), None, limit, deadline)
 }
 
-#[cfg(target_os = "linux")]
 fn capture_streams(
     command: &mut Command,
     stop: Option<&AtomicBool>,

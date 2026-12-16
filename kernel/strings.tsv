@@ -283,6 +283,7 @@ quick_launch_empty	No matching results.	找不到符合的結果。	一致する
 quick_launch_file_partial	Some file results were omitted.	只顯示部分檔案結果。	ファイルの検索結果を一部表示しています。	일부 파일 검색 결과만 표시합니다.
 quick_launch_background	Open on a new background desktop	在新背景桌面開啟	新しいデスクトップでバックグラウンド起動	새 백그라운드 데스크톱에서 열기
 quick_launch_group_toggle	Add to background group (F6)	加入背景群組（F6）	バックグラウンドグループに追加（F6）	백그라운드 그룹에 추가(F6)
+quick_launch_group_first	Move to first in group (Shift+F6)	移到群組首位（Shift+F6）	グループの先頭へ移動（Shift+F6）	그룹 맨 앞으로 이동 (Shift+F6)
 quick_launch_group_remove	Remove from group (F6)	移出群組（F6）	グループから外す（F6）	그룹에서 제거(F6)
 quick_launch_group_clear	Clear selection	清除勾選	選択を解除	선택 해제
 quick_launch_group_open	Open group on new desktop (Shift+Enter)	在新桌面開啟群組（Shift+Enter）	新しいデスクトップでグループを開く（Shift+Enter）	새 데스크톱에서 그룹 열기(Shift+Enter)
@@ -305,6 +306,9 @@ chat_pending_title	Replies to Resume	待接續回覆	再開できる回答	이�
 chat_pending_filter	Filter replies to resume (F3)	篩選待接續回覆（F3）	再開できる回答で絞り込む（F3）	이어서 답변할 대화 필터링 (F3)
 chat_pending_placeholder	Search pending questions or titles	搜尋未完成的提問或對話標題	未完了の質問や会話名を検索	미완료 질문 또는 대화 제목 검색
 chat_pending_empty	No replies to resume.	目前沒有待接續的回覆。	再開できる回答はありません。	이어서 답변할 대화가 없습니다.
+chat_parked_title	Parked Replies	已移出待接續	再開リストから外した回答	이어가기에서 제외한 답변
+chat_parked_filter	Show parked replies (Shift+F3)	顯示已移出待接續的回覆（Shift+F3）	再開リストから外した回答を表示（Shift+F3）	이어가기에서 제외한 답변 표시 (Shift+F3)
+chat_parked_empty	No parked replies.	沒有移出待接續清單的回覆。	再開リストから外した回答はありません。	이어가기에서 제외한 답변이 없습니다.
 chat_archived_title	Archived Conversations	已封存的對話	アーカイブ済みの会話	보관된 대화
 chat_archived_filter	Show archived conversations (F6)	顯示已封存的對話（F6）	アーカイブ済みの会話を表示（F6）	보관된 대화 표시 (F6)
 chat_archived_empty	No archived conversations.	目前沒有已封存的對話。	アーカイブ済みの会話はありません。	보관된 대화가 없습니다.
@@ -474,6 +478,7 @@ timer_subtract_minute	Subtract one minute	減少一分鐘	1分減らす	1분 빼
 timer_add_minute	Add one minute	增加一分鐘	1分増やす	1분 더하기
 timer_subtract_second	Subtract one second	減少一秒	1秒減らす	1초 빼기
 timer_add_second	Add one second	增加一秒	1秒増やす	1초 더하기
+timer_reset	Reset and pause timer	重設並暫停計時器	タイマーをリセットして一時停止	타이머 초기화 및 일시 정지
 timer_restart	Restart finished timer	重新開始已結束的計時器	終了したタイマーを再開	종료된 타이머 다시 시작
 timer_start	Start timer	開始計時	タイマーを開始	타이머 시작
 timer_running	Counting down	倒數中	カウントダウン中	카운트다운 중
@@ -1146,6 +1151,7 @@ window_move	Move Window	移動視窗	ウィンドウを移動	창 이동
 virtual_desktops	Virtual Desktops	虛擬桌面	仮想デスクトップ	가상 데스크톱
 virtual_desktop	Desktop	桌面	デスクトップ	데스크톱
 virtual_desktop_background	New Background Desktop	新增背景桌面	バックグラウンドにデスクトップを追加	백그라운드 데스크톱 추가
+virtual_desktop_move_new	Move Window to New Desktop	移動視窗至新桌面	ウインドウを新しいデスクトップに移動	새 데스크톱으로 창 이동
 virtual_desktop_new	New Desktop	新增桌面	デスクトップを追加	데스크톱 추가
 virtual_desktop_switch	Switch Desktops	切換虛擬桌面	仮想デスクトップを切り替え	가상 데스크톱 전환
 virtual_desktop_close	Close Current Desktop	關閉目前桌面	現在のデスクトップを閉じる	현재 데스크톱 닫기
@@ -1168,11 +1174,15 @@ window_pair_rows	Tile Two Windows Vertically…	兩個視窗上下並排…	2 �
 window_pair_pick_right	Choose the Right Window	選擇右側視窗	右側のウィンドウを選択	오른쪽 창 선택
 window_pair_pick_bottom	Choose the Bottom Window	選擇下方視窗	下側のウィンドウを選択	아래쪽 창 선택
 window_minimize	Minimize	最小化	最小化	최소화
+chat_fix	Pin position	固定對話位置	会話の位置を固定	대화 위치 고정
+chat_float	Unpin to move and resize	取消固定，可移動及調整大小	固定を解除して移動・サイズ変更	고정 해제 및 크기 조절
 window_pin	Always on Top	永遠置頂	常に手前に表示	항상 위에 표시
 window_unpin	Stop Keeping on Top	取消置頂	常に手前に表示を解除	항상 위에 표시 해제
 window_close	Close Window	關閉視窗	ウィンドウを閉じる	창 닫기
 window_adjust_arrows	Arrow keys to adjust · Shift for precision	方向鍵調整 · Shift 微調	矢印キーで調整 · Shift で微調整	방향키로 조정 · Shift로 미세 조정
 window_adjust_confirm	Enter to apply · Esc to cancel	Enter 套用 · Esc 取消	Enter で適用 · Esc でキャンセル	Enter로 적용 · Esc로 취소
+minimize_others	Minimize Other Windows	最小化其他視窗	他のウィンドウを最小化	다른 창 최소화
+restore_others	Restore Other Windows	還原其他視窗	他のウィンドウを復元	다른 창 복원
 show_desktop	Show Desktop	顯示桌面	デスクトップを表示	바탕 화면 보기
 windows_restore	Restore Windows	還原視窗	ウィンドウを戻す	창 복원
 screenshot_title	Screenshot	螢幕擷取	スクリーンショット	화면 캡처
@@ -1229,6 +1239,11 @@ git_status	Git Status	Git 狀態	Git の状態	Git 상태
 git_all_commits	All	全部	すべて	전체
 git_first_parent	First parent	第一父系	第一親	첫 부모
 git_merges	Merges	僅合併	マージのみ	병합만
+git_ahead	Ahead	領先	先行	앞섬
+git_behind	Behind	落後	遅れ	뒤처짐
+git_no_upstream	No upstream available for comparison	目前沒有可比較的上游分支	比較できる上流ブランチがありません	비교할 업스트림 브랜치가 없습니다
+git_no_ahead	No commits ahead of upstream	沒有領先上游的提交	先行するコミットはありません	앞선 커밋이 없습니다
+git_no_behind	No commits behind upstream	沒有落後上游的提交	遅れているコミットはありません	뒤처진 커밋이 없습니다
 git_stashes	Stash	擱置	スタッシュ	스태시
 git_stash_range	Stashes %llu–%llu	第 %llu–%llu 筆擱置	スタッシュ %llu–%llu 件目	스태시 %llu–%llu
 git_stash_previous	Previous stashes	上一頁擱置	前のスタッシュ	이전 스태시
@@ -1346,6 +1361,9 @@ files_home	Home folder	個人資料夾	ホームフォルダ	홈 폴더
 files_new_tab	New tab	新增分頁	新規タブ	새 탭
 files_drag_tab	Drag to reorder tabs	拖曳以重新排列分頁	ドラッグしてタブを並べ替え	끌어서 탭 순서 바꾸기
 files_tab_menu	File tab menu	檔案分頁選單	ファイルのタブメニュー	파일 탭 메뉴
+shortcuts_tab_number	Select tab by number	按編號切換分頁	番号でタブを選択	번호로 탭 선택
+shortcuts_tab_previous	Previous tab	上一個分頁	前のタブ	이전 탭
+shortcuts_tab_next	Next tab	下一個分頁	次のタブ	다음 탭
 files_duplicate_tab	Duplicate tab	複製分頁	タブを複製	탭 복제
 files_close_other_tabs	Close other tabs	關閉其他分頁	ほかのタブを閉じる	다른 탭 닫기
 files_close_left_tabs	Close tabs to the left	關閉左側分頁	左側のタブを閉じる	왼쪽 탭 닫기
@@ -2227,7 +2245,7 @@ proc_zombie	Zombie	殭屍程序	ゾンビ	좀비
 proc_idle	Idle	閒置	アイドル	유휴
 proc_gone	Process is no longer listed	此程序已離開列表	このプロセスは一覧にありません	목록에서 사라진 프로세스
 proc_private	Details unavailable	無法取得詳細資料	詳細を取得できません	세부 정보를 볼 수 없음
-proc_threshold_hint	Name, PID, uid:1000 · cpu>=20 (%) · rss>=512 (MiB) · threads>=8 · virt>=1024 (MiB) · time>=60 (s)	名稱、PID、uid:1000 · cpu>=20 (%) · rss>=512 (MiB) · threads>=8 · virt>=1024 (MiB) · time>=60 (s)	名前、PID、uid:1000 · cpu>=20 (%) · rss>=512 (MiB) · threads>=8 · virt>=1024 (MiB) · time>=60 (s)	이름, PID, uid:1000 · cpu>=20 (%) · rss>=512 (MiB) · threads>=8 · virt>=1024 (MiB) · time>=60 (s)
+proc_threshold_hint	Name, PID, uid:1000 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s	名稱、PID、uid:1000 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s	名前、PID、uid:1000 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s	이름, PID, uid:1000 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s
 proc_search	Name, PID, uid:1000	名稱、PID、uid:1000	名前、PID、uid:1000	이름, PID, uid:1000
 proc_search_empty	No matching processes.	沒有符合的程序。	一致するプロセスがありません。	일치하는 프로세스가 없습니다.
 proc_tree	Process tree	程序樹	プロセスツリー	프로세스 트리
@@ -2407,6 +2425,7 @@ gpu_resuming	Resuming	正在喚醒	復帰中	다시 활성화 중
 gpu_utilization	GPU usage	GPU 使用率	GPU 使用率	GPU 사용률
 gpu_memory_busy	Memory activity	記憶體忙碌率	メモリー稼働率	메모리 활동률
 gpu_vram	VRAM used / total	VRAM 已用／總量	VRAM 使用量／合計	VRAM 사용량 / 전체
+gpu_vram_capacity	VRAM free / total	顯存可用量 / 總量	VRAM 空き / 合計	VRAM 여유 / 전체
 gpu_vram_free	Free VRAM	剩餘顯存	空き VRAM	남은 VRAM
 gpu_gtt	GTT used / total	GTT 已用／總量	GTT 使用量／合計	GTT 사용량 / 전체
 gpu_clock	Reported clock	回報時脈	報告クロック	보고된 클록
@@ -2734,20 +2753,20 @@ provider_later	Set up later	稍後設定	あとで設定	나중에 설정
 provider_back	Back	上一步	戻る	뒤로
 ota_interrupted	The previous update stopped. Check for updates again.	上次更新已中斷，請重新檢查更新。	更新が中断されました。もう一度確認してください。	업데이트가 중단되었습니다. 다시 확인하세요.
 not_supported_yet	Not yet supported	尚未支援	未対応	아직 지원되지 않음
-provider_online	Online	線上	オンライン	온라인
-provider_local	Local	本地	ローカル	로컬
+provider_online	Online models (API key)	線上模型（金鑰）	オンラインモデル（API キー）	온라인 모델 (API 키)
+provider_local	Local models	本地模型	ローカルモデル	로컬 모델
 provider_local_llm	Local chat	本地對話	ローカルチャット	로컬 대화
 local_ai_intro	Choose a model to run on this device.	選擇要在這台裝置上執行的模型。	この端末で実行するモデルを選択します。	이 기기에서 실행할 모델을 선택하세요.
 local_ai_inference_ready	Inference ready	推論服務就緒	推論サービスは準備完了	추론 서비스 준비 완료
 local_ai_inference_unready	Inference unavailable	推論服務暫未就緒	推論サービスは準備中	추론 서비스 사용 불가
 local_ai_inference_unknown	Backend status unavailable	無法確認推論後端	バックエンドの状態を確認できません	추론 백엔드 상태를 확인할 수 없음
 local_ai_inspect_gpu	View inference process GPU	查看推論程序的 GPU	推論プロセスの GPU を表示	추론 프로세스의 GPU 보기
-local_ai_after_restart	Local AI setup is available after the first restart.	從目標磁碟第一次開機後即可設定本地 AI。	インストール先からの初回起動後にローカル AI を設定できます。	설치 디스크에서 처음 부팅한 뒤 로컬 AI를 설정할 수 있습니다.
+local_ai_after_restart	Choose an AI provider when you first use Agent.	第一次使用 Agent 時可選擇 AI 供應商。	Agent の初回使用時に AI プロバイダーを選択できます。	Agent를 처음 사용할 때 AI 공급자를 선택할 수 있습니다.
 local_ai_prepare	Checking the local AI setup…	正在檢查本地 AI 安裝設定…	ローカル AI の設定を確認中…	로컬 AI 설치 설정을 확인하는 중…
 local_ai_packages	Downloading and installing llama.cpp…	正在下載並安裝 llama.cpp…	llama.cpp をダウンロードしてインストール中…	llama.cpp를 다운로드하고 설치하는 중…
 local_ai_nvidia	Downloading and installing llama.cpp and the NVIDIA Vulkan driver…	正在下載並安裝 llama.cpp 和 NVIDIA Vulkan 驅動程式…	llama.cpp と NVIDIA Vulkan ドライバーをダウンロードしてインストール中…	llama.cpp와 NVIDIA Vulkan 드라이버를 다운로드하고 설치하는 중…
 local_ai_model	Downloading model weights…	正在下載模型權重…	モデルの重みをダウンロード中…	모델 가중치를 다운로드하는 중…
-local_ai_verify	Verifying the downloaded model…	正在驗證下載的模型…	ダウンロードしたモデルを検証中…	다운로드한 모델을 검증하는 중…
+local_ai_verify	Verifying model files…	正在驗證模型檔案…	モデルファイルを検証中…	모델 파일 검증 중…
 local_ai_service	Configuring the local inference service…	正在設定本地推論服務…	ローカル推論サービスを設定中…	로컬 추론 서비스를 설정하는 중…
 local_ai_ready	Local AI is installed.	本地 AI 已安裝。	ローカル AI をインストールしました。	로컬 AI가 설치되었습니다.
 local_ai_failed	Installation failed. Check the network and retry.	安裝失敗。請檢查網路後重試。	インストールに失敗しました。通信を確認して再試行してください。	설치에 실패했습니다. 네트워크를 확인한 뒤 다시 시도하세요.
@@ -3204,7 +3223,7 @@ widget_media	Now playing	媒體播放	再生中	재생 중
 widget_team	Team status	團隊狀態	チームの状況	팀 상태
 widget_team_empty	No team presence source	尚未連接團隊狀態服務	チーム状態サービス未接続	팀 상태 서비스 미연결
 widget_pomodoro	Focus timer	專注番茄鐘	集中タイマー	집중 타이머
-widget_focus_minutes	Focus · 25 min	專注 · 25 分鐘	集中 · 25分	집중 · 25분
+widget_focus_minutes	min	分鐘	分	분
 widget_notes	Quick notes	隨手記事	クイックメモ	빠른 메모
 widget_exchange	Exchange rate	匯率換算	為替換算	환율 환산
 widget_todo	Today's checklist	今日待辦	今日のタスク	오늘의 할 일
@@ -3437,6 +3456,12 @@ stopwatch_undo	Undo last lap	撤銷上次分圈	直前のラップを取り消�
 proc_memory_virtual_size	Virtual memory	虛擬記憶體	仮想メモリ	가상 메모리
 proc_memory_locked	Locked memory	鎖定記憶體	ロック済みメモリ	잠긴 메모리
 proc_memory_page_tables	Page tables	頁表用量	ページテーブル	페이지 테이블
+proc_memory_shared_rss	Shared resident memory	共享常駐記憶體	共有常駐メモリ	공유 상주 메모리
+proc_memory_pinned	Pinned memory	固定記憶體	固定メモリ	고정 메모리
+proc_memory_virtual_data	Private data (virtual)	私有資料區（虛擬）	専用データ（仮想）	비공유 데이터 (가상)
+proc_memory_virtual_stack	Stack (virtual)	堆疊（虛擬）	スタック（仮想）	스택 (가상)
+proc_memory_virtual_code	Code (virtual)	程式碼（虛擬）	コード（仮想）	코드 (가상)
+proc_memory_virtual_library	Library code (virtual)	共享函式庫程式碼（虛擬）	共有ライブラリコード（仮想）	공유 라이브러리 코드 (가상)
 proc_memory_private_rss	Private resident memory	私有常駐記憶體	専用常駐メモリ	비공유 상주 메모리
 dispatch_cpu_affinity	CPU affinity	CPU 親和性	CPU アフィニティ	CPU 선호도
 dispatch_cgroup_cpu	Group CPU quota	群組 CPU 配額	グループの CPU 割り当て	그룹 CPU 할당량
@@ -3496,6 +3521,10 @@ dispatch_process_fds	Process descriptor limit	程序描述符名額不足	プロ
 window_left_third	Left Third	左側三分之一	左 3 分の 1	왼쪽 3분의 1
 window_center_third	Middle Third	中間三分之一	中央 3 分の 1	가운데 3분의 1
 window_right_third	Right Third	右側三分之一	右 3 分の 1	오른쪽 3분의 1
+window_group_left_main	Main window at left · 2:1 (Shift+F7)	左側主窗 2:1（Shift+F7）	左側にメイン 2:1（Shift+F7）	왼쪽 주 창 2:1 (Shift+F7)
+window_group_right_main	Main window at right · 1:2 (Shift+F8)	右側主窗 1:2（Shift+F8）	右側にメイン 1:2（Shift+F8）	오른쪽 주 창 1:2 (Shift+F8)
+window_group_top_main	Main window at top · 2:1 (F9)	上方主窗 2:1（F9）	上にメイン 2:1（F9）	위쪽 주 창 2:1 (F9)
+window_group_bottom_main	Main window at bottom · 1:2 (Shift+F9)	下方主窗 1:2（Shift+F9）	下にメイン 1:2（Shift+F9）	아래쪽 주 창 1:2 (Shift+F9)
 window_group_thirds	Three columns	三欄並排	3 列に並べる	세 열로 배치
 window_group_left_stack	One left, two right	左主窗、右側上下排列	左に 1 つ、右に上下 2 つ	왼쪽 하나, 오른쪽 위아래 둘
 window_group_grid	Four-window grid	四格排列	4 分割	창 4개 격자 배치
@@ -3607,10 +3636,159 @@ yd_connecting	Connecting	正在建立連線	接続中	연결 중
 yd_secure	Establishing a secure connection…	正在建立安全連線…	安全な接続を確立中…	보안 연결 설정 중…
 yd_cancel	Cancel connection	取消連線	接続をキャンセル	연결 취소
 app_show_system_tools	Show system tools	顯示系統工具	システムツールを表示	시스템 도구 표시
+files_select_day	Select files modified on the same day	選取同日修改的檔案	同じ更新日のファイルを選択	같은 날짜에 수정한 파일 선택
 files_select_size	Select files of the same size	選取相同大小	同じサイズのファイルを選択	같은 크기 파일 선택
 files_select_category	Select same file category	選取同類檔案	同種のファイルを選択	같은 종류 파일 선택
 timer_pause_all	Pause all timers	全部暫停	すべて一時停止	모두 일시 정지
 timer_resume_all	Resume all timers	全部繼續	すべて再開	모두 다시 시작
+timer_restart_finished	Restart all finished timers	重新開始所有已到期計時器	終了したタイマーをすべて再開	완료된 타이머 모두 다시 시작
 timer_clear_finished	Clear finished timers	清除已到期	終了したタイマーを消去	완료된 타이머 지우기
 app_window_limit	Close one of the four app windows before opening another.	已開啟四個應用程式視窗，請先關閉其中一個。	アプリのウィンドウを1つ閉じてから開いてください。	앱 창 네 개 중 하나를 닫고 다시 열어 주세요.
 day_cycle	Old town · 24 hours	古城一日 · 24 小時	旧市街の一日 · 24時間	구시가지의 하루 · 24시간
+android_start	Opening Android app	正在啟動 Android 應用程式	Android アプリを起動中	Android 앱 시작 중
+android_failed	Check the APK, runtime and display service	無法啟動，請檢查 APK、執行器與顯示服務	APK、実行環境、表示サービスを確認してください	APK, 실행 환경 및 디스플레이 서비스를 확인하세요
+android_done	Android app closed	Android 應用程式已結束	Android アプリが終了しました	Android 앱이 종료되었습니다
+android_busy	Close the current Android window first	請先關閉目前的 Android 視窗	先に現在の Android ウインドウを閉じてください	현재 Android 창을 먼저 닫으세요
+android_incompatible	Required Android API or library unavailable	無法執行，缺少相容的 Android API 或程式庫	必要な Android API またはライブラリがありません	필요한 Android API 또는 라이브러리가 없습니다
+android_crash	Android app stopped unexpectedly	Android 應用程式異常結束	Android アプリが異常終了しました	Android 앱이 예기치 않게 종료되었습니다
+android_black	Waiting for the next frame	正在等候下一個畫格	次のフレームを待っています	다음 프레임 대기 중
+android_first_frame	Only a black frame has arrived so far.	目前只收到一個全黑畫格。	黒いフレームしか届いていません。	검은 프레임 하나만 수신했습니다.
+android_dismiss	Hide notice	隱藏提示	通知を非表示	알림 숨기기
+android_ended	%llu frames in %llu s	%llu 個畫格，歷時 %llu 秒	%llu フレーム、%llu 秒	%llu프레임, %llu초
+android_system_exit	The Android app called System.exit	Android 應用程式呼叫了 System.exit	Android アプリが System.exit を呼び出しました	Android 앱에서 System.exit를 호출했습니다
+android_channel_closed	Android display connection closed	Android 顯示通道已中斷	Android の画面接続が切断されました	Android 화면 연결이 끊어졌습니다
+files_strip_prefix	Strip prefix	移除前綴	先頭を削除	접두사 제거
+files_strip_suffix	Strip suffix	移除後綴	末尾を削除	접미사 제거
+git_non_merges	No merges	排除合併	マージ除外	병합 제외
+git_roots	Roots	歷史起點	起点	시작점
+world_clock_meeting	Find slot · Mon–Fri 09–18 (F3)	找共同時段 · 平日 09–18（F3）	共通の時間 · 平日 09–18 (F3)	공통 시간 · 평일 09–18 (F3)
+world_clock_next_meeting	Next slot · Mon–Fri 09–18 (F3)	下一時段 · 平日 09–18（F3）	次の時間 · 平日 09–18 (F3)	다음 시간 · 평일 09–18 (F3)
+world_clock_min	min	分鐘	分	분
+world_clock_shorter	Shorten by 15 min (−)	縮短 15 分鐘（−）	15 分短くする (−)	15분 줄이기 (−)
+world_clock_longer	Extend by 15 min (+)	延長 15 分鐘（+）	15 分長くする (+)	15분 늘리기 (+)
+world_clock_duration_reset	Reset to 30 min	重設為 30 分鐘	30 分に戻す	30분으로 재설정
+world_clock_no_slot	No slot in 7 days	七天內無交集	7日間空きなし	7일 내 시간 없음
+world_clock_next_short	Next slot (F3)	下一時段（F3）	次の時間 (F3)	다음 시간 (F3)
+world_clock_find_short	Find slot (F3)	找共同時段（F3）	共通の時間 (F3)	공통 시간 (F3)
+world_clock_no_meeting	No common slot in 7 days	七天內沒有共同時段	7日以内に共通の時間なし	7일 이내 공통 시간 없음
+top_io_calls_title	Read/write syscalls	讀寫系統呼叫排行	読み書きシステムコール	읽기·쓰기 시스템 호출
+top_io_calls	Calls/s	呼叫次數/秒	呼び出し/秒	호출/초
+top_io_bytes	Bytes/s	位元組/秒	バイト/秒	바이트/초
+top_io_toggle	Cycle storage bytes, call counts and logical bytes (Tab)	切換磁碟傳輸量、呼叫次數與邏輯讀寫量（Tab）	ディスク転送量、呼び出し回数、論理転送量を切り替え（Tab）	디스크 전송량, 호출 횟수, 논리 전송량 전환 (Tab)
+widget_focus_change	Cycle duration (5, 15, 25, 45, 60 min)	切換時長（5、15、25、45、60 分鐘）	時間を切り替え（5、15、25、45、60分）	시간 전환 (5, 15, 25, 45, 60분)
+shortcuts_line_comment	Toggle line comment	切換行註解	行コメントの切り替え	줄 주석 전환
+shortcuts_trim_end	Trim trailing spaces and tabs	移除行尾空白	行末の空白を削除	줄 끝 공백 제거
+text_comment_unknown	No line comment syntax for this file type	此檔案類型未設定行註解符號	この形式の行コメントは未設定です	이 파일 형식에 줄 주석이 설정되지 않았습니다
+tool_catalog_missing	No match for items	未找到工具的分項	該当するツールがない項目	일치하는 도구가 없는 항목
+tool_catalog_matched	All items matched · Numbers mark first choices	所有分項皆有結果 · 編號標示各分項首選	全項目に一致 · 番号は各項目の第一候補	모든 항목 일치 · 번호는 항목별 첫 번째 후보
+files_more_types	More file categories and permissions	更多檔案類別與權限	他のファイル種類と権限	다른 파일 분류 및 권한
+files_short_archives	Zip	壓縮	圧縮	압축
+files_short_packages	Pkg	套件	配布	설치
+files_short_disk_images	Img	映像	盤	디스크
+files_short_models	AI	模型	AI	모델
+files_short_code	Dev	程式	開発	개발
+files_short_other	Etc	其他	他	기타
+files_perm_readonly	Read-only files	唯讀檔案	読み取り専用ファイル	읽기 전용 파일
+files_short_readonly	R/O	唯讀	読専	읽기
+files_perm_executable	Executable files	可執行檔	実行可能ファイル	실행 파일
+files_short_executable	Exe	執行	実行	실행
+shortcuts_natural_asc	Sort selected lines in natural ascending order	選取行自然排序（升冪）	選択行を自然順に並べ替え（昇順）	선택한 줄 자연 정렬 (오름차순)
+shortcuts_natural_desc	Sort selected lines in natural descending order	選取行自然排序（降冪）	選択行を自然順に並べ替え（降順）	선택한 줄 자연 정렬 (내림차순)
+shortcuts_sort_asc	Sort selected lines ascending	選取行升冪排序	選択行を昇順に並べ替え	선택한 줄 오름차순 정렬
+shortcuts_sort_desc	Sort selected lines descending	選取行降冪排序	選択行を降順に並べ替え	선택한 줄 내림차순 정렬
+shortcuts_reverse_lines	Reverse selected lines	反轉選取行順序	選択行を逆順にする	선택한 줄 순서 뒤집기
+shortcuts_unique_lines	Remove duplicate lines	移除重複行	重複行を削除	중복 줄 제거
+text_select_multiple_lines	Select at least two lines.	請選取至少兩行。	2 行以上選択してください。	두 줄 이상 선택하세요.
+top_io_logical_title	Logical I/O by process	程序邏輯讀寫排行	プロセス別論理 I/O	프로세스 논리 I/O 순위
+top_io_logical	Logical B/s	邏輯量/秒	論理 B/秒	논리 B/초
+plan_filter_recovered	Recovered errors	重試已成功	再試行成功	재시도 성공
+plan_filter_unresolved	Unresolved errors	尚未排除	未解決のエラー	미해결 오류
+files_select_larger	Select larger files	選取較大的檔案	より大きいファイルを選択	더 큰 파일 선택
+files_select_smaller	Select smaller files	選取較小的檔案	より小さいファイルを選択	더 작은 파일 선택
+files_select_newer	Select newer files	選取較新的檔案	更新日時が新しいファイルを選択	더 최근에 수정한 파일 선택
+files_select_older	Select older files	選取較舊的檔案	更新日時が古いファイルを選択	더 오래전에 수정한 파일 선택
+plan_filter_regressed	Failed after success	成功後失敗	成功後に失敗	성공 후 실패
+plan_filter_repeated	Repeated failures	連續失敗	連続失敗	연속 실패
+timer_reset_paused	Reset paused timers	重設已暫停的計時器	一時停止中のタイマーをリセット	일시 정지된 타이머 초기화
+files_storage_linked	Multiple hard links	多重硬連結	複数のハードリンク	다중 하드 링크
+files_short_linked	Links	硬連結	リンク	링크
+files_storage_compact	Less space on disk	實佔較小	ディスク使用量が小さい	실제 사용량이 적음
+files_short_compact	Less	實佔小	省容量	저용량
+files_suffix_none	No extension	無副檔名	拡張子なし	확장자 없음
+files_suffix_present	Has extension	有副檔名	拡張子あり	확장자 있음
+files_short_suffix_none	No ext	無後綴	拡張無	없음
+files_short_suffix_present	Ext.	有後綴	拡張有	있음
+files_info_regular_logical	Regular file sizes	一般檔案邏輯大小	通常ファイルの論理サイズ	일반 파일 논리 크기
+files_info_regular_allocated	Regular files on disk	一般檔案配置空間	通常ファイルの割当容量	일반 파일 할당 공간
+files_info_duplicate_links	Hard links skipped	略過重複硬連結	重複ハードリンク	중복 하드 링크 제외
+provider_accounts	Online models (account)	線上模型（帳號）	オンラインモデル（アカウント）	온라인 모델 (계정)
+agent_login_app	Sign in using the official app, then refresh here.	請在官方 App 登入後，回到此處重新整理。	公式アプリでログイン後、ここで更新してください。	공식 앱에서 로그인한 후 여기에서 새로 고치세요.
+agent_signed_in	Signed in	已登入	ログイン済み	로그인됨
+agent_signed_out	Signed out	未登入	未ログイン	로그인 안 됨
+agent_login_unknown	Unable to verify sign-in	無法確認登入狀態	ログイン状態を確認できません	로그인 상태를 확인할 수 없음
+agent_cli_missing	Command not found	找不到對接命令	コマンドが見つかりません	명령을 찾을 수 없음
+agent_key_active	Using an API key	目前使用金鑰	API キーを使用中	API 키 사용 중
+agent_os_tools	AgenticOS tools · Session permissions	AgenticOS 工具 · 依對話權限調用	AgenticOS ツール · セッション権限	AgenticOS 도구 · 세션 권한
+provider_summary	Manage accounts, API keys and locally deployed AI services	配置與管理線上模型帳號、API 金鑰與本機部署之 AI 服務	オンラインアカウント、API キー、ローカル AI サービスを管理	온라인 계정, API 키 및 로컬 AI 서비스 관리
+provider_by_key	Use API key	使用 API 金鑰	API キーを使用	API 키 사용
+provider_enabled	Active:	目前已啟用：	使用中：	사용 중:
+provider_confirm	OK	確定	決定	확인
+provider_features	Features (independent)	功能項目（獨立項目）	機能（個別設定）	기능 (개별 설정)
+provider_protocols	Protocols (independent)	連線協定（獨立開關）	接続方式（個別設定）	연결 프로토콜 (개별 설정)
+provider_text_detail	Text generation and chat models	文字生成與對話模型	テキスト生成とチャットモデル	텍스트 생성 및 대화 모델
+provider_image_detail	Image and multimedia models	影像與多媒體生成模型	画像とマルチメディア生成モデル	이미지 및 멀티미디어 생성 모델
+provider_tls	Encrypted connection (SSL/TLS)	安全加密連線 (SSL/TLS)	暗号化接続 (SSL/TLS)	암호화 연결 (SSL/TLS)
+provider_need_local	Enable local chat first.	請先啟用本地對話。	先にローカルチャットを有効にしてください。	먼저 로컬 채팅을 활성화하세요.
+settings_port_detail	Port %u	連接埠 %u	ポート %u	포트 %u
+settings_mouse_detail	Pointer speed and scrolling	游標速度與捲動方向	ポインター速度とスクロール	포인터 속도 및 스크롤
+settings_touchpad_detail	Taps and gestures	輕點與多指手勢	タップとジェスチャー	탭 및 제스처
+settings_mouse_keys_detail	Control pointer with keys	鍵盤控制游標	キーでポインターを操作	키보드로 포인터 제어
+settings_audio_detail	Speakers and microphone	喇叭與麥克風	スピーカーとマイク	스피커 및 마이크
+settings_power_detail	Lock, restart or shut down	鎖定、重啟與關機	ロック・再起動・終了	잠금, 재시작 및 종료
+settings_energy_detail	Performance and energy	效能與節能	性能と省電力	성능 및 절전
+settings_print_detail	Printers and queues	印表機與佇列	プリンターとキュー	프린터 및 대기열
+settings_vault_detail	Credentials and keys	憑證與金鑰	認証情報と鍵	자격 증명 및 키
+settings_usage_detail	Chats and tool calls	對話與工具呼叫統計	会話とツール呼び出しの統計	대화 및 도구 호출 통계
+settings_memory_detail	Agent memories	Agent 對話與計畫記憶	会話と計画の記憶	대화 및 계획 메모리
+settings_dev_detail	Install compilers and tools	安裝編譯器與工具	コンパイラとツールの導入	컴파일러 및 도구 설치
+settings_startup_detail	At startup · %d	開機自動啟動 · %d 項	起動時 · %d 件	시작 시 실행 · %d개
+settings_file_detail	File associations	副檔名與預設關聯	ファイルの関連付け	파일 연결
+settings_status_label	System status	系統狀態	システム状態	시스템 상태
+local_ai_reuse	Selecting installed model…	正在選用已安裝的模型…	インストール済みのモデルを選択中…	설치된 모델 선택 중…
+local_ai_inspect	Checking local files…	正在檢查本機檔案…	ローカルファイルを確認中…	로컬 파일 확인 중…
+local_ai_selected	Model selected	已選用模型	モデルを選択しました	모델 선택 완료
+local_ai_switch_failed	Could not switch models. Check the model files and service.	切換失敗，請檢查模型檔案與推論服務。	モデルの切り替えに失敗しました。ファイルとサービスを確認してください。	전환 실패. 모델 파일과 추론 서비스를 확인하세요.
+agent_install	Download	下載安裝	ダウンロード	다운로드
+agent_switch	Switch	切換	切り替え	전환
+agent_apps_hint	Install the Agent before switching. Sign in through its own app.	安裝完成後即可切換桌面 Agent，並在對應的應用程式登入。	インストール後に切り替えて、各アプリでログインしてください。	설치 후 전환하고 해당 앱에서 로그인하세요.
+agent_install_state	Installation	安裝狀態	インストール状況	설치 상태
+agent_vendor	Provider	供應商	プロバイダー	제공업체
+agent_actions	Actions	動作	操作	작업
+agent_remove_confirm	Remove this Agent?	確定移除此 Agent？	この Agent を削除しますか？	이 Agent를 삭제할까요?
+agent_external	Installed externally	外部安裝	外部でインストール	외부 설치
+agent_first_switch	Switch providers before removing the active Agent.	請先切換其他供應商，再移除使用中的 Agent。	使用中の Agent を削除する前に切り替えてください。	사용 중인 Agent를 삭제하려면 먼저 전환하세요.
+agent_install_fail	Installation failed. Check the network and disk space, then retry.	安裝失敗，請確認網路與磁碟空間後重試。	インストール失敗。接続と空き容量を確認してください。	설치 실패. 연결과 저장 공간을 확인하세요.
+agent_desktop	Back to desktop	返回桌面	デスクトップへ	데스크톱으로
+agent_cancel_download	Cancel download	取消下載	ダウンロードを中止	다운로드 취소
+agent_checking	Verifying…	正在驗證…	確認中…	확인 중…
+local_model_name	Model name	模型名稱	モデル名	모델 이름
+local_model_remove	Remove this model?	確定移除此模型？	このモデルを削除しますか？	이 모델을 삭제할까요?
+local_model_remove_hint	Using it again requires a new download.	再次使用時需重新下載。	次回の使用時に再ダウンロードが必要です。	다시 사용하려면 다운로드해야 합니다.
+local_model_removed	Model removed	模型已移除	モデルを削除しました	모델을 삭제했습니다
+local_model_in_use	Select another chat model before removing this one.	請先切換其他對話模型，再移除此模型。	別の会話モデルを選んでから削除してください。	다른 대화 모델로 전환한 후 삭제하세요.
+local_model_busy	Model is busy. Try again when the task finishes.	模型使用中，請等工作完成後再試。	モデルは使用中です。作業終了後に再試行してください。	모델이 사용 중입니다. 작업이 끝나면 다시 시도하세요.
+local_model_failed	Could not remove model. Check the installation.	無法移除模型，請檢查安裝狀態。	モデルを削除できません。インストール状態を確認してください。	모델을 삭제할 수 없습니다. 설치 상태를 확인하세요.
+local_image_hint	Download a new model or switch to one already installed.	下載新模型，或切換至已安裝的圖片模型。	新しいモデルをダウンロードするか、インストール済みのモデルに切り替えます。	새 모델을 다운로드하거나 설치된 이미지 모델로 전환합니다.
+local_model_removing	Removing model…	正在移除模型…	モデルを削除中…	모델 삭제 중…
+local_image_edit	Editing	圖片編輯	画像編集	이미지 편집
+local_image_generate	Generation	圖片生成	画像生成	이미지 생성
+scheduled_estimate	Estimated next run (local)	預估下次執行（本機時間）	次回予定（現地時刻）	다음 예상 실행 (현지 시각)
+terminal_bar_folder	Folder	工作目錄	作業フォルダ	작업 폴더
+terminal_bar_export	Export	匯出日誌	書き出す	내보내기
+terminal_bar_keyboard	Keyboard	虛擬鍵盤	キーボード	키보드
+terminal_bar_copy	Copy	複製文字	コピー	복사
+terminal_bar_columns	Vertical	垂直分割	縦分割	세로 분할
+terminal_bar_rows	Horizontal	水平分割	横分割	가로 분할
+terminal_bar_settings	Terminal options	終端機設定	ターミナル設定	터미널 설정
+pdf_reader	PDF Reader	PDF 閱讀器	PDF リーダー	PDF 리더
+image_viewer	Image Viewer	看圖軟體	画像ビューア	이미지 뷰어

@@ -56,7 +56,7 @@ if [ "$card" = radeon ]; then
 fi
 select_image() {
     [ "$activate" = yes ] || return 0
-    progress verify
+    progress "$1"
     slot=$root/$family
     [ -x "$slot/run" ] && [ -x "$slot/engine/sd-cli" ] && [ -f "$slot/ready" ] || exit 1
     for key in diffusion_model llm vae; do
@@ -79,7 +79,7 @@ flock -x 9
 if [ "$activate" = yes ] && [ -f "$root/$family/ready" ] &&
    [ "$(cat "$root/$family/backend")" = "$card" ] &&
    cmp -s "$root/$family/run" "$scripts/local-ai-image-run"; then
-    select_image
+    select_image reuse
     exit 0
 fi
 signature=$({
@@ -90,7 +90,7 @@ signature=$({
     printf '%s\n' "$card" "$family"
 } | sha256sum | cut -d' ' -f1)
 if [ -f "$root/$publish/ready" ] && [ "$(cat "$root/$publish/ready")" = "$signature" ]; then
-    select_image
+    select_image reuse
     echo '生圖模型與後端已就緒。'; exit 0
 fi
 work=$(mktemp -d "$root/.install.XXXXXXXX")
@@ -209,7 +209,7 @@ echo "$signature" > "$bundle/ready"
 ln -s "$bundle" "$work/new"
 mv -Tf "$work/new" "$root/$publish"
 published=yes
-select_image
+select_image verify
 if [ "$publish" = current ]; then
     ln -s "$bundle" "$work/alias"
     mv -Tf "$work/alias" "$root/image"

@@ -132,6 +132,14 @@ fn query_events(events: &mut Vec<Event>, request: &Value) -> Result<()> {
     Ok(())
 }
 
+fn calendar_zone(name: &str) -> Result<jiff::tz::TimeZone> {
+    ensure!(
+        name.len() <= 128 && !name.chars().any(char::is_control),
+        "時區名稱無效"
+    );
+    crate::world_time::resolve(name)
+}
+
 fn valid_clock(value: &str) -> bool {
     value.len() == 5
         && value.as_bytes()[2] == b':'

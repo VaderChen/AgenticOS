@@ -90,7 +90,7 @@ static const uint32_t *day_render(uint64_t now,bool animate) {
   }
   if(changed || (animate && day->rendered && now/125!=day->tick)){
     day->tick=now/125;
-    memcpy(day->image,day->base,changed?sizeof day->base:400*DAY_W*sizeof(uint32_t));
+    memcpy(day->image,day->base,changed?sizeof day->base:SKY_ROWS*DAY_W*sizeof(uint32_t));
     clouds_draw(&day->clouds,day->image,day->tick*125);
     day->rendered=true;
   }

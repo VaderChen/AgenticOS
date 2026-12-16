@@ -1,5 +1,7 @@
+#define _GNU_SOURCE
 #include "screen-share.h"
 #include "screenshot.h"
+#include "power.h"
 #include "surface.h"
 #include "windows.h"
 #include "../kernel/input.h"
@@ -10,7 +12,7 @@
 #include <unistd.h>
 
 enum { LEFT=1, RIGHT=4, WHEEL_UP=8, WHEEL_DOWN=16 };
-static unsigned held_keys[128], held_pointers;
+static unsigned held_keys[DESKTOP_SCAN_COUNT], held_pointers;
 static bool remote_input;
 
 bool screen_share_remote_input(void) { return remote_input; }
@@ -53,7 +55,7 @@ static void write_word(unsigned char *bytes,unsigned value) {
 static bool apply_input(struct ScreenShare *share,const unsigned char *packet) {
   if (packet[0]=='K') {
     unsigned key=word(packet+2);
-    if (key>=sizeof share->keys/sizeof *share->keys || !key || packet[1]>1) return false;
+    if (!desktop_scan_supported(key) || packet[1]>1) return false;
     bool down=packet[1]!=0;
     if (!down && !share->keys[key]) return true;
     const bool repeat=down && share->keys[key];
@@ -99,11 +101,20 @@ static bool process_packet(struct ScreenShare *share,const unsigned char *packet
   }
   if (packet[0]=='A') {
     share->connected=true;
+    share->clip_revision=clipboard_files.revision;
     desktop_invalidate();
     return true;
   }
   if ((share->connected || !reset_peer) && packet[0]=='F' && !share->replying && !share->requested) {
     share->requested=true;
+    share->clip_sent=share->clip_size=0;
+    if (reset_peer && packet[6]==1 && share->clip_revision!=clipboard_files.revision) {
+      share->clip_revision=clipboard_files.revision;
+      uint64_t revision;
+      if (!screen_guard_active() && clipboard_paste_versioned(share->clip,&revision) &&
+          revision && revision==share->clip_revision) share->clip_size=strlen(share->clip);
+    }
+    write_word(share->output+6,reset_peer && packet[6]==2 ? 0x8000 : (unsigned)share->clip_size);
     share->patches=packet[1]==1;
     // 由下一次擷取請求附帶上一幀的實際編碼器。舊版與 VNC 不使用此欄位。
     if (reset_peer && share->encoder!=packet[3] && packet[3]<=9) {
@@ -115,6 +126,10 @@ static bool process_packet(struct ScreenShare *share,const unsigned char *packet
     return true;
   }
   if (!share->connected) return false;
+  if (reset_peer && packet[0]=='C' && !share->replying && !share->requested) {
+    share->clip_need=word(packet+2);
+    return share->clip_need && share->clip_need<sizeof share->clip;
+  }
   if (packet[0]=='E' && reset_peer && !share->replying && !share->requested) { reset(share); return true; }
   if (packet[0]=='R' && reset_peer) { release_input(share); return true; }
   remote_input=true;
@@ -125,6 +140,19 @@ static bool process_packet(struct ScreenShare *share,const unsigned char *packet
 
 static void receive_events(struct ScreenShare *share,bool reset_peer) {
   for (unsigned i=0; i<64; ++i) {
+    if (share->clip_need) {
+      ssize_t n=recv(share->channel,share->clip+share->clip_read,share->clip_need-share->clip_read,MSG_DONTWAIT);
+      if (n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK)) return;
+      if (n<=0) { screen_share_close(share); return; }
+      share->clip_read+=(size_t)n;
+      if (share->clip_read==share->clip_need) {
+        share->clip[share->clip_read]=0;
+        if (!screen_guard_active() && clipboard_copy(share->clip)) share->clip_revision=clipboard_files.revision;
+        explicit_bzero(share->clip,share->clip_read);
+        share->clip_read=share->clip_need=0;
+      }
+      continue;
+    }
     ssize_t n=recv(share->channel,share->input+share->received,SCREEN_SHARE_PACKET_BYTES-share->received,MSG_DONTWAIT);
     if (n<0 && errno==EINTR) continue;
     if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) return;
@@ -253,10 +281,21 @@ static void transmit_frame(struct ScreenShare *share) {
     share->header_sent+=(size_t)n;
     if (share->header_sent<SCREEN_SHARE_PACKET_BYTES) return;
   }
-  if (share->pixels) {
-    ssize_t n=send_part(share, share->pixels+share->pixels_sent,share->pixel_bytes-share->pixels_sent);
+  if (share->clip_sent<share->clip_size) {
+    ssize_t n=send_part(share,share->clip+share->clip_sent,share->clip_size-share->clip_sent);
     if (n<0) { screen_share_close(share); return; }
-    share->pixels_sent+=(size_t)n;
+    share->clip_sent+=(size_t)n;
+    if (share->clip_sent<share->clip_size) return;
+    explicit_bzero(share->clip,share->clip_size);
+  }
+  if (share->pixels) {
+    /* 接收端持續讀取時合併傳送，遇到背壓立即讓出，避免大畫面佔滿事件迴圈。 */
+    for (unsigned i=0;i<8 && share->pixels_sent<share->pixel_bytes;++i) {
+      ssize_t n=send_part(share, share->pixels+share->pixels_sent,share->pixel_bytes-share->pixels_sent);
+      if (n<0) { screen_share_close(share); return; }
+      if (!n) return;
+      share->pixels_sent+=(size_t)n;
+    }
     if (share->pixels_sent<share->pixel_bytes) return;
     if (!share->patches && share->output[0]=='F' && share->pixel_bytes<=16u*1024*1024)
       share->spare=share->pixels;

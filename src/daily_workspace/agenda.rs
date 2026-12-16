@@ -52,6 +52,8 @@ struct Summary {
 #[serde(deny_unknown_fields)]
 struct Export {
     ids: Vec<String>,
+    calendar_zone: Option<String>,
+    fold: Option<super::icalendar::Fold>,
 }
 
 // 摘要與匯出只取符合篩選的指定行程，沿用日曆順序。
@@ -149,8 +151,10 @@ pub(super) fn apply(
         query_events(&mut events, &request)?;
         if let Some(input) = export {
             ensure!(has_revision && offset == 0 && selection.is_none(), "日曆匯出須提供 revision，不可與摘要或分頁合用");
-            let Export { ids } = serde_json::from_value(input)?;
-            return super::icalendar::render(&selected_rows(&events, &ids)?, &current);
+            let Export { ids, calendar_zone, fold } = serde_json::from_value(input)?;
+            return super::icalendar::render(
+                &selected_rows(&events, &ids)?, &current, calendar_zone.as_deref(), fold,
+            );
         }
         if let Some(input) = selection {
             ensure!(has_revision && offset == 0, "行程摘要須提供 revision 且不指定分頁");

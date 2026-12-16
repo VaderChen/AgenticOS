@@ -29,6 +29,20 @@ function encodeCatalog(releases, limit = 1024 * 1024) {
         }
         body = encode();
     }
+    // 舊版系統套件由 OTA 用戶端依 path 下載。保留索引網址以還原同站的套件網址。
+    for (const row of rows.slice(0, -1)) {
+        if (Buffer.byteLength(body) <= limit) break;
+        for (const [arch, files] of Object.entries(row.packages ?? {})) {
+            const index = row.repositories?.[arch];
+            if (!index?.sha256 || !index.path || !index.url?.endsWith(index.path)) continue;
+            const base = index.url.slice(0, -index.path.length);
+            if (!base.startsWith('https://') || !base.endsWith('/')) continue;
+            for (const file of files) {
+                if (file.sha256 && file.path && file.url === base + file.path) delete file.url;
+            }
+        }
+        body = encode();
+    }
     if (Buffer.byteLength(body) > limit) throw Error('發行索引超過 OTA 用戶端的 1 MiB 限制');
     return body;
 }

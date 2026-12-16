@@ -371,18 +371,18 @@
   const pageLabels=ui.paging[lang];
   paging.forEach((id,i)=>{caption(id+"Label",pageLabels[i]);$(id).title=pageLabels[3];});
   $("limit").placeholder=pageLabels[2];
-  const running=["running_sum","delta","partition_by","moving_avg","moving_sum","moving_min","moving_max","rank","dense_rank","frequency","occurrence","partition_sum","partition_avg","partition_min","partition_max","partition_range","lag","lead"];
-  const runningLabels=localized("累計加總欄|與前筆差額欄|分區欄（選填）|移動平均欄|最近列數|分區需搭配逐筆計算|逐筆計算欄名重複|請指定移動統計欄及列數 1–32768|排名欄（高至低）|密集排名欄|移動加總欄|移動最小值欄|移動最大值欄|前列取值欄|後列取值欄|跨列距離|請指定前後列欄位及距離 1–32768|出現次數欄|第幾次出現|分區合計欄|分區平均欄|分區最小值欄|分區最大值欄|分區全距欄",
-    "Running sum|Change from previous|Partition by (optional)|Moving average|Window rows|Choose a running calculation|Duplicate result header|Select rolling columns and 1–32768 rows|Rank (highest first)|Dense rank|Moving sum|Moving minimum|Moving maximum|Lag columns|Lead columns|Row distance|Choose lag or lead and 1–32768 rows|Frequency|Occurrence|Partition sum|Partition average|Partition minimum|Partition maximum|Partition range",
-    "累計する列|前回差の列|区分列（任意）|移動平均の列|直近の行数|区分には計算列が必要です|列名が重複しています|移動統計の列と行数（1～32768）を指定してください|順位（降順）|密順位|移動合計の列|移動最小値の列|移動最大値の列|前の行の列|次の行の列|行間隔|対象列と行間隔 1–32768 を指定|出現回数|出現順|区分合計|区分平均|区分最小値|区分最大値|区分範囲差",
-    "누적 합계 열|이전 값과의 차이|그룹 열 (선택)|이동 평균 열|최근 행 수|계산 열을 선택하세요|열 이름 중복|이동 통계 열과 행 수(1~32768)를 지정하세요|순위 (내림차순)|밀집 순위|이동 합계 열|이동 최솟값 열|이동 최댓값 열|이전 행 열|다음 행 열|행 간격|열과 간격 1–32768을 지정하세요|빈도|출현 순서|그룹 합계|그룹 평균|그룹 최솟값|그룹 최댓값|그룹 범위");
+  const running=["running_sum","delta","partition_by","moving_avg","moving_sum","moving_min","moving_max","moving_nonblank","moving_blank","rank","dense_rank","frequency","occurrence","partition_sum","partition_avg","partition_min","partition_max","partition_range","lag","lead"];
+  const runningLabels=localized("累計加總欄|與前筆差額欄|分區欄（選填）|移動平均欄|最近列數|分區需搭配逐筆計算|逐筆計算欄名重複|請指定移動統計欄及列數 1–32768|排名欄（高至低）|密集排名欄|移動加總欄|移動最小值欄|移動最大值欄|前列取值欄|後列取值欄|跨列距離|請指定前後列欄位及距離 1–32768|出現次數欄|第幾次出現|分區合計欄|分區平均欄|分區最小值欄|分區最大值欄|分區全距欄|移動非空白數欄|移動空白數欄",
+    "Running sum|Change from previous|Partition by (optional)|Moving average|Window rows|Choose a running calculation|Duplicate result header|Select rolling columns and 1–32768 rows|Rank (highest first)|Dense rank|Moving sum|Moving minimum|Moving maximum|Lag columns|Lead columns|Row distance|Choose lag or lead and 1–32768 rows|Frequency|Occurrence|Partition sum|Partition average|Partition minimum|Partition maximum|Partition range|Rolling nonblank count|Rolling blank count",
+    "累計する列|前回差の列|区分列（任意）|移動平均の列|直近の行数|区分には計算列が必要です|列名が重複しています|移動統計の列と行数（1～32768）を指定してください|順位（降順）|密順位|移動合計の列|移動最小値の列|移動最大値の列|前の行の列|次の行の列|行間隔|対象列と行間隔 1–32768 を指定|出現回数|出現順|区分合計|区分平均|区分最小値|区分最大値|区分範囲差|直近の非空白数|直近の空白数",
+    "누적 합계 열|이전 값과의 차이|그룹 열 (선택)|이동 평균 열|최근 행 수|계산 열을 선택하세요|열 이름 중복|이동 통계 열과 행 수(1~32768)를 지정하세요|순위 (내림차순)|밀집 순위|이동 합계 열|이동 최솟값 열|이동 최댓값 열|이전 행 열|다음 행 열|행 간격|열과 간격 1–32768을 지정하세요|빈도|출현 순서|그룹 합계|그룹 평균|그룹 최솟값|그룹 최댓값|그룹 범위|최근 입력된 셀 수|최근 빈칸 수");
   const runningBox=element("div");
   $("dedup").after(runningBox);
   [...running,"windowRows","shift"].forEach((id,i)=>{
     const label=element("label"), input=element("input");
     input.id=id;input.autocomplete="off";input.placeholder=id==="partition_by"?"1":"3, 4";
     if(i>=running.length)Object.assign(input,{type:"number",min:1,max:32768,placeholder:id==="shift"?1:3});
-    label.append(runningLabels[[0,1,2,3,10,11,12,8,9,17,18,19,20,21,22,23,13,14,4,15][i]],input);
+    label.append(runningLabels[[0,1,2,3,10,11,12,24,25,8,9,17,18,19,20,21,22,23,13,14,4,15][i]],input);
     runningBox.append(label);
   });
   const windowRows=$("windowRows");
@@ -660,10 +660,10 @@
       });
     }
     const series=running.map(id=>[id,indices(id)||[]]);
-    const [[,sums],[,deltas],[,parts]]=series, partitionOps=series.slice(7), distance=spec.shift??1;
+    const [[,sums],[,deltas],[,parts]]=series, partitionOps=series.slice(running.indexOf("rank")), distance=spec.shift??1;
     if("shift" in spec&&(!distance||!spec.lag&&!spec.lead))fail(runningLabels[16]);
     const calculations=series.filter(([id])=>id!=="partition_by");
-    const moving=series.slice(3,7).flatMap(([id,cols])=>cols.map(col=>[id,col])), span=spec.window??3;
+    const moving=series.filter(([id])=>id.startsWith("moving_")).flatMap(([id,cols])=>cols.map(col=>[id,col])), span=spec.window??3;
     if("window" in spec&&(!moving.length||!Number.isInteger(spec.window)||span<1||span>32768))fail(runningLabels[7]);
     const extra=calculations.reduce((n,[,fields])=>n+fields.length,0);
     if(!extra&&parts.length)fail(runningLabels[5]);
@@ -709,6 +709,14 @@
         });
         moving.forEach(([op,col],i)=>{
           const avg=state.moving[i], queue=avg.values;
+          if(op==="moving_blank"||op==="moving_nonblank"){
+            const hit=isBlank(row[col])===(op==="moving_blank");
+            if(queue[avg.next])avg.count--;
+            queue[avg.next]=hit;
+            avg.next=(avg.next+1)%span;
+            if(hit)avg.count++;
+            return row.push(String(avg.count));
+          }
           const value=isBlank(row[col])?null:decimal(row[col])||fail(totals[1]+(col+1));
           if(op==="moving_min"||op==="moving_max"){
             // 單調佇列只保留仍有可能成為極值的項目，空白也推進視窗。

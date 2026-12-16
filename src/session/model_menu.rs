@@ -1,71 +1,37 @@
 //! 桌面只傳模型名稱。啟用時重新核對站台上的安裝目錄。
 use super::{CONVERSATION_EDIT, Session};
 use anyhow::{Context, Result, ensure};
-use std::{
-    fs,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::process::{Command, Stdio};
 
-const EDIT: &str = "qwen-image-edit-2511-uncensored";
-const IMAGES: &[(&str, &str)] = &[
-    ("qwen-image-2.1-turbo", "image"),
-    ("z-image-turbo", "z-image"),
-    (EDIT, "qwen-edit"),
-    ("uncanny-chroma-v1.3-flash", "chroma"),
-    ("ernie-image-turbo-unfiltered-q8", "ernie"),
-];
-#[cfg(any(target_os = "linux", test))]
-pub(super) fn image_slot(name: &str) -> Result<&'static str> {
-    IMAGES
-        .iter()
-        .find(|(id, _)| *id == name)
-        .map(|(_, slot)| *slot)
-        .context("圖片模型不在目錄內")
-}
-fn image_name(folder: &Path) -> Option<&'static str> {
-    if !folder.join("ready").is_file() {
-        return None;
+fn image_frame(profile: &serde_json::Value) -> String {
+    let mut out = String::from("desktop-images\t");
+    if profile["local_images_enabled"] == false {
+        return out;
     }
-    let path = folder.join("images.json");
-    if fs::metadata(&path).ok()?.len() > 65536 {
-        return None;
-    }
-    let cfg: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    let id = cfg["model_name"].as_str().unwrap_or(IMAGES[0].0);
-    let &(name, _) = IMAGES.iter().find(|(name, _)| *name == id)?;
-    for field in ["exe", "diffusion_model", "llm", "vae", "vision"] {
-        if field == "vision" && name != EDIT {
-            continue;
-        }
-        let meta = fs::metadata(cfg[field].as_str()?).ok()?;
-        if !meta.is_file() || meta.len() == 0 {
-            return None;
-        }
-    }
-    Some(name)
-}
-fn image_frame(root: &Path) -> String {
-    let current = image_name(&root.join("current"));
-    let mut out = format!("desktop-images\t{}", current.unwrap_or_default());
-    for &(name, slot) in IMAGES {
-        if image_name(&root.join(slot)) == Some(name) {
-            out.push('\t');
-            out.push_str(name);
-            if name == EDIT {
-                let edit = root.join("edit");
-                let automatic = edit.join("ready").is_file()
-                    && edit.canonicalize().is_ok_and(|dir| {
-                        root.join(slot).canonicalize().as_ref().ok() == Some(&dir)
-                    });
-                out.push_str(if automatic { ",edit-auto" } else { ",edit" });
-            }
+    out.push_str(profile["image_model"].as_str().unwrap_or_default());
+    for name in profile["image_models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+    {
+        out.push('\t');
+        out.push_str(name);
+        if profile["image_edit_model"] == name {
+            out.push_str(if profile["automatic_edit_model"] == name {
+                ",edit-auto"
+            } else {
+                ",edit"
+            });
         }
     }
     out
 }
 fn chat_frame(profile: &serde_json::Value) -> String {
     let mut frame = String::from("desktop-models");
+    if profile["local_chat_enabled"] == false {
+        return frame;
+    }
     for model in profile["models"].as_array().into_iter().flatten() {
         if let Some(alias) = model["name"].as_str() {
             frame.push('\t');
@@ -90,14 +56,12 @@ impl Session {
         }
         let profile = crate::provider::reply_profile().unwrap_or_default();
         self.wire.send(CONVERSATION_EDIT, &chat_frame(&profile))?;
-        self.wire.send(
-            CONVERSATION_EDIT,
-            &image_frame(Path::new("/opt/agenticos/local-ai/image")),
-        )
+        self.wire.send(CONVERSATION_EDIT, &image_frame(&profile))
     }
     pub(super) fn activate_desktop_model(&mut self, name: &str) -> Result<()> {
         ensure!(self.native_provider && !name.is_empty(), "本機模型未啟用");
         let profile = crate::provider::reply_profile()?;
+        ensure!(profile["local_chat_enabled"] != false, "本地對話已關閉");
         let id = profile["models"]
             .as_array()
             .into_iter()
@@ -123,6 +87,14 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::images::image_slot;
+    use std::{fs, path::Path};
+    const EDIT: &str = "qwen-image-edit-2511-uncensored";
+    fn fixture(root: &Path) -> serde_json::Value {
+        let mut profile = crate::provider::ProviderManager::default_for_test(root);
+        profile["local_images_enabled"] = serde_json::Value::Bool(true);
+        profile
+    }
     #[test]
     fn desktop_model_catalog() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -134,21 +106,27 @@ mod tests {
         let mut cfg = serde_json::json!({"model_name":EDIT,"exe":file,"llm":file,"vae":file,"diffusion_model":file});
         fs::write(slot.join("images.json"), cfg.to_string())?;
         fs::write(slot.join("ready"), "")?;
-        assert_eq!(image_frame(root), "desktop-images\t");
+        assert_eq!(image_frame(&fixture(root)), "desktop-images\t");
         cfg["vision"] = serde_json::json!(file);
         fs::write(slot.join("images.json"), cfg.to_string())?;
         std::os::unix::fs::symlink(&slot, root.join("current"))?;
         assert_eq!(
-            image_frame(root),
+            image_frame(&fixture(root)),
             format!("desktop-images\t{EDIT}\t{EDIT},edit")
         );
         std::os::unix::fs::symlink(&slot, root.join("edit"))?;
         assert_eq!(
-            image_frame(root),
+            image_frame(&fixture(root)),
             format!("desktop-images\t{EDIT}\t{EDIT},edit-auto")
         );
+        let mut profile = fixture(root);
+        assert_eq!(profile["image_models"], serde_json::json!([EDIT]));
+        assert_eq!(profile["configured"], false);
+        assert!(!profile.to_string().contains("asset"));
+        profile["local_images_enabled"] = serde_json::Value::Bool(false);
+        assert_eq!(image_frame(&profile), "desktop-images\t");
         fs::write(file, "")?;
-        assert_eq!(image_frame(root), "desktop-images\t");
+        assert_eq!(image_frame(&fixture(root)), "desktop-images\t");
         assert!(image_slot("../bad").is_err());
         assert_eq!(
             chat_frame(

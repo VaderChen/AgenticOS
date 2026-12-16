@@ -9,37 +9,49 @@ import (
 	"strings"
 )
 
+type gpuMemory struct {
+	free, total int
+}
+
+var unknownMemory = gpuMemory{-1, -1}
+
 // 模型池由 CUDA0 啟動。與單次生圖相同，只在能唯一辨識首張可見卡時採用其讀值。
-func selectedMiB(report, visible string, specified bool) int {
+func selectedMemory(report, visible string, specified bool) gpuMemory {
 	id, _, _ := strings.Cut(visible, ",")
 	id = strings.TrimSpace(id)
 	prefix, byUUID := strings.CutPrefix(id, "GPU-")
 	index, err := strconv.ParseUint(id, 10, 32)
 	if specified && ((!byUUID && err != nil) || (byUUID && prefix == "")) {
-		return -1
+		return unknownMemory
 	}
-	selected := -1
+	selected := unknownMemory
 	for _, line := range strings.Split(report, "\n") {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		fields := strings.Split(line, ",")
-		if len(fields) != 3 {
-			return -1
+		if len(fields) != 3 && len(fields) != 4 {
+			return unknownMemory
 		}
 		n, err := strconv.ParseUint(strings.TrimSpace(fields[0]), 10, 32)
 		uuid, ok := strings.CutPrefix(strings.TrimSpace(fields[1]), "GPU-")
 		if err != nil || !ok || uuid == "" {
-			return -1
+			return unknownMemory
 		}
 		if specified && ((byUUID && !strings.HasPrefix(uuid, prefix)) || (!byUUID && n != index)) {
 			continue
 		}
 		free, err := strconv.Atoi(strings.TrimSpace(fields[2]))
-		if err != nil || free < 0 || selected >= 0 {
-			return -1
+		if err != nil || free < 0 || selected.free >= 0 {
+			return unknownMemory
 		}
-		selected = free
+		selected.free = free
+		if len(fields) == 4 {
+			total, err := strconv.Atoi(strings.TrimSpace(fields[3]))
+			if err == nil && total > 0 && total >= free {
+				selected.total = total
+			}
+		}
 	}
 	return selected
 }
@@ -65,7 +77,7 @@ func (p *pool) local(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	released := []string{}
-	result := map[string]any{"device": p.device, "busy": false, "free_mib": nil}
+	result := map[string]any{"device": p.device, "busy": false, "free_mib": nil, "total_mib": nil}
 	// 不把卸載排在使用者工作後面，以免事後卸載另一個剛載入的模型。
 	select {
 	case p.gate <- struct{}{}:
@@ -89,8 +101,12 @@ func (p *pool) local(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		<-p.gate
-		if free := freeMiB(); free >= 0 {
-			result["free_mib"] = free
+		memory := sampleMemory(r.Context())
+		if memory.free >= 0 {
+			result["free_mib"] = memory.free
+		}
+		if memory.total >= 0 {
+			result["total_mib"] = memory.total
 		}
 	default:
 		result["busy"] = true

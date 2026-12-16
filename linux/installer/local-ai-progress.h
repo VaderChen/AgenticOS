@@ -14,6 +14,7 @@ static inline bool local_ai_progress_parse(const char *value, unsigned *phase,
       {"image-engine", T_image_install_engine}, {"image-device", T_image_install_device},
       {"prepare", T_local_ai_prepare}, {"packages-cpu", T_local_ai_packages},
       {"packages-nvidia", T_local_ai_nvidia}, {"model", T_local_ai_model},
+      {"reuse", T_local_ai_reuse}, {"inspect", T_local_ai_inspect},
       {"verify", T_local_ai_verify}, {"service", T_local_ai_service},
       {"ready", T_local_ai_ready}, {"failed", T_local_ai_failed},
       {"disk", T_local_ai_disk},
@@ -36,17 +37,17 @@ static inline void local_ai_progress_draw(int x, int y, int width,
                                           unsigned phase, int percent) {
   if (!phase || width < 40)
     return;
-  wrap(x, y, x + width, tr(phase), 0, y + 58, INK);
-  rounded(x, y + 62, width, 8, 4, LINE);
   if (percent < 0) {
-    if (phase != T_local_ai_failed)
-      linux_activity(x, y + 78, ACCENT);
+    linux_activity(x,y+2,ACCENT);
+    wrap(x+30,y,x+width,tr(phase),y,y+60,INK);
     return;
   }
+  wrap(x,y,x+width,tr(phase),y,y+48,INK);
+  rounded(x,y+52,width,8,4,LINE);
   int fill = width * percent / 100;
   if (fill)
-    rounded(x, y + 62, fill, 8, fill < 8 ? fill / 2 : 4, ACCENT);
+    rounded(x, y + 52, fill, 8, fill < 8 ? fill / 2 : 4, ACCENT);
   char number[8];
   snprintf(number, sizeof number, "%d%%", percent);
-  label(x, y + 78, number, DIM, 1, x + width);
+  label(x, y + 68, number, DIM, 1, x + width);
 }

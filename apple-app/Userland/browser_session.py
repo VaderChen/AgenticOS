@@ -1,5 +1,6 @@
 """Apple 使用者空間的獨立 Linux 瀏覽器工作階段。"""
 import hashlib
+import json
 import mmap
 import os
 from pathlib import Path
@@ -19,6 +20,29 @@ def directory(parent, name):
             raise ValueError("瀏覽器目錄不可為符號連結")
         parent.mkdir(exist_ok=True)
     return parent
+
+
+def browser_defaults(data):
+    marker = data / ".agenticos-defaults-v1"
+    path = directory(data, "Default") / "Preferences"
+    if marker.exists() or marker.is_symlink() or path.is_symlink():
+        return
+    try:
+        prefs = json.loads(path.read_text()) if path.exists() else {}
+        intl = prefs.setdefault("intl", {})
+        keys = ("selected_languages", "accept_languages")
+        if all(intl.get(k, "") in ("", "en-US", "en-US,en") for k in keys):
+            for key in keys:
+                intl[key] = "en-US,en,zh-TW,zh-CN,ja,ko,es,fr,de,it,pt-BR,ru,ar,hi,id,vi,th"
+        if "homepage" not in prefs and "homepage_is_newtabpage" not in prefs:
+            prefs.update(homepage="https://www.google.com/", homepage_is_newtabpage=False)
+            prefs.setdefault("browser", {}).setdefault("show_home_button", True)
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as out:
+            json.dump(prefs, out)
+        os.replace(out.name, path)
+        marker.touch(exist_ok=False)
+    except (AttributeError, ValueError, OSError):
+        return
 
 
 def install(profile, unpack):
@@ -49,6 +73,7 @@ def install(profile, unpack):
     (root / "tmp").chmod(0o1777)
     (root / "tmp/.X11-unix").chmod(0o1777)
     data = directory(root, "home/browser/Profile")
+    browser_defaults(data)
     for name in ("SingletonCookie", "SingletonLock", "SingletonSocket"):
         if (data / name).is_symlink():
             (data / name).unlink()
@@ -131,7 +156,7 @@ class BrowserSession:
                 "--disable-component-extensions-with-background-pages", "--disable-component-update",
                 "--disable-default-apps", "--disable-sync", "--no-first-run", "--no-default-browser-check",
                 "--user-data-dir=/home/browser/Profile", "--window-position=0,0", "--window-size=960,520",
-                "file://" + home if server.host_path(home).is_file() else "about:blank"]
+                "file://" + home if server.host_path(home).is_file() else "https://www.google.com/"]
         browser = server.new_process(next(server.identifiers), server.pid, primary=True)
         try:
             browser.load(browser.host_path(path), args, self.env, path)

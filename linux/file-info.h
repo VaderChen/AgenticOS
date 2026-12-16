@@ -20,10 +20,12 @@ static const struct { const char *key; unsigned title; } info_fields[INFO_FIELDS
   [INFO_LINKS]={"links",T_files_info_links}, [INFO_INODE]={"inode",T_files_info_inode},
   [INFO_DEVICE]={"device",T_io_device}, [INFO_TRASHED]={"trashed",T_files_trash_date},
 };
-enum InfoUsage { USAGE_BYTES, USAGE_ITEMS, USAGE_ERRORS, USAGE_MOUNTS, USAGE_CYCLES, USAGE_FIELDS };
+enum InfoUsage { USAGE_BYTES, USAGE_ITEMS, USAGE_ERRORS, USAGE_MOUNTS, USAGE_CYCLES,
+                 USAGE_LOGICAL, USAGE_REGULAR_ALLOCATED, USAGE_DUPLICATE_LINKS, USAGE_FIELDS };
 static const unsigned usage_fields[USAGE_FIELDS] = {
   T_files_info_total,T_files_info_children,T_files_info_scan_errors,
   T_files_info_skipped_mounts,T_files_info_skipped_cycles,
+  T_files_info_regular_logical,T_files_info_regular_allocated,T_files_info_duplicate_links,
 };
 enum { USAGE_RANK_LIMIT = 16 };
 struct UsageRankItem {
@@ -39,7 +41,7 @@ struct UsageRank {
   int count, top, selected;
   struct UsageRankItem items[USAGE_RANK_LIMIT];
 };
-enum UsageProtocol { USAGE_SUMMARY, USAGE_PROGRESS, USAGE_RANKINGS, USAGE_CATEGORIES, USAGE_AGE_REPORT, USAGE_GROUP_REPORT, USAGE_EMPTY_REPORT, USAGE_SIZE_REPORT, USAGE_ZERO_REPORT };
+enum UsageProtocol { USAGE_SUMMARY, USAGE_PROGRESS, USAGE_RANKINGS, USAGE_CATEGORIES, USAGE_AGE_REPORT, USAGE_GROUP_REPORT, USAGE_EMPTY_REPORT, USAGE_SIZE_REPORT, USAGE_ZERO_REPORT, USAGE_STORAGE_REPORT };
 enum UsageTab { USAGE_DIRECT, USAGE_FILES, USAGE_TYPES, USAGE_AGES, USAGE_SIZES, USAGE_ZERO_FILES, USAGE_EMPTY, USAGE_DUPLICATES };
 enum DuplicateSummary { DUP_GROUPS, DUP_BYTES, DUP_ERRORS, DUP_MOUNTS, DUP_LIMITED, DUP_SHOWN, DUP_FIELDS };
 struct UsageLabel { const char *key; unsigned title; };
@@ -146,6 +148,7 @@ struct FileInfo {
   struct FileComparison comparison;
   struct FileXattrs xattrs;
   struct FileGroups *groups;
+  int usage_count;
   uint64_t device, inode, usage[USAGE_FIELDS];
   uint64_t duplicate_summary[DUP_FIELDS];
   struct {
@@ -445,7 +448,7 @@ static inline int file_info_count(const struct FileInfo *info) {
   int rows = 1;
   for (int field = 0; field < INFO_FIELDS; ++field)
     rows += file_info_has_field(info,(enum InfoField)field);
-  return rows + info->acl_rows + (info->measured ? USAGE_FIELDS : 0) +
+  return rows + info->acl_rows + (info->measured ? info->usage_count : 0) +
          (info->xattrs.data ? 1 + info->xattrs.count : 0);
 }
 

@@ -4,6 +4,8 @@
 package main
 
 import (
+	"agenticos/chat-web/internal/localaccess"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -116,30 +118,53 @@ func (p *pool) enter(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 }
-func freeMiB() int {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+func sampleMemory(ctx context.Context) gpuMemory {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=index,uuid,memory.free", "--format=csv,noheader,nounits").Output()
+	b, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=index,uuid,memory.free,memory.total", "--format=csv,noheader,nounits").Output()
 	if err != nil {
-		return -1
+		return unknownMemory
 	}
 	visible, specified := os.LookupEnv("CUDA_VISIBLE_DEVICES")
-	return selectedMiB(string(b), visible, specified)
+	return selectedMemory(string(b), visible, specified)
 }
 
 // 相同模型直接重用。只有已知顯存不足時才釋放另一個閒置引擎。
 func evict(same bool, free, need int) bool { return !same && free >= 0 && free < need }
-func prepare(e, other *engine, key string, need int) (bool, int) {
+
+var errImageCapacity = errors.New("顯存不足，暫時無法使用主記憶體承接權重")
+
+// 相同模型不取樣。換圖前先檢查單卡上限，避免明知無法啟動仍卸載常駐引擎。
+// 文字引擎允許分層載入，只有圖片引擎傳入完整權重大小。
+func prepare(ctx context.Context, e, other *engine, key string, need, imageWeights int) (bool, int, error) {
+	if err := ctx.Err(); err != nil {
+		return false, -1, err
+	}
 	if e.alive() && e.key == key {
-		return true, 0
+		return true, 0, nil
 	}
-	e.close()
-	free := freeMiB()
-	if other.alive() && evict(false, free, need) {
+	replacing := e.alive()
+	var memory gpuMemory
+	if !replacing || imageWeights > 0 {
+		memory = sampleMemory(ctx)
+		if imageWeights > 0 && memory.total > 0 && memory.total < need && (replacing || other.alive()) {
+			if !currentBudget(ctx).canOffload(imageWeights) {
+				return false, memory.free, errImageCapacity
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return false, -1, err
+	}
+	if replacing {
+		e.close()
+		memory = sampleMemory(ctx)
+	}
+	if ctx.Err() == nil && other.alive() && evict(false, memory.free, need) {
 		other.close()
-		free = freeMiB()
+		memory = sampleMemory(ctx)
 	}
-	return false, free
+	return false, memory.free, ctx.Err()
 }
 func (p *pool) chat(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/health" && r.Method == "GET" {
@@ -149,7 +174,8 @@ func (p *pool) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	auth := r.Header.Get("Authorization")
 	key := r.Header.Get("X-API-Key")
-	if subtle.ConstantTimeCompare([]byte(auth), []byte("Bearer "+p.token)) != 1 && subtle.ConstantTimeCompare([]byte(key), []byte(p.token)) != 1 {
+	direct := auth == "" && key == "" && localaccess.Direct(r, "http", "17865")
+	if !direct && subtle.ConstantTimeCompare([]byte(auth), []byte("Bearer "+p.token)) != 1 && subtle.ConstantTimeCompare([]byte(key), []byte(p.token)) != 1 {
 		http.Error(w, "需要本機推論授權", 401)
 		return
 	}
@@ -168,7 +194,10 @@ func (p *pool) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { <-p.gate }()
 	e := &p.text
-	warm, free := prepare(e, &p.image, p.model, e.peak+512)
+	warm, free, err := prepare(r.Context(), e, &p.image, p.model, e.peak+512, 0)
+	if err != nil {
+		return
+	}
 	if !warm {
 		if err := e.start(r.Context(), p.model, currentBudget(r.Context()).textArgs(p.args)); err != nil {
 			http.Error(w, "文字模型啟動失敗", 503)
@@ -199,7 +228,7 @@ func (p *pool) chat(w http.ResponseWriter, r *http.Request) {
 	proxy := httputil.ReverseProxy{Transport: e.transport(), Rewrite: func(q *httputil.ProxyRequest) { q.Out.URL.Scheme = "http"; q.Out.URL.Host = "localhost" }, FlushInterval: -1}
 	proxy.ServeHTTP(w, r)
 	if !warm && free > 0 {
-		if after := freeMiB(); after >= 0 {
+		if after := sampleMemory(r.Context()).free; after >= 0 {
 			if after < free {
 				e.peak = free - after
 			}
@@ -274,7 +303,13 @@ func (p *pool) render(w http.ResponseWriter, r *http.Request) {
 	e := &p.image
 	// 先加總主模型、編碼器及 VAE，再統一進位，與逐次啟動的引擎一致。
 	weightMiB := int((weightBytes-1)/(1<<20) + 1)
-	warm, free := prepare(e, &p.text, j.Key, weightMiB+imageWorkspaceMiB)
+	warm, free, err := prepare(r.Context(), e, &p.text, j.Key, weightMiB+imageWorkspaceMiB, weightMiB)
+	if err != nil {
+		if errors.Is(err, errImageCapacity) {
+			http.Error(w, err.Error(), http.StatusInsufficientStorage)
+		}
+		return
+	}
 	if !warm {
 		encoder := "--llm"
 		if cfg.Model == "uncanny-chroma-v1.3-flash" {
@@ -292,7 +327,7 @@ func (p *pool) render(w http.ResponseWriter, r *http.Request) {
 		args = append(args, cfg.Args...)
 		args, ok := currentBudget(r.Context()).imageArgs(args, free, weightMiB)
 		if !ok {
-			http.Error(w, "顯存不足，暫時無法使用主記憶體承接權重", http.StatusInsufficientStorage)
+			http.Error(w, errImageCapacity.Error(), http.StatusInsufficientStorage)
 			return
 		}
 		if err := e.start(r.Context(), j.Key, args); err != nil {

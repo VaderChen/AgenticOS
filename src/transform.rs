@@ -26,20 +26,22 @@ const HELP: &str = r#"agenticos --transform '步驟 JSON 陣列' [檔案|-]
 slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。
 pluck 以 pointer 從每筆取出單一值為 JSON 陣列，可選 from（array 或 jsonl）與 rows_pointer。lines=true 改為每行一個純量，拒絕內含換行的字串。
 dedup 用 fields（各含 name 與 pointer）依純量欄位組合去重，keep 選 first（預設）或 last，依保留列的原順序輸出完整紀錄，支援 from 與 rows_pointer。
-group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，include_rows 為 true 時另以 rows 陣列保留每組完整原列，支援 from 與 rows_pointer。
+group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，distinct_pointer 指定組內純量路徑，另回傳 distinct_count（null 算一種），include_rows 為 true 時另以 rows 陣列保留每組完整原列，支援 from 與 rows_pointer。
 rank 依 pointer 取數值最高的 limit 筆（1 至 4096），ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。
 filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。
 project 從 JSON 陣列逐筆取欄，輸出物件陣列。from 可選 array（預設）或 jsonl，fields 指定 1 到 16 個不重名的欄位，各含 name 和相對每筆的 JSON Pointer。
 rows_pointer 可指定陣列的 JSON Pointer，例如 /data/items。JSONL 逐行展開陣列並依序合併。
 例  agenticos --transform '[{"op":"project","fields":[{"name":"名稱","pointer":"/user/name"}]}]' rows.json
 lines 以 start、end 指定含首尾的行號（從 1 開始），contains 搜尋單行字面文字，before、after 各最多 100 行，ignore_case 忽略大小寫，numbered 加上行號。
-text_diff 以 right 指定新版，ignore_case 為 true 時忽略大小寫，context 預設 3，whitespace 可選 exact、trailing、edges、collapse 或 all，可用 hunks 字串指定區塊（例如 1,3），output 預設 patch 輸出統一格式差異，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文。text_patch 以 patch 指定差異，輸出新版。加上 reverse=true 則由新版還原原文。
+text_diff 的 hunks 也可用 changed:文字、added:文字、removed:文字 比對增刪行、新增行或刪除行，區分大小寫，命中時選取整個區塊，不搜尋前後文。前置 ! 可排除命中區塊。text_diff 以 right 指定新版，ignore_case 為 true 時忽略大小寫，context 預設 3，whitespace 可選 exact、leading、trailing、edges、tabs2、tabs4、tabs8、collapse 或 all（leading 忽略行首空白，tabs2/4/8 以定位點欄數比較縮排），可用 hunks 字串選取區塊（1-3,6）或排除區塊（!2-4），output 預設 patch 輸出統一格式差異，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文，ranges 以 JSONL 列出連續變更位置與兩側行數。text_patch 以 patch 指定差異，輸出新版。加上 reverse=true 則由新版還原原文。
 table_join 以 from、to、lookup_format、join 物件和 lookup 對照表合併。
-regex_frequency 用 pattern、group 字串（0、群組編號或名稱）統計出現次數，回傳 value、count 陣列。regex_csv 以 pattern 依群組順序擷取含欄名的 CSV。regex_records 以 pattern 擷取所有捕獲群組為 JSON 物件陣列。regex_split 切分為 JSON 字串陣列，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行）。四者皆需 pattern，可選 flags（ims）。
+regex_values 和 regex_unique 以 pattern、group 字串擷取群組值陣列，後者依首次出現順序去重。regex_frequency 用 pattern、group 字串（0、群組編號或名稱）統計出現次數，回傳 value、count 陣列。regex_csv 以 pattern 依群組順序擷取含欄名的 CSV。regex_records 以 pattern 擷取所有捕獲群組為 JSON 物件陣列。regex_split 切分為 JSON 字串陣列，regex_format 用 pattern 和 template 擷取符合內容並以換行串接，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行）。四者皆需 pattern，可選 flags（ims）。
 json_find_key 以 key 指定完整鍵名，遞迴列出所有相符的路徑與原值。
 coalesce 依 pointers（1 至 16 個 JSON Pointer）選首個存在且非 null 的值，保留 JSON 型別。skip_empty=true 也跳過空字串、空陣列和空物件。全缺時預設失敗，可用 default_json 字串指定 JSON 預設值。省略 from 處理整份輸入，指定 array 或 jsonl 則逐列選值，可用 rows_pointer。
 collect 的 items 指定 1 至 16 項，各用 pointer 取值，依序組成陣列。每項都加不同的 name 則組成物件。從 JSON 字串內再取值可加 json_pointer。collect 的 items 及 project、group_count、dedup 的 fields 每欄可改用 pointers 陣列依序取首個非 null 值，支援 skip_empty 和 default_json，不能與 pointer 混用。
 例 [{"op":"collect","items":[{"pointer":"/stdout","json_pointer":"/rows/0"},{"pointer":"/backup"}]}]
+json_set 用 mode 選 union、intersection、difference 或 symmetric-difference，pointer 和 right 用法同 json_concat。
+json_zip 依位置配對兩份等長陣列，pointer 和 right 用法同 json_concat。
 json_concat 依序串接兩份陣列，保留重複項目。例 [{"op":"json_concat","pointer":"/first","right":{"pointer":"/second"}}]
 json_patch 以 right 指定目標並產生 JSON Patch，json_apply 套用操作清單，json_merge 合併部分設定，後兩者以 patch 指定變更。
 以上雙輸入步驟可用 pointer 選主資料，right、patch、lookup 可傳字串或 {"pointer":"/欄位"}，兩側均從本步輸入取值。
@@ -47,7 +49,7 @@ json_patch 以 right 指定目標並產生 JSON Patch，json_apply 套用操作�
 text_lines 逐行整理，mode 可用 asc、desc（自然排序）、unique、duplicates（保序去重、只取重複）、reverse、trim、nonblank。
 table_query 以 from、to 與 query 物件查詢，可用 {"header":true,"unpivot":[2,3]} 將指定欄轉列，詳見 --table --help。
 table 以 from 和 to 指定 csv、tsv、json、records（JSON 物件陣列），action 可用 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left、trim（首尾空白）、drop_blank_rows（全空列）、drop_blank_columns（全空欄）、clean（三項整理）。uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將英數轉半形，fullwidth 將英數轉全形。填滿保留首列欄名。
-支援 select（pointer）、codec（from、to，含 xml-text、codepoints、unicode-escape、binary、octal、json-bytes、hex-array、hex-escape、hexdump 和 quoted-printable）、json（mode 為 compact、pretty、from-jsonc、sort、transpose、to-columns、from-columns、entries、from-entries、strip-nulls、strip-nulls-jsonl、camel-keys、snake-keys、camel-keys-jsonl、snake-keys-jsonl、reverse、reverse-jsonl、unique、unique-jsonl、frequency、frequency-jsonl、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
+支援 select（pointer）、codec（from、to，含 xml-text、codepoints、unicode-escape、utf16le-hex、utf16be-hex、binary、octal、json-bytes、hex-array、hex-escape、hexdump、base58、ascii85、base85、z85 和 quoted-printable）、json（mode 為 compact、pretty、from-jsonc、sort、flat、flat-deep、sort-asc、sort-desc、transpose、to-columns、from-columns、entries、from-entries、strip-nulls、strip-nulls-jsonl、camel-keys、snake-keys、camel-keys-jsonl、snake-keys-jsonl、pascal-keys、kebab-keys、constant-keys、pascal-keys-jsonl、kebab-keys-jsonl、constant-keys-jsonl、reverse、reverse-jsonl、unique、unique-jsonl、frequency、frequency-jsonl、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
 例  agenticos --transform '[{"op":"select","pointer":"/stdout"},{"op":"sha256"}]' result.json"#;
 
 #[derive(Deserialize)]
@@ -101,6 +103,7 @@ enum Step {
         keep: group::Keep,
     },
     GroupCount {
+        distinct_pointer: Option<String>,
         #[serde(default)]
         include_rows: bool,
         #[serde(default)]
@@ -131,6 +134,15 @@ enum Step {
         reverse: bool,
         pointer: Option<String>,
         patch: Operand,
+    },
+    JsonSet {
+        pointer: Option<String>,
+        right: Operand,
+        mode: String,
+    },
+    JsonZip {
+        pointer: Option<String>,
+        right: Operand,
     },
     JsonConcat {
         pointer: Option<String>,
@@ -170,6 +182,18 @@ enum Step {
         from: String,
         to: String,
     },
+    RegexValues {
+        pattern: String,
+        #[serde(default)]
+        flags: String,
+        group: String,
+    },
+    RegexUnique {
+        pattern: String,
+        #[serde(default)]
+        flags: String,
+        group: String,
+    },
     RegexFrequency {
         pattern: String,
         #[serde(default)]
@@ -196,6 +220,12 @@ enum Step {
     },
     RegexSplit {
         pattern: String,
+        #[serde(default)]
+        flags: String,
+    },
+    RegexFormat {
+        pattern: String,
+        template: String,
         #[serde(default)]
         flags: String,
     },
@@ -641,7 +671,7 @@ impl Pipeline {
                 continue;
             }
             let operand = match step {
-                Step::JsonConcat { right, .. } | Step::TextDiff { right, .. } | Step::JsonPatch { right, .. } => right,
+                Step::JsonSet { right, .. } | Step::JsonZip { right, .. } | Step::JsonConcat { right, .. } | Step::TextDiff { right, .. } | Step::JsonPatch { right, .. } => right,
                 Step::TextPatch { patch, .. }
                 | Step::JsonApply { patch, .. }
                 | Step::JsonMerge { patch, .. } => patch,
@@ -686,6 +716,12 @@ impl Pipeline {
                 Step::TextPatch { pointer, patch, reverse } => result_text(crate::text_diff::apply(
                     &primary(&text, pointer)?, &patch.read(&text)?, reverse,
                 )?),
+                Step::JsonSet { pointer, right, mode } => crate::json_tools::array_set(
+                    &primary(&text, pointer)?, &right.read(&text)?, &mode,
+                ),
+                Step::JsonZip { pointer, right } => crate::json_tools::zip_arrays(
+                    &primary(&text, pointer)?, &right.read(&text)?,
+                ),
                 Step::JsonConcat { pointer, right } => crate::json_tools::concat(
                     &primary(&text, pointer)?, &right.read(&text)?,
                 ),
@@ -712,8 +748,8 @@ impl Pipeline {
                     let rows = group::Dedup::new(Rows::columns(fields)?, keep);
                     Rows::scan(&text, from, &rows_pointer, RowAction::Dedup(rows))
                 }
-                Step::GroupCount { from, rows_pointer, fields, include_rows } => {
-                    let groups = group::Groups::new(Rows::columns(fields)?, include_rows)?;
+                Step::GroupCount { from, rows_pointer, fields, include_rows, distinct_pointer } => {
+                    let groups = group::Groups::new(Rows::columns(fields)?, include_rows, distinct_pointer.as_deref())?;
                     Rows::scan(&text, from, &rows_pointer, RowAction::Group(groups))
                 }
                 Step::Project { from, rows_pointer, fields } =>
@@ -736,11 +772,14 @@ impl Pipeline {
                     crate::table_tools::convert(&text, &from, &to, &action).map(|out| out.text)
                 }
                 Step::Codec { from, to } => crate::codec::text(&text, &from, &to),
+                Step::RegexValues { pattern, flags, group } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Values(group, false), stop),
+                Step::RegexUnique { pattern, flags, group } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Values(group, true), stop),
                 Step::RegexFrequency { pattern, flags, group } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Frequency(group), stop),
                 Step::RegexCsv { pattern, flags } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Csv, stop),
                 Step::RegexRecords { pattern, flags } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Records, stop),
                 Step::RegexLines { pattern, lines, flags, context } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Lines(lines, context), stop),
                 Step::RegexSplit { pattern, flags } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Split, stop),
+                Step::RegexFormat { pattern, flags, template } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Format(template), stop),
                 Step::RegexReplace { pattern, flags, replacement, only } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Replace(replacement, only), stop),
                 Step::JsonFindKey { key } => crate::json_tools::find_key(&text, &key),
                 Step::Json { mode } => crate::json_tools::transform(&text, &mode).map(|out| {

@@ -84,9 +84,12 @@ func TestInputWebRTC(t *testing.T) {
 	if _, err = io.WriteString(in, fixture+"\x00"); err != nil {
 		t.Fatal(err)
 	}
+	received := make(chan string, 1)
+	returned := make(chan string, 1)
 	packets := make(chan [8]byte, 32)
 	go func() {
 		defer close(packets)
+		sent := false
 		frame := make([]byte, 8+64*64*3)
 		frame[0], frame[2], frame[4] = 'F', 64, 64
 		for {
@@ -95,7 +98,35 @@ func TestInputWebRTC(t *testing.T) {
 				return
 			}
 			switch msg[0] {
+			case 'C':
+				data, err := readClipboard(out, uint32(frameWord(msg[:], 2)))
+				if err != nil {
+					return
+				}
+				received <- string(data)
 			case 'F':
+				if msg[6] == 2 {
+					frame[7] = 128
+				} else {
+					frame[7] = 0
+				}
+				if msg[6] == 1 && !sent {
+					data := []byte("回傳🍎")
+					sent = true
+					frame[6] = byte(len(data))
+					if _, err := in.Write(frame[:8]); err != nil {
+						return
+					}
+					if _, err := in.Write(data); err != nil {
+						return
+					}
+					if _, err := in.Write(frame[8:]); err != nil {
+						return
+					}
+					frame[6] = 0
+					frame[7] = 0
+					continue
+				}
 				if _, err := in.Write(frame); err != nil {
 					return
 				}
@@ -127,6 +158,9 @@ func TestInputWebRTC(t *testing.T) {
 		default:
 		}
 	}, func(c p2p.Control) {
+		if c.Type == "clipboard-text" {
+			returned <- string(c.Clipboard)
+		}
 		if c.Type == "keyboard-capabilities" && c.Platform == "linux" {
 			select {
 			case caps <- struct{}{}:
@@ -159,15 +193,90 @@ func TestInputWebRTC(t *testing.T) {
 			t.Fatal("未收到桌面事件", c.Type)
 		}
 	}
-	for _, key := range []struct {
-		code int
-		mods uint64
-		down byte
-		scan byte
-	}{{55, 8, 1, 29}, {8, 8, 1, 46}, {8, 8, 0, 46}, {55, 0, 0, 29}, {56, 1, 1, 42}} {
-		send(p2p.Control{Type: "raw-key", RawKey: &rawkey.Event{Platform: "darwin", Code: key.code, Modifiers: key.mods, Down: key.down == 1}}, [8]byte{'K', key.down, key.scan})
+	if err := peer.SendControl(p2p.Control{Type: "clipboard-capabilities"}); err != nil {
+		t.Fatal(err)
 	}
+	if err := peer.SendControl(p2p.Control{Type: "clipboard-text", Clipboard: []byte("剪貼簿🖥")}); err != nil {
+		t.Fatal(err)
+	}
+	for ch, want := range map[chan string]string{received: "剪貼簿🖥", returned: "回傳🍎"} {
+		select {
+		case got := <-ch:
+			if got != want {
+				t.Fatal(got)
+			}
+		case <-ctx.Done():
+			t.Fatal("未收到剪貼簿", want)
+		}
+	}
+	// 逐筆核對原生控制通道送至桌面的順序，包括左右修飾鍵與放開順序。
+	type stroke struct {
+		code     int
+		scan     byte
+		modifier uint64
+	}
+	chord := func(platform string, keys ...stroke) {
+		t.Helper()
+		var mods uint64
+		emit := func(k stroke, down byte) {
+			send(p2p.Control{Type: "raw-key", RawKey: &rawkey.Event{Platform: platform, Code: k.code, Modifiers: mods, Down: down == 1}}, [8]byte{'K', down, k.scan})
+		}
+		for _, k := range keys {
+			mods |= k.modifier
+			emit(k, 1)
+		}
+		for i := len(keys) - 1; i >= 0; i-- {
+			mods &^= keys[i].modifier
+			emit(keys[i], 0)
+		}
+	}
+	commandKey, shift := stroke{55, 29, 8}, stroke{56, 42, 1}
+	chord("darwin", stroke{90, 190, 0})
+	chord("darwin", commandKey, stroke{8, 46, 0}) // 複製
+	chord("darwin", commandKey, stroke{9, 47, 0}) // 貼上
+	chord("darwin", commandKey, shift, stroke{9, 47, 0})
+	chord("darwin", commandKey, shift, stroke{6, 44, 0})    // 重做
+	chord("darwin", stroke{58, 56, 4}, stroke{123, 105, 0}) // Option + 左
+	ctrl, alt := stroke{29, 29, 2}, stroke{56, 56, 4}
+	chord("windows", ctrl, alt, stroke{47, 47, 0})
+	chord("windows", ctrl, stroke{42, 42, 1}, stroke{1, 1, 0})
+	chord("windows", alt, stroke{15, 15, 0})
+	chord("windows", stroke{285, 97, 2}, stroke{312, 100, 4}, stroke{339, 111, 0})
+	chord("windows", stroke{347, 125, 8}, stroke{331, 105, 0})
+	send(p2p.Control{Type: "raw-key", RawKey: &rawkey.Event{Platform: "darwin", Code: 56, Modifiers: 1, Down: true}}, [8]byte{'K', 1, 42})
 	send(p2p.Control{Type: "button", Button: 1, X: 1, Y: 1, Down: true}, [8]byte{'P', 1, 63, 0, 63})
 	send(p2p.Control{Type: "raw-key-reset"}, [8]byte{'R'})
+	chord("windows", stroke{30, 30, 0}) // 重設後不應帶入 Shift
 	send(p2p.Control{Type: "move", X: 0, Y: 0}, [8]byte{'P'})
+}
+
+func TestInputSDKCoverage(t *testing.T) {
+	for code := 1; code <= 511; code++ {
+		name := rawkey.Name("windows", code)
+		if name == "" {
+			continue
+		}
+		scan := rawScan(rawkey.Event{Platform: "windows", Code: code})
+		if scan == 0 || scan >= uint16(len(hostInput{}.held)) || pcScans[scan] != code {
+			t.Errorf("原生鍵碼 %d %s 無法往返，桌面鍵碼 %d", code, name, scan)
+		}
+	}
+}
+
+func TestInputViewer(t *testing.T) {
+	s := screen{ready: true, raw: true}
+	for _, scan := range []uint32{29, 47, 54, 69, 71, 83, 96, 97, 98, 100, 103, 111, 119, 125, 126, 183, 194} {
+		var event p2p.Control
+		if err := s.input(packet{Kind: keyEvent, W: scan | 2<<8, Y: 1}, func(c p2p.Control) error { event = c; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if event.RawKey == nil || rawScan(*event.RawKey) != uint16(scan) || event.RawKey.Modifiers != 2 {
+			t.Fatalf("實體鍵 %d %v", scan, event)
+		}
+	}
+	for _, b := range [][]byte{nil, {0xff}, {0}, make([]byte, clipboardLimit+1)} {
+		if validClipboard(b) {
+			t.Fatal("不應接受無效文字")
+		}
+	}
 }

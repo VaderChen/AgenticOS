@@ -3,6 +3,16 @@ set -eu
 cd "$(dirname "$0")"
 [ "$(cat architecture)" = "$(uname -m)" ]
 sha256sum -c SHA256SUMS >/dev/null
+# 隔離映像使用客體的函式庫，主機的 ldd 無法判斷客體相容性。
+vm=/var/lib/agenticos-dev/webview-vm
+if [ "${1:-}" = --if-compatible ] && [ -f "$vm/web.ext4" ] &&
+   [ ! -L "$vm" ] && [ "$(stat -c %u "$vm")" = 0 ] &&
+   [ "$((0$(stat -c %a "$vm") & 022))" -eq 0 ]; then
+    tmp=$(mktemp "$vm/.agenticos-webview.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    install -m 755 agenticos-webview "$tmp"
+    mv -f "$tmp" "$vm/agenticos-webview-native"
+fi
 if ! ldd ./agenticos-webview >/dev/null 2>&1 || ldd ./agenticos-webview | grep -q 'not found'; then
     if [ "${1:-}" = --if-compatible ]; then echo '系統 WebView 將使用隔離客體'; exit 0; fi
     echo '請先安裝本機 WPE WebKit 2.54、WPEPlatform、EGL、GLES 與 libepoxy' >&2; exit 1

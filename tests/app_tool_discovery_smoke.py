@@ -23,6 +23,12 @@ assert not search("is:transformable cli.unicode_character")["matches"]
 assert not search("is:invalid")["matches"]
 assert local("is:transformable app:JSON 工具 name:json_* param:mode=sort")["mcp_names"] == ["json_tools"]
 
+batch = "cli:app:development.json name:json_keys,JSON_TOOL*,json_tools"
+assert local(batch)["mcp_names"] == ["json_tools", "json_keys"]
+assert local(batch + " param:mode=sort")["mcp_names"] == ["json_tools"]
+assert local("name:" + ",".join(["json_tools"] * 16))["mcp_names"] == ["json_tools"]
+for invalid in ["json_tools,", ",json_keys", "json_tools,,json_keys", "json_tools,*", "json_tools,a**", ",".join(["json_tools"] * 17)]:
+    assert not search("name:" + invalid)["matches"]
 query = "app:development.json"
 first = search(query)
 assert [t["tool"]["name"] for t in first["matches"]] == ["json_tools", "json_pointer"]
@@ -66,7 +72,7 @@ while offset is not None:
     names.extend(m["tool"]["name"] for m in page["matches"])
     offset = page["next_offset"]
     assert offset is None or offset == len(names) <= 10
-assert names == ["board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play"], names
+assert names == ["board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play", "tide_drop", "tide_hint"], names
 for prefix in ["DEVELOPMENT.JS*", "json*", "星光*"]:
     expected = "starlight_play" if prefix == "星光*" else "json_tools"
     assert local(f"app:{prefix} cli.{expected}")["mcp_names"] == [expected]
@@ -99,6 +105,9 @@ for i, (q, offset) in enumerate([
 messages.append(dict(id=23, method="tools/call", params={"name": "agenticos.call",
                      "arguments": {"name": "json_tools", "arguments": {"mode":"compact","text":"[ 1 ]"},
                                    "steps": [{"op":"sha256"}]}}))
+for offset in [0, 1]:
+    messages.append(dict(id=24+offset,method="tools/call",params={"name":"agenticos.search",
+        "arguments":{"query":"app:development.json name:json_pointer,json_tools,json_k*,json_keys","offset":offset}}))
 lines = "".join(json.dumps(dict(jsonrpc="2.0", **r))+"\n" for r in messages)
 out = subprocess.check_output([binary, "--mcp", "--defer-tools", "--page-size", "1",
                                "--allow", "json_keys,json_pointer,json_tools,table_query,unicode_character",
@@ -121,5 +130,6 @@ assert not results[13]["tools"] and not results[14]["tools"]
 assert results[15:17] == results[0:2]
 assert all(not page["tools"] for page in results[17:20])
 assert results[20]["tools"][0]["name"] == "unicode_character" and not results[20]["transformable"]
+assert results[22:24] == results[0:2]
 assert results[21]["bytes"] == len(results[21]["text"]) == 64
 print("能力篩選與結果轉換、套件前綴、多語名稱、共用工具去重、參數交叉查詢、權限、分頁與 MCP 呼叫通過")

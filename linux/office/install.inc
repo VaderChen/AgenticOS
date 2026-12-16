@@ -1,0 +1,1 @@
+"sudo -u root /sbin/apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/main --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community --wait 30 add python3 libreoffice-writer libreoffice-impress libreoffice-calc poppler-utils"

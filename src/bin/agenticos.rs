@@ -12,6 +12,9 @@ mod paint_file;
 #[path = "agenticos/open.rs"]
 mod open;
 #[cfg(target_os = "linux")]
+#[path = "agenticos/android.rs"]
+mod android;
+#[cfg(target_os = "linux")]
 #[path = "agenticos/desktop_controls.rs"]
 mod desktop_controls;
 #[cfg(target_os = "linux")]
@@ -179,7 +182,7 @@ fn launch() -> Result<()> {
             }).transpose()?.unwrap_or(0);
             let anchor = args.next();
             let anchor = anchor.as_ref().map(|value| value.to_str().context("Git 版本識別碼無效")).transpose()?;
-            ensure!(args.next().is_none(), "用法 agenticos {mode} 絕對目錄路徑 [--file 相對檔名 | --filter first-parent|merges|branches|remotes|tags|stashes|all] [起始索引 版本識別碼]");
+            ensure!(args.next().is_none(), "用法 agenticos {mode} 絕對目錄路徑 [--file 相對檔名 | --filter first-parent|merges|no-merges|roots|branches|remotes|tags|stashes|ahead|behind|all] [起始索引 版本識別碼]");
             if mode == "--git-history-ui" {
                 use std::io::{BufWriter, Write};
                 let mut output = BufWriter::new(std::io::stdout().lock());
@@ -244,6 +247,8 @@ fn launch() -> Result<()> {
         }
         Some(service @ ("--netflix" | "--spotify")) => return open::streaming(service, &env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--mail") => return open::mail(&env::args_os().skip(2).collect::<Vec<_>>()),
+        Some("--android-worker") => return android::worker(env::args_os().nth(2).context("缺少 APK")?),
+        Some("--android") => return android::run(env::args_os().skip(2).collect()),
         Some("--open") => open::run(env::args_os().skip(2).collect()),
         Some("--reveal") => return open::reveal(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--open-with") => open::run_with(&env::args_os().skip(2).collect::<Vec<_>>()),
@@ -283,15 +288,36 @@ fn launch() -> Result<()> {
             "--audio-spatial" => return agenticos::spatial_audio::run(&args.collect::<Vec<_>>()),
             "--transform" => return agenticos::transform::cli(&args.collect::<Vec<_>>()),
             "--mcp" | "--local-tool" => return agenticos::agent::local_tools::cli(local_bridge(), &arg, &args.collect::<Vec<_>>()),
+            "--rea" => return agenticos::rea::cli(&args.collect::<Vec<_>>()),
             "--regex" => return agenticos::regex_lab::cli(&args.collect::<Vec<_>>()),
             "--regex-ui" => return agenticos::regex_lab::ui(),
             "--checksums" => return agenticos::checksums::cli(&args.collect::<Vec<_>>()),
+            "--cron-preview" => return agenticos::cron_preview::cli(&args.collect::<Vec<_>>()),
+            "--compare-lists" => return agenticos::list_compare::cli(&args.collect::<Vec<_>>()),
+            "--recipe-scale" => return agenticos::recipe::cli(&args.collect::<Vec<_>>()),
+            "--weighted-average" => return agenticos::weighted_average::cli(&args.collect::<Vec<_>>()),
+            "--trip-cost" => return agenticos::trip_cost::cli(&args.collect::<Vec<_>>()),
+            "--unit-price" => return agenticos::unit_price::cli(&args.collect::<Vec<_>>()),
             "--split-bill" => return agenticos::bill_split::cli(&args.collect::<Vec<_>>()),
             "--board-replay" => return agenticos::board_replay::cli(&args.collect::<Vec<_>>()),
             "--mines-hint" => return agenticos::mines_hint::cli(&args.collect::<Vec<_>>()),
             "--starlight-hint" => return agenticos::starlight::cli(&args.collect::<Vec<_>>()),
             "--workdays" => return agenticos::workdays::cli(&args.collect::<Vec<_>>()),
             "--timesheet" => return agenticos::timesheet::cli(&args.collect::<Vec<_>>()),
+            "--provider-manager" => {
+                let options = args.collect::<Vec<_>>();
+                match options.split_first() {
+                    Some((action, flags)) if action=="profile" && (flags.is_empty() || flags==["--json"]) => {
+                        println!("{}",local_bridge().provider_profile()?);
+                        return Ok(());
+                    }
+                    #[cfg(target_os = "linux")]
+                    Some((action, flags)) if action=="send" => return open::reply_send(flags),
+                    _ => bail!("用法 agenticos --provider-manager profile [--json] 或 send 對話識別碼|--new --stdin [--wait 秒] [--json]"),
+                }
+            }
+            "--online-agents" => return agenticos::online_agents::cli(&args.collect::<Vec<_>>()),
+            "--image-size" => return agenticos::image_size::cli(&args.collect::<Vec<_>>()),
             "--subnet" => return agenticos::subnet::cli(&args.collect::<Vec<_>>()),
             "--permissions" => return agenticos::permission_mode::cli(&args.collect::<Vec<_>>()),
             "--color-contrast" => return agenticos::color_contrast::cli(&args.collect::<Vec<_>>()),
@@ -402,6 +428,8 @@ fn launch() -> Result<()> {
                     _ => bail!("{USAGE}"),
                 };
             }
+            #[cfg(target_os = "linux")]
+            "--terminal-open" => return open::terminal_open(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--terminal-tabs" => return open::terminal_tabs(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
@@ -522,7 +550,7 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--reply-profile" => {
                 if args.collect::<Vec<_>>() != ["--json"] { bail!("用法 agenticos --reply-profile --json"); }
-                println!("{}",agenticos::provider::reply_profile()?);
+                println!("{}",local_bridge().provider_profile()?);
                 return Ok(());
             }
             #[cfg(target_os = "linux")]
@@ -611,7 +639,20 @@ fn launch() -> Result<()> {
                 ensure!(args.next().is_none(), "多餘的匯出參數");
                 return agenticos::plans::report::save_guest_folder_from_stdin();
             }
-            "--provider-setup" => return agenticos::provider::setup(args.collect()),
+            "--provider-setup" => {
+                let options = args.collect::<Vec<_>>();
+                #[cfg(target_os = "linux")]
+                if let [action, scope, id] = options.as_slice()
+                    && action == "account-run" && scope == "installed"
+                    && agenticos::provider::path().try_exists().unwrap_or(true)
+                {
+                    let profile = local_bridge().provider_profile()?;
+                    if profile["group"] != "account" || profile["provider"] != id.as_str() {
+                        bail!("桌面供應商已切換，請重新開啟目前的 Agent");
+                    }
+                }
+                return agenticos::provider::setup(options);
+            }
             "--ota" => return ota::run(args.collect()),
             "--graphics-drivers" => return graphics_drivers::run(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
@@ -644,14 +685,24 @@ fn launch() -> Result<()> {
                 println!("  --transform --help   串接 JSON 與 JSONL 批次取欄、排版、編解碼與 SHA-256");
                 println!("  --mcp                啟動全系統 MCP，支援 --allow、--deny、--page-size、--parallel-queries 和 --defer-tools 按需搜尋");
                 println!("  --local-tool --help  列出或呼叫本機工具");
+                println!("  --rea --help         REA 反組譯檔案或十六進位資料");
                 println!("  --regex --help       比對文字、檢查捕獲群組及預覽取代");
                 println!("  --checksums --help   計算與比對 SHA-256、CRC-32");
+                println!("  --cron-preview       預覽 cron 排程的後續執行時刻");
+                println!("  --compare-lists      核對兩份清單的缺漏、重複次數與來源列號");
+                println!("  --recipe-scale       依份數換算食材用量，保留精確分數");
+                println!("  --weighted-average   計算加權平均、總分區間與達標所需分數");
+                println!("  --trip-cost          估算行車費用、比較車輛與同行分攤");
+                println!("  --unit-price         比較折後單價與買足需求的整組金額");
                 println!("  --split-bill         多人代墊、按份分帳及結清建議");
                 println!("  --board-replay       重播圍棋或五子棋棋譜，核對盤面與勝負");
                 println!("  --mines-hint         從公開盤面推導踩地雷提示");
                 println!("  --starlight-hint         計算星光迴路最短解，或用 --moves 試走");
                 println!("  --workdays           計算工作日與推算到期日");
                 println!("  --timesheet          合計跨日班次工時與休息分鐘");
+                println!("  --provider-manager   查詢目前供應商或透過桌面傳送對話");
+                println!("  --online-agents      檢查線上 Agent 的 CLI 執行檔");
+                println!("  --image-size         計算圖片比例、留白與裁切範圍");
                 println!("  --subnet             離線計算 IPv4 或 IPv6 網段及檢查位址");
                 println!("  --permissions        換算檔案權限或預覽 umask");
                 println!("  --color-contrast     計算前景色與背景色的文字對比");
@@ -678,7 +729,7 @@ fn launch() -> Result<()> {
                     println!("  --file-merge 本機檔 共同基底 傳入檔  輸出三方合併結果，衝突時回傳 1");
                     println!("  --git-status 路徑 [--filter 分類] [起始索引 清單識別碼]  以 JSON 讀取 Git 分支與工作樹狀態");
                     println!("  --git-blame 絕對目錄 相對檔名 起始行 行數 [提交編號]  追查已提交行的作者及來源，每次至多 32 行");
-                    println!("  --git-history 路徑 [--file 相對檔名 | --filter first-parent|merges|branches|remotes|tags|stashes|all]  以 JSON 讀取 Git 提交紀錄");
+                    println!("  --git-history 路徑 [--file 相對檔名 | --filter first-parent|merges|no-merges|roots|branches|remotes|tags|stashes|ahead|behind|all]  以 JSON 讀取 Git 提交紀錄");
                     println!("  --git-diff 目錄 來源 檔案 [--context 前後行數] [--page 起始索引 anchor [--origin 頁內索引]]  預覽 Git 差異或追查行來源");
                     println!("  --git-commit 路徑 提交識別碼 [起始索引]  以 JSON 讀取提交的變更路徑");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");
@@ -687,6 +738,7 @@ fn launch() -> Result<()> {
                     println!("  --office --help   讀取或另存 Word 文件與 PowerPoint 簡報");
                     println!("  --spotify          開啟 Spotify 音樂 App");
                     println!("  --netflix          開啟 Netflix 影音 App");
+                    println!("  --android --help   檢查或開啟 Android APK");
                     println!("  --open-with --help 選擇這次開啟檔案的桌面應用程式");
                     println!("  --open-result --help 用 JSON 回報桌面是否接受檔案開啟要求");
                     println!("  --editor-position  查閱文字編輯器目前的行號與欄號");
@@ -722,17 +774,18 @@ fn launch() -> Result<()> {
                     println!("  --sticky-keys --help  查詢或調整暫留按鍵");
                     println!("  --mouse-keys --help  查詢或調整鍵盤指標控制");
                     println!("  --language-settings  切換桌面語言、輸入法或查閱語音設定");
+                    println!("  --terminal-open [-]  開啟新終端機分頁，- 從標準輸入預填單行草稿，等待手動執行");
                     println!("  --terminal-tabs [--json | --status-json | reopen | move-left ID | move-right ID | move-to ID 位置 [--json]]  查閱、排序或重新開啟終端機分頁");
                     println!("  --terminal-panes zoom|restore|swap|move new|分頁識別碼  調整目前的分割窗格");
                     println!("  --media-queue --help  查閱、加入、切換、重排與移除播放項目");
-                    println!("  --focus-timer [status | start | pause | resume | reset] [--json]  控制桌面番茄鐘");
+                    println!("  --focus-timer [status | start | pause | resume | reset | set-5 | set-15 | set-25 | set-45 | set-60] [--json]  控制桌面番茄鐘");
                     println!("  --widgets [list | show ID | hide ID | place ID COL ROW COLS ROWS] [--json]  查閱與調整桌面 Widget");
                     println!("  --on-screen-keyboard [status | show | hide] [--json]  查閱或切換螢幕鍵盤");
                     println!("  --dock [--json | move ID before|after ID]  查閱或重排 Dock 釘選項目");
                     println!("  --terminal-layout save|open|show [--json]  儲存、開啟或查閱終端機配置");
                     println!("  --file-tabs --help   查閱、切換、排列、複製、關閉或重開檔案分頁");
                     println!("  --selected-files [續讀游標] [--json] 查詢一般資料夾的已選名稱");
-                    println!("  --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | same-stem | files | folders] [--json] 調整檔案勾選");
+                    println!("  --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders] [--json] 調整檔案勾選");
                     println!("  --file-transfers --help   查閱、暫停、繼續或取消檔案傳輸");
                     println!("  --video --help     Vulkan 影片生成");
                 }

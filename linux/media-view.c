@@ -45,7 +45,7 @@ static struct {
   pid_t worker;
   int fd;
   bool stopping, editing, stream_field, time_field, header_read, visible, colors, have_signal, detail_signal, loaded_preferences;
-  unsigned status, position, duration, volume, visual, color_phase, message;
+  unsigned status, position, duration, volume, restore_volume, visual, color_phase, message;
   uint64_t receipt;
   bool reported;
   uint64_t fullscreen_controls_until;
@@ -319,6 +319,10 @@ static void stop_playback(void) {
 static bool host_enabled, host_playing;
 static unsigned host_streaming;
 static bool host_clipping, host_queue, host_seek;
+static struct {
+  bool supported,ready,confirmed;
+  unsigned serial;
+} host_volume;
 static unsigned host_track;
 static struct HostTimeline {
   unsigned serial,state,position,duration,kind;
@@ -332,19 +336,36 @@ static bool host_can_seek(void) {
   return host_controllable() && host_seek && timeline.duration;
 }
 /* 宿主與桌面共用快照狀態碼。只接受目前曲目和最近一次指令的完整回報。 */
-static void host_timeline(const char *text) {
-  unsigned fields[6]={0};
-  for (unsigned i=0;i<6;i++) {
-    if (*text<'0' || *text>'9') return;
+static bool host_fields(const char *text,unsigned *fields,unsigned count) {
+  for (unsigned i=0;i<count;i++) {
+    if (*text<'0' || *text>'9') return false;
     do {
       unsigned digit=*text++-'0';
-      if (fields[i]>(UINT32_MAX-digit)/10) return;
+      if (fields[i]>(UINT32_MAX-digit)/10) return false;
       fields[i]=fields[i]*10+digit;
     } while (*text>='0' && *text<='9');
-    if (i<5 && *text++!=' ') return;
+    if (i+1<count && *text++!=' ') return false;
   }
+  return !*text;
+}
+static bool host_volume_ready(void) {
+  return host_volume.ready && host_controllable() && host_volume.serial!=UINT32_MAX;
+}
+static void host_volume_report(const char *text) {
+  unsigned fields[4]={0};
+  if (!host_volume.supported || !host_queue || !host_playing || host_streaming ||
+      timeline.state==7 || (player.status & MEDIA_ENDED) || !host_fields(text,fields,4) ||
+      fields[0]!=host_track || fields[1]!=host_volume.serial ||
+      fields[2]>100 || !fields[3] || fields[3]>100) return;
+  host_volume.ready=host_volume.confirmed=true;
+  player.volume=fields[2];
+  player.restore_volume=fields[3];
+}
+static void host_timeline(const char *text) {
+  unsigned fields[6]={0};
+  if (!host_fields(text,fields,6)) return;
   unsigned state=fields[2], kind=fields[5];
-  if (*text || fields[0]!=host_track || fields[1]!=timeline.serial || timeline.state==7) return;
+  if (fields[0]!=host_track || fields[1]!=timeline.serial || timeline.state==7) return;
   if (state==1 || state==7) {
     if (fields[3] || fields[4] || kind) return;
   } else if (state<2 || state>4 || !kind || kind>2) return;
@@ -399,6 +420,8 @@ void media_host_command(const char *command) {
   if (!linux_host_fullscreen_supported()) return;
   if (!strcmp(command,"ready")) host_enabled = true;
   if (!host_enabled) return;
+  if (!strcmp(command,"volume-v1")) { host_volume.supported=true; return; }
+  if (!strncmp(command,"volume ",7)) { host_volume_report(command+7); return; }
   if (!strcmp(command,"seek-v1")) { host_seek=true; desktop_invalidate(); return; }
   if (!strcmp(command,"queue-v1")) { host_queue = true; return; }
   if (!strncmp(command,"timeline ",9) && host_queue && host_playing && !host_streaming) {
@@ -542,6 +565,8 @@ static bool launch(const char *source,bool stream) {
     host_audio = (struct MediaAudioInfo){0};
     timeline=(struct HostTimeline){0};
     player.receipt=0;
+    host_volume.ready=host_volume.confirmed=false;
+    host_volume.serial=0;
     if (host_queue) {
       char file[MEDIA_TEXT_LIMIT+32];
       snprintf(file,sizeof file,"file %u %s",++host_track,source);
@@ -1126,6 +1151,38 @@ static unsigned char transport(unsigned type,unsigned value) {
   if (player.fd<0 || !(player.status & MEDIA_READY)) return 8;
   if (type==MEDIA_SEEK && (!(player.status & MEDIA_SEEKABLE) || !player.duration || value>player.duration)) return 9;
   return send_command((struct MediaPacket){type,value,0,0}) ? 0 : 8;
+}
+/* 0 查詢，1 到 101 指定音量，102 恢復上次非零音量。 */
+static bool set_player_volume(unsigned value) {
+  if (value>100) return false;
+  if (host_enabled) {
+    if (!host_volume_ready()) return false;
+    char message[64];
+    snprintf(message,sizeof message,"volume %u %u %u",host_track,++host_volume.serial,value);
+    host_volume.confirmed=false;
+    send_frame((char)HOST_MEDIA_FRAME,message);
+  } else if (value==player.volume) return true;
+  else if (player.fd>=0 && !send_command((struct MediaPacket){MEDIA_VOLUME,value,0,0})) return false;
+  if (player.volume) player.restore_volume=player.volume;
+  player.volume=value;
+  desktop_invalidate();
+  return true;
+}
+static bool unmute_player(void) {
+  return player.volume || set_player_volume(player.restore_volume ? player.restore_volume : 100);
+}
+unsigned char media_playback_volume(unsigned code,unsigned char *level) {
+  if (code>102) return 4;
+  if (host_enabled) {
+    if (!host_volume_ready() || (!code && !host_volume.confirmed)) return 8;
+  } else if (player.fd<0 || !(player.status & MEDIA_READY) || player.stopping) return 8;
+  if (code && !(code==102 ? unmute_player() : set_player_volume(code-1))) return 8;
+  *level=player.volume;
+  return 0;
+}
+static void toggle_player_mute(void) {
+  if (player.volume) set_player_volume(0);
+  else unmute_player();
 }
 unsigned char media_playback_speed(void) {
   unsigned speed=(player.status>>MEDIA_SPEED_SHIFT)&255;
@@ -1773,7 +1830,9 @@ void media_view_draw(int w,int h) {
   if (can_fullscreen()) control_icon_action(playback_button(PLAYBACK_FULLSCREEN,h),IC_FULLSCREEN,T_hint_fullscreen,false);
   draw_speed(speed_button(w,h,false),false);
   int volume = w-96;
-  linux_icon(IC_VOLUME,volume-23,h-29,16,DIM,0);
+  linux_icon(IC_VOLUME,volume-23,h-29,16,player.volume ? DIM : ACCENT,0);
+  if (!player.volume) linux_icon(IC_CLOSE,volume-13,h-31,10,ACCENT,0);
+  control_hint((struct ControlRect){volume-30,h-36,30,32},player.volume ? T_volume_mute : T_volume_unmute);
   rounded(volume,h-22,76,5,2,LINE);
   if (player.volume) rounded(volume,h-22,76*(int)player.volume/100,5,2,ACCENT);
 }
@@ -1848,12 +1907,24 @@ void media_view_tap(int x,int y,int w,int h) {
   } else if (hit(x,y,speed_button(w,h,false))) {
     command(MEDIA_SPEED,MEDIA_SPEED_CYCLE);
   } else if (y >= h-36 && x >= w-96 && x < w-20) {
-    player.volume = (unsigned)(x-(w-96))*100/75;
-    command(MEDIA_VOLUME,player.volume);
+    set_player_volume((unsigned)(x-(w-96))*100/75);
+  } else if (y >= h-36 && x >= w-126 && x < w-96) {
+    toggle_player_mute();
   }
   desktop_invalidate();
 }
 bool media_view_key(unsigned key,bool down,bool control) {
+  if (!control && !player.time_field && !player.editing &&
+      (key==KEY_M || (!queue.open && (key==KEY_UP || key==KEY_DOWN))) &&
+      (host_enabled ? host_volume_ready() : !show_installation())) {
+    if (down) {
+      if (key==KEY_M) toggle_player_mute();
+      else if (key==KEY_UP) set_player_volume(player.volume>95 ? 100 : player.volume+5);
+      else set_player_volume(player.volume<5 ? 0 : player.volume-5);
+      if (window_fullscreen_id()==WIN_MEDIA) media_view_fullscreen_reveal();
+    }
+    return true;
+  }
   if (host_enabled && !player.time_field && (host_streaming || !(control || queue.open))) {
     if (down && key == KEY_ESCAPE) window_close(WIN_MEDIA);
     else if (down && key == KEY_ENTER && !host_streaming) pick_files(false);

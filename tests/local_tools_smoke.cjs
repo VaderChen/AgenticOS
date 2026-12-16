@@ -13,7 +13,7 @@ const catalog=JSON.parse(run(["--local-tool","--list"]));
 const names=catalog.tools.map(t=>t.name);
 assert.equal(new Set(names).size,names.length);
 for(const key of ["desktop.local_time","text_stats","timestamp_convert","calculate","json_tools","table_query","current_identity"])assert.ok(names.includes(key),key);
-for(const [q,n] of [["角度換算","calculate"],["排版換算","calculate"],["食譜換算","calculate"],["頻寬換算","calculate"],["壓力換算","calculate"],["ISO 週日期","timestamp_convert"],["時間戳轉換","timestamp_convert"],["字數統計","text_stats"],["詞頻","text_frequency"],["word frequency","text_frequency"],["新增記事","invoke_app_action"],["讀取應用程式欄位","read_app_field"],["應用程式動作","describe_app"]])
+for(const [q,n] of [["油耗換算","calculate"],["電耗換算","calculate"],["角度換算","calculate"],["排版換算","calculate"],["食譜換算","calculate"],["頻寬換算","calculate"],["壓力換算","calculate"],["ISO 週日期","timestamp_convert"],["時間戳轉換","timestamp_convert"],["字數統計","text_stats"],["詞頻","text_frequency"],["word frequency","text_frequency"],["新增記事","invoke_app_action"],["讀取應用程式欄位","read_app_field"],["應用程式動作","describe_app"]])
   assert.equal(JSON.parse(run(["--find-tools",q,"--limit","1","--json"])).matches[0].tool.name,n);
 const text="中文 a 🎵\n第二行\n \nend\n";
 const stats=invoke("text_stats",{text});
@@ -29,14 +29,17 @@ const messages=run(["--mcp"],[
   rpc(undefined,"notifications/initialized"),rpc(2,"tools/list"),call(3,"text_stats",{text}),
   call(4,"timestamp_convert",{text:"-1",from:"ms"}),call(5,"text_stats",{extra:"x"}),
   call(6,"unknown",{}),"{","a".repeat(262146),rpc("ok","ping"),call(7,"calculate",{expression:"convert(1,GiB,MiB)"}),
+  call(15,"estimate_transfer",{a:"1",unit_a:"GB",b:"100",unit_b:"Mbps",percent:"80"}),
+  call(14,"convert_all_units",{value:"32",from:"F"}),
   call(8,"timestamp_convert",{text:"2020-W53-5",from:"iso_week"}),
   call(9,"timestamp_convert",{text:"2023-366",from:"ordinal"}),
+  call(12,"calculate",{expression:"convert(5,L/100km,km/L)"}),call(13,"calculate",{expression:"convert(5,km/kWh,Wh/km)"}),
   call(11,"calculate",{expression:"convert(pi/2,rad,deg)"}),call(10,"calculate",{expression:"convert(1000,Mbps,MB/s)"})
 ].join("\n")+"\n").split("\n").map(line=>JSON.parse(line));
-assert.equal(messages.length,15);
+assert.equal(messages.length,19);
 // 並行工具與協定錯誤可交錯回覆，依識別碼核對每筆請求。
 const replies=new Map(messages.filter(r=>r.id!==null).map(r=>[r.id,r]));
-assert.equal(replies.size,13);
+assert.equal(replies.size,17);
 assert.deepEqual(messages.filter(r=>r.id===null).map(r=>r.error.code).sort(),[-32600,-32700].sort());
 assert.equal(replies.get(0).error.code,-32002);
 assert.equal(replies.get(1).result.protocolVersion,"2025-11-25");
@@ -50,6 +53,20 @@ assert.equal(replies.get(7).result.structuredContent.value,1024);
 assert.equal(replies.get(8).result.structuredContent.ordinal,"2021-001");
 assert.equal(replies.get(9).result.isError,true);
 assert.equal(replies.get(10).result.structuredContent.value,125);
+assert.equal(replies.get(12).result.structuredContent.value,20);
+assert.equal(replies.get(13).result.structuredContent.value,200);
+const transfer=JSON.parse(run(["--calculate","--transfer","1","GB","100","Mbps","80"]));
+assert.deepEqual(transfer,{bytes:1e9,seconds:100,effective_bps:8e7,rate_bps:1e8,efficiency_percent:80,solved:"duration"});
+assert.deepEqual(replies.get(15).result.structuredContent,transfer);
+assert.equal(JSON.parse(run(["--calculate","--transfer","1","GiB","16","MiB/s"])).seconds,64);
+assert.equal(invoke("estimate_transfer",{a:"1",unit_a:"GB",b:"100",unit_b:"s",percent:"80"}).rate_bps,1e8);
+assert.equal(invoke("estimate_transfer",{a:"100",unit_a:"Mbps",b:"100",unit_b:"s",percent:"80"}).bytes,1e9);
+const temperatures=JSON.parse(run(["--calculate","--all-units","32","F"]));
+assert.deepEqual(temperatures.results,[{unit:"C",value:0},{unit:"F",value:32},{unit:"K",value:273.15}]);
+assert.deepEqual(replies.get(14).result.structuredContent,temperatures);
+assert.deepEqual(invoke("convert_all_units",{value:"32",from:"F"}),temperatures);
+for(const [n,u] of [["-1","km/L"],["1","gib"],["NaN","C"]])
+  assert.notEqual(spawnSync(binary,["--calculate","--all-units",n,u]).status,0);
 assert.equal(replies.get(11).result.structuredContent.value,90);
 assert.equal(run(["--calculate","convert(12,pt,csspx)"]),"16");
 assert.equal(run(["--calculate","convert(0.5,turn,deg)"]),"180");
@@ -97,7 +114,7 @@ for(const key of desktopApps) assert.equal(names.includes(key),names.includes("d
   if(process.argv.includes("--cli-only"))return;
   const {chromium,webkit} = require("playwright");
   for(const engine of [chromium,webkit]){
-    const browser=await engine.launch();
+    const browser=await engine.launch(engine===webkit?{executablePath:process.env.OFFICE_WEBKIT_PATH}:{});
     try{
       const page=await browser.newPage({locale:"zh-TW",viewport:{width:344,height:480}});
       const errors=[];
@@ -168,10 +185,31 @@ for(const key of desktopApps) assert.equal(names.includes(key),names.includes("d
       }
       await open("utilities.units");
       const selectors=page.locator("select");
+      await page.click("#all-units");
+      assert(await selectors.nth(2).isDisabled());
+      assert(await page.isDisabled('button[title="對調"]'));
+      const groups=await selectors.first().locator("option").count();
+      assert.equal(groups,17);
+      for(let i=0;i<groups-1;i++){
+        await selectors.first().selectOption({index:i});
+        const from=await selectors.nth(1).inputValue();
+        await page.fill("#input","2.5");
+        const results=invoke("convert_all_units",{value:"2.5",from}).results;
+        assert.deepEqual(await values(),results.map(r=>String(Number(r.value.toPrecision(15)))));
+      }
+      await selectors.first().selectOption({index:14});
+      await page.fill("#input","0");
+      assert.deepEqual(await values(),["0","—","0","0"]);
+      await page.click("#copy");
+      assert.equal(await page.evaluate(()=>window.copiedText),"clip\nkm/L  0\nL/100km  —\nmpgUS  0\nmpgUK  0");
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.click("#all-units");
+      assert(!await selectors.nth(2).isDisabled());
       for(const [i,from,to,n] of [[2,"cup180","mL",2],[2,"tsp5","tbsp15",3],[2,"cupUS","flozUS",1],[0,"km","m",3],[4,"GiB","MiB",1],[8,"Mbps","MB/s",1000],
           [8,"MiB/s","Mbps",8],[9,"GHz","MHz",2.4],[10,"W","kW",1250],
           [11,"kWh","MJ",1],[12,"atm","hPa",1],[0,"pt","csspx",12],[0,"pc","pt",1],
-          [13,"grad","deg",100],[13,"turn","arcmin",0.5],[13,"deg","arcsec",-2],[7,"F","C",68]]){
+          [13,"grad","deg",100],[13,"turn","arcmin",0.5],[13,"deg","arcsec",-2],[14,"km/L","L/100km",20],
+          [15,"Wh/km","kWh/100km",200],[15,"km/kWh","Wh/km",5],[7,"F","C",68]]){
         await selectors.nth(0).selectOption({index:i});
         await selectors.nth(1).selectOption(from);
         await selectors.nth(2).selectOption(to);
@@ -181,8 +219,44 @@ for(const key of desktopApps) assert.equal(names.includes(key),names.includes("d
       await page.click('button[title="對調"]');
       await page.fill("#input","0");
       assert.deepEqual(await values(),["32"]);
+      await selectors.nth(0).selectOption({index:14});
+      for(const invalid of ["0","-1"]){
+        await page.fill("#input",invalid);
+        assert.deepEqual(await values(),[]);
+        assert.ok(await page.isDisabled("#copy"));
+      }
+      await page.fill("#input","5");
+      await page.click('button[title="對調"]');
+      assert.deepEqual(await values(),["20"]);
+      await selectors.nth(1).selectOption("mpgUS");
+      await page.fill("#input","3.785411784");
+      assert.deepEqual(await values(),["1.609344"]);
       assert.deepEqual(errors,[]);
-      console.log(engine.name(),"三個應用程式通過");
+      await selectors.first().selectOption("transfer");
+      assert.ok(await page.isHidden("#input"));
+      await page.selectOption("#transfer-size-unit","GB");
+      await page.fill("#transfer-percent","80");
+      assert.deepEqual(await values(),["100 s","10 MB/s","00:01:40"]);
+      await page.selectOption("#solve-for","1");
+      await page.fill("#transfer-time","50");
+      assert.equal(await page.inputValue("#transfer-rate"),"200");
+      await page.selectOption("#solve-for","0");
+      await page.fill("#transfer-time","100");
+      assert.equal(await page.inputValue("#transfer-size"),"2");
+      await page.click("#copy");
+      assert.match(await page.evaluate(()=>window.copiedText),/2 GB/);
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.fill("#transfer-percent","101");
+      assert.deepEqual(await values(),[]);
+      assert.equal(await page.inputValue("#transfer-size"),"");
+      assert.ok(await page.isDisabled("#copy"));
+      await page.click("#reset");
+      assert.equal(await page.inputValue("#transfer-percent"),"100");
+      await selectors.first().selectOption({index:0});
+      assert.ok(await page.isHidden("#transfer"));
+      assert.equal(await page.inputValue("#input"),"3.785411784");
+      assert.deepEqual(errors,[]);
+      console.log(engine.name(),"三項本機工具、傳輸估算、切換及重設通過");
     }finally{await browser.close();}
   }
 })().catch(e=>{console.error(e);process.exitCode=1});

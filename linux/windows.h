@@ -27,7 +27,7 @@ enum WinId {
   WIN_CHARACTERS, WIN_CALCULATOR, WIN_COLOR_METER, WIN_GIT_STATUS, WIN_VNC_SHARE, WIN_PRINT,
   WIN_YOURDESK, WIN_VNC_VIEWER, WIN_YOURDESK_HOST, WIN_MOUSE, WIN_MEMORY, WIN_STARTUP_APPS,
   WIN_POWER_PROFILE, WIN_FILE_TRANSFERS, WIN_AUDIO_DEVICES, WIN_MOUSE_KEYS, WIN_WIDGET_GALLERY, WIN_TOUCHPAD,
-  WIN_FOLLOWUPS, WIN_SVN, WIN_CONTENT_2, WIN_CONTENT_3, WIN_CONTENT_4, WIN_COUNT,
+  WIN_FOLLOWUPS, WIN_SVN, WIN_CONTENT_2, WIN_CONTENT_3, WIN_CONTENT_4, WIN_ANDROID, WIN_PDF_READER, WIN_IMAGE_VIEWER, WIN_COUNT,
   WIN_NONE
 };
 // 保留原本視窗編號，額外視窗共用桌面的可見性與工作區管理。
@@ -95,7 +95,8 @@ size_t windows_request(const char *request,char *reply,size_t capacity);
 bool window_can_place(enum WinId id,enum WindowPlacement placement);
 bool window_place(enum WinId id,enum WindowPlacement placement);
 bool windows_background_place(enum WinId id,enum WindowPlacement placement,bool commit);
-enum WindowGroupLayout { GROUP_THIRDS, GROUP_LEFT_STACK, GROUP_RIGHT_STACK, GROUP_TOP_STACK, GROUP_BOTTOM_STACK, GROUP_ROWS, GROUP_GRID, GROUP_LAYOUT_COUNT };
+enum WindowGroupLayout { GROUP_THIRDS, GROUP_LEFT_STACK, GROUP_RIGHT_STACK, GROUP_TOP_STACK, GROUP_BOTTOM_STACK, GROUP_ROWS, GROUP_GRID,
+                         GROUP_LEFT_MAIN, GROUP_RIGHT_MAIN, GROUP_TOP_MAIN, GROUP_BOTTOM_MAIN, GROUP_LAYOUT_COUNT };
 bool windows_background_layout(const enum WinId *ids,size_t count,enum WindowGroupLayout mode,bool commit);
 bool windows_background_pair(enum WinId first,enum WinId second,bool vertical,bool commit);
 bool windows_pair_available(enum WinId first,bool vertical);
@@ -108,6 +109,11 @@ const char *window_title(enum WinId id);
 const char *window_key(enum WinId id);
 void window_draw_loading(enum WinId id, const char *stage, uint64_t started, int width);
 void windows_refresh_loading(uint64_t now);
+struct DockWorkspace;
+enum { CHAT_CAPTION_HEIGHT=32 };
+struct DockWorkspace windows_chat_area(struct DockWorkspace initial);
+void windows_chat_controls(void);
+void windows_draw_behind_chat(void (*content)(enum WinId, int, int));
 void windows_draw(void (*content)(enum WinId, int, int));
 void windows_draw_power_wait(int width, int height);
 bool windows_press(int x, int y,
@@ -136,6 +142,8 @@ bool windows_locker_animating(void);
 void windows_locker_tick(uint64_t now);
 bool windows_desktop_available(void);
 void windows_desktop_toggle(void);
+enum OtherWindowsAction { OTHERS_NONE, OTHERS_MINIMIZE, OTHERS_RESTORE };
+enum OtherWindowsAction windows_other_action(bool apply);
 void windows_desktop_restore(void);
 void windows_reveal_conversation(void);
 bool windows_switcher_available(void);

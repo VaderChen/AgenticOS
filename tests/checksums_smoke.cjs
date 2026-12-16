@@ -18,17 +18,17 @@ function mcp(name,args){
 }
 const crypto=require("node:crypto");
 const app=JSON.parse(run(["--bundled-apps-json"]).find(a=>a.id==="development.checksums").package);
-assert.equal(app.revision,2);
+assert.equal(app.revision,4);
 assert.equal(app.category,"development");
 for(const q of ["比對校驗碼","verify checksum","チェックサム","체크섬"]){
   const tool=run(["--find-tools",q,"--limit","1","--json"]).matches[0].tool;
   assert.equal(tool.name,"data_checksums",q);
-  assert.deepEqual(tool.parameters.properties.from.enum,["utf8","hex","base64","base64url","base32","base32hex"]);
+  assert.deepEqual(tool.parameters.properties.from.enum,["utf8","hex","base64","base64url","base32","base32hex","base58","ascii85","base85","z85"]);
 }
-const samples=[["utf8",""],["utf8","123456789"],["utf8","測試🙂\nsecond line"],["hex","00 ff 80"],["base64","/wA="],["base64url","_wA"],["base32","mzXW6 YTBoi======"],["base32hex","cpnmuoj1e8======"]];
+const samples=[["utf8",""],["utf8","123456789"],["utf8","測試🙂\nsecond line"],["hex","00 ff 80"],["base64","/wA="],["base64url","_wA"],["base32","mzXW6 YTBoi======"],["base32hex","cpnmuoj1e8======"],["ascii85","<~AoDTs@<)~>"],["base85","W^Zp|VR8"],["base58","2NEpo7TZRRrLZSi2U"],["z85","HelloWorld"]];
 for(const n of [55,56,63,64,65,4097])samples.push(["utf8","x".repeat(n)]);
 const vectors=samples.map(([from,text])=>{
-  const bytes=from.startsWith("base32") ? Buffer.from("foobar") : Buffer.from(text.replace(from==="hex"?/ /g:/$/,""),from);
+  const bytes=from==="base58"?Buffer.from("Hello World!"):from==="z85"?Buffer.from("864FD26FB559F75B","hex"):(from.startsWith("base32") || from.endsWith("85")) ? Buffer.from("foobar") : Buffer.from(text.replace(from==="hex"?/ /g:/$/,""),from);
   const expected=crypto.createHash("sha256").update(bytes).digest("hex");
   const cli=run(["--checksums","--from",from,"--check",expected,"--json"],text);
   assert.equal(cli.sha256,expected);
@@ -39,11 +39,11 @@ const vectors=samples.map(([from,text])=>{
   return {from,text,...cli};
 });
 assert.equal(vectors[1].crc32,"cbf43926");
-for(const [from,text] of [["base32","MZ======"],["base32hex","W0======"],["hex","f"],["base64","AB=="],["base64url","/w=="]]){
+for(const [from,text] of [["base32","MZ======"],["base32hex","W0======"],["hex","f"],["base58","0OIl"],["ascii85","!z"],["base85","~~~~~"],["z85","abcd"],["z85","#####"],["base64","AB=="],["base64url","/w=="]]){
   assert.ok(mcp("data_checksums",{from,text,expected:""}).isError);
 }
 async function check(engine){
-  const browser=await engine.launch();
+  const browser=await engine.launch(engine===webkit && process.env.WEBKIT_PATH ? {executablePath:process.env.WEBKIT_PATH} : {});
   try{
     for(const [locale,width,fallback] of [["zh-TW",720,false],["en",360,true],["ja",360,false],["ko",600,true]]){
       const page=await browser.newPage({locale,viewport:{width,height:560}});

@@ -55,8 +55,65 @@
     const [r,g,b]=rgb.map(n=>n/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4);
     return .2126*r+.7152*g+.0722*b;
   }
-  let generation=0;
-  function render(){
+  const [apply,change,undo]=({
+    zh:["套用前景色","需調整背景","復原"],
+    ja:["文字色を適用","背景色の変更が必要です","元に戻す"],
+    ko:["글자색 적용","배경색 변경 필요","실행 취소"]
+  })[lang]||["Apply foreground","Change background","Undo"];
+  const contrast=(a,b)=>(Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+  function suggest(fg,b,target){
+    let best=null,distance=Infinity;
+    for(const end of [0,255]){
+      const mix=k=>fg.map(x=>Math.floor((x*(255-k)+end*k+127)/255));
+      const pass=k=>contrast(light(mix(k)),b)>=target;
+      if(!pass(255))continue;
+      let lo=0,hi=255;
+      while(lo+1<hi){
+        const mid=(lo+hi)>>1;
+        if(pass(mid))hi=mid;
+        else lo=mid;
+      }
+      const rgb=mix(hi),d=rgb.reduce((sum,x,i)=>sum+(x-fg[i])**2,0);
+      if(d<distance){best=rgb;distance=d;}
+    }
+    return best;
+  }
+  let generation=0,original=null;
+  function fixes(fg,b,ratio){
+    const box=$("fixes");
+    box.replaceChildren();
+    if(!fg)return;
+    if(ratio<7)box.append(apply);
+    for(const target of [3,4.5,7]){
+      if(ratio>=target)continue;
+      const rgb=suggest(fg,b,target);
+      if(!rgb){
+        const note=document.createElement("span");
+        note.textContent=target+":1 · "+change;
+        box.append(note);
+        continue;
+      }
+      const button=document.createElement("button"),chip=document.createElement("i");
+      chip.style.backgroundColor=hex(rgb);
+      button.append(chip,target+":1 · "+hex(rgb));
+      button.setAttribute("aria-label",apply+" "+hex(rgb)+" · "+target+":1");
+      button.onclick=()=>{
+        const previous=original??$("foreground").value;
+        $("foreground").value=hex(rgb);
+        render(previous);
+        $("undo").focus();
+      };
+      box.append(button);
+    }
+    if(original!==null){
+      const button=document.createElement("button");
+      button.id="undo";button.textContent=undo;
+      button.onclick=()=>{$("foreground").value=original;render();$("foreground").focus();};
+      box.append(button);
+    }
+  }
+  function render(previous){
+    original=typeof previous==="string"?previous:null;
     ++generation;
     const [fg,bg]=panels.map(read),ok=!!(fg&&bg);
     $("status").textContent=ok?"":t[12];
@@ -65,7 +122,8 @@
     $("preview").style.cssText=$("css").value;
     $("preview").style.visibility=ok?"visible":"hidden";
     const a=ok?light(fg):0,b=ok?light(bg):0;
-    const ratio=(Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+    const ratio=contrast(a,b);
+    fixes(ok?fg:null,b,ratio);
     $("ratio").textContent=ok?(Math.floor(ratio*1000)/1000)+" : 1":"—";
     document.querySelectorAll("td").forEach((cell,i)=>{
       const pass=ratio>=[4.5,7,3,4.5][i];

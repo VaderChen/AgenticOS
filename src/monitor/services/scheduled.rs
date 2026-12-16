@@ -28,6 +28,8 @@ pub struct Job {
     pub target: Option<String>,
     pub state: Option<String>,
     pub startup: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_next_local: Option<String>,
     pub next_utc: Option<String>,
     pub next_monotonic: Option<String>,
     pub last_utc: Option<String>,
@@ -58,6 +60,7 @@ impl Job {
             target: None,
             state: None,
             startup: None,
+            estimated_next_local: None,
             next_utc: None,
             next_monotonic: None,
             last_utc: None,
@@ -237,13 +240,25 @@ impl<F: FnMut(Job) -> Result<()>> Reader<F> {
         account: Option<&str>,
         text: &str,
     ) -> Result<()> {
+        let now = chrono::Local::now().naive_local();
+        let mut local_wall_time = true;
         for (index, line) in text.lines().enumerate() {
+            // 不推測其他時區的觸發時間，也不回傳環境變數的內容。
+            if let Some((key, _)) = line.split_once('=')
+                && matches!(key.trim(), "TZ" | "CRON_TZ")
+            {
+                local_wall_time = false;
+                continue;
+            }
             let Some(entry) = cron_entry(line, account) else {
                 continue;
             };
             let mut job = Job::new(format!("{source}:{}", index + 1), "cron", source.to_owned());
             job.line = Some(index + 1);
             job.account = Some(entry.account.to_owned());
+            if local_wall_time && self.count < JOB_LIMIT {
+                job.estimated_next_local = crate::cron_preview::next_local(&entry.schedule, now);
+            }
             job.schedule = Some(entry.schedule);
             let periodic = entry.periodic;
             job.target = periodic.map(str::to_owned);
@@ -538,12 +553,51 @@ mod tests {
         let report = serde_json::to_string(&jobs)?;
         assert!(!report.contains("local-credential") && !report.contains("/usr/bin/backup"));
         assert_eq!(jobs[0].line, Some(2));
+        assert!(jobs[0].estimated_next_local.is_none());
+        assert!(
+            jobs[2]
+                .estimated_next_local
+                .as_deref()
+                .unwrap()
+                .ends_with("T02:00")
+        );
+        assert_eq!(jobs[2].estimated_next_local, jobs[3].estimated_next_local);
         assert_eq!(jobs[1].schedule.as_deref(), Some("25 5 1 JAN-MAR MON"));
         assert_eq!(
             jobs[3].target.as_deref(),
             Some("/etc/periodic/daily/upgrade")
         );
         assert!(jobs[3].matches("UPGRADE"));
+        Ok(())
+    }
+
+    #[test]
+    fn cron_estimates_respect_file_scope() -> Result<()> {
+        let mut jobs = Vec::new();
+        let mut reader = Reader {
+            count: 0,
+            coverage: Coverage::default(),
+            emit: |job| {
+                jobs.push(job);
+                Ok(())
+            },
+        };
+        reader.cron_text(
+            Path::new("/"),
+            "a",
+            Some("lab"),
+            "@hourly task\n CRON_TZ = Asia/Tokyo\n@daily other",
+        )?;
+        reader.cron_text(Path::new("/"), "b", Some("lab"), "@daily third")?;
+        assert!(jobs[0].estimated_next_local.is_some());
+        assert!(jobs[1].estimated_next_local.is_none());
+        assert!(
+            jobs[2]
+                .estimated_next_local
+                .as_deref()
+                .unwrap()
+                .ends_with("T00:00")
+        );
         Ok(())
     }
 

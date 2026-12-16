@@ -13,12 +13,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { ID_BYTES = 96, PAGE_ROWS = 256, MAX_ROWS = 8192, BODY_LIMIT = 15*1024, ROW = 34, TOP = 58,
+enum { TASKS = 6, ID_BYTES = 96, PAGE_ROWS = 256, MAX_ROWS = 8192, BODY_LIMIT = 15*1024, ROW = 34, TOP = 58,
        DEBOUNCE_MS = 160, WAIT_MS = 6000 };
 typedef char ToolName[ID_BYTES];
 static unsigned last_nonce;
 static struct {
   ToolName *rows, item;
+  char ranks[TASKS+1];
+  bool requesting_ranks, legacy;
   char draft[DESKTOP_EDIT_BYTES], query[DESKTOP_EDIT_BYTES];
   char *body, *params;
   struct ScrollBarInput list_scroll, detail_scroll;
@@ -41,11 +43,12 @@ static struct ControlRect list_retry_box(int h) {
 }
 static struct ListView list(int w,int h) {
   int bottom = h-(catalog.more ? 46 : 10);
-  return list_view((struct ControlRect){12,TOP,w-42,bottom>TOP ? bottom-TOP : 0},ROW);
+  int top = TOP + (*catalog.ranks && bottom >= TOP+2*ROW ? ROW : 0);
+  return list_view((struct ControlRect){12,top,w-42,bottom>top ? bottom-top : 0},ROW);
 }
 static struct ScrollBar list_bar(int w,int h) {
   struct ListView layout = list(w,h);
-  return scroll_bar((struct ControlRect){w-27,TOP,20,layout.area.h},
+  return scroll_bar((struct ControlRect){w-27,layout.area.y,20,layout.area.h},
                     catalog.count,(size_t)layout.rows,catalog.top);
 }
 static int render_detail(int w,int y,int top,int bottom) {
@@ -71,6 +74,7 @@ static struct ScrollBar detail_bar(int w,int h) {
 static void clear_rows(void) {
   free(catalog.rows);
   catalog.rows = NULL;
+  catalog.ranks[0] = 0;
   catalog.count = catalog.selected = catalog.top = 0;
   catalog.more = false;
   catalog.list_scroll = (struct ScrollBarInput){0};
@@ -94,11 +98,12 @@ static void send_query(uint64_t now,bool append) {
   catalog.sent = now;
   catalog.due = 0;
   char request[DESKTOP_EDIT_BYTES+ID_BYTES+48];
+  catalog.requesting_ranks = !append && !catalog.detail && !catalog.legacy && strchr(catalog.query,'|');
   if (append)
     snprintf(request,sizeof request,"p\t%u\t%zu\t%s\t%s",catalog.nonce,catalog.count,
              catalog.rows[catalog.count-1],catalog.query);
   else
-    snprintf(request,sizeof request,"%c\t%u\t%s",catalog.detail ? 'k' : 'c',catalog.nonce,
+    snprintf(request,sizeof request,"%c\t%u\t%s",catalog.detail ? 'k' : catalog.requesting_ranks ? 'm' : 'c',catalog.nonce,
              catalog.detail ? catalog.item : catalog.query);
   send_frame(TOOL_LOG_FRAME,request);
   desktop_invalidate();
@@ -201,8 +206,19 @@ static bool read_list(const char *text,bool append) {
   unsigned long count;
   size_t first = append ? catalog.count : 0;
   if (!number(text,&end,&count) || *end++ != '\t' || count > PAGE_ROWS || count > MAX_ROWS-first ||
-      (*end != '0' && *end != '1') || end[1] != '\n') return false;
+      (*end != '0' && *end != '1')) return false;
   bool more = *end++ == '1';
+  char ranks[TASKS+1] = {0};
+  if (*end == '\t' && !append && catalog.requesting_ranks) {
+    ++end;
+    size_t n = 0;
+    while (*end >= '0' && *end <= '0'+TASKS) {
+      if (n == TASKS || (unsigned long)(*end-'0') > count) return false;
+      ranks[n++] = *end++;
+    }
+    if (!n) return false;
+  }
+  if (*end != '\n') return false;
   if (more && (!count || first+count == MAX_ROWS)) return false;
   ToolName *rows = count ? calloc((size_t)count,sizeof *rows) : NULL;
   if (count && !rows) return false;
@@ -225,6 +241,7 @@ static bool read_list(const char *text,bool append) {
   } else {
     clear_rows();
     catalog.rows = rows;
+    strcpy(catalog.ranks,ranks);
   }
   catalog.count = first+count;
   catalog.more = more;
@@ -261,6 +278,30 @@ bool tool_catalog_frame(const char *text) {
   return true;
 }
 
+typedef char TaskLabel[TASKS*2];
+static int task_label(size_t rank,TaskLabel label) {
+  int length = 0, width = 0;
+  for (int i = 0; catalog.ranks[i]; ++i) {
+    if ((size_t)(catalog.ranks[i]-'0') != rank) continue;
+    if (length) {
+      label[length++] = ',';
+      width += linux_font_advance(',');
+    }
+    label[length++] = '1'+i;
+    width += linux_font_advance('1'+i);
+  }
+  label[length] = 0;
+  return width;
+}
+static void task_summary(int w) {
+  TaskLabel missing;
+  char line[256];
+  if (task_label(0,missing))
+    snprintf(line,sizeof line,"%s  %s",tr(T_tool_catalog_missing),missing);
+  else
+    snprintf(line,sizeof line,"%s",tr(T_tool_catalog_matched));
+  row_label(18,TOP,w-36,ROW,line,DIM,1,false);
+}
 void tool_catalog_draw(int w,int h) {
   control_icon_action(back_box(),IC_BACK,T_back,false);
   struct ControlRect action = action_box(w);
@@ -292,16 +333,25 @@ void tool_catalog_draw(int w,int h) {
     render_detail(w,TOP-(int)catalog.detail_top,TOP,h-10);
     scroll_bar_draw(bar,&catalog.detail_scroll);
   } else if (!catalog.count) {
-    row_label(18,TOP,w-36,36,tr(T_quick_launch_empty),DIM,1,false);
+    if (*catalog.ranks) task_summary(w);
+    else row_label(18,TOP,w-36,36,tr(T_quick_launch_empty),DIM,1,false);
   } else {
     struct ListView layout = list(w,h);
     struct ScrollBar bar = list_bar(w,h);
+    if (layout.area.y > TOP) task_summary(w);
     if (catalog.top > bar.last) catalog.top = bar.last;
     for (int i = 0; i < layout.rows && catalog.top+(size_t)i < catalog.count; ++i) {
       size_t index = catalog.top+(size_t)i;
       struct ControlRect row = list_view_row(layout,i);
       list_view_row_draw(row,index == catalog.selected,(index&1) != 0);
-      row_label(row.x+8,row.y,row.w-40,row.h,catalog.rows[index],INK,1,false);
+      TaskLabel label;
+      int width = index < TASKS ? task_label(index+1,label) : 0;
+      int inset = 0;
+      if (width && row.w >= width+80) {
+        inset = width+12;
+        row_label(row.x+8,row.y,width+4,row.h,label,ACCENT,1,false);
+      }
+      row_label(row.x+8+inset,row.y,row.w-40-inset,row.h,catalog.rows[index],INK,1,false);
       linux_icon(IC_FORWARD,row.x+row.w-26,row.y+8,18,ACCENT,0);
     }
     scroll_bar_draw(bar,&catalog.list_scroll);
@@ -432,6 +482,11 @@ void tool_catalog_tick(uint64_t now) {
   if (!catalog.detail) update_query(now);
   if (catalog.due && now >= catalog.due) send_query(now,false);
   if (catalog.pending && now >= catalog.sent && now-catalog.sent >= WAIT_MS) {
+    if (catalog.requesting_ranks) {
+      catalog.legacy = true;
+      send_query(now,false);
+      return;
+    }
     catalog.pending = false;
     catalog.failed = true;
     desktop_invalidate();

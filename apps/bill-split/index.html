@@ -32,6 +32,7 @@ section{margin:14px 0;padding:14px;border-radius:13px}
 .personal input{width:9em;max-width:52%;font:inherit;text-align:right}
 .itemized #people .row+.row{padding-top:10px;border-top:1px solid var(--line)}
 #shared{font-weight:600;overflow-wrap:anywhere}
+#strategy{max-width:100%;min-width:0;text-overflow:ellipsis}
 .actions>div{overflow-wrap:anywhere}
 @media(min-width:620px){
   .personal{grid-column:4;grid-row:1;display:block}
@@ -41,23 +42,25 @@ section{margin:14px 0;padding:14px;border-radius:13px}
 }
 @media(max-width:619px){#individual{display:none}}
 .personal[hidden]{display:none}
-#payments fieldset,#groups fieldset{margin:12px 0 0;padding:10px;border:1px solid var(--line);border-radius:9px}
+#expenses fieldset,#payments fieldset,#groups fieldset{margin:12px 0 0;padding:10px;border:1px solid var(--line);border-radius:9px}
 .groupFields{display:grid;grid-template-columns:1.4fr 1fr 34px;gap:6px}
-.members,.members label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.members,.member,.member label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.groupPayer{display:flex;gap:8px;align-items:center;margin-top:8px}
+.groupPayer select{flex:1;min-width:0;width:0}
 .members{margin-top:8px}
-.members label{cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:6px;overflow-wrap:anywhere;flex-wrap:nowrap}
-.members label:has(:checked){color:var(--accent);border-color:currentColor}
-.members input{min-height:0;width:16px;height:16px;flex:none;margin:0;accent-color:var(--accent)}
-#addPayment,#addGroup{margin-top:10px;color:var(--accent)}
+.member label{cursor:pointer;flex-wrap:nowrap;min-width:0}.member{max-width:100%;border:1px solid var(--line);border-radius:8px;padding:6px;overflow-wrap:anywhere;flex-wrap:nowrap}
+.member:has(:checked){color:var(--accent);border-color:currentColor}
+.member .units{width:3.4em;min-height:28px;padding:3px;text-align:center;flex:none}.members input[type=checkbox]{min-height:0;width:16px;height:16px;flex:none;margin:0;accent-color:var(--accent)}
+#addExpense,#addPayment,#addGroup{margin-top:10px;color:var(--accent)}
 .parts{grid-column:1/-1;font-size:.86rem;color:var(--aos-secondary,#516679)}
-#payments fieldset{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-#payments select,#payments input{width:100%;display:block}
-#payments button{justify-self:end;align-self:end}
-@media(min-width:620px){#payments fieldset{grid-template-columns:1fr 1fr 1fr auto}}
+#expenses fieldset,#payments fieldset{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#expenses select,#expenses input,#payments select,#payments input{width:100%;display:block}
+#expenses button,#payments button{justify-self:end;align-self:end}
+@media(min-width:620px){#expenses fieldset{grid-template-columns:repeat(4,minmax(0,1fr)) auto}#payments fieldset{grid-template-columns:1fr 1fr 1fr auto}}
 </style></head>
 <body><main><header><h1></h1><select id="precision"></select><button id="reset"></button></header>
 <section id="entry"><select id="mode"></select><div class="row head" id="labels"></div><div id="people"></div>
-<div class="actions"><button id="add"></button><div><span id="sum"></span> <strong id="total"></strong></div></div><div id="groups"></div><button id="addGroup"></button><button id="addPayment"></button><div id="payments"></div><p id="shared" hidden></p><p id="hint"></p></section>
+<div class="actions"><button id="add"></button><div><span id="sum"></span> <strong id="total"></strong></div></div><button id="addExpense"></button><div id="expenses"></div><div id="groups"></div><button id="addGroup"></button><button id="addPayment"></button><div id="payments"></div><p id="shared" hidden></p><p id="hint"></p></section>
 <p role="status" id="status"></p>
 <section id="result"><h2 id="detail"></h2><div id="breakdown"></div>
 <div class="actions"><h2 id="settle"></h2><select id="strategy"></select><button id="copy"></button></div><p id="saving" hidden></p><div id="plan"></div></section>

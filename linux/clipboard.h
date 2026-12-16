@@ -25,6 +25,7 @@ void *clipboard_read_host_image(size_t *bytes);
 bool clipboard_offer_bitmap(void *data,size_t bytes,uint64_t revision);
 bool clipboard_has_text(void);
 bool clipboard_copy(const char *text);
+bool clipboard_copy_private(const char *text);
 enum ClipboardFormat { CLIP_GRID = 'G', CLIP_OFFICE = 'R' };
 bool clipboard_copy_formatted(enum ClipboardFormat format,const char *packet);
 const char *clipboard_formatted(enum ClipboardFormat format,uint64_t revision);

@@ -54,7 +54,7 @@ static struct WebClient {
   bool game_request_ready;
   char *editor_input, *editor_request;
   unsigned editor_request_id;
-  bool allow_editor, allow_editor_open, allow_slides, allow_jump, allow_range, allow_slide_pointer, allow_slide_ink, allow_slide_color;
+  bool allow_slide_bookmark, allow_editor, allow_editor_open, allow_slides, allow_jump, allow_range, allow_slide_pointer, allow_slide_ink, allow_slide_color, allow_slide_highlight, allow_slide_history, allow_slide_redo, allow_slide_shuffle;
   uint8_t partial_run[2 * sizeof(uint32_t)];
   uint32_t decoded_pixels;
   unsigned frame_width, frame_height, desired_width, desired_height;
@@ -148,7 +148,7 @@ static void disconnect(void) {
   wc->allow_control_key = wc->allow_hover = wc->allow_reduced_motion = false;
   wc->allow_theme = false;
   wc->hover_x = wc->hover_y = -1;
-  wc->allow_editor = wc->allow_editor_open = wc->allow_slides = wc->allow_jump = wc->allow_range = wc->allow_slide_pointer = wc->allow_slide_ink = wc->allow_slide_color = false;
+  wc->allow_slide_bookmark = wc->allow_editor = wc->allow_editor_open = wc->allow_slides = wc->allow_jump = wc->allow_range = wc->allow_slide_pointer = wc->allow_slide_ink = wc->allow_slide_color = wc->allow_slide_highlight = wc->allow_slide_history = wc->allow_slide_redo = wc->allow_slide_shuffle = false;
   wc->allow_raw_delta = wc->allow_raw_spans = wc->raw_base = false;
   wc->frame_ack_pending = false;
 }
@@ -491,6 +491,12 @@ bool webview_slide_action(const char *action) {
     unsigned last=slide_page(&p);
     return last>=first && !*p && command(WEB_SLIDE_RANGE,first,last,NULL);
   }
+  if (!wc->allow_slide_bookmark && (!strcmp(action,"bookmark") || !strcmp(action,"unbookmark") ||
+                                      !strcmp(action,"nextmark") || !strcmp(action,"prevmark"))) return false;
+  if ((!wc->allow_slide_redo || !wc->allow_slide_ink) && !strcmp(action,"redoink")) return false;
+  if (!wc->allow_slide_shuffle && (!strcmp(action,"shuffle") || !strcmp(action,"ordered"))) return false;
+  if (!wc->allow_slide_history && (!strcmp(action,"back") || !strcmp(action,"forward"))) return false;
+  if (!wc->allow_slide_highlight && !strcmp(action,"highlighter")) return false;
   if (!wc->allow_slide_color && !strncmp(action,"pen-",4)) return false;
   if (!wc->allow_slide_ink && (!strcmp(action,"pen") || !strcmp(action,"undoink") ||
                                !strcmp(action,"clearink"))) return false;
@@ -763,7 +769,12 @@ bool webview_poll_frame(void) {
         wc->allow_control_key = (wc->header.x & WEB_KEY_CONTROL_SUPPORT) != 0;
         wc->allow_editor = (features & WEB_EDITOR_SUPPORT) != 0;
         wc->allow_slides = wc->allow_editor && (wc->header.x & WEB_SLIDE_SUPPORT);
+        wc->allow_slide_shuffle = wc->allow_slides && (wc->header.x & WEB_SLIDE_SHUFFLE_SUPPORT);
+        wc->allow_slide_bookmark = wc->allow_slides && (wc->header.x & WEB_SLIDE_BOOKMARK_SUPPORT);
+        wc->allow_slide_redo = wc->allow_slides && (wc->header.x & WEB_SLIDE_REDO_SUPPORT);
+        wc->allow_slide_history = wc->allow_slides && (wc->header.x & WEB_SLIDE_HISTORY_SUPPORT);
         wc->allow_slide_ink = wc->allow_slides && (wc->header.x & WEB_SLIDE_INK_SUPPORT);
+        wc->allow_slide_highlight = wc->allow_slide_ink && (wc->header.x & WEB_SLIDE_HIGHLIGHT_SUPPORT);
         wc->allow_slide_color = wc->allow_slide_ink && (wc->header.x & WEB_SLIDE_COLOR_SUPPORT);
         wc->allow_slide_pointer = wc->allow_slides && (wc->header.x & WEB_SLIDE_POINTER_SUPPORT);
         wc->allow_range = wc->allow_slides && (wc->header.x & WEB_SLIDE_RANGE_SUPPORT);

@@ -276,7 +276,7 @@ int main(int argc,char **argv) {
   int pair[2];
   assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
   v->fd=pair[0];
-  const struct Packet frames[]={{SIZE,0,0,320,240},{FRAME,2048,1,0,0},{FRAME,4096,21,0,0}};
+  const struct Packet frames[]={{SIZE,0,0,320,240},{FRAME,2048,1,0,0},{FRAME,4096,21|64,0,0}};
   assert(write(pair[1],frames,sizeof frames)==sizeof frames);
   receive_updates(v);
   assert(v->ready && v->stream.can_refresh && v->stream.measured);
@@ -285,6 +285,61 @@ int main(int argc,char **argv) {
   assert(strstr(result,"\"codec\":\"H.264\"") && strstr(result,"\"host_encoder\":null"));
   sample_stream(v,v->stream.since+1000);
   assert(v->stream.fps==2 && v->stream.kib==6);
+  const struct Packet clip={YD_CLIPBOARD,6,0,0,0};
+  assert(write(pair[1],&clip,sizeof clip)==sizeof clip);
+  assert(write(pair[1],"接收",2)==2);
+  receive_updates(v);
+  assert(v->copied==2);
+  assert(write(pair[1],&"接收"[2],4)==4);
+  receive_updates(v);
+  char text[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(text) && !strcmp(text,"接收"));
+  assert(send_clipboard(v,false));
+  assert(clipboard_copy("貼上"));
+  on_key(KEY_LEFT_CTRL,true);
+  on_key(KEY_PASTE,true);
+  struct Packet key;
+  assert(recv(pair[1],&key,sizeof key,MSG_DONTWAIT)==sizeof key);
+  assert(key.kind==KEY && key.w==(KEY_LEFT_CTRL|(2<<8)));
+  assert(recv(pair[1],&key,sizeof key,MSG_DONTWAIT)==sizeof key);
+  assert(key.kind==YD_CLIPBOARD && key.x==6);
+  assert(recv(pair[1],text,6,MSG_DONTWAIT)==6 && !memcmp(text,"貼上",6));
+  expect_event(pair[1],KEY,1);
+  on_key(KEY_PASTE,false);
+  on_key(KEY_LEFT_CTRL,false);
+  expect_event(pair[1],KEY,0);
+  expect_event(pair[1],KEY,0);
+  // 純文字貼上必須先傳剪貼簿，Ctrl+Alt+V 則只送按鍵。
+  for (int paste=0;paste<2;++paste) {
+    unsigned second=paste ? KEY_RIGHT_SHIFT : KEY_RIGHT_ALT;
+    on_key(KEY_RIGHT_CTRL,true);
+    on_key(second,true);
+    on_key(KEY_PASTE,true);
+    expect_event(pair[1],KEY,1);
+    expect_event(pair[1],KEY,1);
+    if (paste) {
+      assert(recv(pair[1],&key,sizeof key,MSG_DONTWAIT)==sizeof key);
+      assert(key.kind==YD_CLIPBOARD && key.x==6);
+      assert(recv(pair[1],text,6,MSG_DONTWAIT)==6 && !memcmp(text,"貼上",6));
+    }
+    assert(recv(pair[1],&key,sizeof key,MSG_DONTWAIT)==sizeof key);
+    assert(key.kind==KEY && key.y==1 && key.w==(KEY_PASTE|((paste?3u:6u)<<8)));
+    on_key(KEY_PASTE,true);
+    assert(recv(pair[1],&key,sizeof key,MSG_DONTWAIT)==sizeof key);
+    assert(key.kind==KEY && (key.w&(1u<<16)));
+    remote_viewer_cancel_input(v);
+    for (int up=0;up<3;up++) expect_event(pair[1],KEY,0);
+    on_key(KEY_A,true);
+    assert(recv(pair[1],&key,sizeof key,MSG_DONTWAIT)==sizeof key);
+    assert(key.kind==KEY && key.w==KEY_A);
+    on_key(KEY_A,false);
+    expect_event(pair[1],KEY,0);
+  }
+  on_key(194,true);
+  assert(recv(pair[1],&key,sizeof key,MSG_DONTWAIT)==sizeof key);
+  assert(key.kind==KEY && key.w==194 && key.y==1);
+  remote_viewer_cancel_input(v);
+  expect_event(pair[1],KEY,0);
   const struct Packet apple={FRAME,2048,45,0,0};
   assert(write(pair[1],&apple,sizeof apple)==sizeof apple);
   receive_updates(v);

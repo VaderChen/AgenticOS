@@ -23,6 +23,7 @@ async function check(browser,kind) {
       blocks.push({id:"4",text:"😀aßΟΣ尾",runLengths:[2,1,3],editable:true,marks:[
         {start:2,end:3,bold:true},{start:3,end:6,fontColor:"#123456"}
       ]});
+      blocks.push({id:"5",text:"0😀a１- 中文Ｂ9",runLengths:[3,2,5],editable:true,marks:[{start:2,end:4,bold:true}]});
       const doc={revision:"test",name:"sample."+format,format,part:1,parts:1,offset:0,blocks};
       window.webkit={messageHandlers:{documentEditor:{postMessage:async cmd=>{
         if (cmd==="rich-read") return "R\n"+JSON.stringify({text:"貼",styles:"00",sizes:"06bd"});
@@ -46,6 +47,20 @@ async function check(browser,kind) {
     await page.selectOption("#block","3");
     await select(0,1);
     assert.ok(await change.isDisabled());
+    assert.ok(await page.isDisabled("#fullwidth"));
+    await page.selectOption("#block","5");
+    await select(3,10);
+    await page.click("#fullwidth");
+    assert.equal(await page.inputValue("#text"),"0😀ａ１- 中文Ｂ9");
+    await page.keyboard.press("Control+s");
+    assert.deepEqual(await page.evaluate(()=>window.edits[0].runLengths),[3,2,5]);
+    await select(3,10);
+    await page.click("#halfwidth");
+    assert.equal(await page.inputValue("#text"),"0😀a1- 中文B9");
+    await page.keyboard.press("Control+z");
+    assert.equal(await page.inputValue("#text"),"0😀ａ１- 中文Ｂ9");
+    await page.keyboard.press("Control+z");
+    assert.equal(await page.inputValue("#text"),"0😀a１- 中文Ｂ9");
     await page.selectOption("#block","4");
     await select(2,2);
     assert.ok(await change.isDisabled());

@@ -566,7 +566,7 @@ static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest
     bool packed = !frame->orb.span && !(frame->layer_rgba & GFX_THEME_EFFECT_MASK)
                   && graphics.regionPipeline.maxTotalThreadsPerThreadgroup >= 64;
     struct DesktopRegion regions[GFX_DAMAGE_MAX_REGIONS];
-    // 小批次保留方形群組。較大批次至少省下四分之一群組時才改用線性派送。
+    // 窄條更新以 8×8 群組繪製時常有一半以上的執行緒閒置，這類批次提早改用線性派送。
     uint32_t groups = 0, pixels = 0;
     if (packed) {
         for (unsigned i = 0; i < count; ++i) {
@@ -575,7 +575,8 @@ static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest
         }
     }
     uint32_t linearGroups = (pixels + 63) / 64;
-    bool linear = pixels >= 8192 && linearGroups * 4 <= groups * 3 &&
+    bool linear = ((pixels >= 8192 && linearGroups * 4 <= groups * 3) ||
+                   (pixels >= 1024 && linearGroups * 2 <= groups)) &&
                   graphics.pixelRegionPipeline.maxTotalThreadsPerThreadgroup >= 64;
     uint32_t first = 0;
     [encoder setComputePipelineState:linear ? graphics.pixelRegionPipeline :

@@ -14,8 +14,8 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 | 裝置 | 安裝方式 | 大小 |
 | --- | --- | ---: |
-| Intel 或 AMD 的 x64 UEFI 電腦、x64 虛擬機 | [x64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-X64-standard.iso) | 781.3 MiB |
-| ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
+| Intel 或 AMD 的 x64 UEFI 電腦、x64 虛擬機 | [x64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1216-build.1741/AgenticOS-X64-standard.iso) | 846.3 MiB |
+| ARM64 UEFI 虛擬機 | [ARM64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1216-build.1741/AgenticOS-ARM64-standard.iso) | 851.7 MiB |
 | Lenovo Tab P10（需 root、參考用） | [平板專用安裝、USB 救援與 OTA](ota/README.md) | 依板級套件而定 |
 | Apple 晶片 Mac（macOS 14 以上） | [Apple App 原型（Xcode 建置）](#apple-app) | 依建置內容而定 |
 | iPad（iPadOS 17 以上） | [Apple App 原型（Xcode 簽署與實機安裝）](#apple-app) | 依建置內容而定 |
@@ -107,6 +107,56 @@ agenticos --local-tool local_image_generate '{"request":"{\"prompt\":\"白桌上
 agenticos --local-tool local_image_generate '{"request":"{\"prompt\":\"改成綠色\",\"source\":\"/home/mars/Pictures/紅色 茶壺.png\",\"strength\":0.45}"}'
 ```
 
+## 桌面操作（開發版）
+
+- 活動監視器在「這台裝置」顯示負載最高的兩張顯卡。圖例分別標示卡名及使用率，缺少樣本時曲線會中斷。
+- 倉頡、注音與智慧注音可用上下鍵逐字選擇，Page Up 和 Page Down 翻頁。組字期間用左右鍵、Home 或 End 移動組字游標。日文與韓文依轉換單元移動。
+- 「清單核對」可貼上兩份試算表並依欄位核對數量與重複項目。命令列可用 `agenticos --compare-lists --files A.tsv B.tsv`，MCP 工具為 `compare_lists`。
+
+### 本機工作範本
+
+在支援 MCP 提示範本的用戶端，用 `prompts/list` 列出可用範本，再用 `prompts/get` 取得工作說明與工具參數。列舉和展開都不會執行工具。範本清單會依目前平台及連線的允許、排除清單調整。按需模式會把工具調用包成 `agenticos.call`。
+
+| 範本 | 用途 |
+| --- | --- |
+| `device-load` | Linux 本機 CPU、RAM 及多張 GPU 快照 |
+| `gpu-load` | Linux 多卡短時取樣、型號與顯存 |
+| `process-gpu-load` | 比對 Linux 指定 PID 的 GPU 引擎活動與整卡負載，需要 `process_gpu` 及 `gpu_activity` |
+| `attendance-review` | 依班次開始日統計連續出勤，核對自訂最低班間休息時間 |
+| `score-target` | 依權重試算未評分項目需要的平均分數 |
+| `list-reconciliation` | 核對兩份名單的缺漏與重複次數 |
+| `json-record-changes` | 依唯一鍵找出新增、刪除與修改的 JSON 記錄 |
+| `bill-settlement` | 依代墊金額及分攤權重試算結算方式 |
+| `schedule-review` | 預覽 cron 的下八次執行時間 |
+
+也可以從終端機列出或展開範本。參數值使用字串，較長的 JSON 可以從標準輸入傳入。
+
+```sh
+agenticos --local-tool --prompts
+agenticos --local-tool --prompt schedule-review '{"expression":"0 9 * * MON-FRI","after":"2026-12-16T08:00"}'
+```
+
+### 執行唯讀範本
+
+用 `--check-prompt` 檢查唯讀範本的工具權限和輸入資料。成功時 `tools` 會依序列出每一步的工具名稱，保留重複項目，`dispatched` 為 `false`。檢查只在記憶體中試算班表、排程等資料，報告省略輸入和試算結果。硬體查詢只檢查可用性與參數，實際讀值仍取決於執行時的裝置和權限。
+
+用 `--prompt` 預覽完整工具清單和參數。MCP 的 `prompts/get` 採用相同資料檢查。用 `--run-prompt` 直接執行內建唯讀範本。三種 CLI 操作都可使用 `-` 從標準輸入讀取參數 JSON，並支援 `--allow` 和 `--deny`。執行前會先核對整組工具是否可用、是否符合允許及排除規則，接著依範本順序呼叫。任一步驟失敗時指令回傳非零狀態。成功時 `results` 陣列依序保留各工具的名稱和原始結果，同一工具可使用不同參數。
+
+```sh
+agenticos --local-tool --check-prompt attendance-review '{"shifts":"2025-12-31\t20:00\t23:00\n2026-01-01\t06:00\t10:00","minimum_minutes":"480"}' --allow timesheet_total
+agenticos --local-tool --run-prompt attendance-review '{"shifts":"2025-12-31\t20:00\t23:00\n2026-01-01\t06:00\t10:00","minimum_minutes":"480"}' --allow timesheet_total
+agenticos --local-tool --run-prompt gpu-load --allow gpu_activity,gpu_status
+agenticos --local-tool --run-prompt process-gpu-load '{"pid":"1234"}' --allow process_gpu,gpu_activity
+```
+
+第一例回傳連續出勤兩天、班間休息七小時，比指定門檻少一小時。後兩例需要 Linux 活動監視器。請把 1234 換成要觀察的程序 PID。每個查詢只取第一頁，如有 `next_cursor`，請用相同工具接續查詢。程序的 `stdout` 內含 JSON，核對 `start_ticks` 可避免混淆重複使用的 PID。整卡取樣和程序取樣的時間不同，單靠顯存占用無法判定運算量。
+
+### 桌面 Agent 管理模式
+
+預設使用一般桌面帳號。系統管理員可在 `/etc/agenticos/desktop-agent-root` 指定單一官方程式名稱（`codex`、`claude` 或 `agy`），重新開啟對應的互動桌面後，標題列會標示 **ROOT**。設定檔與其目錄須由 root 擁有，群組與其他使用者不可寫入。程式須安裝在受保護的 `/usr/local/bin`。
+
+此模式使用獨立的 `/root` 家目錄，需在該環境登入。Agent 與它啟動的程序可能變更整台設備的資料和設定，官方 App 的命令審核與沙箱規則仍然適用。若要恢復一般權限，請移除該設定檔並重新開啟桌面 Agent。
+
 ## 系統架構
 
 Linux 核心負責硬體與程序管理。原生 C 桌面負責視窗、觸控與繪圖，Rust 服務管理對話、AI 供應商、App 與系統工具。App 可以使用原生控制項、WebView 或 Vulkan 視圖。桌面與工具透過簽章 APK 更新，系統會依架構與板型選擇套件。[架構、建置與驗證](TECHNICAL.md) · [簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [第三方授權](assets/NOTICE.txt)
@@ -114,6 +164,12 @@ Linux 核心負責硬體與程序管理。原生 C 桌面負責視窗、觸控�
 ## 線上更新
 
 從左上系統選單開啟「軟體更新」即可檢查更新。簽章索引列出最近五個 OTA 版本，以及各版的安裝媒體與套件。[簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+
+**0.26.1216 build 1741 · ISO / OTA · 雲端 Agent、終端機與 Office**
+
+桌面可切換帳號、金鑰與本地模型。Office 可從終端機安裝轉檔工具，SVG 由看圖程式開啟，PDF 可用獨立閱讀器。新增旅費試算。
+
+共用帳號 `agenticos` 在內建終端機使用 `sudo` 執行一般指令時，預設以 root 執行。原有密碼驗證及權限規則仍有效。可用 `sudo id -u` 確認結果為 `0`。
 
 **0.26.1215 build 1740 · OTA · Agent 對談與圖片編輯**
 
@@ -136,6 +192,8 @@ YourDesk 可設定預設密碼與常駐共享。從 Mac 連入時，⌘C 預設�
 ARM64 和 x64 請從「軟體更新」安裝後重新啟動。使用 YourDesk 請另行更新對應架構的連線引擎。標準 ISO 沿用 build 0612。
 
 **0.26.1214 build 1729 · OTA · 本地模型與網頁對話**
+
+在「AI 供應商」選擇線上帳號後，可用 `agenticos --online-agents --desktop-login-status codex` 核對桌面登入狀態。也可將 `codex` 換成 `claude` 或 `agy`。輸出的 `scope` 表示這次查詢使用的身分，一般使用者只能查詢自己的狀態。管理員執行時會依桌面設定選擇帳號。若要比對一般推論使用的帳號，可執行 `agenticos --online-agents --login-status codex`。兩種查詢都只回報狀態，不輸出憑證。
 
 「AI 供應商」將本地對話與圖片生成分開管理。圖片可選標準或高解析度，各有七種比例。已安裝網頁對話服務的 x64 設備，可在「本地」分別切換 HTTP 與 HTTPS，並查看開機設定和執行狀態。HTTP 未加密，建議使用 HTTPS。
 
@@ -176,7 +234,7 @@ Agentic Office 可指定頁碼範圍匯出 PDF。世界時鐘可比較同一時�
 這是 Linux 桌面 OTA 更新。安裝 ISO 維持 0612，安裝後請從「軟體更新」更新並重新啟動。若缺少文件引擎或 Calc，請連網後在終端機執行下列指令。
 
 ```sh
-sudo apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community add libreoffice-writer libreoffice-impress libreoffice-calc python3 poppler-utils
+sudo -u root /sbin/apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/main --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community --wait 30 add python3 libreoffice-writer libreoffice-impress libreoffice-calc poppler-utils
 ```
 
 **0.26.1211 build 1846** · Linux 桌面支援 Vulkan 直接取樣 MP4，毛玻璃與預覽可共用解碼畫格。RTX 同卡預設低功耗，桌布設定保留自動升頻。

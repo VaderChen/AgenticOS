@@ -28,9 +28,15 @@ def execute(loop, columns, offset, native, monitor=False, mutate=False):
     for i, register in enumerate(gp + simd):
         cpu.reg_write(register, 0x104e0000 + i)
     cpu.reg_write(simd[0], int.from_bytes(struct.pack("<4I", 3, 0xfffffffe, 121, 0xff000000), "little"))
-    cpu.reg_write(gp[5], base + 35)
-    cpu.reg_write(gp[18], base + 35 + offset)
-    cpu.reg_write(gp[11], columns)
+    if len(code) == 40:
+        source, count, dest = 5, 11, 18
+    else:
+        # 新版編譯器直接使用迴圈中的暫存器，分配隨桌面版本改變。
+        words = struct.unpack("<8I", code)
+        source, count, dest = (words[i] >> 5 & 31 for i in (0, 1, 5))
+    cpu.reg_write(gp[source], base + 35)
+    cpu.reg_write(gp[dest], base + 35 + offset)
+    cpu.reg_write(gp[count], columns)
     runtime = NativeMemory()
     if native:
         runtime.install_pixel_row(cpu, loop, "indices", "uc_aos_image_index_row_install")
@@ -38,7 +44,7 @@ def execute(loop, columns, offset, native, monitor=False, mutate=False):
         cpu.hook_add(UC_HOOK_MEM_WRITE, lambda *args: None)
     if mutate:
         # 把第一段向量加法改成減法，確認程式變動後仍沿用客體指令。
-        cpu.mem_write(pc + 20, struct.pack("<I", 0x6ea18401))
+        cpu.mem_write(loop["resume"] + 12, struct.pack("<I", 0x6ea18401))
     end = pc + len(code)
     cpu.emu_start(pc, end)
     calls = runtime.operations["indices"][1].calls if native else 0

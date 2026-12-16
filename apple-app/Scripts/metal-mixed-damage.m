@@ -14,32 +14,36 @@ int main(int argc, char **argv) { @autoreleasepool {
     id<MTLBuffer> buf = [g.device newBufferWithLength:(2*W*H+N)*4 options:MTLResourceStorageModeShared];
     uint32_t *p = calloc(W*H,4), *panel = calloc(W*H,4), *words = buf.contents;
     assert(g.pipeline && words && p && panel);
-    for (unsigned scene=0; scene<3; ++scene) {
+    for (unsigned scene=0; scene<4; ++scene) {
         struct FrameSpec f = {.sw=W,.sh=H,.dw=W,.dh=H,.bar_height=30,.format={264,136,8,392},.layer_pixels=N};
         memset(p,0,W*H*4);
         memset(panel,0,W*H*4);
-        unsigned count = scene ? 4 : 2;
+        // 最後一組在中央模擬圖層與原生視窗邊緣同步更新。
+        unsigned count = scene==0 || scene==3 ? 2 : 4;
+        unsigned left = scene==3 ? 648 : 20, stride = scene==3 ? 128 : 400;
         uint32_t layer[N] = {0};
         for (unsigned i=0; i<count; ++i) {
-            if (scene==2 && (i&1)) continue;
+            if (scene>=2 && (i&1)) continue;
             for (unsigned y=100; y<800; ++y)
-                for (unsigned x=0; x<16; ++x) p[y*W+20+400*i+x] = 0xfe000000u+i;
+                for (unsigned x=0; x<16; ++x) p[y*W+left+stride*i+x] = 0xfe000000u+i;
         }
         struct DamageHistory history = {0};
         graphics_damage(&history,&f,p,layer);
-        double total = 0;
+        double total = 0, scan = 0;
         unsigned pixels = 0;
         for (unsigned k=0; k<Frames+Warmup; ++k) @autoreleasepool {
             for (unsigned i=0; i<count; ++i) {
                 uint32_t color = (k+1)*(i+1)*179;
-                if (scene==2 && (i&1)) {
+                if (scene>=2 && (i&1)) {
                     for (unsigned y=100; y<800; ++y)
-                        for (unsigned x=0; x<16; ++x) p[y*W+20+400*i+x] = color;
+                        for (unsigned x=0; x<16; ++x) p[y*W+left+stride*i+x] = color;
                 } else layer[i] = color;
             }
             uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             struct DamageRegions parts;
             graphics_damage_regions(&history,&f,p,layer,&parts);
+            uint64_t scanned = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if (k>=Warmup) scan += (scanned-start)/1e3;
             // 比照 graphics_frame_batch，容量足夠時先解析圖層索引並一次提交。
             struct BatchLayout layout;
             if (!getenv("AOS_TEST_TILES_ONLY") && graphics_batch_layout(&f, parts.areas, parts.count, GFX_LARGE_BATCH_MAX_BYTES, &layout)) {
@@ -86,6 +90,8 @@ int main(int argc, char **argv) { @autoreleasepool {
             }
         }
         printf("%s,%u,%u,%.1f\n",argc>1?argv[1]:"current",scene,pixels/Frames,total/Frames);
+        if (getenv("AOS_TEST_SCAN_TIMES"))
+            fprintf(stderr,"%s,%u,%.1f\n",argc>1?argv[1]:"current",scene,scan/Frames);
         free(history.layer);
         free(history.screen);
     }

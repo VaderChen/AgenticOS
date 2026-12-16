@@ -48,6 +48,7 @@ while read -r component version package_arch; do
       for n in agenticos agenticos-desktop agenticos-jail agenticos-wifi-profile sparse-image; do put "$a/$n" "opt/agenticos/$n" 755; done
       link /opt/agenticos/agenticos usr/local/bin/agenticos
       for n in agenticos-dhcp agenticos-wifi agenticos-time compact-system-images; do put "linux/$n" "opt/agenticos/$n" 755; done
+      put linux/installer/admin/desktop-sudo opt/agenticos/terminal-bin/sudo 755
       put linux/terminal-profile opt/agenticos/terminal-profile 644
       put linux/agenticos-dev usr/local/bin/agenticos-dev 755
       put linux/agenticos-media usr/local/bin/agenticos-media 755
@@ -196,7 +197,7 @@ while read -r component version package_arch; do
       done
       put linux/sdk/agenticos.h var/lib/agenticos-dev/toolchains/current/usr/include/agenticos.h 644
       put linux/sdk/agenticos.rs var/lib/agenticos-dev/toolchains/current/usr/share/agenticos/agenticos.rs 644 ;;
-    standard) deps="agenticos-admin-tools agenticos-desktop agenticos-network agenticos-voice agenticos-webview agenticos-chrome $pdf_apk_dependencies $storage_apk_dependencies" ;;
+    standard) deps="agenticos-admin-tools agenticos-desktop agenticos-network agenticos-voice agenticos-webview agenticos-chrome $python_apk_dependencies $pdf_apk_dependencies $storage_apk_dependencies" ;;
     development) deps='agenticos-standard agenticos-toolchain' ;;
     *) exit 2;;
   esac

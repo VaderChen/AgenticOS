@@ -142,6 +142,7 @@ fn plan_search_pages_only_matches_and_rejects_invalid_filters() -> Result<()> {
     assert!(rows.contains("\tlimited\t"));
     for (state, query, count) in [
         ("all", "tool:SYSTEM_LOAD", 1), ("all", "tool:load", 0),
+        ("unresolved", "tool:current_identity", 1),
         ("failures", "tool:system_load", 0), ("failures", "tool:current_identity", 1),
     ] {
         session.handle(&Frame(b'{', format!("search-range\t46\t0\t{state}\t{query}")))?;
@@ -396,6 +397,10 @@ fn parked_replies_keep_preview_and_history_without_remaining_in_the_resume_queue
     assert_eq!(saved.incomplete_reply().unwrap().text, "正在整理磁碟清單");
     session.handle(&Frame(APP_LAUNCHER, "pending-chats\t11\t0\t磁碟".into()))?;
     assert_eq!(wait_frame(&mut peer, |frame| frame.0 == APP_LAUNCHER)?.1, "chat-results\t11\t0\n");
+    session.handle(&Frame(APP_LAUNCHER, "parked-chats\t12\t0\t磁碟".into()))?;
+    let hits = wait_frame(&mut peer, |frame| frame.0 == APP_LAUNCHER)?.1;
+    assert!(hits.starts_with(&format!("chat-results\t12\t0\n{thread}\t0\t")));
+    assert!(hits.ends_with("\t核對磁碟狀態\n"));
     assert!(session.store.begin_reply_resume(&thread, &previous.run)?.is_none());
     drop(session);
 
@@ -5450,6 +5455,10 @@ fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
         plan.steps = vec!["讀取".into(), "核對".into(), "交付".into()];
         plan.steps[0].result = Some("未要求的成果".into());
         plan.steps[1].checkpoint = Some(crate::plans::Checkpoint::new("進度內文", "繼續核對")?);
+        plan.steps[1].readings.push(crate::plans::Reading {
+            command: "cli.system_load".into(), path: String::new(), arguments: Default::default(),
+            output: r#"{"exit_code":1,"stderr":"失敗私有內文"}"#.into(),
+        });
         desktop.plans.push(plan);
         Ok(())
     })?;
@@ -5462,6 +5471,72 @@ fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
     assert_eq!(status["steps"][2]["status"], "pending");
     assert!(status["steps"][1]["checkpoint_reference"].is_string());
     assert!(!status.to_string().contains("未要求的成果") && !status.to_string().contains("進度內文"));
+    let deadline = retention_clock().as_millis() + 2000;
+    let body = serde_json::json!({"namespace":"desktop","name":"search_plans",
+        "arguments":{"query":"tool:system_load","state":"unresolved","after":""}});
+    session.handle(&Frame(CONTROL, format!("1\t{deadline}\tmcp\t{body}")))?;
+    let hits = receive(&mut peer)?;
+    assert_eq!(hits["plans"][0]["matched_step"]["failure_reference"], status["steps"][1]["failures"]["reference"]);
+    assert!(hits["plans"][0]["matched_step"]["failure_reference"].is_string());
+    assert!(!hits.to_string().contains("失敗私有內文"));
+    session.store.update(|desktop| {
+        desktop.plans.last_mut().unwrap().steps[1].readings.push(crate::plans::Reading {
+            command: "cli.system_load".into(), path: String::new(), arguments: Default::default(),
+            output: r#"{"exit_code":2,"stderr":"再次失敗私有內文"}"#.into(),
+        });
+        Ok(())
+    })?;
+    let deadline = retention_clock().as_millis() + 2000;
+    let body = serde_json::json!({"namespace":"desktop","name":"search_plans",
+        "arguments":{"query":"tool:system_load","state":"repeated","after":""}});
+    session.handle(&Frame(CONTROL, format!("1\t{deadline}\tmcp\t{body}")))?;
+    let repeated = receive(&mut peer)?;
+    let pair = &repeated["plans"][0]["matched_step"];
+    assert_eq!(pair["failure_reference"], status["steps"][1]["failures"]["reference"]);
+    assert!(pair["reading_reference"].is_string() && pair["reading_reference"] != pair["failure_reference"]);
+    assert!(!repeated.to_string().contains("私有內文"));
+    session.store.update(|desktop| {
+        desktop.plans.last_mut().unwrap().steps[1].readings.pop();
+        Ok(())
+    })?;
+    session.store.update(|desktop| {
+        desktop.plans.last_mut().unwrap().steps[1].readings.push(crate::plans::Reading {
+            command: "cli.system_load".into(), path: String::new(), arguments: Default::default(),
+            output: r#"{"exit_code":0,"stdout":"成功私有內文"}"#.into(),
+        });
+        Ok(())
+    })?;
+    let deadline = retention_clock().as_millis() + 2000;
+    let body = serde_json::json!({"namespace":"desktop","name":"search_plans",
+        "arguments":{"query":"tool:system_load","state":"recovered","after":""}});
+    session.handle(&Frame(CONTROL, format!("1\t{deadline}\tmcp\t{body}")))?;
+    let recovered = receive(&mut peer)?;
+    let pair = &recovered["plans"][0]["matched_step"];
+    assert_eq!(pair["failure_reference"], status["steps"][1]["failures"]["reference"]);
+    assert!(pair["reading_reference"].is_string());
+    assert_ne!(pair["reading_reference"], pair["failure_reference"]);
+    assert!(!recovered.to_string().contains("私有內文"));
+    session.store.update(|desktop| {
+        desktop.plans.last_mut().unwrap().steps[1].readings.push(crate::plans::Reading {
+            command: "cli.system_load".into(), path: String::new(), arguments: Default::default(),
+            output: r#"{"exit_code":3,"stderr":"新失敗私有內文"}"#.into(),
+        });
+        Ok(())
+    })?;
+    let deadline = retention_clock().as_millis() + 2000;
+    let body = serde_json::json!({"namespace":"desktop","name":"search_plans",
+        "arguments":{"query":"tool:system_load","state":"regressed","after":""}});
+    session.handle(&Frame(CONTROL, format!("1\t{deadline}\tmcp\t{body}")))?;
+    let regression = receive(&mut peer)?;
+    let hit = &regression["plans"][0]["matched_step"];
+    assert_eq!(hit["success_reference"], pair["reading_reference"]);
+    assert_eq!(hit["failure_reference"], hit["reading_reference"]);
+    assert!(hit["failure_reference"].is_string());
+    assert!(!regression.to_string().contains("私有內文"));
+    session.store.update(|desktop| {
+        desktop.plans.last_mut().unwrap().steps[1].readings.pop();
+        Ok(())
+    })?;
     for query in ["核對", "未要求的成果", "進度內文"] {
         // 各次呼叫各有兩秒時限，不沿用 plan_status 的截止時間。
         let deadline = retention_clock().as_millis() + 2000;
@@ -5770,10 +5845,21 @@ fn plan_chat_offline_commands_follow_saved_thread_and_keep_plans_unchanged() -> 
             p.state = State::Paused;
             p.steps = vec!["取樣".into(), "比較".into()];
             p.steps[0].result = Some("不可複製的證據原文".into());
+            if (5..=7).contains(&i) {
+                for code in [if i == 7 { 0 } else { 1 }, if i == 5 { 0 } else { 2 }] {
+                    p.steps[1].readings.push(crate::plans::Reading {
+                        command: "cli.system_load".into(), path: String::new(), arguments: Default::default(),
+                        output: serde_json::json!({"exit_code":code,"stdout":"不可複製的證據原文"}).to_string(),
+                    });
+                }
+            }
             d.plans.push(p);
         }
         let mut other = Plan::new("其他對話的私人目標", "other", "zh-TW", false)?;
         other.state = State::Paused;
+        d.plans[13].origin = d.plans[0].copy_outline("zh-TW")?.origin;
+        other.steps = vec!["其他對話的私人目標".into()];
+        d.plans[12].origin = other.copy_outline("zh-TW")?.origin;
         d.plans.push(other);
         Ok(())
     })?;
@@ -5801,6 +5887,29 @@ fn plan_chat_offline_commands_follow_saved_thread_and_keep_plans_unchanged() -> 
     let second = last(&session)?;
     assert_eq!(second.matches("/handoff ").count(), 2);
     assert!(second.contains("分析 GPU 00") && !second.contains("下一頁"));
+    assert_eq!(first.matches("/compare ").count(), 1);
+    session.query("/plans regressed tool:system_load")?;
+    let regression = last(&session)?;
+    assert_eq!(regression.matches("/handoff ").count(), 1);
+    assert!(regression.contains("分析 GPU 07") && !regression.contains("不可複製的證據原文"));
+    session.query("/plans repeated tool:system_load")?;
+    let repeated = last(&session)?;
+    assert_eq!(repeated.matches("/handoff ").count(), 1);
+    assert!(repeated.contains("分析 GPU 06") && !repeated.contains("不可複製的證據原文"));
+    session.query("/plans recovered tool:system_load")?;
+    let recovery = last(&session)?;
+    assert_eq!(recovery.matches("/handoff ").count(), 1);
+    assert!(recovery.contains("分析 GPU 05") && recovery.contains(r"cli\.system\_load"));
+    session.query("/compare")?;
+    let report = last(&session)?;
+    assert!(report.contains("比較驗收") && report.contains("取樣"));
+    let selected = format!("/compare {}", session.store.desktop.plans[13].id);
+    session.query(&selected)?;
+    assert_eq!(last(&session)?, report);
+    for i in [0, 12, 14] {
+        session.query(&format!("/compare {}", session.store.desktop.plans[i].id))?;
+        assert!(last(&session)?.contains("計畫副本"));
+    }
     session.query("/handoff")?;
     assert!(last(&session)?.contains("分析 GPU 13"));
     let command = format!("/handoff {}", session.store.desktop.plans[0].id);

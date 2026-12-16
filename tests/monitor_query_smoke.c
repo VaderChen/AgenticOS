@@ -64,6 +64,7 @@ bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)
   return true;
 }
 const char *tr(unsigned id) {
+  if (id == T_scheduled_estimate) return "Estimated next run (local)";
   if (id == T_proc_tree) return "Process tree";
   if (id == T_proc_signal_changed) return "Process identity changed";
   if (id == T_unknown) return "Unknown";
@@ -457,6 +458,51 @@ static void verify_top_io_stream(void) {
   assert(monitor_key(KEY_RIGHT,true,false,680,450));
   assert(!strcmp(top_io_metrics[top_io_sort],"total"));
   monitor_close();
+  page = TOP_IO;
+  struct ControlRect mode = top_io_mode(665);
+  monitor_tap(mode.x+5,mode.y+5,680,450);
+  assert(!strcmp(top_io_metrics[top_io_sort],"calls"));
+  monitor_close();
+  page = TOP_IO;
+  deliver("BEGIN\ttop-io");
+  deliver("M\ttop_io_coverage\t-\t4\t-\t-\t1\t7\t2\t1");
+  deliver("M\ttop_io_process\tReader\t2048\tcalls/s\t-\t41\t200\t0\t2048");
+  deliver("END");
+  assert(!*error && top_io_count() == 1);
+  top_io_rate(rate,sizeof rate,rows[1].value);
+  assert(!strcmp(rate,"2048/s"));
+  assert(monitor_key(KEY_RIGHT,true,false,680,450));
+  assert(!strcmp(top_io_metrics[top_io_sort],"read_calls"));
+  monitor_close();
+  page = TOP_IO;
+  assert(monitor_key(KEY_TAB,true,false,680,450));
+  assert(!strcmp(top_io_metrics[top_io_sort],"logical_read") && !count);
+  monitor_close();
+  page = TOP_IO;
+  deliver("BEGIN\ttop-io");
+  deliver("M\ttop_io_coverage\t-\t4\t-\t-\t1\t7\t2\t1");
+  deliver("M\ttop_io_process\tReader\t2048\tB/s\t-\t41\t200\t0\t2048");
+  deliver("END");
+  assert(!*error && top_io_count()==1);
+  top_io_rate(rate,sizeof rate,rows[1].value);
+  assert(strstr(rate,"/s") && strcmp(rate,"2048/s"));
+  struct ControlRect write_button = top_io_heading(top_io_list(665,450),1);
+  monitor_tap(write_button.x+5,write_button.y+5,680,450);
+  assert(!strcmp(top_io_metrics[top_io_sort],"logical_write"));
+  monitor_close();
+  page = TOP_IO;
+  assert(monitor_key(KEY_RIGHT,true,false,680,450));
+  assert(!strcmp(top_io_metrics[top_io_sort],"logical_total"));
+  monitor_close();
+  page = TOP_IO;
+  assert(monitor_key(KEY_RIGHT,true,false,680,450));
+  assert(!strcmp(top_io_metrics[top_io_sort],"logical_read"));
+  monitor_close();
+  page = TOP_IO;
+  assert(monitor_key(KEY_TAB,true,false,680,450));
+  assert(!strcmp(top_io_metrics[top_io_sort],"read"));
+  monitor_close();
+  top_io_sort = 2;
   page = PROCESSES;
   process_target = target;
   deliver("BEGIN");
@@ -668,14 +714,19 @@ static void verify_live_neighbors(void) {
   page = DEVICE;
 }
 
-static void wait_for_account_query(void) {
+static void wait_for_monitor_reply(void) {
   for (int i = 0; i < 300 && (querying || monitor_fd() >= 0); ++i) {
     struct pollfd event = {monitor_fd(),POLLIN,0};
     poll(&event,1,20);
     monitor_poll_health_reap();
     monitor_poll();
   }
-  assert(!querying && health_query.done && !*error);
+  assert(!querying && health_query.done);
+}
+
+static void wait_for_account_query(void) {
+  wait_for_monitor_reply();
+  assert(!*error);
 }
 
 static void verify_live_accounts(void) {
@@ -737,14 +788,15 @@ static void verify_live_schedules(void) {
   assert(monitor_key(KEY_ENTER,true,false,W,H));
   layout = io_layout(H);
   assert(layout.group && !strcmp(layout.group->label,"agenticos-packages"));
-  bool schedule = false, source = false, target = false;
+  bool schedule = false, source = false, target = false, estimate = false;
   for (int i = layout.begin; i < layout.end; ++i) {
     const struct Row *r = &layout.records[i];
+    estimate |= !strcmp(r->key,"job_estimate") && strstr(r->value,"T02:00") && !strcmp(io_label(r->key),tr(T_scheduled_estimate));
     schedule |= !strcmp(r->key,"job_schedule") && !strcmp(r->value,"0 2 * * *");
     source |= !strcmp(r->key,"job_source") && !strcmp(r->value,"/etc/crontab:1");
     target |= !strcmp(r->key,"job_target") && !strcmp(r->value,"/etc/periodic/daily/agenticos-packages");
   }
-  assert(schedule && source && target);
+  assert(schedule && source && target && estimate);
   assert(monitor_key(KEY_ESCAPE,true,false,W,H) && !*io_detail);
   struct ControlRect box = schedule_search_box(W-15);
   struct ControlRect search = schedule_search_submit(W-15);
@@ -777,12 +829,8 @@ static void verify_live_schedules(void) {
   memset(monitor_search_editor(),'a',257);
   monitor_search_editor()[257] = 0;
   monitor_accept_search();
-  for (int i = 0; i < 200 && (querying || stream >= 0); ++i) {
-    struct pollfd event = {monitor_fd(),POLLIN,0};
-    poll(&event,1,20);
-    monitor_poll();
-  }
-  assert(!querying && !strcmp(error,"invalid_filter"));
+  wait_for_monitor_reply();
+  assert(!strcmp(error,"invalid_filter"));
   struct ControlRect clear = schedule_search_clear(box);
   monitor_tap(clear.x+10,clear.y+10,W,H);
   wait_for_account_query();
@@ -1484,9 +1532,23 @@ static void verify_graphics_overview(void) {
   deliver("END");
   assert(!strcmp(graphics_overview_value(),"amdgpu") && device_value(1)==24.5f);
   deliver("BEGIN");
+  deliver("M\tgpu\tNVIDIA GeForce RTX 4060 Ti\t95\t%");
+  deliver("M\tgpu_1_4\tamdgpu\t1\t%");
+  deliver("END");
+  assert(!strcmp(graphics_overview_value(),"NVIDIA GeForce RTX 4060 Ti"));
+  assert(!strcmp(gpu_traces[0].name,"amdgpu") && gpu_traces[0].history[HISTORY-1]==1);
+  assert(gpu_traces[1].history[HISTORY-1]==95 && gpu_traces[1].history[HISTORY-2]<0);
+  deliver("BEGIN");
+  deliver("M\tgpu\tamdgpu\t82\t%");
+  deliver("M\tgpu_1_4\tNVIDIA GeForce RTX 4060 Ti\t0\t%");
+  deliver("END");
+  assert(device_value(1)==82 && gpu_traces[0].history[HISTORY-1]==82);
+  assert(gpu_traces[1].history[HISTORY-2]==95 && gpu_traces[1].history[HISTORY-1]==0);
+  deliver("BEGIN");
   deliver("M\tcpu\tCPU\t18\t%");
   deliver("M\tmemory\tRAM\t33\t%");
   deliver("END");
+  assert(gpu_traces[0].history[HISTORY-1]<0 && gpu_traces[1].history[HISTORY-1]<0);
   test_graphics_name = "llvmpipe";
   test_graphics_kind = GFX_DEVICE_CPU;
   assert(!strcmp(graphics_overview_value(),"Unreported"));

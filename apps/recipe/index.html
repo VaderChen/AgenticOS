@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>食譜份量換算</title>
+<script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);--ink:var(--aos-text,#182f46);--sub:var(--aos-secondary,#4d657b);--paper:var(--aos-surface,#fff);--line:var(--aos-border,#ccd8e4);--blue:var(--aos-accent,#165fc4);--danger:var(--aos-danger,#b83236);font:15px/1.45 system-ui,sans-serif;color:var(--ink);background:var(--aos-canvas,#f3f7fb);font-variant-numeric:tabular-nums}
+*{box-sizing:border-box;min-width:0}
+body,h1,h2,p{margin:0}
+main{max-width:990px;margin:auto;padding:18px;container-type:inline-size}
+header,footer,.spread{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,footer,.spread{justify-content:space-between}
+h1{font-size:1.4rem}h2{font-size:1.04rem}
+button,input,textarea{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:7px 11px;min-height:38px}
+input,textarea{width:100%;font-size:16px}
+button,summary{cursor:pointer}
+button.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+button:disabled{opacity:.48;cursor:default}
+button:enabled:hover{border-color:var(--blue);box-shadow:0 1px 3px #19354a1c}
+section{background:var(--paper);border:1px solid var(--line);border-radius:14px;margin-top:15px;padding:16px}
+#scale{display:flex;align-items:center;gap:16px}
+#scale label{flex:1}
+#scale input{font-weight:600;margin-top:5px;font-size:20px}
+#scale button{margin-top:24px}
+aside{padding:0 14px;border-left:1px solid var(--line);min-width:110px}
+#factor{display:block;font-weight:650;font-size:22px;color:var(--blue)}
+label,p,summary,aside{color:var(--sub);font-size:.93rem}
+p,details,footer{margin-top:12px}
+summary{color:var(--blue);padding:6px 0}
+.row{display:grid;grid-template-columns:2fr 1.1fr 1fr 1.4fr 38px;gap:10px;align-items:end;margin:12px 0}
+.row label input{margin-top:5px}
+.row:not(:first-child) span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.row output{text-align:right;color:var(--blue);font-weight:650;display:block;line-height:38px;overflow-wrap:anywhere}
+.row div{text-align:right}
+.row div span{color:var(--sub);font-size:.93rem}
+.row button{padding:0;font-size:20px}
+.row button:hover,#error{color:var(--danger)}
+[aria-invalid=true]{border-color:var(--danger)}
+textarea{margin:8px 0}
+#notice{color:var(--sub)}
+p:empty{display:none}
+@media(max-height:730px) and (min-width:620px){
+ main{padding:10px 14px}
+ section{padding:9px 14px;margin-top:8px}
+ .row{margin:6px 0;align-items:end}
+ .row label input{margin-top:0}
+ .row:first-child label input,.row:first-child output{margin-top:4px}
+ #scale input{margin-top:2px;font-size:18px}
+ p,details,footer{margin-top:6px}
+ summary{padding:3px 0}
+}
+@container(max-width:560px){
+ section{padding:12px}
+ #scale{flex-wrap:wrap;gap:10px}
+ aside{display:flex;border:none;padding:0;gap:12px;align-items:center;width:100%}
+ .row{grid-template-columns:1fr 1fr 38px;gap:6px;padding-top:8px;border-top:1px solid var(--line)}
+ .row label:first-child,.row div{grid-column:1/3}
+ .row button{grid-area:1/3}
+ .row label:nth-child(3){grid-column:2/4}
+ .row div{grid-column:1/4;display:flex;align-items:center;justify-content:space-between}
+ .row:not(:first-child) span{position:static;width:auto;height:auto;clip-path:none}
+}
+</style>
+<main>
+<header><h1></h1><button id="clear"></button></header>
+<section id="scale">
+<label><span id="original"></span><input id="from" type="number" min="1" max="999" value="2" required></label>
+<button id="swap">⇄</button>
+<label><span id="desired"></span><input id="to" type="number" min="1" max="999" value="3" required></label>
+<aside><span id="ratio"></span><output id="factor" for="from to"></output></aside>
+</section>
+<section>
+<div class="spread"><h2></h2><span id="count"></span></div>
+<div id="rows"></div>
+<button id="add"></button>
+<p id="guide"></p>
+<details><summary></summary><textarea id="paste" rows="4"></textarea><button id="append"></button></details>
+<p id="error" role="alert"></p>
+</section>
+<footer><span id="notice" role="status"></span><button class="primary" id="copy"></button></footer>
+<textarea id="fallback" readonly hidden></textarea>
+</main>
+</html>

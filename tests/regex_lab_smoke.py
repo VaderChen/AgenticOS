@@ -21,7 +21,7 @@ assert expected["matches"][0]["spans"] == [[1, 5], [1, 2], [3, 5]]
 assert expected["preview"] == "😀甲: 23\n乙: 5"
 assert run("--regex-ui", data=args["request"]) == expected
 assert run("--local-tool", "regex_test", json.dumps(args)) == expected
-for query in ("regex extract csv", "正規表示式擷取 CSV", "指定筆次取代", "app:development.regex", "正規表示式", "regex", "regex tester", "regex lab", "regex split", "排除符合行", "regex filter lines",
+for query in ("依範本擷取", "regex format matches", "正規表現テンプレート抽出", "정규식 템플릿 추출", "regex extract csv", "正規表示式擷取 CSV", "指定筆次取代", "app:development.regex", "正規表示式", "regex", "regex tester", "regex lab", "regex split", "排除符合行", "regex filter lines",
               "regular expression", "正規表現テスト", "정규식 테스트"):
     hits = run("--find-tools", query, "--json")["matches"]
     assert hits and hits[0]["tool"]["name"] == "regex_test", (query, hits[:1])
@@ -240,19 +240,70 @@ run("--regex","x","--frequency","0",data="x"*2049,ok=False)
 run("--regex",r"\w+","--frequency","0",data=" ".join(f"{i:014d}" for i in range(2048)),ok=False)
 steps = [dict(op="regex_frequency",pattern=pattern,group="code")]
 assert run("--transform",json.dumps(steps),data=sample) == expected
+for mode,field,expected in [
+    ("frequency","frequencies",expected),
+    ("values","values",["乙","甲"]+["OK"]*41),
+    ("unique","values",["乙","甲","OK"]),
+]:
+    steps = [dict(op="regex_"+mode,pattern=pattern,group="code")]
+    assert run("--transform",json.dumps(steps),data=sample)==expected
+    assert run("--regex",pattern,"--"+mode,"1","--offset","40",data=sample)[field]==expected
+    for deferred in (False,True):
+        req = dict(text=sample,pattern=pattern,**{mode:"code"})
+        if deferred:
+            req = dict(text=sample,pattern="status=",replacement="status=")
+        params = dict(name="regex_test",arguments=dict(request=json.dumps(req)))
+        if deferred:
+            params = dict(name="agenticos.call",arguments=dict(params,steps=[dict(op="select",pointer="/preview"),*steps]))
+        wire = "".join(json.dumps(dict(jsonrpc="2.0",**msg))+"\n" for msg in [
+            dict(id=1,method="initialize",params=dict(protocolVersion="2025-11-25")),
+            dict(method="notifications/initialized"),dict(id=2,method="tools/call",params=params)])
+        out=subprocess.check_output([binary,"--mcp","--allow","regex_test"]+(["--defer-tools"] if deferred else []),text=True,input=wire,timeout=12)
+        reply=json.loads(out.splitlines()[-1])["result"]
+        assert not reply["isError"],reply
+        content=reply["structuredContent"]
+        assert (json.loads(content["text"]) if deferred else content[field]) == expected
+print("群組次數統計、分頁、同票、空群組、上限及 MCP 串接通過")
+
+assert run("--regex","(a*)b|c","--values","1",data="bcc")["values"] == ["",None,None]
+assert run("--regex","(a*)b|c","--unique","1",data="bcc")["values"] == ["",None]
+assert run("--regex","x","--unique","0",data="")["values"] == []
+assert run("--regex","x","--unique","0","--flags","i",data="Xxx")["values"] == ["X","x"]
+run("--regex","x","--values","0","--unique","0",data="x",ok=False)
+run("--regex","x","--unique","missing",data="",ok=False)
+run("--regex",".+","--values","0",data="\x01"*12000,ok=False)
+print("群組取值、依序去重、空字串、未參與群組、直連和延後 MCP 通過")
+
+# 擷取範本只組合匹配內容，每頁均回傳整份輸出。
+pattern = r"(?P<label>甲|乙)=(\d+)"
+source = "忽略 甲=23 以及 乙=5。"
+template = "$2 · ${label} $$"
+formatted = "23 · 甲 $\n5 · 乙 $"
+params = dict(pattern=pattern, text=source, format=template)
+data = run("--regex", pattern, "--format", template, data=source)
+assert data["preview"] == formatted
+assert run("--regex-ui", data=json.dumps(params)) == data
+assert run("--regex", pattern, "--format", template, "--offset", "40", data=source*21)["preview"] == "\n".join([formatted]*21)
+assert run("--regex", "(a)?b", "--format", "$1", data="b ab b")["preview"] == "\na\n"
+assert run("--regex", "a", "--format", "$0", data="b")["preview"] == ""
+for extra in [["--only","1"], ["--replace","a"], ["--records"], ["--format","$0"]]:
+    run("--regex","a","--format","$0",*extra,data="a",ok=False)
+for bad in ["","a"*513,"$0"*3]:
+    run("--regex","a+","--format",bad,data="a"*30000,ok=False)
+steps = [dict(op="regex_format",pattern=pattern,template=template)]
+assert subprocess.check_output([binary,"--transform",json.dumps(steps)],input=source,text=True).rstrip("\n")==formatted
 for deferred in (False,True):
-    req = dict(text=sample,pattern=pattern,frequency="code")
+    call = dict(name="regex_test",arguments=dict(request=json.dumps(params)))
     if deferred:
-        req = dict(text=sample,pattern="status=",replacement="status=")
-    params = dict(name="regex_test",arguments=dict(request=json.dumps(req)))
-    if deferred:
-        params = dict(name="agenticos.call",arguments=dict(params,steps=[dict(op="select",pointer="/preview"),*steps]))
+        call = dict(name="agenticos.call",arguments=dict(call,steps=[
+            dict(op="select",pointer="/preview"),
+            dict(op="regex_format",pattern=r"(\d+) · (.)",template="$2=$1")]))
     wire = "".join(json.dumps(dict(jsonrpc="2.0",**msg))+"\n" for msg in [
         dict(id=1,method="initialize",params=dict(protocolVersion="2025-11-25")),
-        dict(method="notifications/initialized"),dict(id=2,method="tools/call",params=params)])
-    out=subprocess.check_output([binary,"--mcp","--allow","regex_test"]+(["--defer-tools"] if deferred else []),text=True,input=wire,timeout=12)
-    reply=json.loads(out.splitlines()[-1])["result"]
-    assert not reply["isError"],reply
-    content=reply["structuredContent"]
-    assert (json.loads(content["text"]) if deferred else content["frequencies"]) == expected
-print("群組次數統計、分頁、同票、空群組、上限及 MCP 串接通過")
+        dict(method="notifications/initialized"),dict(id=2,method="tools/call",params=call)])
+    out = subprocess.check_output([binary,"--mcp","--allow","regex_test"]+(["--defer-tools"] if deferred else []),text=True,input=wire,timeout=12)
+    result = json.loads(out.splitlines()[-1])["result"]
+    assert not result["isError"],result
+    content = result["structuredContent"]
+    assert content["text"]=="甲=23\n乙=5" if deferred else content==data
+print("範本擷取、跨頁、空值、長度上限與 MCP 轉換通過")

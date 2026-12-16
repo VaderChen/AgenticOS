@@ -548,7 +548,7 @@ fn result_compare(desktop: &Desktop, tail: &str) -> Option<String> {
     } else {
         (pointer,None)
     };
-    if tool_result::validate_pointer(pointer).is_err() || key.is_some_and(|k|tool_result::validate_pointer(k).is_err()) {
+    if tool_result::validate_pointer(pointer).is_err() || key.is_some_and(|k|tool_result::record_keys(k).is_err()) {
         return Some(reply('i',0));
     }
     let Ok(comparison) = tool_result::compare((base, before), (selected, after), source, pointer, offset, key) else {

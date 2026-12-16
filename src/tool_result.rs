@@ -15,7 +15,7 @@ use condition::Condition;
 mod field_page;
 pub(crate) use field_page::{field_page,json_page};
 mod compare;
-pub(crate) use compare::{COMPARISON_ROWS, compare, compare_records};
+pub(crate) use compare::{COMPARISON_ROWS, compare, compare_records, record_keys};
 
 pub(crate) fn visible_name(record: &Observation) -> &str {
     const NAME_BYTES: usize = 64;

@@ -8,6 +8,7 @@
 #include "power.h"
 #include "strings.h"
 #include "surface.h"
+#include "terminal.h"
 #include "webview/client.h"
 #include "webview/protocol.h"
 #include <errno.h>
@@ -22,9 +23,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum Operation { IDLE, PICK_OPEN, PICK_QUERY, PICK_TABLE, PICK_TABLE_COPY, COPY_TABLE, PICK_COPY, READ_TEXT, READ_QUERY, READ_TABLE, WRITE_TEXT, COPY_TEXT, MARKDOWN,
+enum Operation { IDLE, PICK_REA, PICK_OPEN, PICK_QUERY, PICK_TABLE, PICK_TABLE_COPY, COPY_TABLE, PICK_COPY, READ_TEXT, READ_QUERY, READ_TABLE, WRITE_TEXT, COPY_TEXT, MARKDOWN,
                  PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, IMPORT_BITMAP, EXPORT_BITMAP,
-                 PICK_MAIL_ATTACH, PICK_MAIL_SAVE, PICK_CALENDAR_SAVE, MAIL, MAIL_SEND, MAIL_SAVE, CALENDAR, CALENDAR_SAVE, WEATHER, REGEX_TOOL, SPATIAL,
+                 PICK_MAIL_ATTACH, PICK_MAIL_SAVE, PICK_CALENDAR_SAVE, MAIL, MAIL_SEND, MAIL_SAVE, CALENDAR, CALENDAR_SAVE, WEATHER, REA_HEX, REA_FILE, REGEX_TOOL, SPATIAL,
                  PICK_SHEET, PICK_SHEET_COPY, PICK_SHEET_PDF, SHEET_OPEN, SHEET_PDF, SHEET_NEW, SHEET_PAGE, SHEET_SAVE, SHEET_UPDATE, OFFICE_STATUS };
 enum { MAIL_ATTACHMENTS = 4 };
 #include "app-view.h"
@@ -32,6 +33,7 @@ static struct DocumentState {
   struct {
     char path[PATH_MAX], target[PATH_MAX], name[768], version[160], format, office_kind, next_kind;
     char *input, *output;
+    char rea_offset[12];
     char table_extension[5];
     size_t length, sent, received, capacity;
     int fd;
@@ -169,6 +171,17 @@ static void begin(enum Operation operation) {
       for (size_t i=0; i<ds->mail_files.count; ++i) args[3+i] = ds->mail_files.paths[i];
       args[3+ds->mail_files.count] = NULL;
     }
+    break;
+  case REA_FILE:
+    args[1] = "--rea";
+    args[2] = "--file";
+    args[3] = ds->doc.path;
+    args[4] = ds->doc.rea_offset;
+    args[5] = NULL;
+    break;
+  case REA_HEX:
+    args[1] = "--rea";
+    args[2] = NULL;
     break;
   case REGEX_TOOL:
     args[1] = "--regex-ui";
@@ -322,6 +335,10 @@ static void table_request(unsigned id,const char *request,bool office) {
   }
   if (!strcmp(request,"paste") || !strncmp(request,"clip\n",5)) {
     app_document_request(id,request);
+    return;
+  }
+  if (!strcmp(request,"install-office")) {
+    webview_editor_reply(id,terminal_install_office() ? "OK" : "E\tunavailable");
     return;
   }
   ds->doc.request = id;
@@ -484,6 +501,41 @@ void app_document_image_request(unsigned id,const char *request) {
     clear_image_input();
     reply("E\tinvalid_image");
   }
+}
+
+static void rea_chosen(const char *path,void *unused) {
+  (void)unused;
+  if (ds->doc.operation != PICK_REA) return;
+  if (screen_guard_active() || power_waiting() || path[0]!='/' ||
+      strnlen(path,sizeof ds->doc.path)>=sizeof ds->doc.path) {
+    reply("E\tinvalid");
+    return;
+  }
+  strcpy(ds->doc.path,path);
+  strcpy(ds->doc.rea_offset,"0");
+  begin(REA_FILE);
+}
+void app_document_rea_request(unsigned id,const char *request) {
+  if (app_document_busy() || screen_guard_active() || power_waiting()) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  if (!strncmp(request,"clip\n",5) || !strcmp(request,"paste")) {
+    app_document_request(id,request);
+    return;
+  }
+  ds->doc.request=id;
+  if (!strcmp(request,"open")) {
+    ds->doc.operation=PICK_REA;
+    file_picker_open(content_window((unsigned)(ds-documents)),".","*",rea_chosen,NULL);
+  } else if (!strncmp(request,"page\n",5) && *ds->doc.path && request[5] &&
+             strlen(request+5)<sizeof ds->doc.rea_offset &&
+             strspn(request+5,"0123456789")==strlen(request+5)) {
+    strcpy(ds->doc.rea_offset,request+5);
+    begin(REA_FILE);
+  } else if (!strncmp(request,"hex\n",4) && strlen(request+4)<=256*1024) {
+    if (take_input(request+4)) begin(REA_HEX);
+  } else reply("E\tinvalid");
 }
 
 void app_document_regex_request(unsigned id,const char *request) {
@@ -796,7 +848,7 @@ void app_document_poll(void) {
     pid_t waited = waitpid(ds->doc.retiring,NULL,WNOHANG);
     if (waited > 0 || (waited < 0 && errno == ECHILD)) ds->doc.retiring = 0;
   }
-  if ((ds->doc.operation == PICK_OPEN || ds->doc.operation == PICK_QUERY || ds->doc.operation == PICK_TABLE || ds->doc.operation == PICK_TABLE_COPY || ds->doc.operation == PICK_COPY || ds->doc.operation == PICK_IMAGE ||
+  if ((ds->doc.operation == PICK_REA || ds->doc.operation == PICK_OPEN || ds->doc.operation == PICK_QUERY || ds->doc.operation == PICK_TABLE || ds->doc.operation == PICK_TABLE_COPY || ds->doc.operation == PICK_COPY || ds->doc.operation == PICK_IMAGE ||
        ds->doc.operation == PICK_IMAGE_SAVE || ds->doc.operation == PICK_MAIL_ATTACH ||
        ds->doc.operation == PICK_MAIL_SAVE || ds->doc.operation == PICK_CALENDAR_SAVE || ds->doc.operation == PICK_SHEET ||
        ds->doc.operation == PICK_SHEET_COPY || ds->doc.operation == PICK_SHEET_PDF) && !file_picker_belongs_to(content_window((unsigned)(ds-documents)))) {
@@ -817,7 +869,7 @@ void app_document_poll(void) {
     ds->mirror_revision = 0;
   }
   if (ds->doc.worker <= 0) return;
-  if (((ds->doc.operation == WEATHER || ds->doc.operation == REGEX_TOOL || ds->doc.operation == CALENDAR || ds->doc.operation == CALENDAR_SAVE || ds->doc.operation == SPATIAL) &&
+  if (((ds->doc.operation == WEATHER || ds->doc.operation == REA_HEX || ds->doc.operation == REA_FILE || ds->doc.operation == REGEX_TOOL || ds->doc.operation == CALENDAR || ds->doc.operation == CALENDAR_SAVE || ds->doc.operation == SPATIAL) &&
        (guarded || hal.millis() >= ds->doc.deadline)) ||
       (ds->doc.operation >= SHEET_OPEN && (guarded || hal.millis() >= ds->doc.deadline)) ||
       (ds->doc.operation >= MAIL && ds->doc.operation <= MAIL_SAVE && (!*ds->mail_phrase || hal.millis() >= ds->doc.deadline)) ||

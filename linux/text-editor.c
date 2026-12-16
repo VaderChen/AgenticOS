@@ -19,6 +19,7 @@
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/random.h>
 #include <sys/wait.h>
@@ -475,6 +476,7 @@ bool text_editor_has_selection(void) {
   return field ? field->cursor != field->anchor : edit.cursor != edit.anchor;
 }
 static void move_to(size_t index,bool extend) {
+  if (edit.status==T_text_select_multiple_lines) edit.status=0;
   line_state.token[0] = 0;
   edit.cursor = index;
   if (!extend) edit.anchor = index;
@@ -645,6 +647,114 @@ static size_t selected_line_end(void) {
   // 若選取剛好結束在下一行開頭，不更動該行。
   return line_end(hi > selection_begin() ? hi-1 : hi);
 }
+enum LineOrder { LINES_ASC, LINES_DESC, LINES_NATURAL_ASC, LINES_NATURAL_DESC, LINES_REVERSE, LINES_UNIQUE };
+struct LineSpan { uint32_t start, length; };
+
+static int line_content_compare(const void *a,const void *b) {
+  const struct LineSpan *x=a, *y=b;
+  int cmp=memcmp(edit.text+x->start,edit.text+y->start,x->length<y->length ? x->length : y->length);
+  return cmp ? cmp : (x->length>y->length)-(x->length<y->length);
+}
+static int line_position_compare(const void *a,const void *b) {
+  const struct LineSpan *x=a, *y=b;
+  return (x->start>y->start)-(x->start<y->start);
+}
+static int line_stable_compare(const void *a,const void *b) {
+  int cmp=line_content_compare(a,b);
+  return cmp ? cmp : line_position_compare(a,b);
+}
+
+// 數字先比有效位數，再比內容，避免長編號溢位。等值時兩個方向都保留原行序。
+static bool line_digit(unsigned char c) { return c>='0' && c<='9'; }
+static int line_natural_content(const struct LineSpan *a,const struct LineSpan *b) {
+  const unsigned char *x=(const unsigned char *)edit.text+a->start, *xe=x+a->length;
+  const unsigned char *y=(const unsigned char *)edit.text+b->start, *ye=y+b->length;
+  while (x<xe && y<ye) {
+    if (line_digit(*x) && line_digit(*y)) {
+      while (x<xe && *x=='0') ++x;
+      while (y<ye && *y=='0') ++y;
+      const unsigned char *xs=x, *ys=y;
+      while (x<xe && line_digit(*x)) ++x;
+      while (y<ye && line_digit(*y)) ++y;
+      if (x-xs!=y-ys) return x-xs<y-ys ? -1 : 1;
+      int cmp=memcmp(xs,ys,(size_t)(x-xs));
+      if (cmp) return cmp;
+    } else {
+      if (*x!=*y) return *x-*y;
+      ++x;
+      ++y;
+    }
+  }
+  return (x<xe)-(y<ye);
+}
+static int line_natural_asc(const void *a,const void *b) {
+  int cmp=line_natural_content(a,b);
+  return cmp ? cmp : line_position_compare(a,b);
+}
+static int line_natural_desc(const void *a,const void *b) {
+  int cmp=line_natural_content(b,a);
+  return cmp ? cmp : line_position_compare(a,b);
+}
+
+// 只排序原文的範圍索引。換行符號依原位置保留，不參與比較。
+static void order_lines(enum LineOrder mode) {
+  size_t begin=line_start(selection_begin()), end=selected_line_end(), count=1;
+  for (size_t i=begin;i<end;++i) if (edit.text[i]=='\n') ++count;
+  if (count<2) {
+    edit.status=T_text_select_multiple_lines;
+    desktop_invalidate();
+    return;
+  }
+  size_t limit=end+(end<edit.length);
+  struct LineSpan *lines=malloc(count*sizeof *lines);
+  char *buf=malloc(limit-begin);
+  if (!lines || !buf) {
+    free(lines);
+    free(buf);
+    edit.status=T_out_of_memory;
+    desktop_invalidate();
+    return;
+  }
+  size_t at=begin;
+  for (size_t i=0;i<count;++i) {
+    size_t stop=line_end(at);
+    size_t length=stop-at;
+    if (length && stop<edit.length && edit.text[stop-1]=='\r') --length;
+    lines[i]=(struct LineSpan){(uint32_t)at,(uint32_t)length};
+    at=stop+1;
+  }
+  if (mode==LINES_NATURAL_ASC) qsort(lines,count,sizeof *lines,line_natural_asc);
+  else if (mode==LINES_NATURAL_DESC) qsort(lines,count,sizeof *lines,line_natural_desc);
+  else if (mode!=LINES_REVERSE) qsort(lines,count,sizeof *lines,line_stable_compare);
+  if (mode==LINES_UNIQUE) {
+    size_t kept=1;
+    for (size_t i=1;i<count;++i)
+      if (line_content_compare(&lines[kept-1],&lines[i])) lines[kept++]=lines[i];
+    count=kept;
+    qsort(lines,count,sizeof *lines,line_position_compare);
+  }
+  size_t used=0;
+  at=begin;
+  for (size_t i=0;i<count;++i) {
+    struct LineSpan row=lines[mode==LINES_DESC || mode==LINES_REVERSE ? count-1-i : i];
+    memcpy(buf+used,edit.text+row.start,row.length);
+    used+=row.length;
+    size_t stop=i+1==count ? end : line_end(at);
+    if (stop<edit.length) {
+      if (stop>at && edit.text[stop-1]=='\r') buf[used++]='\r';
+      buf[used++]='\n';
+    }
+    at=stop+1;
+  }
+  if (used!=limit-begin || memcmp(buf,edit.text+begin,used)) {
+    bool forward=edit.cursor>edit.anchor;
+    replace_selected(buf,used,begin,limit,forward ? begin+used : begin,forward ? begin : begin+used);
+  }
+  explicit_bzero(buf,used);
+  free(buf);
+  free(lines);
+}
+
 // 與縮排行為共用選取邊界。刪除末行時連同前一個換行移除。
 static void delete_lines(void) {
   size_t begin = line_start(selection_begin()), end = selected_line_end();
@@ -712,6 +822,100 @@ static void join_lines(void) {
     anchor = edit.cursor < edit.anchor ? limit : begin;
   }
   replace_selected(buf,used,from,last,cursor,anchor);
+  explicit_bzero(buf,used);
+  free(buf);
+}
+
+static const char *line_comment_prefix(void) {
+  static const struct { const char *prefix, *extensions; } styles[] = {
+    {"//", "c h cc cpp cxx hh hpp cs go rs js jsx mjs cjs ts tsx java kt kts swift m mm dart scala php jsonc"},
+    {"#", "py pyi sh zsh bash fish rb pl pm r yaml yml toml ps1 tcl jl cmake"},
+    {"--", "sql lua hs elm adb ads"}
+  };
+  if (!*edit.name) return "//";
+  if (!strcasecmp(edit.name,"Makefile") || !strcasecmp(edit.name,"Dockerfile") ||
+      !strcasecmp(edit.name,"CMakeLists.txt")) return "#";
+  const char *ext = strrchr(edit.name,'.');
+  if (!ext || !ext[1]) return NULL;
+  ++ext;
+  for (size_t i=0;i<sizeof styles/sizeof *styles;++i) {
+    const char *p=styles[i].extensions;
+    while (*p) {
+      size_t n=strcspn(p," ");
+      if (!strncasecmp(ext,p,n) && !ext[n]) return styles[i].prefix;
+      p+=n;
+      if (*p) ++p;
+    }
+  }
+  return NULL;
+}
+
+// 跳過縮排、空行及腳本第一行的直譯器宣告。
+static size_t comment_start(size_t at,size_t stop) {
+  if (!at && stop>=2 && !memcmp(edit.text,"#!",2)) return stop;
+  while (at<stop && line_padding(edit.text[at])) ++at;
+  return at;
+}
+
+static void format_line_edges(bool comment) {
+  const char *prefix=comment ? line_comment_prefix() : "";
+  if (!prefix) { edit.status=T_text_comment_unknown; desktop_invalidate(); return; }
+  size_t begin=line_start(selection_begin()), end=selected_line_end(), n=strlen(prefix);
+  if (begin==end) return;
+  // 混合選取時所有有效行都加一層，下一次切換便能還原原有註解。
+  bool remove=true;
+  if (comment) {
+    for (size_t at=begin;at<end;) {
+      size_t stop=line_end(at), next=stop+1;
+      if (stop>at && edit.text[stop-1]=='\r') --stop;
+      size_t pos=comment_start(at,stop);
+      if (pos<stop && (stop-pos<n || memcmp(edit.text+pos,prefix,n))) { remove=false; break; }
+      at=next;
+    }
+  }
+  size_t capacity=LIMIT-(edit.length-(end-begin));
+  // 每個新增前綴至少對應一個原始字元，短選取不必配置整份文件的容量。
+  size_t bound=(end-begin)*(remove ? 1 : n+2);
+  if (capacity>bound) capacity=bound;
+  char *buf=malloc(capacity);
+  if (!buf) { edit.status=T_out_of_memory; desktop_invalidate(); return; }
+  size_t used=0, cursor=edit.cursor, anchor=edit.anchor;
+  for (size_t at=begin;at<end;) {
+    size_t stop=line_end(at), next=stop<end ? stop+1 : stop;
+    if (stop>at && edit.text[stop-1]=='\r') --stop;
+    size_t pos=stop, drop=0, add=0;
+    if (comment) {
+      pos=comment_start(at,stop);
+      if (pos<stop) {
+        if (remove) drop=n+(pos+n<stop && edit.text[pos+n]==' ');
+        else add=n+1;
+      }
+    } else {
+      while (pos>at && line_padding(edit.text[pos-1])) --pos;
+      drop=stop-pos;
+    }
+    if (next-at-drop+add>capacity-used) {
+      edit.status=T_text_limit;
+      desktop_invalidate();
+      goto cleanup;
+    }
+    memcpy(buf+used,edit.text+at,pos-at);
+    used+=pos-at;
+    if (add) {
+      memcpy(buf+used,prefix,n);
+      used+=n;
+      buf[used++]=' ';
+    }
+    size_t tail=next-pos-drop;
+    memcpy(buf+used,edit.text+pos+drop,tail);
+    used+=tail;
+    size_t dc=indent_offset(edit.cursor,pos,drop,add), da=indent_offset(edit.anchor,pos,drop,add);
+    cursor=add ? cursor+dc : cursor-dc;
+    anchor=add ? anchor+da : anchor-da;
+    at=next;
+  }
+  if (used!=end-begin) replace_selected(buf,used,begin,end,cursor,anchor);
+cleanup:
   explicit_bzero(buf,used);
   free(buf);
 }
@@ -1117,9 +1321,17 @@ size_t text_editor_line_request(const char *request,char *out,size_t capacity) {
   uint64_t before = history.revision;
   size_t cursor = edit.cursor, anchor = edit.anchor;
   if (!strcmp(action,"join")) join_lines();
+  else if (!strcmp(action,"natural-asc")) order_lines(LINES_NATURAL_ASC);
+  else if (!strcmp(action,"natural-desc")) order_lines(LINES_NATURAL_DESC);
+  else if (!strcmp(action,"sort-asc")) order_lines(LINES_ASC);
+  else if (!strcmp(action,"sort-desc")) order_lines(LINES_DESC);
+  else if (!strcmp(action,"reverse")) order_lines(LINES_REVERSE);
+  else if (!strcmp(action,"unique")) order_lines(LINES_UNIQUE);
   else if (!strcmp(action,"delete")) delete_lines();
   else if (!strcmp(action,"insert-above")) insert_line(true);
   else if (!strcmp(action,"insert-below")) insert_line(false);
+  else if (!strcmp(action,"toggle-comment")) format_line_edges(true);
+  else if (!strcmp(action,"trim-end")) format_line_edges(false);
   else if (!strcmp(action,"indent")) indent_lines(false);
   else if (!strcmp(action,"outdent")) indent_lines(true);
   else if (!strcmp(action,"move-up")) text_editor_move_lines(false,false);
@@ -1173,7 +1385,16 @@ bool text_editor_key(unsigned key,bool down,bool shift,bool shortcut) {
       }
       else if ((key == KEY_LEFTBRACE || key == KEY_RIGHTBRACE) && !find_field() && !desktop_commit_input())
         indent_lines(key == KEY_LEFTBRACE);
-      else if (key == KEY_J && !shift && !find_field() && !desktop_commit_input()) join_lines();
+      else if (key == KEY_SLASH && !shift && !find_field() && !desktop_commit_input()) format_line_edges(true);
+      else if (key == KEY_J && !find_field() && !desktop_commit_input()) {
+        if (shift) format_line_edges(false);
+        else join_lines();
+      }
+      else if (shift && (key==KEY_1 || key==KEY_2) && !find_field() && !desktop_commit_input())
+        order_lines(key==KEY_1 ? LINES_NATURAL_ASC : LINES_NATURAL_DESC);
+      else if (shift && (key==KEY_U || key==KEY_D || key==KEY_R || key==KEY_B) &&
+               !find_field() && !desktop_commit_input())
+        order_lines(key==KEY_U ? LINES_ASC : key==KEY_D ? LINES_DESC : key==KEY_R ? LINES_REVERSE : LINES_UNIQUE);
       else if (key == KEY_K && shift && !find_field() && !desktop_commit_input()) delete_lines();
       else if (key == KEY_Z && !find_field() && !desktop_commit_input()) history_apply(shift);
       else if (key == KEY_CUT) text_editor_copy(true);

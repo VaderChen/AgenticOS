@@ -1,13 +1,18 @@
-# iPad 測試版桌面原生加速檢查
+# iPad 桌面更新與原生加速檢查
 
-單獨更換環境中的桌面 ELF 時，環境的 manifest 只核對檔案完整性。App 內的 LinuxUserland/OrbBlitter.json 另以檔案長度與 SHA-256 選擇已驗證的原生加速路徑。即使啟動紀錄顯示 Metal 已啟用，缺少索引仍可能讓大量記憶體複製、縮放與畫面傳輸在模擬器中執行。
+桌面獨立更新時，環境的 manifest 核對檔案完整性。App 以檔案大小與 SHA-256 選取內建的完整加速索引。若桌面版本尚未收錄，主桌面載入器會在啟動時核對即將映射的 ARM64 指令，重新定位記憶體複製、填色、縮放、圖層與面板傳輸。核對只執行一次，逐幀繪圖不必重新搜尋。
 
-在專案根目錄執行下列步驟。DESKTOP 指向實際要傳到 iPad 的 ARM64 桌面，APP 指向實機版 AgenticOS.app。
+指令範本來自 App 建置時的參考物件。逐項核對只適用於 128 MiB 以內的靜態 ARM64 主桌面，排除可寫的執行區段。它會核對縮放函式的呼叫目標與面板迴圈的複製函式。指令不符時，該項和依賴它的路徑沿用客體指令。需要整體桌面時序保證的非同步快照仍限完整索引。
 
-1. 執行 `python3 apple-app/Scripts/ipad-desktop-profile.py "$DESKTOP"`，將桌面寫入本機建置索引來源。
-2. 重新建置 iPad App。建置腳本會從桌面機器碼比對可用的原生函式。
-3. 執行 `python3 apple-app/Scripts/ipad-desktop-profile.py "$DESKTOP" --app "$APP"`，核對雜湊、長度、記憶體複製、縮放、圖層索引與面板傳輸。若失敗，先確認 App 和桌面來自同一輪建置。
-4. 安裝後讀回環境的桌面與 manifest，確認雜湊，並檢查啟動紀錄的 Metal 裝置。保留原本的螢幕保護設定。
+## 部署檢查
+
+在專案根目錄執行。環境變數 `DESKTOP` 指向要安裝的桌面，`APP` 指向建置完成的實機版 AgenticOS.app。
+
+1. 執行 `python3 apple-app/Scripts/ipad-desktop-profile.py "$DESKTOP" --app "$APP"`。完整索引或逐項核對均須包含記憶體複製與填色、縮放、圖層索引及面板傳輸。
+2. 如需收錄完整索引，執行 `python3 apple-app/Scripts/ipad-desktop-profile.py "$DESKTOP"`，重新建置 iPad App 後再核對。若編譯器改變了指令，需重新驗證對應實作。
+3. 安裝後核對環境的桌面與 manifest，並在 `desktop.log` 檢查 `desktop_acceleration`。完整索引顯示 `indexed`，逐項核對顯示 `matched`，未匹配顯示 `none`。檢查 `panel_rows` 大於零及 `native` 中的實際掛載項目。單看 Metal 裝置無法確認客體合成速度。
+
+搭配專案的 Unicorn TCI 與 Python，執行 `python3 apple-app/Scripts/desktop-update-smoke.py "$DESKTOP" "$APP/LinuxUserland/OrbBlitter.json"`。測試需使用已收錄完整索引的桌面作為基準，模擬同長度重建、不同大小更新、指令變更和損壞檔案。
 
 全螢幕水族箱在畫布不變時更新保留圖層，依單調時鐘跳過已過期的幀，上限每秒 30 幀。桌面失效或圖層已混色時恢復完整繪製。Time Profiler 的繪圖批次間隔可用於判斷停頓，實際面板呈現頻率仍須由顯示端計數。
 
@@ -25,3 +30,19 @@
 | 最長間隔 | 436 ms | 35 ms |
 
 本次同時更新了桌面保留圖層和 App 的原生加速索引，數據反映兩者合併的效果。
+
+## 2026-12-16 獨立更新桌面後的海水場景
+
+iPad Air M2 使用相同的 ARM64 桌面（SHA-256 前綴 `8f998ffeccc2`）、2360 × 1640 面板、1726 × 1200 桌面及一分鐘閒置設定。這份桌面未收錄在 App 的完整索引中。僅更新 App 後，啟動紀錄顯示 `profile=matched panel_rows=3`，另有 11 項原生操作。以相同的 Time Profiler 分群方式取樣，數字表示水族箱繪圖頻率，未直接量測面板顯示次數。
+
+| 指標 | 修正前 | 重啟後初次取樣 | 持續播放 |
+| --- | ---: | ---: | ---: |
+| 首末批次間距 | 10.63 秒 | 15.67 秒 | 45.53 秒 |
+| 繪圖批次 | 97 | 450 | 1,366 |
+| 每秒繪圖次數 | 9.03 | 28.66 | 29.98 |
+| 間隔中位數 | 106 ms | 33 ms | 33 ms |
+| 第 95 百分位 | 114 ms | 35 ms | 34 ms |
+| 最長間隔 | 441 ms | 544 ms | 72 ms |
+| 超過 50 ms 的間隔 | 96 | 3 | 1 |
+
+初次取樣有短暫停頓，最長的一次主要在 ARM64 指令執行期間。後續持續播放取樣未見相同長度的停頓。

@@ -52,7 +52,7 @@
     ["hex-escape",["\\x41\\xFF","","","",n=>"\\x"+hex[n]]]
   ]);
   for (const select of [from,to]) {
-    for (const [value,label] of Object.entries({utf8:"UTF-8",base64:"Base64",base64url:"Base64URL",base32:"Base32",base32hex:"Base32hex",hex:t[7],url:t[8],form,"json-string":jsonString,"xml-text":xmlLabel,codepoints:points,"unicode-escape":escaped}))
+    for (const [value,label] of Object.entries({utf8:"UTF-8",base64:"Base64",base64url:"Base64URL",base32:"Base32",base32hex:"Base32hex",base58:"Base58 (Bitcoin)",ascii85:"ASCII85 (Adobe)",base85:"Base85 (Git)",z85:"Z85 (ZeroMQ)",hex:t[7],url:t[8],form,"json-string":jsonString,"xml-text":xmlLabel,codepoints:points,"unicode-escape":escaped}))
       select.add(new Option(label,value));
   }
   for (const [i,key] of [...byteFormats.keys()].entries())
@@ -69,6 +69,9 @@
   const qp="quoted-printable";
   const qpLabel=({zh:"郵件本文",ja:"メール本文",ko:"메일 본문"})[lang] || "Email body";
   for(const select of [from,to]) select.add(new Option("Quoted-Printable · "+qpLabel,qp));
+  const utf16=new Map([["utf16le-hex","utf-16le"],["utf16be-hex","utf-16be"]]);
+  for(const [format,encoding] of utf16)
+    for(const select of [from,to]) select.add(new Option(encoding.toUpperCase()+" · "+t[7],format));
   function encodeMail(bytes){
     const lines=[];
     let line="";
@@ -177,6 +180,12 @@
     source.wrap=from.value==="hexdump"?"off":"soft";
     result.wrap=to.value==="hexdump"?"off":"soft";
     const notes=extra.filter((_,i)=>formats.includes(i?"json-string":"form"));
+    if(formats.includes("ascii85")) notes.push("ASCII85 · 00 00 00 00 → z");
+    if(formats.includes("base58")) notes.push("Base58 · ≤ 4096 B · 00 00 01 → 112");
+    if(formats.includes("z85")) notes.push("Z85 · 4 B ↔ 5 · 86 4F D2 6F → Hello");
+    if(formats.includes("base85")) notes.push("Base85 · 00 00 00 00 → 00000");
+    if(formats.includes("utf16le-hex")) notes.push("UTF-16LE · A中 → 41002D4E");
+    if(formats.includes("utf16be-hex")) notes.push("UTF-16BE · A中 → 00414E2D");
     if(showDump) notes.push(dumpHint);
     if(formats.includes(qp)) notes.push(qpLabel+" · UTF-8 → Quoted-Printable   A=B → A=3DB");
     if(formats.some(f=>f==="base32" || f==="base32hex"))
@@ -193,6 +202,21 @@
   const encoder=new TextEncoder(), decoder=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
   const hex=Array.from({length:256},(_,i)=>i.toString(16).toUpperCase().padStart(2,"0"));
   function encode(bytes,format) {
+    if(utf16.has(format)){
+      let value;
+      try { value=decoder.decode(bytes); } catch { throw Error(t[13]); }
+      const lowFirst=format==="utf16le-hex";
+      const parts=[];
+      for(let start=0;start<value.length;start+=8192){
+        let chunk="";
+        for(let i=start;i<Math.min(start+8192,value.length);i++){
+          const unit=value.charCodeAt(i), low=hex[unit&255], high=hex[unit>>>8];
+          chunk+=lowFirst?low+high:high+low;
+        }
+        parts.push(chunk);
+      }
+      return parts.join("");
+    }
     if(format===qp) return encodeMail(bytes);
     if(format==="hexdump") return dump(bytes);
     const info=byteFormats.get(format);
@@ -222,6 +246,8 @@
         return format==="utf8" ? value : JSON.stringify(value);
       } catch { throw Error(t[13]); }
     }
+    if(format==="base58") return base58.encode(bytes);
+    if(format==="ascii85" || format==="base85" || format==="z85") return base85.encode(bytes,format);
     if (format==="base32" || format==="base32hex") return base32.encode(bytes,format);
     let text="";
     if (format==="base64" || format==="base64url") {
@@ -241,6 +267,8 @@
     return text;
   }
   function decode(text,format,bytes) {
+    if(format==="base58") return base58.decode(text);
+    if(format==="ascii85" || format==="base85" || format==="z85") return base85.decode(text,format,limit);
     if(format===qp) return decodeMail(bytes);
     if(format==="hexdump") return readDump(text);
     if(format==="utf8") return bytes;
@@ -323,10 +351,14 @@
     }
     text=text.replace(/[ \t\r\n]/g,"");
     if(format==="base32" || format==="base32hex") return base32.decode(text,format);
-    if(format==="hex"){
+    if(format==="hex" || utf16.has(format)){
       if(text.length%2 || /[^a-f\d]/i.test(text)) throw Error(t[12]);
       const out=new Uint8Array(text.length/2);
       for(let i=0;i<out.length;i++)out[i]=parseInt(text.slice(i*2,i*2+2),16);
+      if(utf16.has(format)){
+        const reader=new TextDecoder(utf16.get(format),{fatal:true,ignoreBOM:true});
+        return encoder.encode(reader.decode(out));
+      }
       return out;
     }
     const raw=atob(format==="base64url"?text.replaceAll("-","+").replaceAll("_","/"):text);

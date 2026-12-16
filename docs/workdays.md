@@ -31,3 +31,21 @@ agenticos --workdays '{"start":"2024-03-04","offset":-2}'
 ```
 
 回覆的 `end` 是結束日，`end_is_workday` 表示當天是否上班。`calendar_days` 等於 `working_days` 加上 `days_off`。倒推時天數仍為非負，方向保留在 `offset`。
+
+## 規劃連休
+
+展開「連休規劃」，選擇可請假天數。計算機會依班表、額外放假與補班，找出查詢範圍內最長的連休。若有多種排法，先選請假天數最少的，再選最早開始的。點建議日期可跳到月曆核對，班表維持原樣。
+
+例如週四放假，週六補班。請假兩天可以從週四休到週日。
+
+```sh
+agenticos --workdays '{"start":"2024-02-26","end":"2024-03-03","holidays":["2024-02-29"],"workdays":["2024-03-02"],"leave_budget":2}'
+```
+
+這個例子的 `leave_plan` 為
+
+```json
+{"start":"2024-02-29","end":"2024-03-03","days":4,"leave_days":2,"leave_dates":["2024-03-01","2024-03-02"]}
+```
+
+CLI 和 MCP 的 `workday_calc` 可指定 `leave_budget` 為 0 至 31 的整數。沒有符合條件的連休時，`leave_plan` 為 `null`。省略天數時不會回傳這個欄位。原本的工作天數與最長連班、連休統計不扣除建議請假日。

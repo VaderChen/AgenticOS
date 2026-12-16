@@ -90,7 +90,17 @@ def check(deferred, parallel=False, slots=4):
             resource, = receive("list")["result"]["resources"]
             assert resource["uri"] == uri and resource["mimeType"] == "application/json"
             send("resources/templates/list", rid="templates")
-            assert receive("templates")["result"]["resourceTemplates"] == []
+            template, = receive("templates")["result"]["resourceTemplates"]
+            assert template["uriTemplate"] == "agenticos://mcp/tools/{name}"
+            for key in ["text_stats", "desktop_mail_compose", "unknown", "cli.text_stats", "calculate"]:
+                tool_uri = template["uriTemplate"].format(name=key)
+                send("resources/read", {"uri": tool_uri}, key)
+                reply = receive(key)
+                if key in policy[1].split(","):
+                    item, = reply["result"]["contents"]
+                    assert item["uri"] == tool_uri and json.loads(item["text"])["name"] == key
+                else:
+                    assert reply["error"]["code"] == -32002
             send("resources/read", {"uri": "agenticos://mcp/unknown"}, "unknown")
             assert receive("unknown")["error"]["code"] == -32002
             send("resources/read", {}, "invalid")

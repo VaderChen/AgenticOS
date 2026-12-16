@@ -14,6 +14,7 @@ secret = secrets.token_hex(12).encode()
 host = subprocess.Popen([peer, "--host"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 encoders = set()
 controls = []
+patches = []
 width, height = 640, 360
 
 
@@ -28,7 +29,21 @@ def capture():
             if packet[0] != ord("F"):
                 continue
             encoders.add(packet[3])
-            # 模擬持續變動的畫面，要求更新時皆送完整 RGB。
+            if not legacy and packet[1] and count in (5,6):
+                host.stdin.write(struct.pack("<cBHHH", b"N", 0, width, height, 0))
+                host.stdin.flush()
+                count+=1
+                continue
+            if not legacy and packet[1] and not packet[2] and count and count%10:
+                # 更新兩個不同位置，檢查解碼端仍收到完整視訊。
+                host.stdin.write(struct.pack("<cBHHH",b"D",2,width,height,0))
+                for x,y in ((0,0),(width-32,height-32)):
+                    host.stdin.write(struct.pack("<4H",x,y,32,32))
+                    host.stdin.write(bytes([220,count%31,20])*1024)
+                host.stdin.flush()
+                patches.append(count)
+                count+=1
+                continue
             host.stdin.write(struct.pack("<cBHHH", b"F", 0, width, height, 0))
             host.stdin.write(bytes([220, count % 31, 20]) * (width * height))
             host.stdin.flush()
@@ -85,6 +100,8 @@ try:
         assert 1 in encoders and encoders <= {0, 1}, encoders
         print("舊版檢視器持續收到 JPEG", frames)
     else:
+        assert len(patches)>20, patches
+        print("局部擷取合成完整視訊幀",len(patches))
         assert controls == [
             (b"K", 1, 29, 0), (b"K", 1, 46, 0), (b"K", 0, 46, 0), (b"K", 0, 29, 0),
             (b"P", 1, 0, 0), (b"P", 1, 639, 359), (b"P", 0, 639, 359),

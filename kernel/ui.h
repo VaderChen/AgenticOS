@@ -40,6 +40,9 @@ enum HomeMode desktop_menu_mode(unsigned row);
 unsigned desktop_mode_label(enum HomeMode mode);
 bool desktop_agent(void);
 #ifdef AGENTICOS_LINUX
+bool desktop_official_agent(void);
+#endif
+#ifdef AGENTICOS_LINUX
 void desktop_quick_ask(void);
 #endif
 void desktop_set_mode(enum HomeMode mode);

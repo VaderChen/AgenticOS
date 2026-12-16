@@ -32,6 +32,23 @@
   strategy.setAttribute("aria-label",strategies[0]);
   strategy.add(new Option(strategies[1],"ordered"));
   strategy.add(new Option(strategies[2],"reduce"));
+  const via=node("optgroup","");
+  via.label=({zh:"指定收付人",ja:"幹事が一括精算",ko:"총무 정산"}[lang]||"Settle through");
+  strategy.append(via);
+  function syncCoordinator(rows){
+    const selected=strategy.value;
+    rows.forEach((row,i)=>{
+      const title=via.label+" · "+(row.firstChild.value.trim()||t[16]+" "+(i+1));
+      const option=via.children[i];
+      if(!option)via.append(new Option(title,row.dataset.id));
+      else{
+        if(option.text!==title)option.text=title;
+        if(option.value!==row.dataset.id)option.value=row.dataset.id;
+      }
+    });
+    while(via.children.length>rows.length)via.lastChild.remove();
+    strategy.value=selected==="reduce"||rows.some(row=>row.dataset.id===selected)?selected:"ordered";
+  }
   // 用子集合累計和找出最多可獨立結清的群組，與本機 split_bill 使用相同順序。
   function reorder(debts,credits){
     const all=debts.concat(credits),n=all.length;
@@ -73,10 +90,10 @@
   }
   const groups=$("groups"),addGroup=$("addGroup");
   const g=({
-    zh:["＋ 分組費用","項目","金額","分組","每筆費用由勾選成員均分，含 0 份者。零頭依名單順序分配，剩餘共同費用才按份數分攤。","請填寫項目、正數金額，並勾選至少兩人。","指定費用超過已付總額。"],
-    ja:["＋ グループ別精算","項目","金額","グループ分","0口の人も含め、選択した人で均等に分けます。端数は名簿順、残りの共通費は口数で分けます。","項目と正の金額を入力し、2人以上選んでください。","指定額が支払総額を超えています。"],
-    ko:["＋ 그룹별 정산","항목","금액","그룹 비용","0몫도 포함해 선택한 사람끼리 균등 분배합니다. 잔액은 명단 순으로, 나머지 공용 비용은 몫에 따라 나눕니다.","항목과 양수 금액을 입력하고 두 명 이상 선택하세요.","지정한 비용이 지불 총액을 초과합니다."]
-  }[lang]||["+ Group expense","Item","Amount","Group costs","Checked people split each item equally, even with zero shares. Extra units follow list order. Shares apply to the remaining common costs.","Enter an item, a positive amount and at least two people.","Assigned costs exceed payments."]);
+    zh:["＋ 分組費用","項目","金額","分組","勾選成員後可調整本項份數（1 至 99）。預設均分，與共同費用份數分開計算。","請填寫項目、正數金額，並勾選至少兩人。","指定費用超過已付總額。"],
+    ja:["＋ グループ別精算","項目","金額","グループ分","選んだ人ごとにこの項目の口数（1～99）を指定できます。初期値は均等割りで、共通費の口数とは別です。","項目と正の金額を入力し、2人以上選んでください。","指定額が支払総額を超えています。"],
+    ko:["＋ 그룹별 정산","항목","금액","그룹 비용","선택한 사람마다 이 항목의 몫을 1~99로 설정하세요. 기본은 균등 분배이며 공용 비용과 별개입니다.","항목과 양수 금액을 입력하고 두 명 이상 선택하세요.","지정한 비용이 지불 총액을 초과합니다."]
+  }[lang]||["+ Group expense","Item","Amount","Group costs","Set 1–99 shares for each checked person. Items default to equal shares, independent of common costs.","Enter an item, a positive amount and at least two people.","Assigned costs exceed payments."]);
   addGroup.textContent=g[0];
   addGroup.onclick=()=>{
     if(addGroup.disabled)return;
@@ -87,22 +104,41 @@
     remove.setAttribute("aria-label",t[17]+" "+g[3]);
     remove.onclick=()=>{box.remove();update();};
     fields.append(name,price,remove);
-    box.append(node("legend",g[3]),fields,node("div","","members"));
+    const label=node("label",payerTitle,"groupPayer"),payer=node("select","");
+    const included=({zh:"已計入已付金額",ja:"支払額に含む",ko:"결제액에 포함됨"}[lang]||"Already included in payments");
+    payer.add(new Option(included,"included"));
+    label.append(payer);
+    box.append(node("legend",g[3]),fields,label,node("div","","members"));
     groups.append(box);update();name.focus();
   };
+  const invalidShares=({zh:"每位分組成員須填 1 至 99 份。",ja:"各メンバーの口数は1～99で指定してください。",ko:"그룹 구성원의 몫을 1~99로 입력하세요."}[lang]||"Enter 1–99 shares per group member.");
   function syncMembers(box,rows){
     const choices=box.lastChild;
-    for(const label of [...choices.children])if(!label.person.isConnected)label.remove();
+    for(const chip of [...choices.children])if(!chip.person.isConnected)chip.remove();
     rows.forEach((row,i)=>{
-      let label=choices.children[i];
-      if(!label){
-        label=node("label","");label.person=row;
-        const check=node("input","");check.type="checkbox";
-        label.append(check,node("span",""));choices.append(label);
+      let chip=choices.children[i];
+      if(!chip){
+        chip=node("div","","member");chip.person=row;
+        const label=node("label",""),check=node("input",""),weight=node("input","","units");
+        check.type="checkbox";
+        weight.value="1";weight.inputMode="numeric";weight.maxLength=2;
+        label.append(check,node("span",""));
+        chip.append(label,weight);choices.append(chip);
       }
       const name=row.firstChild.value.trim()||t[16]+" "+(i+1);
+      const label=chip.firstChild,weight=chip.lastChild;
       if(label.lastChild.textContent!==name)label.lastChild.textContent=name;
+      weight.hidden=!label.firstChild.checked;
+      weight.setAttribute("aria-label",name+" · "+g[3]+" · "+t[6]);
     });
+  }
+  function allocate(cost,weights){
+    const sum=weights.reduce((a,b)=>a+b,0)||1;
+    const parts=weights.map(w=>Math.floor(cost*w/sum));
+    const extra=cost-parts.reduce((a,b)=>a+b,0);
+    const order=weights.map((w,i)=>({i,r:cost*w%sum})).sort((a,b)=>b.r-a.r||a.i-b.i);
+    for(let i=0;i<extra;i++)parts[order[i].i]++;
+    return parts;
   }
   const payments=$("payments"),addPayment=$("addPayment");
   const [record,sender,recipient,invalid,netSent,mark]=({
@@ -110,6 +146,40 @@
     ja:["送金済み","送金者","受取人","異なる送金者と受取人を選び、正の金額を入力してください。","差引送金額","送金済みにする"],
     ko:["송금 완료","보낸 사람","받은 사람","서로 다른 두 사람을 선택하고 양수 금액을 입력하세요.","순송금액","송금 완료로 기록"]
   }[lang]||["Past transfer","From","To","Choose two different people and enter a positive amount.","Net sent","Mark as paid"]);
+  const expenses=$("expenses"),addExpense=$("addExpense");
+  const [expenseTitle,payerTitle,expenseError,paidTotal]=({
+    zh:["逐筆代墊","代墊人","請填寫項目、代墊人與正數金額。","已付合計"],
+    ja:["立替明細","立替者","項目、立替者、正の金額を入力してください。","支払合計"],
+    ko:["항목별 결제","결제자","항목과 결제자를 선택하고 양수 금액을 입력하세요.","결제 합계"]
+  }[lang]||["Add expense","Paid by","Enter an item, payer and positive amount.","Total paid"]);
+  const [chargedTo,common,missingPerson]=({
+    zh:["負擔人","按份數分攤","請重新選擇負擔人或按份數分攤。"],
+    ja:["負担者","口数で分割","負担者または口数での分割を選び直してください。"],
+    ko:["부담자","비율대로 분담","부담자 또는 비율 분담을 다시 선택하세요."]
+  }[lang]||["Charged to","By shares","Choose a member or split by shares again."]);
+  const expenseHint=node("p",({
+    zh:"逐筆代墊會加到已付金額，請勿重複填寫。",
+    ja:"明細の金額は支払額に加算されます。二重入力にご注意ください。",
+    ko:"항목별 금액은 결제액에 추가됩니다. 중복 입력하지 마세요."
+  }[lang]||"Expenses are added to the amounts above. Enter each payment only once."),"parts");
+  expenses.before(expenseHint);
+  addExpense.textContent="＋ "+expenseTitle;
+  addExpense.onclick=()=>{
+    if(addExpense.disabled)return;
+    const box=node("fieldset",""),name=node("input",""),payer=node("select",""),price=node("input","");
+    box.append(node("legend",expenseTitle));
+    const beneficiary=node("select","","beneficiary");
+    beneficiary.add(new Option(common,"shared"));
+    payer.className="payer";
+    name.maxLength=32;price.inputMode="decimal";payer.add(new Option("—",""));
+    for(const [title,field] of [[g[1],name],[payerTitle,payer],[chargedTo,beneficiary],[g[2],price]]){
+      const label=node("label",title);label.append(field);box.append(label);
+    }
+    const remove=node("button","×");
+    remove.setAttribute("aria-label",t[17]+" "+expenseTitle);
+    remove.onclick=()=>{box.remove();update();};
+    box.append(remove);expenses.append(box);update();name.focus();
+  };
   addPayment.textContent="＋ "+record;
   function recordPayment(from="",to="",value=""){
     if(addPayment.disabled)return;
@@ -132,7 +202,9 @@
   addPayment.onclick=()=>recordPayment();
   function syncPayments(rows){
     addPayment.disabled=payments.childElementCount>=32;
-    for(const select of payments.querySelectorAll("select")){
+    expenseHint.hidden=!expenses.childElementCount;
+    addExpense.disabled=expenses.childElementCount>=32;
+    for(const select of document.querySelectorAll("#payments select,#expenses select,#groups select")){
       const selected=select.value;
       rows.forEach((row,i)=>{
         const name=row.firstChild.value.trim()||t[16]+" "+(i+1);
@@ -144,7 +216,7 @@
         }
       });
       select.length=rows.length+1;
-      select.value=rows.some(row=>row.dataset.id===selected)?selected:"";
+      select.value=selected==="included"||selected==="shared"||rows.some(row=>row.dataset.id===selected)?selected:"";
     }
   }
   let next=0,report="";
@@ -173,6 +245,7 @@
     $("entry").classList.toggle("itemized",itemized);
     individual.hidden=!itemized;$("hint").textContent=itemized?labels[5]:t[9];
     syncPayments(rows);
+    syncCoordinator(rows);
     const boxes=[...groups.children];
     addGroup.disabled=boxes.length>=32;
     if(boxes.length)$("hint").textContent=g[4];
@@ -199,24 +272,47 @@
       names.add(name);total+=paid;personalTotal+=personal;sum+=Number(weight);
       list.push({id:row.dataset.id,sent:0,name,paid,personal,grouped:0,w:Number(weight)});
     }
+    const receipts=[];
+    for(const box of expenses.children){
+      const [name,raw]=Array.from(box.querySelectorAll("input"),el=>el.value.trim());
+      const id=box.querySelector("select").value,payer=list.find(p=>p.id===id),value=amount(raw);
+      if(!name||[...name].length>32||/[\x00-\x1f\x7f-\x9f]/.test(name)||!payer||!(value>0)){
+        $("status").textContent=expenseError;return;
+      }
+      payer.paid+=value;total+=value;
+      const target=box.querySelector(".beneficiary").value;
+      const beneficiary=list.find(p=>p.id===target);
+      if(target!=="shared"&&!beneficiary){$("status").textContent=missingPerson;return;}
+      if(beneficiary){beneficiary.personal+=value;personalTotal+=value;}
+      receipts.push({name,payer,value,beneficiary});
+    }
     let groupTotal=0;
     const items=[];
     for(const box of boxes){
       const [name,raw]=Array.from(box.querySelectorAll(".groupFields input"),el=>el.value.trim());
-      const cost=amount(raw),members=list.filter((_,i)=>box.lastChild.children[i].firstChild.checked);
+      const cost=amount(raw),members=[],weights=[];
+      for(const [i,chip] of Array.from(box.lastChild.children).entries()){
+        if(!chip.firstChild.firstChild.checked)continue;
+        const rawWeight=chip.lastChild.value.trim();
+        if(!/^[1-9]\d?$/.test(rawWeight)){$("status").textContent=invalidShares;return;}
+        members.push(list[i]);weights.push(Number(rawWeight));
+      }
       if(!name||!(cost>0)||members.length<2){$("status").textContent=g[5];return;}
-      members.forEach((p,i)=>p.grouped+=Math.floor(cost/members.length)+Number(i<cost%members.length));
-      groupTotal+=cost;items.push({name,cost,members});
+      const id=box.querySelector("select").value,payer=list.find(p=>p.id===id);
+      if(id!=="included"&&!payer){$("status").textContent=expenseError;return;}
+      if(payer){payer.paid+=cost;total+=cost;}
+      const parts=allocate(cost,weights);
+      members.forEach((p,i)=>p.grouped+=parts[i]);
+      groupTotal+=cost;items.push({name,cost,members,weights,parts,payer});
     }
     const shared=total-personalTotal-groupTotal;
     if(shared<0){$("status").textContent=groupTotal?g[6]:labels[6];return;}
     if(!sum&&(shared||!total))return;
     const money=n=>cents?(n<0?"-":"")+Math.floor(Math.abs(n)/100)+"."+String(Math.abs(n)%100).padStart(2,"0"):String(n);
-    const divisor=sum||1;
-    let extra=shared;
-    for(const p of list){p.owed=Math.floor(shared*p.w/divisor);extra-=p.owed;p.rem=shared*p.w%divisor;}
-    for(const p of [...list].sort((a,b)=>b.rem-a.rem).slice(0,extra))p.owed++;
+    const portions=allocate(shared,list.map(p=>p.w));
+    list.forEach((p,i)=>p.owed=portions[i]);
     const debts=[],credits=[],lines=[t[8]+" "+money(total)];
+    for(const r of receipts)lines.push([expenseTitle,r.name,r.payer.name,money(r.value),...(r.beneficiary?[chargedTo+" "+r.beneficiary.name]:[])].join("\t"));
     const ledger=payments.children;
     for(const box of ledger){
       const [a,b]=Array.from(box.querySelectorAll("select"),el=>list.find(p=>p.id===el.value));
@@ -225,14 +321,16 @@
       a.sent+=value;b.sent-=value;
       lines.push([record,a.name+" → "+b.name,money(value)].join("\t"));
     }
-    const detailed=itemized||groupTotal>0;
+    const showPaid=receipts.length||items.some(item=>item.payer);
+    const showPersonal=itemized||personalTotal>0;
+    const detailed=showPersonal||groupTotal>0;
     if(detailed){
       $("shared").hidden=false;
       $("shared").textContent=(groupTotal?g[3]+" "+money(groupTotal)+" · ":"")+labels[4]+" "+money(shared);
       lines.push($("shared").textContent);
-      for(const item of items)lines.push([item.name,money(item.cost),item.members.map(p=>p.name).join(", ")].join("\t"));
+      for(const item of items)lines.push([item.name,money(item.cost),item.members.map((p,i)=>item.weights.some(w=>w!==1)?p.name+" × "+item.weights[i]+" = "+money(item.parts[i]):p.name).join(", "),...(item.payer?[payerTitle+" "+item.payer.name]:[])].join("\t"));
     }
-    lines.push([t[4],t[5],...(itemized?[labels[3]]:[]),...(groupTotal?[g[3]]:[]),...(detailed?[labels[4]]:[]),t[11],...(ledger.length?[netSent]:[]),t[12]].join("\t"));
+    lines.push([t[4],t[5],...(showPersonal?[labels[3]]:[]),...(groupTotal?[g[3]]:[]),...(detailed?[labels[4]]:[]),t[11],...(ledger.length?[netSent]:[]),t[12]].join("\t"));
     const table=$("breakdown"),plan=$("plan");
     table.replaceChildren();plan.replaceChildren();
     function line(a,b,c,cls){
@@ -245,13 +343,23 @@
       p.owed+=p.personal+p.grouped;
       const net=p.paid-p.owed+p.sent,balance=(net>0?"+":"")+money(net);
       line(p.name,money(p.owed),balance,"");
-      if(groupTotal)table.lastChild.append(node("span",(itemized?labels[3]+" "+money(p.personal)+" · ":"")+g[3]+" "+money(p.grouped)+" · "+labels[4]+" "+money(portion),"parts"));
+      if(detailed)table.lastChild.append(node("span",[
+        ...(showPersonal?[labels[3]+" "+money(p.personal)]:[]),
+        ...(groupTotal?[g[3]+" "+money(p.grouped)]:[]),labels[4]+" "+money(portion)
+      ].join(" · "),"parts"));
+      if(showPaid)table.lastChild.append(node("span",paidTotal+" "+money(p.paid),"parts paidTotal"));
       if(p.sent)table.lastChild.append(node("span",netSent+" "+money(p.sent),"parts"));
-      lines.push([p.name,money(p.paid),...(itemized?[money(p.personal)]:[]),...(groupTotal?[money(p.grouped)]:[]),...(detailed?[money(portion)]:[]),money(p.owed),...(ledger.length?[money(p.sent)]:[]),balance].join("\t"));
+      lines.push([p.name,money(p.paid),...(showPersonal?[money(p.personal)]:[]),...(groupTotal?[money(p.grouped)]:[]),...(detailed?[money(portion)]:[]),money(p.owed),...(ledger.length?[money(p.sent)]:[]),balance].join("\t"));
       if(net)(net>0?credits:debts).push({id:p.id,name:p.name,left:Math.abs(net)});
     }
     lines.push(t[13]);
-    let transfers=settle(debts,credits);
+    const hub=list.find(p=>p.id===strategy.value);
+    let transfers=[];
+    if(hub){
+      lines.push(via.label+" · "+hub.name);
+      for(const d of debts)if(d.id!==hub.id)transfers.push([d.name+" → "+hub.name,d.left,d.id,hub.id]);
+      for(const c of credits)if(c.id!==hub.id)transfers.push([hub.name+" → "+c.name,c.left,hub.id,c.id]);
+    }else transfers=settle(debts,credits);
     const original=transfers.length,lower=Math.max(debts.length,credits.length);
     $("saving").hidden=strategy.value!=="reduce";
     if(!$("saving").hidden){
@@ -276,8 +384,8 @@
     if(!debts.length){plan.textContent=t[15];lines.push(t[15]);}
     report=lines.join("\n");$("status").textContent="";$("total").textContent=money(total);$("result").hidden=false;
   }
-  payments.oninput=groups.oninput=strategy.onchange=people.oninput=precision.onchange=mode.onchange=update;
-  $("reset").onclick=()=>{strategy.value="ordered";mode.value="shares";next=0;payments.replaceChildren();groups.replaceChildren();people.replaceChildren();add();add();update();};
+  expenses.oninput=payments.oninput=groups.oninput=strategy.onchange=people.oninput=precision.onchange=mode.onchange=update;
+  $("reset").onclick=()=>{strategy.value="ordered";mode.value="shares";next=0;expenses.replaceChildren();payments.replaceChildren();groups.replaceChildren();people.replaceChildren();add();add();update();};
   $("add").onclick=()=>{if(people.childElementCount<32){add();update();people.lastChild.firstChild.focus();}};
   $("copy").onclick=async()=>{
     const text=report,host=window.webkit?.messageHandlers?.documentEditor;

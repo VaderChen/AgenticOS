@@ -40,6 +40,8 @@ struct Change {
     kind: &'static str,
     before: Option<Preview>,
     after: Option<Preview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    integer_delta: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -106,6 +108,9 @@ impl Comparison<'_> {
             if let Some(after) = &change.after {
                 write!(out, "  + ")?;
                 after.write(out)?;
+                if let Some(delta) = &change.integer_delta {
+                    write!(out, "  Δ {delta}")?;
+                }
                 writeln!(out)?;
             }
         }
@@ -201,7 +206,18 @@ impl Scanner {
             (_, None) => "removed",
             _ => "changed",
         };
+        // 以 i128 容納 u64 與 i64 兩端的差，十進位字串避免 JS 遺失低位。
+        let integer = |v: &Value| {
+            v.as_u64()
+                .map(i128::from)
+                .or_else(|| v.as_i64().map(i128::from))
+        };
+        let integer_delta = before
+            .and_then(integer)
+            .zip(after.and_then(integer))
+            .map(|(a, b)| (b - a).to_string());
         self.changes.push(Change {
+            integer_delta,
             row: None,
             pointer: path.to_owned(),
             kind,
@@ -211,20 +227,85 @@ impl Scanner {
     }
 }
 
-// 只為索引借用原值，輸出順序取自原陣列，不受雜湊表的迭代順序影響。
-fn index_rows<'a>(rows: &'a [Value], key: &str, side: &str) -> Result<HashMap<&'a Value, usize>> {
+const KEY_PARTS: usize = 4;
+
+pub(crate) fn record_keys(key: &str) -> Result<Vec<String>> {
+    if !key.starts_with('[') {
+        validate_pointer(key)?;
+        return Ok(vec![key.to_owned()]);
+    }
+    ensure!(key.len() <= super::FIELD_POINTER_BYTES, "複合鍵過長");
+    let keys: Vec<String> = serde_json::from_str(key).context("複合鍵須為 JSON 路徑陣列")?;
+    ensure!(
+        (2..=KEY_PARTS).contains(&keys.len()),
+        "複合鍵須有 2 至 {KEY_PARTS} 個欄位"
+    );
+    for (i, path) in keys.iter().enumerate() {
+        validate_pointer(path)?;
+        ensure!(
+            !path.is_empty() && !keys[..i].contains(path),
+            "複合鍵欄位不可為空或重複"
+        );
+    }
+    Ok(keys)
+}
+
+// 以借用的值組成識別鍵，保留型別和欄位邊界，避免字串串接造成碰撞。
+#[derive(Hash, PartialEq, Eq)]
+struct RowKey<'a> {
+    parts: [&'a Value; KEY_PARTS],
+    len: usize,
+}
+
+impl<'a> RowKey<'a> {
+    fn read(row: &'a Value, keys: &[String]) -> Option<Self> {
+        let mut parts = [&Value::Null; KEY_PARTS];
+        for (i, key) in keys.iter().enumerate() {
+            parts[i] = row.pointer(key)?;
+        }
+        Some(Self {
+            parts,
+            len: keys.len(),
+        })
+    }
+
+    fn values(&self) -> &[&Value] {
+        &self.parts[..self.len]
+    }
+
+    fn output(&self) -> Value {
+        if self.len == 1 {
+            self.parts[0].clone()
+        } else {
+            Value::Array(self.values().iter().map(|v| (*v).clone()).collect())
+        }
+    }
+}
+
+fn index_rows<'a>(
+    rows: &'a [Value],
+    keys: &[String],
+    side: &str,
+) -> Result<HashMap<RowKey<'a>, usize>> {
     let mut index = HashMap::with_capacity(rows.len());
     for (i, row) in rows.iter().enumerate() {
-        let id = row
-            .pointer(key)
+        let id = RowKey::read(row, keys)
             .with_context(|| format!("{side}第 {} 筆缺少識別欄位", i + 1))?;
         ensure!(
-            id.is_string() || id.is_u64() || id.is_i64(),
+            id.values()
+                .iter()
+                .all(|v| v.is_string() || v.is_u64() || v.is_i64()),
             "{side}第 {} 筆識別值須為字串或整數",
             i + 1
         );
+        let limit = SizeLimit(PREVIEW_BYTES);
+        let fits = if id.len == 1 {
+            serde_json::to_writer(limit, id.parts[0])
+        } else {
+            serde_json::to_writer(limit, id.values())
+        };
         ensure!(
-            serde_json::to_writer(SizeLimit(PREVIEW_BYTES), id).is_ok(),
+            fits.is_ok(),
             "{side}第 {} 筆識別值超過 {PREVIEW_BYTES} 位元組",
             i + 1
         );
@@ -239,7 +320,7 @@ fn index_rows<'a>(rows: &'a [Value], key: &str, side: &str) -> Result<HashMap<&'
 
 impl Scanner {
     fn keyed(&mut self, left: Option<&Value>, right: Option<&Value>, key: &str) -> Result<()> {
-        validate_pointer(key)?;
+        let keys = record_keys(key)?;
         let a = left
             .and_then(Value::as_array)
             .context("基準資料的指定路徑須為陣列")?;
@@ -247,17 +328,17 @@ impl Scanner {
             .and_then(Value::as_array)
             .context("目前資料的指定路徑須為陣列")?;
         // 先驗證整批，不能在第一頁交付之後才發現有重複鍵。
-        let old = index_rows(a, key, "基準資料")?;
-        let new = index_rows(b, key, "目前資料")?;
+        let old = index_rows(a, &keys, "基準資料")?;
+        let new = index_rows(b, &keys, "目前資料")?;
         let mut path = String::new();
         for (i, record) in a.iter().enumerate() {
-            let id = record.pointer(key).unwrap();
-            let j = new.get(id).copied();
+            let id = RowKey::read(record, &keys).unwrap();
+            let j = new.get(&id).copied();
             let start = self.changes.len();
             self.visit(Some(record), j.map(|n| &b[n]), &mut path);
             for change in &mut self.changes[start..] {
                 change.row = Some(Row {
-                    key: id.clone(),
+                    key: id.output(),
                     before_index: Some(i),
                     after_index: j,
                 });
@@ -267,15 +348,15 @@ impl Scanner {
             }
         }
         for (j, record) in b.iter().enumerate() {
-            let id = record.pointer(key).unwrap();
-            if old.contains_key(id) {
+            let id = RowKey::read(record, &keys).unwrap();
+            if old.contains_key(&id) {
                 continue;
             }
             let start = self.changes.len();
             self.record(None, Some(record), "");
             if let Some(change) = self.changes.get_mut(start) {
                 change.row = Some(Row {
-                    key: id.clone(),
+                    key: id.output(),
                     before_index: None,
                     after_index: Some(j),
                 });
@@ -411,5 +492,35 @@ mod tests {
         }
         assert!(compare_records("[]", "[]", "", "/~2", 0).is_err());
         assert!(compare_records("{}", "{}", "/missing", "/id", 0).is_err());
+    }
+
+    #[test]
+    fn composite_keys_validate_all_rows_and_exact_integer_differences() -> Result<()> {
+        let keys = r#"["/id","/a~1b"]"#;
+        let before = json!([{"id":"1","a/b":3,"v":u64::MAX},{"id":1,"a/b":3,"v":1.5}]);
+        let after = json!([{"id":1,"a/b":3,"v":2.5},{"id":"1","a/b":3,"v":i64::MIN}]);
+        let diff = compare_records(&before.to_string(), &after.to_string(), "", keys, 0)?;
+        assert_eq!(diff["changes"][0]["integer_delta"], "-27670116110564327423");
+        assert_eq!(diff["changes"][0]["row"]["after_index"], 1);
+        assert!(diff["changes"][1].get("integer_delta").is_none());
+        for key in [
+            r#"[]"#,
+            r#"["/a"]"#,
+            r#"["/a","/a"]"#,
+            r#"["/a","/b","/c","/d","/e"]"#,
+            r#"["/a","/~3"]"#,
+            r#"["/a",1]"#,
+        ] {
+            assert!(compare_records("[]", "[]", "", key, 0).is_err());
+        }
+        for bad in [
+            json!([{"id":1}]),
+            json!([{"id":1,"a/b":null}]),
+            json!([{"id":1,"a/b":"x".repeat(125)}]),
+            json!([before[0], before[0]]),
+        ] {
+            assert!(compare_records("[]", &bad.to_string(), "", keys, 0).is_err());
+        }
+        Ok(())
     }
 }

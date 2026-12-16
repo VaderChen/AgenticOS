@@ -1,5 +1,11 @@
 # Desktop and apps
 
+## Desktop agents, Terminal and Office · 0.26.1216 build 1741
+
+Switch between account, API key and local providers. Office can install conversion tools through Terminal. Open SVGs in the image viewer and PDFs in the standalone reader. A trip cost calculator is included.
+
+In Terminal, ordinary `sudo` commands from the shared `agenticos` account now target root by default. Existing password checks and authorization rules still apply. Verify with `sudo id -u` and expect `0`.
+
 ## Agent chat and image editing · 0.26.1215 build 1740
 
 Choose an installed model, adjust reasoning effort and paste attachments in desktop chat. Rename or delete conversations from the sidebar menu.

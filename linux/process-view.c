@@ -146,13 +146,17 @@ enum { RESOURCE_ROWS = 256, RESOURCE_TOP = 100, RESOURCE_STEP = 43, RESOURCE_CEL
        RESOURCE_TAB_TOP = 52, RESOURCE_TAB_STEP = 42, MEMORY_HEADER = 74, MAP_STEP = 70,
        DELETED_FILE_HEADER = 42, DELETED_FILE_STEP = 65, GPU_STEP = 70, GPU_NARROW_STEP = 104 };
 enum MemorySource { MEMORY_NONE, MEMORY_ROLLUP, MEMORY_SMAPS };
-enum { MEMORY_RESIDENT, MEMORY_PSS, MEMORY_DETAILS, MEMORY_PEAK_RSS=MEMORY_DETAILS, MEMORY_PEAK_VIRTUAL,
-       MEMORY_VIRTUAL_SIZE, MEMORY_LOCKED, MEMORY_PAGE_TABLES, MEMORY_STATUS_END };
+enum { MEMORY_RESIDENT, MEMORY_PSS, MEMORY_DETAILS, MEMORY_PRIVATE=MEMORY_DETAILS, MEMORY_SHARED, MEMORY_PEAK_RSS, MEMORY_PEAK_VIRTUAL,
+       MEMORY_VIRTUAL_SIZE, MEMORY_LOCKED, MEMORY_PAGE_TABLES, MEMORY_PINNED, MEMORY_DATA,
+       MEMORY_STACK, MEMORY_CODE, MEMORY_LIBRARY, MEMORY_STATUS_END };
 static const struct { const char *key; unsigned label; } memory_fields[] = {
   {"mem",T_proc_memory_resident}, {"pss",T_proc_memory_pss},
+  {"private_rss",T_proc_memory_private_rss}, {"shared_rss",T_proc_memory_shared_rss},
   {"peak_rss",T_proc_memory_peak_rss}, {"peak_virtual",T_proc_memory_peak_virtual},
   {"virtual_size",T_proc_memory_virtual_size}, {"locked",T_proc_memory_locked},
-  {"page_tables",T_proc_memory_page_tables}, {"private_rss",T_proc_memory_private_rss},
+  {"page_tables",T_proc_memory_page_tables}, {"pinned",T_proc_memory_pinned},
+  {"virtual_data",T_proc_memory_virtual_data}, {"virtual_stack",T_proc_memory_virtual_stack},
+  {"virtual_code",T_proc_memory_virtual_code}, {"virtual_library",T_proc_memory_virtual_library},
   {"private_clean",T_proc_memory_private_clean}, {"private_dirty",T_proc_memory_private_dirty},
   {"shared_clean",T_proc_memory_shared_clean}, {"shared_dirty",T_proc_memory_shared_dirty},
   {"anonymous",T_proc_memory_anonymous}, {"pss_anon",T_proc_memory_pss_anon},
@@ -587,12 +591,74 @@ static void sort_snapshot(void) {
   }
   qsort(rows, (size_t)n, sizeof *rows, compare);
 }
+struct ProcessBounds {
+  uint64_t lower, upper;
+  bool has_lower, has_upper;
+};
+static bool within_bounds(struct ProcessBounds bounds,uint64_t value) {
+  return (!bounds.has_lower || value>=bounds.lower) &&
+         (!bounds.has_upper || value<=bounds.upper);
+}
 struct ProcessFilter {
   const char *text, *suffix;
-  unsigned uid, number, cpu_percent, rss_mib, threads, virt_mib, cpu_seconds;
-  bool by_cpu, by_rss, by_threads, by_virt, by_time;
+  unsigned uid, number;
+  struct ProcessBounds cpu, rss, threads, virt, time, age, nice;
+  uint64_t boot_ticks, hz;
+  bool resources;
   bool by_uid, numeric, parent, invalid;
 };
+static bool process_clock(uint64_t *boot_ticks,uint64_t *hz) {
+  struct timespec boot;
+  long ticks=sysconf(_SC_CLK_TCK);
+  if (ticks<=0 || clock_gettime(CLOCK_BOOTTIME,&boot) || boot.tv_sec<0) return false;
+  *hz=(uint64_t)ticks;
+  *boot_ticks=(uint64_t)boot.tv_sec * *hz + (uint64_t)boot.tv_nsec * *hz / 1000000000;
+  return true;
+}
+// 每次查詢只換算一次。比較時直接使用取樣值的單位。
+static bool process_threshold(const char **cursor,const struct ProcessFilter *q,
+                              const struct ProcessBounds *field,uint64_t *out) {
+  // Nice 的 -20 至 19 平移到 0 至 39，沿用無號上下限。
+  if (field==&q->nice) {
+    const char *digits=*cursor;
+    bool negative=*digits=='-';
+    if (negative || *digits=='+') digits++;
+    const char *end=digits+strspn(digits,"0123456789");
+    uint64_t magnitude;
+    if ((*end && *end!=' ') || !decimal(&digits,*end,negative ? 20 : 19,&magnitude)) return false;
+    *cursor=end;
+    *out=negative ? 20-magnitude : 20+magnitude;
+    return true;
+  }
+  const char *start=*cursor, *unit=start+strspn(start,"0123456789");
+  uint64_t value,scale=1;
+  if (!decimal(&start,*unit,UINT_MAX,&value)) return false;
+  size_t n=strcspn(unit," ");
+  if (field==&q->cpu) {
+    if (n && (n!=1 || *unit!='%')) return false;
+    scale=10;
+  } else if (field==&q->rss || field==&q->virt) {
+    if (!n) scale=1024;
+    else if (n!=3) return false;
+    else if (!strncasecmp(unit,"KiB",3)) scale=1;
+    else if (!strncasecmp(unit,"MiB",3)) scale=1024;
+    else if (!strncasecmp(unit,"GiB",3)) scale=1ULL<<20;
+    else if (!strncasecmp(unit,"TiB",3)) scale=1ULL<<30;
+    else return false;
+  } else if (n && (field==&q->time || field==&q->age)) {
+    if (n!=1) return false;
+    switch (*unit) {
+      case 's': case 'S': break;
+      case 'm': case 'M': scale=60; break;
+      case 'h': case 'H': scale=3600; break;
+      case 'd': case 'D': scale=86400; break;
+      default: return false;
+    }
+  } else if (n) return false;
+  *cursor=unit+n;
+  *out=value*scale;
+  return true;
+}
 static struct ProcessFilter process_filter(void) {
   struct ProcessFilter query = {.text=filter.text};
   const char *text = query.text;
@@ -608,35 +674,36 @@ static struct ProcessFilter process_filter(void) {
   }
   query.suffix=text;
   for (;;) {
-    unsigned *value;
-    bool *seen;
-    if (!strncasecmp(text,"cpu>=",5)) {
-      value=&query.cpu_percent;
-      seen=&query.by_cpu;
-      text+=5;
-    } else if (!strncasecmp(text,"rss>=",5)) {
-      value=&query.rss_mib;
-      seen=&query.by_rss;
-      text+=5;
-    } else if (!strncasecmp(text,"virt>=",6)) {
-      value=&query.virt_mib;
-      seen=&query.by_virt;
-      text+=6;
-    } else if (!strncasecmp(text,"time>=",6)) {
-      value=&query.cpu_seconds;
-      seen=&query.by_time;
-      text+=6;
-    } else if (!strncasecmp(text,"threads>=",9)) {
-      value=&query.threads;
-      seen=&query.by_threads;
-      text+=9;
-    } else break;
-    if (*seen || (!unsigned_field(&text,' ',value) && !unsigned_field(&text,'\0',value))) {
+    size_t n=strcspn(text,"<> ");
+    if ((text[n]!='<' && text[n]!='>') || text[n+1]!='=') break;
+    struct ProcessBounds *bounds;
+    if (n==3 && !strncasecmp(text,"cpu",n)) bounds=&query.cpu;
+    else if (n==3 && !strncasecmp(text,"age",n)) bounds=&query.age;
+    else if (n==3 && !strncasecmp(text,"rss",n)) bounds=&query.rss;
+    else if (n==4 && !strncasecmp(text,"nice",n)) bounds=&query.nice;
+    else if (n==4 && !strncasecmp(text,"virt",n)) bounds=&query.virt;
+    else if (n==4 && !strncasecmp(text,"time",n)) bounds=&query.time;
+    else if (n==7 && !strncasecmp(text,"threads",n)) bounds=&query.threads;
+    else break;
+    bool upper=text[n]=='<';
+    uint64_t *value=upper ? &bounds->upper : &bounds->lower;
+    bool *seen=upper ? &bounds->has_upper : &bounds->has_lower;
+    text+=n+2;
+    if (*seen || !process_threshold(&text,&query,bounds,value)) {
       query.invalid=true;
       return query;
     }
     *seen=true;
+    query.resources=true;
+    if (bounds->has_lower && bounds->has_upper && bounds->lower>bounds->upper) {
+      query.invalid=true;
+      return query;
+    }
     while (*text==' ') ++text;
+  }
+  if ((query.age.has_lower || query.age.has_upper) && !process_clock(&query.boot_ticks,&query.hz)) {
+    query.invalid=true;
+    return query;
   }
   query.text=text;
   if (!strncasecmp(text,"name:",5)) {
@@ -654,11 +721,19 @@ static struct ProcessFilter process_filter(void) {
 
 static bool matches_search(const struct Process *p,struct ProcessFilter query) {
   if (query.invalid || (query.by_uid && (!p->has_uid || p->uid!=query.uid))) return false;
-  if (query.by_cpu && (!p->state || p->cpu<0 || (unsigned)p->cpu/10<query.cpu_percent)) return false;
-  if (query.by_rss && (!p->state || p->rss==UINT64_MAX || p->rss/1024<query.rss_mib)) return false;
-  if (query.by_virt && (!p->state || p->virt/1024<query.virt_mib)) return false;
-  if (query.by_time && (!p->state || p->seconds<query.cpu_seconds)) return false;
-  if (query.by_threads && (!p->state || p->threads<query.threads)) return false;
+  if (query.resources) {
+    if (!p->state) return false;
+    if (query.hz && (p->start>query.boot_ticks ||
+        !within_bounds(query.age,(query.boot_ticks-p->start)/query.hz))) return false;
+    if ((query.cpu.has_lower || query.cpu.has_upper) &&
+        (p->cpu<0 || !within_bounds(query.cpu,(unsigned)p->cpu))) return false;
+    if ((query.rss.has_lower || query.rss.has_upper) &&
+        (p->rss==UINT64_MAX || !within_bounds(query.rss,p->rss))) return false;
+    if ((query.nice.has_lower || query.nice.has_upper) &&
+        (p->nice < -20 || p->nice > 19 || !within_bounds(query.nice,(uint64_t)(p->nice+20)))) return false;
+    if (!within_bounds(query.virt,p->virt) || !within_bounds(query.time,p->seconds) ||
+        !within_bounds(query.threads,p->threads)) return false;
+  }
   if (!*query.text) return true;
   if (query.parent) return p->state && p->parent==query.number;
   return query.numeric ? p->pid==query.number : p->state && strcasestr(p->name,query.text);
@@ -677,9 +752,10 @@ static bool refresh_in_same_order(void) {
     if (compare(&incoming.rows[first_index],&incoming.rows[last_index]) > 0) return false;
   }
   const struct Process *previous = NULL;
-  bool membership_changed=false;
   struct ProcessFilter query=process_filter();
-  bool dynamic=query.by_uid || query.by_cpu || query.by_rss || query.by_threads || filter.state!=PROCESS_ALL;
+  // 即使程序樣本完全相同，經過時間也可能跨越門檻。
+  bool membership_changed=query.age.has_lower || query.age.has_upper;
+  bool dynamic=query.by_uid || query.resources || filter.state!=PROCESS_ALL;
   for (int i = 0; i < current.count; ++i) {
     const struct Process *row = &current.rows[i];
     const struct Process *next = &incoming.rows[row->sample_index];
@@ -3166,11 +3242,10 @@ static void draw_process_detail(int x,int right,int h,const struct Process *p,bo
     label(x,87,tr(p ? T_proc_private : T_proc_gone),DIM,1,right);
     return;
   }
-  struct timespec boot;
-  long ticks=sysconf(_SC_CLK_TCK);
+  uint64_t boot_ticks,hz;
   char duration[70]="";
-  if (ticks>0 && p->start && !clock_gettime(CLOCK_BOOTTIME,&boot) && (uint64_t)boot.tv_sec>=p->start/(uint64_t)ticks) {
-    uint64_t minutes=((uint64_t)boot.tv_sec-p->start/(uint64_t)ticks)/60;
+  if (process_clock(&boot_ticks,&hz) && boot_ticks>=p->start) {
+    uint64_t minutes=(boot_ticks-p->start)/hz/60;
     snprintf(duration,sizeof duration,tr(T_monitor_uptime_value),(unsigned long long)(minutes/1440),
              (unsigned long long)(minutes/60%24),(unsigned long long)(minutes%60));
   }

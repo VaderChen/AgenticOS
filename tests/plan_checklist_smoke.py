@@ -86,6 +86,9 @@ def smoke(binary, root):
             assert all(item not in report for item in ["工具原文","參數不得外洩","無法解析"])
     plan["inspection"]["readings"][0] = None
     assert not search("準備", "failures")
+    assert search("tool:system_load", "unresolved")[0]["matched_step"]["failure_reference"] == ref
+    assert not search("準備", "unresolved")
+    assert not search("", "recovered")
     for query in ("", "整理", "讀取", key):
         hit, = search(query, "failures")
         assert hit["matched_step"]["failure_reference"] == ref
@@ -98,6 +101,71 @@ def smoke(binary, root):
     assert f"`{ref}`" in handoff()
     assert f"`{key}:2`" in handoff()
     assert json.loads(run("--plan-evidence", ref))["number"] == 3
+    assert not search("", "unresolved")
+    for query in ("讀取", "整理", "tool:system_load"):
+        recovered, = search(query, "recovered")
+        pair = recovered["matched_step"]
+        assert pair["step"] == 2 and pair["tool"] == "cli.system_load"
+        assert json.loads(run("--plan-evidence", pair["failure_reference"]))["number"] == 4
+        assert json.loads(run("--plan-evidence", pair["reading_reference"]))["state"] == "ok"
+    assert not search("準備", "recovered")
+    assert not search("tool:current_identity", "recovered")
+    current["readings"].append(reading("未知"))
+    snapshot("paused")
+    assert search("", "recovered")[0]["matched_step"] == pair
+    # 路徑或參數不同，以及結果無法解析，皆不應誤判已恢復。
+    current["readings"].extend([failed, dict(reading('{"exit_code":0}'), path="/other"),
+                                dict(reading('{"exit_code":0}'), arguments={"x":"a"}),
+                                reading("未知")])
+    snapshot("paused")
+    assert search("tool:cli.system_load", "unresolved")[0]["matched_step"]["failure_reference"] == ref
+    assert not search("tool:current_identity", "unresolved")
+    assert not search("", "recovered")
+    plan["steps"][0]["readings"] = [reading('{"exit_code":0}')]
+    snapshot("paused")
+    assert not search("", "recovered")
+    del plan["steps"][0]["readings"]
+    regression, = search("tool:system_load", "regressed")
+    hit = regression["matched_step"]
+    assert hit["success_reference"] == pair["reading_reference"]
+    assert hit["reading_reference"] == hit["failure_reference"] == ref
+    assert not search("準備", "regressed") and not search("tool:current_identity", "regressed")
+    assert "工具失敗內容" not in json.dumps(regression, ensure_ascii=False)
+    # 早期失敗已恢復，不能與之後的單次失敗配對。
+    assert not search("", "repeated")
+    current["readings"].extend([dict(failed, path="/other"), dict(failed, arguments={"x":"a"})])
+    snapshot("paused")
+    assert not search("", "repeated")
+    current["readings"].extend([reading('{"exit_code":2}'), reading("未知")])
+    snapshot("paused")
+    repeated, = search("tool:system_load", "repeated")
+    pair = repeated["matched_step"]
+    assert pair["failure_reference"] == ref
+    latest = search("", "regressed")[0]["matched_step"]
+    assert latest["success_reference"] == hit["success_reference"]
+    assert latest["reading_reference"] == pair["reading_reference"]
+    assert json.loads(run("--plan-evidence", pair["reading_reference"]))["number"] == len(current["readings"]) - 1
+    assert not search("準備", "repeated") and not search("tool:current_identity", "repeated")
+    assert "工具失敗內容" not in json.dumps(repeated, ensure_ascii=False)
+    current["readings"].append(reading('{"exit_code":0}'))
+    snapshot("running")
+    assert not search("", "repeated")
+    # 其他參數的失敗仍存在，恢復主呼叫後應回到下一筆。
+    other = search("", "regressed")[0]["matched_step"]
+    assert other["success_reference"] != hit["success_reference"]
+    current["readings"].extend([dict(reading('{"exit_code":0}'), path="/other"),
+                                dict(reading('{"exit_code":0}'), arguments={"x":"a"})])
+    snapshot("running")
+    assert not search("", "regressed")
+    del current["readings"][-3:]
+    snapshot("cancelled")
+    assert not search("", "repeated") and not search("", "regressed")
+    assert not search("", "unresolved") and search("", "failures")
+    current["result"] = "已結束"
+    snapshot("running")
+    assert not search("", "unresolved")
+    assert not search("", "repeated") and not search("", "regressed")
+    current["result"] = None
     del current["readings"]
     snapshot("running")
     run("--plan-evidence", ref, ok=False)

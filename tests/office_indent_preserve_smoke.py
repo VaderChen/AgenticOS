@@ -38,3 +38,25 @@ for ns, attrs in [(W, 'x:leftChars="150"'), (W, 'x:start="240"'),
     assert paragraph_indent(result, ns, "indentLeft") == "unsupported"
 
 print("DOCX 與 PPTX 保留首行、懸掛、層級、自訂縮排與單側修改通過")
+
+for ns, attrs in [(W, 'x:left="480" x:hanging="360"'), (A, 'marL="304800" indent="-228600"')]:
+    part = paragraph(ns, attrs)
+    assert paragraph_indent(part.root, ns, "indentFirst") == "-18"
+    for value in ("12", "-7", "0", "inherit"):
+        patch_indent(part, ns, part.root, {"text":"正文","indentFirst":value}, ["indentFirst"])
+        part = XmlPart(part.bytes(), (tag(ns, "pPr"), tag(W, "ind")))
+        assert paragraph_indent(part.root, ns, "indentFirst") == value
+        assert paragraph_indent(part.root, ns, "indentLeft") == "24"
+        if ns == W:
+            attrs = part.root.find(".//" + tag(W,"ind")).attrib
+            assert not (tag(W,"firstLine") in attrs and tag(W,"hanging") in attrs)
+
+for ns, attrs in [(W,'x:firstLineChars="200"'),(W,'x:hangingChars="150"'),
+                  (W,'x:firstLine="120" x:hanging="60"'),(A,'indent="-12701"')]:
+    part = paragraph(ns, attrs)
+    assert paragraph_indent(part.root,ns,"indentFirst") == "unsupported"
+    patch_indent(part,ns,part.root,{"text":"正文","indentLeft":"6"},["indentLeft"])
+    new = XmlPart(part.bytes()).root
+    for original, updated in zip(part.root.iter(),new.iter()):
+        assert original.attrib.items() <= updated.attrib.items()
+print("切換首行、懸掛、歸零、繼承及保留字元縮排通過")

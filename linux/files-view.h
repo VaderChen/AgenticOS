@@ -11,7 +11,7 @@ enum FileAction { FILE_COPY, FILE_CUT, FILE_PASTE, FILE_PASTE_KEEP_BOTH, FILE_DU
                   FILE_UNDO_RENAME, FILE_FAVORITE, FILE_RESTORE, FILE_OPEN_WITH,
                   FILE_GIT_STATUS, FILE_SVN, FILE_PRINT, FILE_GROUP_SELECTION, FILE_SHOW_LINK_TARGET, FILE_RESTORE_TO,
                   FILE_COPY_TO, FILE_MOVE_TO, FILE_PASTE_LINK, FILE_CREATE_MANIFEST, FILE_OPEN_ENTRY, FILE_PREVIEW_ENTRY, FILE_SELECT_FILES, FILE_SELECT_FOLDERS,
-                  FILE_SELECT_CATEGORY, FILE_SELECT_SIZE, FILE_SELECT_STEM, FILE_SELECT_EXTENSION, FILE_ACTIONS };
+                  FILE_SELECT_NEWER, FILE_SELECT_OLDER, FILE_SELECT_LARGER, FILE_SELECT_SMALLER, FILE_SELECT_DAY, FILE_SELECT_CATEGORY, FILE_SELECT_SIZE, FILE_SELECT_STEM, FILE_SELECT_EXTENSION, FILE_ACTIONS };
 enum FolderAction { FOLDER_OPEN, FOLDER_TAB, FOLDER_PARENT, FOLDER_TERMINAL, FOLDER_SEARCH, FOLDER_TOGGLE, FOLDER_REFRESH,
                     FOLDER_NEW, FOLDER_NEW_FILE, FOLDER_RENAME, FOLDER_CUT, FOLDER_COPY, FOLDER_PASTE,
                     FOLDER_PASTE_KEEP_BOTH, FOLDER_PASTE_LINK, FOLDER_COPY_TO, FOLDER_MOVE_TO, FOLDER_DUPLICATE, FOLDER_SYMLINK, FOLDER_COPY_PATH,
@@ -36,8 +36,14 @@ void files_open_trash(void);
 bool files_open_default_settings(void);
 bool files_open_target(const char *path,bool folder);
 bool files_reveal(const char *path);
+bool files_reader_supported(const char *path);
 bool files_open_preview(const char *path);
 void files_open_directory(const char *path);
+int files_reader_fd(unsigned slot);
+void files_reader_close(unsigned id);
+void files_reader_draw(unsigned id,int w,int h);
+void files_reader_tap(unsigned id,int x,int y,int h);
+bool files_reader_key(unsigned id,unsigned key,bool down);
 void files_open_image(const char *path);
 void files_open_mount(const char *id, bool analyze);
 bool files_can_unmount(const char *path);

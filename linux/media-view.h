@@ -6,6 +6,7 @@ enum { APP_MEDIA_FRAME = 'Y' };
 #define MEDIA_APP_ID "media.player"
 void media_view_open(void);
 size_t media_tracks_snapshot(unsigned char *out,size_t capacity,bool subtitles);
+unsigned char media_playback_volume(unsigned code,unsigned char *level);
 unsigned char media_playback_speed(void);
 unsigned char media_playback_request(const char *op,size_t length,unsigned char id[8]);
 bool media_playback_observe(const char id[8],unsigned char out[2]);

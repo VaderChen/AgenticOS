@@ -21,11 +21,17 @@ struct Request {
     flags: String,
     replacement: Option<String>,
     #[serde(default, deserialize_with = "only_string")]
+    format: Option<String>,
+    #[serde(default, deserialize_with = "only_string")]
     only: Option<String>,
     #[serde(default)]
     records: bool,
     #[serde(default, deserialize_with = "only_string")]
     frequency: Option<String>,
+    #[serde(default, deserialize_with = "only_string")]
+    values: Option<String>,
+    #[serde(default, deserialize_with = "only_string")]
+    unique: Option<String>,
     #[serde(default)]
     csv: bool,
     #[serde(default)]
@@ -154,16 +160,19 @@ fn evaluate(
         "旗標僅接受 i、m、s"
     );
     ensure!(
-        req.replacement.as_ref().is_none_or(|s| s.len() <= 512),
-        "取代範本上限 512 位元組"
+        req.replacement.iter().chain(&req.format).all(|s| s.len() <= 512),
+        "範本上限 512 位元組"
     );
     ensure!(
         u8::from(req.records)
             + u8::from(req.frequency.is_some())
+            + u8::from(req.values.is_some())
+            + u8::from(req.unique.is_some())
             + u8::from(req.csv)
             + u8::from(req.split)
             + u8::from(req.lines.is_some())
             + u8::from(req.replacement.is_some())
+            + u8::from(req.format.is_some())
             <= 1,
         "統計、篩行、擷取、切分與取代只能選一種"
     );
@@ -173,6 +182,7 @@ fn evaluate(
         "僅保留符合行可指定前後文，最多 20 行"
     );
     ensure!(req.only.is_none() || req.replacement.is_some(), "指定筆次需要取代範本");
+    ensure!(req.format.as_deref() != Some(""), "請輸入擷取範本");
     let selected = req.only.as_deref().map(selection).transpose()?;
     let re = RegexBuilder::new(&req.pattern)
         .case_insensitive(req.flags.contains('i'))
@@ -182,15 +192,17 @@ fn evaluate(
         .dfa_size_limit(1024 * 1024)
         .build()?;
     ensure!(re.captures_len() <= 33, "捕獲群組上限 32 個");
-    let frequency = req.frequency.as_deref().map(|key| {
+    let group = req.frequency.as_ref().or(req.values.as_ref()).or(req.unique.as_ref()).map(|key| {
+        let key = key.as_str();
         let index = if !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()) {
             key.parse::<usize>().ok().filter(|&i| i < re.captures_len())
         } else {
             re.capture_names().position(|name| name == Some(key))
         };
-        index.context("統計群組無效，請輸入 0、群組編號或名稱")
+        index.context("捕獲群組無效，請輸入 0、群組編號或名稱")
     }).transpose()?;
     // 借用原文，未參與的群組與空字串分開計數。保留首次出現的順序以處理同票。
+    let mut values = Vec::new();
     let mut counts = std::collections::HashMap::new();
     // 每個位置只轉換一次，包含巢狀群組和零寬度比對。
     let mut indices = Vec::new();
@@ -231,9 +243,17 @@ fn evaluate(
         check()?;
         ensure!(count < MAX_MATCHES, "比對超過 2048 筆，請縮小範圍");
         let m = cap.get(0).unwrap();
-        if let Some(index) = frequency {
+        if let Some(index) = group {
             let value = cap.get(index).map(|v| v.as_str());
-            counts.entry(value).or_insert((0usize, count)).0 += 1;
+            if req.values.is_some() {
+                values.push(value);
+            } else {
+                let entry = counts.entry(value).or_insert((0usize, count));
+                if req.unique.is_some() && entry.0 == 0 {
+                    values.push(value);
+                }
+                entry.0 += 1;
+            }
         }
         if req.split {
             parts.push(Value::from(&req.text[tail..m.start()]));
@@ -271,6 +291,14 @@ fn evaluate(
             }
             records.push(Value::Object(row));
         }
+        if let Some(template) = &req.format {
+            // 即使前一筆展開成空字串，也保留兩筆之間的分隔。
+            if count != 0 {
+                preview.push('\n');
+            }
+            cap.expand(template, &mut preview);
+            ensure!(preview.len() <= 65536, "範本擷取結果超過 64 KiB");
+        }
         if let Some(template) = req.replacement.as_ref().filter(|_| chosen) {
             preview.push_str(&req.text[tail..m.start()]);
             cap.expand(template, &mut preview);
@@ -288,12 +316,16 @@ fn evaluate(
     let end = req.offset + matches.len();
     let mut result = json!({"count":count,"offset":req.offset,"next_offset":(end<count).then_some(end),
         "groups":re.capture_names().collect::<Vec<_>>(),"matches":matches,
-        "preview":(req.csv || req.replacement.is_some()).then_some(preview)});
+        "preview":(req.csv || req.format.is_some() || req.replacement.is_some()).then_some(preview)});
     if let Some(set) = selected {
         ensure!(set.len() <= count, "指定的取代筆次超出比對範圍");
         result["selected_count"] = json!(set.iter().filter(|&&v| v).count());
     }
-    if frequency.is_some() {
+    if req.values.is_some() || req.unique.is_some() {
+        ensure!(serde_json::to_vec(&values)?.len() <= 65536, "群組清單超過 64 KiB");
+        result["values"] = json!(values);
+    }
+    if req.frequency.is_some() {
         let mut rows: Vec<_> = counts.into_iter().collect();
         rows.sort_unstable_by_key(|&(_, (n, first))| (std::cmp::Reverse(n), first));
         let rows: Vec<_> = rows.into_iter()
@@ -318,9 +350,11 @@ fn evaluate(
 
 pub(crate) enum Transform {
     Frequency(String),
+    Values(String, bool),
     Records,
     Csv,
     Split,
+    Format(String),
     Replace(String, Option<String>),
     Lines(LineMode, usize),
 }
@@ -339,6 +373,14 @@ pub(crate) fn transform(
         ..Default::default()
     };
     let key = match mode {
+        Transform::Values(group, unique) => {
+            if unique {
+                request.unique = Some(group);
+            } else {
+                request.values = Some(group);
+            }
+            "values"
+        }
         Transform::Frequency(group) => {
             request.frequency = Some(group);
             "frequencies"
@@ -358,6 +400,10 @@ pub(crate) fn transform(
         Transform::Lines(mode, context) => {
             request.lines = Some(mode);
             request.context = context;
+            "preview"
+        }
+        Transform::Format(template) => {
+            request.format = Some(template);
             "preview"
         }
         Transform::Replace(template, only) => {
@@ -387,7 +433,7 @@ fn input() -> Result<String> {
 pub fn cli(args: &[String]) -> Result<()> {
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "agenticos --regex 模式 [--flags ims] [--replace 取代範本 [--only 2,4-6] | --frequency 群組 | --records | --csv | --split | --lines keep|exclude] [--context 行數] [--offset 起始筆數]\n從標準輸入讀取 UTF-8 文字，輸出 JSON。省略全部參數時從標準輸入讀取 JSON 要求。\ni 忽略大小寫，m 多行，s 讓點號比對換行。--frequency 用 0 統計完整比對或指定群組編號、名稱，依次數遞減回傳 frequencies。--records 將所有比對的捕獲群組輸出為 records 物件陣列。--csv 將群組依模式順序輸出為含欄名的 CSV，結果在 preview。--split 依比對切分為 parts 字串陣列，保留空欄。--lines keep 保留符合行，可加 --context 0 至 20。--lines exclude 排除符合行。逐行比對，preview 保留原換行。--only 依全文比對順序指定筆次，從 1 起算。取代可用 $1、${{name}}、$$。"
+            "agenticos --regex 模式 [--flags ims] [--replace 取代範本 [--only 2,4-6] | --format 擷取範本 | --values 群組 | --unique 群組 | --frequency 群組 | --records | --csv | --split | --lines keep|exclude] [--context 行數] [--offset 起始筆數]\n從標準輸入讀取 UTF-8 文字，輸出 JSON。省略全部參數時從標準輸入讀取 JSON 要求。\ni 忽略大小寫，m 多行，s 讓點號比對換行。--values 依序擷取群組至 values，--unique 僅保留首次出現的值。--frequency 用 0 統計完整比對或指定群組編號、名稱，依次數遞減回傳 frequencies。--records 將所有比對的捕獲群組輸出為 records 物件陣列。--csv 將群組依模式順序輸出為含欄名的 CSV，結果在 preview。--split 依比對切分為 parts 字串陣列，保留空欄。--lines keep 保留符合行，可加 --context 0 至 20。--lines exclude 排除符合行。逐行比對，preview 保留原換行。--only 依全文比對順序指定筆次，從 1 起算。--format 僅輸出各筆符合的範本展開結果，以換行分隔。範本可用 $1、${{name}}、$$。"
         );
         return Ok(());
     }
@@ -412,6 +458,8 @@ pub fn cli(args: &[String]) -> Result<()> {
             }
             let value = options.next().context("缺少選項值")?;
             match key.as_str() {
+                "--values" if req.values.is_none() => req.values = Some(value.clone()),
+                "--unique" if req.unique.is_none() => req.unique = Some(value.clone()),
                 "--frequency" if req.frequency.is_none() => req.frequency = Some(value.clone()),
                 "--lines" => {
                     ensure!(req.lines.is_none(), "不可重複指定 --lines");
@@ -424,6 +472,7 @@ pub fn cli(args: &[String]) -> Result<()> {
                 "--context" => req.context = value.parse().context("前後文行數無效")?,
                 "--flags" => req.flags = value.clone(),
                 "--only" if req.only.is_none() => req.only = Some(value.clone()),
+                "--format" if req.format.is_none() => req.format = Some(value.clone()),
                 "--replace" => req.replacement = Some(value.clone()),
                 "--offset" => req.offset = value.parse().context("起始筆數無效")?,
                 _ => bail!("未知選項"),

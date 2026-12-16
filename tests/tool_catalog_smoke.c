@@ -94,6 +94,24 @@ int main(int argc,char **argv) {
   initial = catalog.nonce;
   assert(!*tool_log_editor() && !*catalog.query && catalog.pending);
 
+  clipboard_copy("multi:cli.json_tools|cli.fake|cli.json_tools|cli.calculate");
+  shortcut(KEY_PASTE);
+  tool_catalog_tick(hal.millis());
+  tool_catalog_tick(catalog.due);
+  assert(outgoing[0]=='m' && catalog.requesting_ranks);
+  assert(!read_list("1\t0\t2\ncli.a\n",false));
+  assert(!read_list("1\t0\t1111111\ncli.a\n",false));
+  snprintf(response,sizeof response,"c\t%u\t2\t1\t1012\ncli.json_tools\ncli.calculate\n",catalog.nonce);
+  on_frame(TOOL_LOG_FRAME,response);
+  TaskLabel label;
+  assert(task_label(1,label)>0 && !strcmp(label,"1,3"));
+  assert(task_label(0,label)>0 && !strcmp(label,"2"));
+  assert(list(WIDTH,HEIGHT).area.y==TOP+ROW);
+  draw();
+  assert(read_list("1\t0\ncli.extra\n",true) && !strcmp(catalog.ranks,"1012"));
+  tap_hint(T_hint_clear_search);
+  assert(!*catalog.ranks && list(WIDTH,HEIGHT).area.y==TOP);
+  initial = catalog.nonce;
   clipboard_copy("語言");
   shortcut(KEY_PASTE);
   assert(!strcmp(tool_log_editor(),"語言"));

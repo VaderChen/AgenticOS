@@ -3,6 +3,7 @@
 #endif
 #ifdef AGENTICOS_LINUX
 #include "../linux/controls.h"
+#include "../linux/installer/view.h"
 #include "../linux/theme-runtime.h"
 #include "../linux/collection.h"
 #include "../linux/clipboard.h"
@@ -52,6 +53,7 @@
 #include "../linux/hardware-view.h"
 #include "../linux/monitor-view.h"
 #include "../linux/terminal.h"
+#include "../linux/installer/provider-view.h"
 #include "../linux/tool-log.h"
 #include "../linux/quick-launch.h"
 #include "../linux/clipboard-view.h"
@@ -198,6 +200,10 @@ enum { INPUT_METHOD_FRAME = 0x01 };
 static unsigned selected_ime[UI_LANGUAGE_COUNT], preferred_ime[UI_LANGUAGE_COUNT], shortcut_modifiers;
 static bool shift_tap, use_katakana;
 static char smart_zhuyin_preview[IME_CANDIDATE_BYTES];
+enum { SMART_PAGE = 7 };
+static unsigned smart_choice;
+static struct ZhuyinEdit smart_edit;
+static bool zhuyin_paged;
 static void reset_ime(unsigned index);
 #endif
 static unsigned choices[256], choice_count, choice_page;
@@ -411,6 +417,7 @@ static bool archive_search_available;
 static bool context_compaction_available;
 static bool thread_edit_available;
 static bool pending_reply_search_available;
+static bool parked_reply_search_available;
 static unsigned thread_edit_nonce;
 static struct {
     char id[sizeof active], title[sizeof threads[0].title], input[DRAFT];
@@ -2262,27 +2269,50 @@ static void candidate_label(char *buf, size_t cap) {
         return;
 #ifdef AGENTICOS_LINUX
     if (ime == IME_SMART_ZHUYIN) {
-        append(buf, cap, smart_zhuyin_preview);
+        // 游標只放在顯示文字中，提交時一律取未加標記的組字。
+        size_t at=smart_edit.byte[smart_edit.cursor];
+        if (composing[smart_edit.cursor] && at<length(smart_zhuyin_preview)) {
+            char prefix[IME_CANDIDATE_BYTES];
+            copy(prefix,sizeof prefix,smart_zhuyin_preview);
+            prefix[at]=0;
+            append(buf,cap,prefix);
+            append(buf,cap,"│");
+            append(buf,cap,smart_zhuyin_preview+at);
+        } else append(buf, cap, smart_zhuyin_preview);
         return;
     }
-    if (ime == IME_JAPANESE) {
-        japanese_reading(composing, buf, cap, use_katakana);
-        return;
-    }
-    if (ime == IME_KOREAN) {
-        korean_reading(composing, buf, cap);
+    if (ime==IME_JAPANESE || ime==IME_KOREAN) {
+        char text[IME_CANDIDATE_BYTES];
+        size_t offsets[IME_CODE_MAX+1];
+        ime_reading_map(ime,composing,text,sizeof text,use_katakana,offsets);
+        size_t pos=smart_edit.cursor;
+        while (composing[pos] && offsets[pos]==(size_t)-1) ++pos;
+        if (composing[pos]) {
+            char saved=text[offsets[pos]];
+            text[offsets[pos]]=0;
+            append(buf,cap,text);
+            append(buf,cap,"│");
+            text[offsets[pos]]=saved;
+            append(buf,cap,text+offsets[pos]);
+        } else append(buf,cap,text);
         return;
     }
     if (ime == IME_ZHUYIN) {
         const unsigned mark[] = {0, 0, 0x02ca, 0x02c7, 0x02cb, 0x02d9};
         for (const char *p = composing; *p; p++) {
+            if (p==composing+smart_edit.cursor) append(buf,cap,"│");
             unsigned cp = zhuyin_symbol(*p);
             if (!cp) cp = mark[zhuyin_tone(*p)];
             if (cp) append_unicode(buf, cap, cp);
         }
-    } else
-#endif
-        append(buf, cap, composing);
+    } else {
+        for (const char *p=composing;*p;++p) {
+            if (p==composing+smart_edit.cursor) append(buf,cap,"│");
+            append_unicode(buf,cap,*p);
+        }
+    }
+#else
+    append(buf,cap,composing);
     append(buf, cap, "  ");
     for (unsigned j = 0; j < 5 && choice_page + j < choice_count; j++) {
         char digit[3] = {(char)('1' + j), '.', 0};
@@ -2290,6 +2320,7 @@ static void candidate_label(char *buf, size_t cap) {
         append_unicode(buf, cap, choices[choice_page + j]);
         append(buf, cap, " ");
     }
+#endif
 }
 static void rounded_box(int x,int y,int w,int h,int r,unsigned c) {
 #ifdef AGENTICOS_LINUX
@@ -2707,8 +2738,20 @@ static void home_draw(void) {
     if (reply_question_can_reveal()) control_icon_action(home_question_box(),IC_CHAT,T_reply_question_title,false);
 #endif
 }
+#ifdef AGENTICOS_LINUX
+static char agent_input[DRAFT];
+static bool agent_focused(void) {
+    return desktop_official_agent() && window_focus()==WIN_NONE && !windows_desktop_showing();
+}
+static void agent_flush_input(void) {
+    if (!*agent_input) return;
+    terminal_agent_text(agent_input,false);
+    agent_input[0]=0;
+}
+#endif
 static char *editor(void) {
 #ifdef AGENTICOS_LINUX
+    if (agent_focused()) return agent_input;
     if (window_focus()==WIN_MEMORY && memory_view_editor()) return memory_view_editor();
     if (window_focus()==WIN_THREAD_OPTIONS && thread_options_editor()) return thread_options_editor();
     if (window_focus()==WIN_QUICK_LAUNCH) return quick_launch_editor();
@@ -2759,19 +2802,19 @@ static void chat_page_request(enum ChatPageDirection direction) {
     chat_paging.sent = hal.millis();
     dirty = true;
 }
-enum { CHAT_CAPTION_HEIGHT = 32 };
+
 static bool chat_is_framed(struct DockWorkspace area) {
-    return desktop_agent() && !apps && !console && area.w >= 1000 && area.h >= 560;
+    return desktop_agent() && !apps && !console && area.w >= 720 && area.h >= 440;
 }
+bool desktop_chat_framed(void) { return chat_is_framed(shell_dock_workspace(width,height)); }
 struct DockWorkspace desktop_chat_workspace(int w,int h) {
     struct DockWorkspace area = shell_dock_workspace(w,h);
     if (chat_is_framed(area)) {
-        int inset = (area.w-clamp(area.w*91/100,900,1520))/2;
-        int top = clamp(area.h/30,16,38);
-        area.x += inset;
-        area.y += top+CHAT_CAPTION_HEIGHT;
-        area.w -= 2*inset;
-        area.h -= 2*top+CHAT_CAPTION_HEIGHT;
+        int inset = area.w<1000 ? 8 : (area.w-clamp(area.w*91/100,900,1520))/2;
+        int top = area.h<560 ? 6 : clamp(area.h/30,16,38);
+        area = windows_chat_area((struct DockWorkspace){
+            area.x+inset-2,area.y+top,area.w-2*inset+4,area.h-2*top+4
+        });
     }
     return area;
 }
@@ -3674,6 +3717,7 @@ static void thread_options_frame(const char *text) {
         }
         return;
     }
+    if (same(text,"parked-search")) { parked_reply_search_available = true; return; }
     if (same(text,"resume-search")) { pending_reply_search_available = true; return; }
     if (same(text,"archive-search")) { archive_search_available = true; return; }
     if (same(text,"context-compaction")) { context_compaction_available = true; return; }
@@ -3790,7 +3834,47 @@ static void chat_image_frame(const char *text) {
     }
     ++picture->parts;
 }
+static void chat_choose_mode(int row);
+static char agent_provider[24];
+static bool agent_client(void) {
+    return same(agent_provider,"codex") || same(agent_provider,"claudecode") ||
+           same(agent_provider,"antigravity");
+}
+bool desktop_official_agent(void) {
+    return desktop_agent() && !apps && !console && agent_client();
+}
+static const char *chat_agent_caption(void) {
+    if (same(agent_provider,"codex")) return "OpenAI Codex";
+    if (same(agent_provider,"claudecode")) return "Claude Code";
+    if (same(agent_provider,"antigravity")) return "Google Antigravity";
+    if (same(agent_provider,"openai")) return "OpenAI";
+    if (same(agent_provider,"claude")) return "Claude";
+    if (same(agent_provider,"custom")) return tr(T_provider_custom);
+    if (same(agent_provider,"local")) return tr(T_provider_local_llm);
+    return tr(T_assistant_name);
+}
+const char *desktop_provider_name(void) {
+    return *agent_provider ? chat_agent_caption() : tr(T_provider_unset);
+}
 static void chat_edit_frame(const char *text) {
+    if (same(text,"desktop-provider-host")) {
+        linux_host_provider_settings=true;
+        return;
+    }
+    if (!strncmp(text,"desktop-provider\t",17)) {
+        if (!same(agent_provider,text+17)) {
+            if (*agent_provider && chat_image_prompt(draft)) chat_choose_mode(0);
+            if (agent_client()) terminal_agent_close();
+            agent_input[0]=0;
+            copy(agent_provider,sizeof agent_provider,text+17);
+            if (agent_focused()) desktop_discard_input();
+            dialogue_target[0]=0;
+            chat_efforts(default_efforts);
+            linux_close_chat_choices();
+            dirty=true;
+        }
+        return;
+    }
     if (!strncmp(text,"desktop-models",14) && (!text[14] || text[14]=='\t')) {
         chat_model_list(&dialogue_models,text+14);
         dirty=true;
@@ -4147,13 +4231,104 @@ static struct ControlHint hovered_control(void) {
     // 純指標切換不顯示提示，也不讓底下的桌面重繪。
     return hit.text ? (struct ControlHint){0} : hit;
 }
+enum { AGENT_BAR=52, AGENT_PREFS, AGENT_KEYBOARD, AGENT_RESTART };
+// 終端的組字預覽會在游標上、下方切換，候選窗需避開兩者。
+static int agent_preview_top(int cursor,int cell,int h) {
+    return clamp(cursor>=AGENT_BAR+48 ? cursor-44 : cursor+cell+4,AGENT_BAR+4,h-44);
+}
+// 以文字插入點定位，單列高度與點擊範圍共用。螢幕鍵盤已有候選列。
+struct SmartPanel {
+    struct ControlRect box;
+    int step;
+    unsigned rows;
+};
+static struct SmartPanel smart_panel(void) {
+    if (!choice_count || !*composing || keyboard_visible() ||
+        screen_guard_active() || power_waiting() || *deleting_id || mode_menu ||
+        shell_menu_active() || linux_context_menu_active() || windows_switcher_active() ||
+        windows_adjusting() || window_fullscreen_id()!=WIN_NONE || width<128 || height<164)
+        return (struct SmartPanel){0};
+    unsigned rows=desktop_keyboard_candidates();
+    if (!rows) return (struct SmartPanel){0};
+    int x=caret_drawn ? caret_last_x : width/2-58;
+    int y=caret_drawn ? caret_last_y : height-56;
+    int cell=22;
+    if (agent_focused()) {
+        struct DockWorkspace a=desktop_chat_workspace(width,height);
+        if (terminal_agent_cursor(&x,&y,&cell)) {
+            x+=a.x;
+            y+=AGENT_BAR;
+            int preview=agent_preview_top(y,cell,a.h);
+            if (preview<y) {
+                cell+=y-preview;
+                y=preview;
+            } else cell=preview+40-y;
+            y+=a.y;
+        }
+    }
+    // 末頁候選不足時仍固定翻頁按鈕位置。
+    int slots=choice_count<SMART_PAGE ? (int)choice_count : SMART_PAGE;
+    int step=clamp((height-52)/slots,16,34);
+    int h=step*slots+40, w=112;
+    int below=y+cell+6, above=y-h-6;
+    int top=below+h<=height-6 ? below : above;
+    if (top<6 && below+h>height-6) x=x+w+20<=width ? x+12 : x-w-12;
+    return (struct SmartPanel){{clamp(x-4,6,width-w-6),clamp(top,6,height-h-6),w,h},step,rows};
+}
+static void draw_smart_panel(void) {
+    struct SmartPanel panel=smart_panel();
+    if (!panel.rows) return;
+    struct ControlRect b=panel.box;
+    linux_protect_retained_rect(b.x,b.y,b.w,b.h);
+    control_face(b.x,b.y,b.w,b.h,false);
+    for (unsigned i=0;i<panel.rows;++i) {
+        const int y=b.y+5+(int)i*panel.step;
+        bool selected=choice_page+i==smart_choice;
+        char number[]={(char)('1'+i),0}, word[8]={0};
+        desktop_keyboard_candidate(i,word,sizeof word);
+        if (selected) {
+            control_row(b.x+5,y,b.w-10,panel.step,true);
+            linux_icon(IC_FORWARD,b.x+34,y+(panel.step-14)/2,14,ACCENT,0);
+        }
+        control_fit_caption((struct ControlRect){b.x+8,y,24,panel.step},number,DIM,14,true);
+        control_fit_caption((struct ControlRect){b.x+48,y,48,panel.step},word,selected ? ACCENT : INK,20,true);
+    }
+    int y=b.y+b.h-32;
+    rect(b.x+8,y,b.w-16,1,LINE);
+    unsigned page=choice_page/SMART_PAGE+1, pages=(choice_count+SMART_PAGE-1)/SMART_PAGE;
+    char info[24];
+    snprintf(info,sizeof info,"%u / %u",page,pages);
+    control_fit_caption((struct ControlRect){b.x+25,y,b.w-50,30},info,DIM,13,true);
+    linux_icon(IC_BACK,b.x+9,y+8,14,page>1 ? ACCENT : LINE,0);
+    linux_icon(IC_FORWARD,b.x+b.w-23,y+8,14,page<pages ? ACCENT : LINE,0);
+}
+static bool smart_panel_hit(int x,int y,bool activate) {
+    struct SmartPanel panel=smart_panel();
+    struct ControlRect b=panel.box;
+    if (!panel.rows || !control_contains(b,x,y)) return false;
+    if (activate) {
+        int offset=y-b.y-5;
+        if (offset>=0 && offset<(int)panel.rows*panel.step)
+            desktop_choose_candidate((unsigned)(offset/panel.step));
+        else if (y>=b.y+b.h-32 && (x<b.x+30 || x>=b.x+b.w-30))
+            desktop_page_candidates(x<b.x+30);
+    }
+    return true;
+}
 static enum CursorShape desktop_pointer_shape(void) {
     if (screenshot_selecting()) return POINTER_CROSS;
     enum CursorShape shape=windows_drag_cursor();
     int y=pointer_y-(int)desktop_bar_height;
+    if (shape==POINTER_ARROW && smart_panel_hit(pointer_x,y,false)) return POINTER_HAND;
     if (shape==POINTER_ARROW && y>=0 && window_fullscreen_id()==WIN_NONE &&
-        !linux_control_hints_blocked(pointer_x,y,width,height))
+        !linux_control_hints_blocked(pointer_x,y,width,height)) {
         shape=windows_cursor_shape(pointer_x,y);
+        if (shape==POINTER_ARROW && desktop_official_agent() && !windows_desktop_showing() &&
+            window_at(pointer_x,y)==WIN_NONE) {
+            struct DockWorkspace a=desktop_chat_workspace(width,height);
+            if (terminal_agent_link_at(pointer_x-a.x,y-a.y-AGENT_BAR,false)) return POINTER_HAND;
+        }
+    }
     if (shape!=POINTER_ARROW) return shape;
     struct ControlHint hit=pointer_target();
     return hit.text ? POINTER_TEXT : hit.title ? POINTER_HAND : POINTER_ARROW;
@@ -4201,6 +4376,8 @@ static void draw_chat_frame(struct DockWorkspace inner,bool framed) {
         } else rect(0,y,width,end-y,tint);
         y=end;
     }
+    linux_draw_behind_chat();
+    linux_protect_retained_rect(inner.x-3,inner.y-cap-1,inner.w+6,inner.h+cap+6);
     int r = theme_drawing_spec(theme_drawing()).window_radius;
     int x=inner.x-2, y=inner.y-cap, w=inner.w+4, h=inner.h+cap+4;
     theme_shadow(x,y,w,h,r);
@@ -4214,7 +4391,8 @@ static void draw_chat_frame(struct DockWorkspace inner,bool framed) {
         rounded(x+1,y+1,w-2,h-2,r-1,TITLE_SURFACE);
     }
     rect(inner.x,inner.y-1,inner.w,1,LINE);
-    row_label_pixels(inner.x+12,y+1,inner.w-24,cap-2,tr(T_assistant_name),INK,linux_font_pixels(15),true);
+    row_label_pixels(inner.x+84,y+1,inner.w-168,cap-2,chat_agent_caption(),INK,linux_font_pixels(15),true);
+    windows_chat_controls();
 }
 static const struct { enum Icon icon; unsigned label, prompt; } chat_starters[] = {
     {IC_FILE,T_chat_start_summary,T_chat_prompt_summary}, {IC_PLAN,T_chat_start_plan,T_chat_prompt_plan},
@@ -4238,12 +4416,19 @@ static struct ControlRect chat_starter_box(struct ControlRect welcome,int i) {
 static void draw_chat_welcome(int w,int h) {
     struct ControlRect r=chat_welcome_box(w,h);
     if (r.h < 40) return;
-    chat_avatar(r.x,r.y+4,38,false);
+    bool client=provider_agent_badge(agent_provider,r.x,r.y+4,38);
+    bool login=client && provider_agent_login_needed(agent_provider);
+    if (!client) chat_avatar(r.x,r.y+4,38,false);
     int x=r.x+50, span=r.w-50;
     int card_h=clamp(r.h,36,92);
     control_card(x,r.y,span,card_h);
-    row_label_pixels(x+18,r.y+5,span-36,card_h < 54 ? card_h-8 : 46,tr(T_welcome),INK,linux_font_pixels(24),false);
-    if (card_h >= 78) row_label_pixels(x+18,r.y+51,span-36,30,tr(T_intro),DIM,linux_font_pixels(16),false);
+    row_label_pixels(x+18,r.y+5,span-36,card_h < 54 ? card_h-8 : 46,client ? chat_agent_caption() : tr(T_welcome),INK,linux_font_pixels(24),false);
+    if (card_h >= 78) row_label_pixels(x+18,r.y+51,span-36,30,tr(login ? T_agent_signed_out : T_intro),DIM,linux_font_pixels(16),false);
+    if (login && !*draft && !*composing && !*chat_file) {
+        struct ControlRect b=chat_starter_box(r,0);
+        if (b.w) control_action(b.x,b.y,b.w,IC_ACCOUNT,tr(T_signin),true);
+        return;
+    }
     if (!*draft && !*composing && !*chat_file) for (int i=0; i<CHAT_STARTERS; ++i) {
         struct ControlRect b=chat_starter_box(r,i);
         if (!b.w) continue;
@@ -4280,11 +4465,18 @@ static void draw_chat_header(int x,int end,int width,int height) {
     bool image=chat_image_prompt(draft);
     const char *model=image ? chat_picture_model() : *dialogue_target ? dialogue_target : linux_usage_model();
     const char *status=online && *model ? model : tr(online ? T_connected : T_disconnected);
+    char provider_status[384];
+    if (!image && online && *agent_provider) {
+        const char *agent=chat_agent_caption();
+        if (*model && !same(agent,model)) snprintf(provider_status,sizeof provider_status,"%s · %s",agent,model);
+        else copy(provider_status,sizeof provider_status,agent);
+        status=provider_status;
+    }
     struct ControlRect selector=chat_model_box(x,end,width,tools);
     if (selector.w) {
         struct ControlRect b=selector;
         control_face(b.x,b.y,b.w,b.h,false);
-        row_label_pixels(b.x+6,b.y,b.w-30,b.h,*model ? model : tr(T_display_text_auto),INK,linux_font_pixels(15),false);
+        row_label_pixels(b.x+6,b.y,b.w-30,b.h,status==provider_status ? status : (*model ? model : tr(T_display_text_auto)),INK,linux_font_pixels(15),false);
         linux_icon(IC_DOWN,b.x+b.w-21,b.y+(b.h-14)/2,14,DIM,0);
         control_hint(b,image ? T_chat_model_image : T_chat_model_chat);
     } else row_label(x+15,0,status_end-x-15,status_height,status,DIM,1,false);
@@ -4311,6 +4503,45 @@ static void draw_chat_header(int x,int end,int width,int height) {
         control_icon_action(tools.box[CHAT_UP],IC_UP,T_hint_scroll_up,false);
         control_icon_action(tools.box[CHAT_DOWN],IC_DOWN,T_hint_scroll_down,false);
     }
+}
+#endif
+#ifdef AGENTICOS_LINUX
+static struct ControlRect agent_tool(int w,int part) {
+    return (struct ControlRect){w-46-(part-AGENT_PREFS)*44,8,36,36};
+}
+static void draw_official_agent(int w,int h) {
+    agent_flush_input();
+    bool running=terminal_agent_draw(agent_provider,w,h,AGENT_BAR);
+    rect(0,0,w,AGENT_BAR,PAPER);
+    provider_agent_badge(agent_provider,12,9,34);
+    char line[512]={0};
+    bool link=running && terminal_agent_copy_link(false);
+    if (running && *composing && agent_focused() && w>64 && h>AGENT_BAR+48) {
+        // 組字跟隨官方終端游標，不讓上方標題或底部輸入提示遮住候選字。
+        int x,y,cell;
+        char preview[IME_CANDIDATE_BYTES+128]={0};
+        candidate_label(preview,sizeof preview);
+        if (*preview && terminal_agent_cursor(&x,&y,&cell)) {
+            int width=clamp(text_width_pixels(preview,16)+28,44,w-20);
+            x=clamp(x-8,10,w-10-width);
+            y+=AGENT_BAR;
+            y=agent_preview_top(y,cell,h);
+            rounded_box(x,y,width,40,9,ACCENT);
+            rounded_box(x+1,y+1,width-2,38,8,PAPER);
+            control_fit_caption((struct ControlRect){x+10,y,width-20,40},preview,INK,16,false);
+        }
+    }
+    if (running && terminal_agent_notice())
+        snprintf(line,sizeof line,"%s · %s",chat_agent_caption(),tr(terminal_agent_notice()));
+    else snprintf(line,sizeof line,"%s%s%s",chat_agent_caption(),running ? "" : " · ",
+                  running ? "" : tr(T_terminal_ended));
+    if (terminal_agent_root()) append(line,sizeof line," · ROOT");
+    control_fit_caption((struct ControlRect){56,6,w-(running && !link ? 158 : 202),40},line,
+                        terminal_agent_root() ? DANGER_INK : INK,16,false);
+    control_icon_action(agent_tool(w,AGENT_PREFS),IC_SETTINGS,T_provider_title,false);
+    control_icon_action(agent_tool(w,AGENT_KEYBOARD),IC_KEYBOARD,T_show_keyboard,false);
+    if (link) control_icon_action(agent_tool(w,AGENT_RESTART),terminal_agent_copied() ? IC_CHECK : IC_COPY,T_clipboard_copy,false);
+    if (!running) control_icon_action(agent_tool(w,AGENT_RESTART),IC_RELOAD,T_hardware_refresh,false);
 }
 #endif
 static void draw(void) {
@@ -4394,6 +4625,7 @@ static void draw(void) {
         goto present;
     }
 #ifdef AGENTICOS_LINUX
+    windows_size(width,height);
     chat_viewport = desktop_chat_workspace(width,height);
     announce_visible_rows(chat_viewport.h);
     draw_chat_frame(chat_viewport,chat_is_framed(shell_dock_workspace(width,height)));
@@ -4402,6 +4634,10 @@ static void draw(void) {
     canvas_viewport(0,0,0,0,0,0);
     {
     int width = chat_viewport.w, height = chat_viewport.h;
+    if (desktop_official_agent()) {
+        draw_official_agent(width,height);
+        goto present;
+    }
 #endif
     rect(0, 0, width, height, BG);
 #ifdef AGENTICOS_LINUX
@@ -4737,6 +4973,7 @@ present:
     chat_viewport_active = false;
     canvas_viewport(0,0,0,0,0,0);
     linux_surface_draw(width, height);
+    draw_smart_panel();
     linux_draw_volume_feedback(width);
 #endif
     if (*deleting_id) {
@@ -4916,11 +5153,62 @@ static void cursor(void) {
     moved = false;
 }
 #endif
+#ifdef AGENTICOS_LINUX
+// 游標停在兩個音節之間，選字作用於左側音節；行首則選第一字。
+static unsigned smart_start(void) {
+    unsigned pos=smart_edit.cursor;
+    if (pos) --pos;
+    while (pos && !zhuyin_tone(composing[pos-1])) --pos;
+    return pos;
+}
+static unsigned smart_end(unsigned start) {
+    while (composing[start] && !zhuyin_tone(composing[start])) ++start;
+    return start + (composing[start]!=0);
+}
+static unsigned smart_options(unsigned *out,unsigned capacity) {
+    unsigned start=smart_start();
+    unsigned end=smart_edit.cursor ? smart_edit.cursor : smart_end(0);
+    char keys[IME_CODE_MAX+1];
+    memcpy(keys,composing+start,end-start);
+    keys[end-start]=0;
+    return zhuyin_candidates(keys,out,capacity);
+}
+static void smart_preview(bool finalize) {
+    unsigned start=smart_start(), saved=smart_edit.locked[start];
+    if (choice_count) smart_edit.locked[start]=choices[smart_choice];
+    zhuyin_render(composing,smart_zhuyin_preview,sizeof smart_zhuyin_preview,finalize,&smart_edit);
+    smart_edit.locked[start]=saved;
+}
+static void smart_insert(char key) {
+    if (length(composing)>=IME_CODE_MAX) return;
+    unsigned pos=smart_edit.cursor;
+    size_t tail=length(composing+pos);
+    memmove(composing+pos+1,composing+pos,tail+1);
+    memmove(smart_edit.locked+pos+1,smart_edit.locked+pos,tail*sizeof(unsigned));
+    smart_edit.locked[pos]=0;
+    composing[pos]=key;
+    smart_edit.cursor++;
+}
+static void smart_finish_reading(void) {
+    if (smart_edit.cursor && !zhuyin_tone(composing[smart_edit.cursor-1]) && length(composing)<IME_CODE_MAX)
+        smart_insert(' ');
+}
+static void smart_remove(unsigned start,unsigned end) {
+    size_t tail=length(composing+end);
+    memmove(composing+start,composing+end,tail+1);
+    memmove(smart_edit.locked+start,smart_edit.locked+end,tail*sizeof(unsigned));
+    memset(smart_edit.locked+start+tail,0,(end-start)*sizeof(unsigned));
+    smart_edit.cursor=start;
+}
+#endif
 static void candidates(void) {
     choice_count = choice_page = 0;
 #ifdef AGENTICOS_LINUX
+    zhuyin_paged = false;
+    smart_choice = 0;
+    if (!*composing) smart_edit=(struct ZhuyinEdit){0};
     if (ime == IME_SMART_ZHUYIN) {
-        zhuyin_sentence(composing, smart_zhuyin_preview, sizeof smart_zhuyin_preview, false);
+        smart_preview(false);
         return;
     }
     if (ime == IME_ZHUYIN) {
@@ -4944,35 +5232,48 @@ static void candidates(void) {
     while (lo < end && cj_table[lo].key == key && choice_count < 64)
         choices[choice_count++] = cj_table[lo++].code;
 }
-static void commit_choice(unsigned n) {
+static void commit_index(unsigned n) {
 #ifdef AGENTICOS_LINUX
     if (ime == IME_JAPANESE || ime == IME_KOREAN || ime == IME_SMART_ZHUYIN) {
         char text[IME_CANDIDATE_BYTES];
         if (ime == IME_JAPANESE) japanese_reading(composing, text, sizeof text, use_katakana);
         else if (ime == IME_KOREAN) korean_reading(composing, text, sizeof text);
-        else zhuyin_sentence(composing, text, sizeof text, true);
+        else {
+            smart_preview(true);
+            copy(text,sizeof text,smart_zhuyin_preview);
+        }
         if (window_focus() == WIN_TEXT_EDITOR) text_editor_insert(text);
         else if (window_focus() == WIN_FOLLOWUPS) {
             if (desktop_followup_editor()) followup_insert(text);
         }
+        else if (agent_focused()) terminal_agent_text(text,false);
         else append(editor(), DRAFT, text);
         composing[0] = 0;
+        choice_count = choice_page = smart_choice = 0;
+        smart_edit=(struct ZhuyinEdit){0};
         return;
     }
 #endif
     if (choice_page + n >= choice_count)
         return;
 #ifdef AGENTICOS_LINUX
-    if (window_focus() == WIN_TEXT_EDITOR || window_focus() == WIN_FOLLOWUPS) {
+    if (agent_focused() || window_focus() == WIN_TEXT_EDITOR || window_focus() == WIN_FOLLOWUPS) {
         char text[5] = "";
         append_unicode(text, sizeof text, choices[choice_page + n]);
-        if (window_focus() == WIN_TEXT_EDITOR) text_editor_insert(text);
+        if (agent_focused()) terminal_agent_text(text,false);
+        else if (window_focus() == WIN_TEXT_EDITOR) text_editor_insert(text);
         else if (desktop_followup_editor()) followup_insert(text);
     } else
 #endif
         append_unicode(editor(), DRAFT, choices[choice_page + n]);
     composing[0] = 0;
     candidates();
+}
+static void commit_choice(unsigned n) {
+#ifdef AGENTICOS_LINUX
+    if (choice_count) n = smart_choice - choice_page;
+#endif
+    commit_index(n);
 }
 static bool global_memory_command(const char *text) {
     return same(text,"/remember") || same(text,"/forget") ||
@@ -5563,6 +5864,9 @@ static void action(char type, const char *s) {
     if ((type == 'Q' || type == '?' || type == REPLY_RESUME) && !bound && !provider_ready &&
         !(type == 'Q' && chat_image_prompt(s))) {
         set_status("needs_login");
+#ifdef AGENTICOS_LINUX
+        if (!install_view_active() && !screen_guard_active()) linux_open_panel(WIN_PROVIDER);
+#endif
         return;
     }
 #ifdef AGENTICOS_LINUX
@@ -6226,6 +6530,7 @@ void desktop_quick_ask(void) {
         desktop_set_mode(HOME_CONVERSATION);
     }
 }
+bool desktop_parked_reply_search(void) { return online && parked_reply_search_available; }
 bool desktop_pending_reply_search(void) { return online && pending_reply_search_available; }
 bool desktop_archived_conversation_search(void) { return online && archive_search_available; }
 const char *desktop_quote_target(void) {
@@ -6294,10 +6599,12 @@ bool desktop_reply_selection(char *out,size_t capacity) {
     return written > 0 && (size_t)written < capacity;
 }
 bool desktop_conversation_search_allowed(void) {
+    if (desktop_official_agent()) return false;
     return desktop_agent() && !apps && !console && !details && !windows_desktop_showing() &&
            window_focus() == WIN_NONE;
 }
 bool desktop_chat_message_at(int x,int y,struct ChatMessageTarget *target) {
+    if (desktop_official_agent()) return false;
     if (!chat_branch_available()) return false;
     struct DockWorkspace area = desktop_chat_workspace(width,height);
     for (int i = count-1; i >= 0; --i) {
@@ -6353,6 +6660,7 @@ char *desktop_clipboard_editor(void) {
     if (target == WIN_TERMINAL) return terminal_input_editor();
     if (target == WIN_APPS) return app_opened() ? editor() : app_search_editor();
     if (target == WIN_CONSOLE) return editor();
+    if (target == WIN_NONE && agent_focused()) return agent_input;
     if (target == WIN_NONE && shell_workbench_editing()) return draft;
     if (target == WIN_NONE && !windows_desktop_showing() && (!busy || reply_instruction_editable()) &&
         (desktop_agent() || console || (apps && app_opened())))
@@ -6360,6 +6668,11 @@ char *desktop_clipboard_editor(void) {
     return NULL;
 }
 void desktop_clipboard_paste(const char *text) {
+    if (agent_focused()) {
+        desktop_discard_input();
+        terminal_agent_text(text,true);
+        return;
+    }
     char *out = desktop_clipboard_editor();
     if (!out) return;
     composing[0] = 0;
@@ -6470,32 +6783,93 @@ void desktop_input_preview(char *buf, size_t cap) { candidate_label(buf, cap); }
 unsigned desktop_keyboard_candidates(void) {
     if (!*composing || (!desktop_clipboard_editor() &&
         !(window_focus() == WIN_TEXT_EDITOR && text_editor_editing()))) return 0;
-    if (ime == IME_CANGJIE || ime == IME_ZHUYIN)
-        return choice_count - choice_page > 5 ? 5 : choice_count - choice_page;
+    if (ime == IME_CANGJIE || ime == IME_ZHUYIN || (ime == IME_SMART_ZHUYIN && choice_count)) {
+        unsigned limit = SMART_PAGE;
+        return choice_count - choice_page > limit ? limit : choice_count - choice_page;
+    }
     return 1;
 }
 void desktop_keyboard_candidate(unsigned index,char *buf,size_t cap) {
     if (!cap) return;
     buf[0] = 0;
     if (index >= desktop_keyboard_candidates()) return;
-    if (ime == IME_CANGJIE || ime == IME_ZHUYIN)
+    if (ime == IME_CANGJIE || ime == IME_ZHUYIN || (ime == IME_SMART_ZHUYIN && choice_count))
         append_unicode(buf,cap,choices[choice_page + index]);
     else candidate_label(buf,cap);
 }
 void desktop_choose_candidate(unsigned index) {
     if (index >= desktop_keyboard_candidates()) return;
-    commit_choice(index);
+    if (ime==IME_SMART_ZHUYIN && choice_count) {
+        // 選字先更新組字，避免把同一次 Enter 傳進終端或送出對話。
+        smart_edit.locked[smart_start()]=choices[choice_page+index];
+        smart_finish_reading();
+        candidates();
+    } else commit_index(index);
     input_caret_reset();
     dirty = true;
 }
-bool desktop_more_candidates(void) {
-    return desktop_keyboard_candidates() && (ime == IME_CANGJIE || ime == IME_ZHUYIN) && choice_count > 5;
+unsigned desktop_candidate_index(void) {
+    return choice_count ? smart_choice - choice_page : 0;
 }
-void desktop_page_candidates(void) {
-    if (desktop_more_candidates()) {
-        choice_page = choice_page + 5 < choice_count ? choice_page + 5 : 0;
-        dirty = true;
+const char *desktop_kana_target(void) {
+    return ime == IME_JAPANESE && *composing ? (use_katakana ? "あ" : "ア") : NULL;
+}
+void desktop_toggle_kana(void) {
+    if (!desktop_kana_target()) return;
+    use_katakana = !use_katakana;
+    input_caret_reset();
+    dirty = true;
+}
+bool desktop_candidate_paged(void) {
+    return choice_count > SMART_PAGE;
+}
+bool desktop_more_candidates(void) {
+    if (!desktop_keyboard_candidates()) return false;
+    if (ime == IME_SMART_ZHUYIN && !choice_count) {
+        unsigned sample[2];
+        return smart_options(sample, 2) > 1;
     }
+    return choice_count > SMART_PAGE;
+}
+// 依完整詞句取得預設字，只替換游標對應的音節。多音字可能只出現在詞庫。
+static void smart_navigate(unsigned scan) {
+    if (!choice_count) {
+        unsigned count = smart_options(choices + 1, sizeof choices / sizeof choices[0] - 1);
+        if (!count) return;
+        smart_preview(true);
+        const char *p = smart_zhuyin_preview + smart_edit.byte[smart_start()];
+        if (!*p) return;
+        choices[0] = next_unicode(&p);
+        choice_count = 1;
+        for (unsigned i = 1; i <= count; ++i)
+            if (choices[i] != choices[0]) choices[choice_count++] = choices[i];
+        smart_choice = choice_page = 0;
+        if (scan != KEY_PAGEDOWN) return;
+    }
+    if (scan == KEY_UP) smart_choice = smart_choice ? smart_choice - 1 : choice_count - 1;
+    else if (scan == KEY_DOWN) smart_choice = (smart_choice + 1) % choice_count;
+    else if (scan == KEY_PAGEUP) {
+        if (!choice_page) return;
+        smart_choice = choice_page - SMART_PAGE;
+    } else {
+        if (choice_page + SMART_PAGE >= choice_count) return;
+        smart_choice = choice_page + SMART_PAGE;
+    }
+    choice_page = smart_choice / SMART_PAGE * SMART_PAGE;
+    if (ime==IME_SMART_ZHUYIN) smart_preview(true);
+    else zhuyin_paged=ime==IME_ZHUYIN;
+}
+void desktop_cancel_candidate(void) {
+    if (ime == IME_SMART_ZHUYIN && choice_count) candidates();
+    else desktop_discard_input();
+    input_caret_reset();
+    dirty = true;
+}
+void desktop_page_candidates(bool previous) {
+    if (!desktop_more_candidates()) return;
+    smart_navigate(previous ? KEY_PAGEUP : KEY_TAB);
+    input_caret_reset();
+    dirty = true;
 }
 unsigned desktop_key_legend(char c) {
     if (!desktop_zhuyin_keyboard()) return 0;
@@ -6513,20 +6887,114 @@ void desktop_reset_input_keys(void) {
     shift_tap = num_lock_held = false;
     memset(keypad_held,0,sizeof keypad_held);
 }
-static bool native_input_key(char c, unsigned scan) {
-    size_t size = length(composing);
-    if (ime == IME_SMART_ZHUYIN) {
-        size_t pending = size;
-        while (pending && !zhuyin_tone(composing[pending - 1])) --pending;
-        if (zhuyin_symbol(c)) {
-            if (size >= IME_CODE_MAX - 1) {
-                commit_choice(0);
-            } else if (size - pending == 3) {
-                append_unicode(composing, sizeof composing, ' ');
+static unsigned reading_step(unsigned pos,bool forward) {
+    if (forward ? !composing[pos] : !pos) return pos;
+    if (ime!=IME_JAPANESE && ime!=IME_KOREAN) return forward ? pos+1 : pos-1;
+    char text[IME_CANDIDATE_BYTES];
+    size_t offsets[IME_CODE_MAX+1];
+    ime_reading_map(ime,composing,text,sizeof text,use_katakana,offsets);
+    do { pos=forward ? pos+1 : pos-1; } while (offsets[pos]==(size_t)-1);
+    return pos;
+}
+static bool composition_key(unsigned scan) {
+    if (ime!=IME_SMART_ZHUYIN) {
+        unsigned pos=smart_edit.cursor;
+        if (scan==KEY_LEFT || scan==KEY_RIGHT || scan==KEY_HOME || scan==KEY_END) {
+            smart_edit.cursor=scan==KEY_HOME ? 0 : scan==KEY_END ? length(composing) :
+                              reading_step(pos,scan==KEY_RIGHT);
+            return true;
+        }
+        if (scan==KEY_BACKSPACE || scan==KEY_DELETE) {
+            if (scan==KEY_BACKSPACE && pos) smart_remove(pos-1,pos);
+            if (scan==KEY_DELETE && composing[pos]) smart_remove(pos,reading_step(pos,true));
+            candidates();
+            return true;
+        }
+        if (ime==IME_CANGJIE || ime==IME_ZHUYIN) {
+            if (scan==KEY_UP || scan==KEY_DOWN || scan==KEY_TAB ||
+                scan==KEY_PAGEUP || scan==KEY_PAGEDOWN) {
+                if (choice_count) smart_navigate(scan==KEY_TAB && shifts ? KEY_PAGEUP : scan);
+                return true;
             }
-            append_unicode(composing, sizeof composing, c);
-        } else if (zhuyin_tone(c) && pending < size) {
-            append_unicode(composing, sizeof composing, c);
+            char num=keypad_character(scan);
+            bool choosing=ime==IME_CANGJIE || zhuyin_paged || zhuyin_tone(composing[length(composing)-1]);
+            if (choice_count && choosing && ((scan>=KEY_1 && scan<=KEY_7) || (num>='1' && num<='7'))) {
+                desktop_choose_candidate(num ? (unsigned)(num-'1') : scan-KEY_1);
+                return true;
+            }
+        }
+    }
+    if (ime==IME_SMART_ZHUYIN && (scan==KEY_LEFT || scan==KEY_RIGHT || scan==KEY_HOME || scan==KEY_END)) {
+        if (choice_count) desktop_choose_candidate(smart_choice-choice_page);
+        smart_finish_reading();
+        if (scan==KEY_LEFT) smart_edit.cursor=smart_start();
+        if (scan==KEY_RIGHT) smart_edit.cursor=smart_end(smart_edit.cursor);
+        if (scan==KEY_HOME) smart_edit.cursor=0;
+        if (scan==KEY_END) smart_edit.cursor=length(composing);
+        candidates();
+        return true;
+    }
+    if (ime==IME_SMART_ZHUYIN && (scan==KEY_DELETE || scan==KEY_BACKSPACE)) {
+        unsigned pos=smart_edit.cursor;
+        if (scan==KEY_DELETE) {
+            if (composing[pos]) smart_remove(pos,smart_end(pos));
+        } else if (pos) {
+            unsigned start=smart_start();
+            smart_edit.locked[start]=0;
+            smart_remove(pos-1,pos);
+        }
+        candidates();
+        return true;
+    }
+    if (scan == KEY_ESCAPE) {
+        desktop_cancel_candidate();
+    } else if (ime==IME_SMART_ZHUYIN && choice_count && (scan==KEY_0 || scan==KEY_KP_0)) {
+        return true;
+    } else if (ime==IME_SMART_ZHUYIN && choice_count &&
+               (scan==KEY_ENTER || scan==KEY_KP_ENTER || (scan>=KEY_1 && scan<=KEY_9) ||
+                (keypad_character(scan)>='1' && keypad_character(scan)<='9'))) {
+        char digit=keypad_character(scan);
+        unsigned index = scan==KEY_ENTER || scan==KEY_KP_ENTER ? smart_choice-choice_page :
+                         digit ? (unsigned)(digit-'1') : scan-KEY_1;
+        desktop_choose_candidate(index);
+    } else if (ime==IME_SMART_ZHUYIN && (scan==KEY_PAGEUP || scan==KEY_PAGEDOWN)) {
+        smart_navigate(scan);
+    } else if (scan == KEY_ENTER || scan == KEY_KP_ENTER) {
+        commit_choice(0);
+    } else if (scan == KEY_TAB && ime == IME_JAPANESE) {
+        desktop_toggle_kana();
+    } else if (scan == KEY_TAB || scan == KEY_UP || scan == KEY_DOWN) {
+        if (ime == IME_SMART_ZHUYIN) smart_navigate(scan==KEY_TAB && shifts ? KEY_PAGEUP : scan);
+        else return false;
+    } else return false;
+    return true;
+}
+static bool native_input_key(char c) {
+    size_t size = length(composing);
+    if (!size) smart_edit.cursor=0;
+    if (ime == IME_SMART_ZHUYIN) {
+        if (!size) {
+            smart_edit=(struct ZhuyinEdit){0};
+            choice_count=choice_page=0;
+        }
+        if (choice_count) {
+            if (c >= '1' && c <= '9') {
+                desktop_choose_candidate((unsigned)(c - '1'));
+                return true;
+            }
+            if (c == ' ') { commit_choice(0); return true; }
+            if (c >= 32) desktop_choose_candidate(smart_choice-choice_page);
+        }
+        unsigned pos=smart_edit.cursor;
+        bool pending=pos && !zhuyin_tone(composing[pos-1]);
+        if (zhuyin_symbol(c) || (pending && zhuyin_tone(c))) {
+            bool separate=pending && pos-smart_start()==3 && zhuyin_symbol(c);
+            // 保留一格供移動游標時補完第一聲。
+            if (length(composing)+1+separate>=IME_CODE_MAX) {
+                commit_choice(0);
+                if (!zhuyin_symbol(c)) return true;
+            } else if (separate) smart_insert(' ');
+            smart_insert(c);
         } else if (size && c == ' ') {
             commit_choice(0);
         } else {
@@ -6537,38 +7005,33 @@ static bool native_input_key(char c, unsigned scan) {
         return true;
     }
     if (ime == IME_ZHUYIN) {
-        bool choosing = size && zhuyin_tone(composing[size - 1]);
-        if (size && (c == '\t' || scan == KEY_DOWN || scan == KEY_UP)) {
-            if (choice_count) {
-                if (scan == KEY_UP) choice_page = choice_page ? choice_page - 5 : (choice_count - 1) / 5 * 5;
-                else choice_page = choice_page + 5 < choice_count ? choice_page + 5 : 0;
-            }
-            return true;
-        }
+        bool choosing = size && (zhuyin_paged || zhuyin_tone(composing[size - 1]));
         if (choosing && (c == ' ' || (c >= '1' && c <= '5'))) {
-            commit_choice(c == ' ' ? 0 : (unsigned)(c - '1'));
+            if (c==' ') commit_choice(0); else commit_index((unsigned)(c-'1'));
             return true;
         }
         if (zhuyin_symbol(c)) {
-            if (choosing || size == 3) {
+            if (smart_edit.cursor==size && (choosing || size == 3)) {
                 commit_choice(0);
                 size = length(composing);
             }
-            if (size < 3) append_unicode(composing, sizeof composing, c);
+            if (size<3 || (size==3 && zhuyin_tone(composing[size-1]))) smart_insert(c);
         } else if (size && zhuyin_tone(c)) {
-            append_unicode(composing, sizeof composing, c);
+            smart_edit.cursor=size;
+            if (zhuyin_tone(composing[size-1])) composing[size-1]=c;
+            else smart_insert(c);
         } else return false;
         candidates();
         return true;
     }
     if (ime != IME_JAPANESE && ime != IME_KOREAN) return false;
     if (size && c == '\t' && ime == IME_JAPANESE) {
-        use_katakana = !use_katakana;
+        desktop_toggle_kana();
         return true;
     }
     if ((c >= 'a' && c <= 'z') || c == '\'' || c == '-') {
         if (size == IME_CODE_MAX) commit_choice(0);
-        append_unicode(composing, sizeof composing, c);
+        smart_insert(c);
         return true;
     }
     if (size && c >= 32) {
@@ -6584,6 +7047,7 @@ const char *desktop_account_label(void) { return account; }
 const char *desktop_thread_id(void) { return active; }
 const char *desktop_running_tools(void) { return tool_activity; }
 void desktop_home_scroll(int x,int y,int lines) {
+    if (desktop_official_agent()) { terminal_agent_scroll(-clamp(lines,-20,20)*3); return; }
     if (!desktop_simple() || apps || console || mode_menu || !home_reading() ||
         y < home_read_top() || y >= home_read_bottom()) return;
     if (!home_classic() && (x < home_read_left() || x >= width-home_read_left())) return;
@@ -6591,6 +7055,7 @@ void desktop_home_scroll(int x,int y,int lines) {
     dirty=true;
 }
 bool desktop_edit_hit(int x, int y) {
+    if (desktop_official_agent()) return false;
     if (home_mode == HOME_DESKTOP) return shell_workbench_focus_prompt(x,y,width,height);
     if (windows_desktop_showing() ||
         (desktop_simple() && !apps && !console)) return false;
@@ -6652,6 +7117,10 @@ void linux_pointer_wheel(int lines) {
     }
     if (pointer_y < LINUX_STATUS_HEIGHT || power_waiting() || screen_guard_active() ||
         *deleting_id || mode_menu || screenshot_selecting() || color_meter_selecting()) return;
+    if (lines && smart_panel_hit(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,false)) {
+        desktop_page_candidates(lines>0);
+        return;
+    }
     linux_window_scroll(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,-lines);
 }
 static void pointer_event(int x, int y, bool pressed) {
@@ -6677,6 +7146,10 @@ static void pointer_event(int x, int y, bool pressed) {
             remote_viewer_drag(viewer,pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT,pressed);
         if (pressed && !held && !*deleting_id) linux_fullscreen_tap(pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT);
         held = pressed;
+        return;
+    }
+    if (pressed && !held && smart_panel_hit(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,true)) {
+        held=true;
         return;
     }
     if (!power_waiting() && !*deleting_id && !mode_menu &&
@@ -6845,6 +7318,15 @@ void on_mouse(int dx, int dy, bool pressed) {
     int local_x = mx-area.x, local_y = my-area.y;
     if (local_x < 0 || local_y < 0 || local_x >= area.w || local_y >= area.h) return;
     int mx = local_x, my = local_y, width = area.w, height = area.h;
+    if (desktop_official_agent()) {
+        if (control_contains(agent_tool(width,AGENT_PREFS),mx,my)) linux_open_panel(WIN_PROVIDER);
+        else if (control_contains(agent_tool(width,AGENT_KEYBOARD),mx,my)) keyboard_toggle();
+        else if (control_contains(agent_tool(width,AGENT_RESTART),mx,my)) {
+            if (!terminal_agent_copy_link(true)) terminal_agent_retry();
+        } else if (my>=AGENT_BAR) terminal_agent_link_at(mx,my-AGENT_BAR,true);
+        dirty=true;
+        return;
+    }
 #endif
     if (!apps && !console) {
         int by=home_button_y(), bx=home_button_x(HOME_SETTINGS);
@@ -6934,6 +7416,10 @@ void on_mouse(int dx, int dy, bool pressed) {
     if (!count && !apps && !console && !details && !*draft && !*composing && !*chat_file) {
         struct ControlRect welcome = chat_welcome_box(width,height);
         for (int i=0; i<CHAT_STARTERS; ++i) if (control_contains(chat_starter_box(welcome,i),mx,my)) {
+            if (provider_agent_login_needed(agent_provider)) {
+                if (i==0) terminal_agent_login(agent_provider);
+                return;
+            }
             if (chat_starters[i].prompt == T_chat_prompt_edit_image) {
                 chat_pick_file(true);
                 return;
@@ -7166,10 +7652,15 @@ static void type_input(char c, unsigned scan) {
             commit_choice(0);
             desktop_discard_input();
         }
-    } else if (ime != IME_ABC && ime != IME_CANGJIE && native_input_key(c, scan)) return;
+    } else if (ime != IME_ABC && ime != IME_CANGJIE && native_input_key(c)) return;
 #endif
     if (ime == 1 && c >= 'a' && c <= 'z' && length(composing) < 5) {
-        append_unicode(composing, sizeof composing, c);
+#ifdef AGENTICOS_LINUX
+        if (!*composing) smart_edit.cursor=0;
+        smart_insert(c);
+#else
+        append_unicode(composing,sizeof composing,c);
+#endif
         candidates();
         return;
     }
@@ -7177,7 +7668,7 @@ static void type_input(char c, unsigned scan) {
         if (c == ' ')
             commit_choice(0);
         else if (c >= '1' && c <= '5')
-            commit_choice(c - '1');
+            commit_index(c - '1');
         else if (c == '\t' && choice_count)
             choice_page = (choice_page + 5 < choice_count) ? choice_page + 5 : 0;
         return;
@@ -7207,6 +7698,15 @@ void on_key(unsigned scan, bool down) {
 #ifdef AGENTICOS_LINUX
     if(down && screen_saver_active()){screen_idle_activity(hal.millis());return;}
     enum WinId focus = window_focus();
+    // 先交給遠端處理實體鍵，保留數字鍵盤與組合鍵，避免本機輸入法吃掉按鍵。
+    if (focus==WIN_YOURDESK && yourdesk_keyboard_active() && !screen_guard_active() &&
+        !power_waiting() && !windows_switcher_active() && !windows_adjusting() &&
+        !windows_desktop_showing() && !shell_menu_active() && !linux_context_menu_active() &&
+        !screenshot_selecting() && !color_meter_selecting() && !*deleting_id) {
+        if (down) screen_idle_activity(hal.millis());
+        remote_viewer_key(remote_viewer(focus),scan,down,false,false);
+        return;
+    }
     raw_keypad = !screen_guard_active() &&
                  focus == WIN_TERMINAL && !terminal_input_editor() && terminal_application_keypad();
 #endif
@@ -7302,23 +7802,11 @@ void on_key(unsigned scan, bool down) {
         }
         return;
     }
-    if (down && !windows_adjusting() && !shell_menu_active() && !linux_context_menu_active() &&
-        (shell_workbench_editing() || window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_CLIPBOARD_HISTORY ||
-                 (window_focus() == WIN_INPUT && linux_keyboard_editor()) ||
-                 (window_focus() == WIN_TEXT_EDITOR && text_editor_find_focused()) ||
-                 (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
-                 (window_focus() == WIN_THREAD_OPTIONS && thread_options_editor()) ||
-                 (window_focus() == WIN_APPS && app_search_editor()) ||
-                 (window_focus() == WIN_HARDWARE && hardware_search_editor()) ||
-                 (window_focus() == WIN_PLANS && plan_question_open()) ||
-                 (window_focus() == WIN_TIME && clock_timer_editor()) ||
-                 (window_focus() == WIN_TERMINAL && terminal_rename_editor()) ||
-                 (window_focus() == WIN_FOLLOWUPS && desktop_followup_editor()) ||
-                 window_focus() == WIN_REPLY_QUESTION) &&
-        composing[0] && !shortcut_modifiers &&
-        ((scan == KEY_TAB && (ime == IME_CANGJIE || ime == IME_ZHUYIN || ime == IME_JAPANESE)) ||
-         (ime == IME_ZHUYIN && (scan == KEY_UP || scan == KEY_DOWN)))) {
-        type_input(scan == KEY_TAB ? '\t' : 0, scan);
+    // 組字按鍵優先交給輸入法，避免編輯器移動游標、送出表單或插入定位字元。
+    if (down && input_active && *composing && !shortcut_modifiers &&
+        (!shifts || (scan==KEY_TAB && choice_count)) &&
+        !windows_adjusting() && !shell_menu_active() && !linux_context_menu_active() &&
+        composition_key(scan)) {
         input_caret_reset();
         dirty = true;
         return;
@@ -7329,6 +7817,26 @@ void on_key(unsigned scan, bool down) {
     }
     if (windows_desktop_showing()) {
         if (down && scan == KEY_ESCAPE) windows_desktop_toggle();
+        return;
+    }
+    if (agent_focused()) {
+        if (down && !guard && !shift) {
+            char c=text_key(scan,shifts!=0);
+            if (scan==KEY_COPY && !shifts && !shortcut_modifiers && !*composing &&
+                terminal_agent_copy_shortcut()) {
+                dirty=true;
+                return;
+            }
+            if (scan==KEY_BACKSPACE && *composing) {
+                erase_char(composing);
+                candidates();
+            } else if (ime!=IME_ABC && !shortcut_modifiers && (c>=32 || (c=='\t' && *composing))) {
+                type_input(c,scan);
+                agent_flush_input();
+            } else terminal_agent_key(scan,shifts!=0,(shortcut_modifiers&3)!=0,(shortcut_modifiers&12)!=0);
+            input_caret_reset();
+            dirty=true;
+        }
         return;
     }
     if (window_focus() == WIN_TEXT_EDITOR) {
@@ -7704,12 +8212,14 @@ void on_frame(char type, const char *text) {
         global_memory_available = false;
 #ifdef AGENTICOS_LINUX
         memory_view_reset();
+        linux_host_provider_settings=false;
         // 完整刷新先收到握手，再依新清單核對原有選擇。
         linux_close_chat_choices();
         dialogue_models.count=picture_models.count=0;
         picture_default[0]=default_efforts[0]=0;
         thread_edit_available = false;
         pending_reply_search_available = false;
+        parked_reply_search_available = false;
         archive_search_available = false;
         context_compaction_available = false;
         reply_queue_supported = false;

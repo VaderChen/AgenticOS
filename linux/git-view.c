@@ -20,7 +20,7 @@
 #include <unistd.h>
 
 enum { MAX_ROWS = 256, MAX_RESPONSE = 5 * 1024 * 1024, ROW = 40, LIST_Y = 196, HISTORY_Y = 102, STATUS_WIDTH = 104, DIFF_LINES = 64, DIFF_Y = 112, DIFF_ROW = 25 };
-enum HistoryFilter { ALL_COMMITS, FIRST_PARENT, MERGES_ONLY, LOCAL_BRANCHES, REMOTE_BRANCHES, VERSION_TAGS, STASHES, HISTORY_FILTERS };
+enum HistoryFilter { ALL_COMMITS, FIRST_PARENT, MERGES_ONLY, NON_MERGES, HISTORY_ROOTS, LOCAL_BRANCHES, REMOTE_BRANCHES, VERSION_TAGS, STASHES, COMMITS_AHEAD, COMMITS_BEHIND, HISTORY_FILTERS };
 enum Count { STAGED, UNSTAGED, UNTRACKED, CONFLICTS, COUNTS };
 enum Flag { DETACHED = 1, UNBORN = 2, FILTERS = 4, SYNC = 8 };
 enum GitState { IDLE, LOADING, READY, ERROR };
@@ -182,7 +182,7 @@ static void launch(void) {
     }
     if (git.page==HISTORY && git.history_filter!=ALL_COMMITS) {
       args[n++]="--filter";
-      static const char *const kinds[HISTORY_FILTERS]={"all","first-parent","merges","branches","remotes","tags","stashes"};
+      static const char *const kinds[HISTORY_FILTERS]={"all","first-parent","merges","no-merges","roots","branches","remotes","tags","stashes","ahead","behind"};
       args[n++]=(char *)kinds[git.history_filter];
     }
     if (git.page==HISTORY && *git.history_file) {
@@ -614,9 +614,16 @@ static struct ControlRect history_button(int w) { return toolbar_action(w,2); }
 static struct ControlRect copy_button(int w) { return toolbar_action(w,git.page==COMMIT ? 1 : 3); }
 static struct ControlRect commit_button(int w) { return toolbar_action(w,git.page==COMMIT ? 2 : 4); }
 static struct ControlRect back_button(void) { return (struct ControlRect){20,14,36,30}; }
+static int first_filter_count(int w) {
+  return w<1040 ? LOCAL_BRANCHES : HISTORY_FILTERS;
+}
 static struct ListView rows(int w,int h) {
   if (git.page==DIFF) return list_view((struct ControlRect){12,DIFF_Y,w-44,h-DIFF_Y-40},DIFF_ROW);
-  if (git.page!=WORKTREE) return list_view((struct ControlRect){12,HISTORY_Y,w-44,h-HISTORY_Y-36},ROW);
+  if (git.page!=WORKTREE) {
+    int top=HISTORY_Y;
+    if (git.page==HISTORY && !*git.history_file && first_filter_count(w)<HISTORY_FILTERS) top+=32;
+    return list_view((struct ControlRect){12,top,w-44,h-top-36},ROW);
+  }
   const struct GitSnapshot *s = git.snapshot;
   int footer = s && s->count && (s->flags & FILTERS) ? 60 : 36;
   return list_view((struct ControlRect){12,LIST_Y,w-44,h-LIST_Y-footer},ROW);
@@ -686,8 +693,17 @@ static void commit_metadata(char *out,size_t size,const struct CommitRow *row,bo
   }
 }
 static struct ControlRect history_filters(int w) {
-  int width=w-48<700 ? w-48 : 700;
+  int width=w-48<1034 ? w-48 : 1034;
   return (struct ControlRect){w-24-width,49,width,30};
+}
+static struct ControlRect history_filter_row(int w,int start) {
+  struct ControlRect bar=history_filters(w);
+  if (start) bar.y+=36;
+  return bar;
+}
+static struct ControlRect history_filter_button(int w,int index) {
+  int first=first_filter_count(w), start=index<first ? 0 : first;
+  return control_segment(history_filter_row(w,start),index-start,start ? HISTORY_FILTERS-first : first);
 }
 static void filter_history(enum HistoryFilter filter) {
   if (git.page!=HISTORY || *git.history_file || git.history_filter==filter) return;
@@ -729,11 +745,14 @@ static void draw_history(int w,int h) {
   } else if (git.history_filter==STASHES) {
     empty=T_git_no_stashes; range=T_git_stash_range;
     previous=T_git_stash_previous; next=T_git_stash_next;
+  } else if (git.history_filter==COMMITS_AHEAD || git.history_filter==COMMITS_BEHIND) {
+    empty=!*git.history_anchor ? T_git_no_upstream :
+          git.history_filter==COMMITS_AHEAD ? T_git_no_ahead : T_git_no_behind;
   } else if (git.history_filter==VERSION_TAGS) {
     empty=T_git_no_tags; range=T_git_tag_range;
     previous=T_git_tag_previous; next=T_git_tag_next;
   }
-  if (!history->count) row_label(20,HISTORY_Y,w-40,36,tr(empty),DIM,1,false);
+  if (!history->count) row_label(20,list.area.y,w-40,36,tr(empty),DIM,1,false);
   else {
     char message[128];
     snprintf(message,sizeof message,tr(history->capped ? T_git_history_cap : range),
@@ -1044,8 +1063,11 @@ void git_view_draw(int w,int h) {
     control_icon_action(history_button(w),git.page==HISTORY ? IC_BRANCH : IC_TIME,
                         git.page==HISTORY ? T_git_status : T_git_history,git.page==HISTORY);
   if (git.page==HISTORY && !*git.history_file) {
-    static const unsigned labels[]={T_git_all_commits,T_git_first_parent,T_git_merges,T_git_branches,T_git_remotes,T_git_tags,T_git_stashes};
-    control_segments(history_filters(w),labels,HISTORY_FILTERS,git.history_filter);
+    static const unsigned labels[]={T_git_all_commits,T_git_first_parent,T_git_merges,T_git_non_merges,T_git_roots,T_git_branches,T_git_remotes,T_git_tags,T_git_stashes,T_git_ahead,T_git_behind};
+    int first=first_filter_count(w);
+    control_segments(history_filter_row(w,0),labels,first,git.history_filter);
+    if (first<HISTORY_FILTERS)
+      control_segments(history_filter_row(w,first),labels+first,HISTORY_FILTERS-first,(int)git.history_filter-first);
   }
   if (git.history) { draw_history(w,h); return; }
   if (!s) {
@@ -1299,7 +1321,7 @@ void git_view_tap(int x,int y,int w,int h,bool extend) {
   }
   if (git.page==HISTORY && !*git.history_file) {
     for (int i=0;i<HISTORY_FILTERS;++i)
-      if (control_contains(control_segment(history_filters(w),i,HISTORY_FILTERS),x,y)) {
+      if (control_contains(history_filter_button(w,i),x,y)) {
         filter_history((enum HistoryFilter)i);
         return;
       }

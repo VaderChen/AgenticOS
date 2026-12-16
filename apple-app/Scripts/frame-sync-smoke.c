@@ -125,7 +125,30 @@ static void check_block(void) {
     }
 }
 
+// 三個短色帶剛好命中列與區塊的首、中、尾，兩段空白仍應保留。
+static void check_bands(void) {
+    uint8_t a[15364] = {0}, b[15364] = {0};
+    uint8_t *src = a + 1, *dst = b + 3;
+    for (size_t width = 1024; width <= 15360; width += 1024) {
+        for (unsigned mode = 0; mode < 2; mode++) {
+            const size_t span = mode ? width : 1024;
+            memset(src, 0, width);
+            memset(dst, 0, width);
+            for (size_t x = 0; x < width; x += span) {
+                memset(src + x, 1, 16);
+                memset(src + x + span / 2, 2, 16);
+                memset(src + x + span - 16, 3, 16);
+            }
+            dst[width] = 0xab;
+            assert(aos_sync_pixel_row(dst, src, width) == (width / span) * 192);
+            assert(!memcmp(dst, src, width) && dst[width] == 0xab);
+            assert(!aos_sync_pixel_row(dst, src, width));
+        }
+    }
+}
+
 int main(void) {
+    check_bands();
     check_block();
     check_sparse();
     check_gaps();

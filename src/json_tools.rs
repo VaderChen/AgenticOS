@@ -1,6 +1,7 @@
 //! 在本機驗證 JSON。排版僅替換字串外空白，避免數值轉型、重排或合併欄位。
 mod apply;
 mod columns;
+mod scalar_order;
 mod entries;
 mod jsonc;
 mod reports;
@@ -9,14 +10,19 @@ pub(crate) use apply::{apply, merge};
 mod patch;
 mod sort;
 mod fields;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 pub(crate) use patch::patch;
 use serde_json::{json, value::RawValue};
 use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.json";
-pub(crate) const MODES: [&str; 33] = [
+pub(crate) const MODES: [&str; 43] = [
+    "sort-asc", "sort-desc",
+    "flat",
+    "flat-deep",
     "camel-keys", "snake-keys", "camel-keys-jsonl", "snake-keys-jsonl",
+    "pascal-keys", "kebab-keys", "constant-keys",
+    "pascal-keys-jsonl", "kebab-keys-jsonl", "constant-keys-jsonl",
     "strip-nulls",
     "strip-nulls-jsonl",
     "validate",
@@ -54,21 +60,25 @@ pub(crate) fn validation(mode: &str) -> bool {
 
 const LIMIT: usize = 1024 * 1024;
 const OUTPUT_LIMIT: usize = LIMIT * 4;
-const HELP: &str = "agenticos --json-tools validate|camel-keys|snake-keys|strip-nulls|pretty|compact|from-jsonc|sort|entries|from-entries|transpose|to-columns|from-columns|reverse|unique|frequency|duplicates|flatten|summary|profile [檔案|-]
-agenticos --json-tools validate-jsonl|camel-keys-jsonl|snake-keys-jsonl|strip-nulls-jsonl|reverse-jsonl|unique-jsonl|frequency-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
+const HELP: &str = "agenticos --json-tools validate|camel-keys|snake-keys|pascal-keys|kebab-keys|constant-keys|strip-nulls|pretty|compact|from-jsonc|sort|entries|from-entries|transpose|flat|flat-deep|sort-asc|sort-desc|to-columns|from-columns|reverse|unique|frequency|duplicates|flatten|summary|profile [檔案|-]
+agenticos --json-tools validate-jsonl|camel-keys-jsonl|snake-keys-jsonl|pascal-keys-jsonl|kebab-keys-jsonl|constant-keys-jsonl|strip-nulls-jsonl|reverse-jsonl|unique-jsonl|frequency-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
 agenticos --json-tools rank|rank-jsonl asc|desc|text-asc|text-desc 筆數 JSON指標 [--rows 陣列路徑] [檔案|-]
 排名保留完整紀錄，同分依輸入順序，筆數 1 至 4096，輸入與輸出各限 256 KiB。數字採十進位，不接受指數。
 agenticos --json-tools page JSON指標 頁碼 [檔案|-]\nagenticos --json-tools select|keys JSON指標 [檔案|-]
 agenticos --json-tools find-key 鍵名 [檔案|-]（遞迴精確比對，依來源順序列出 pointer、value）
+agenticos --json-tools union|intersection|difference|symmetric-difference 第一份陣列 第二份陣列（聯集、交集、第一份獨有、僅單邊出現）
+agenticos --json-tools zip 第一份陣列 第二份陣列（等長陣列逐項配對）
 agenticos --json-tools concat 第一份陣列 第二份陣列（按順序串接，保留重複值）
 agenticos --json-tools merge 原始檔 合併檔（物件遞迴合併，欄位 null 表示刪除，陣列整組替換）
 agenticos --json-tools patch 原始檔 目標檔（其中一份可用 -，輸出 JSON Patch）
 agenticos --json-tools apply 原始檔 差異檔（add、replace、remove、move、copy、test，差異檔上限 4 MiB）
-camel-keys 和 snake-keys 遞迴轉換英數鍵名，遇同名鍵即停止。加 -jsonl 可逐行處理。
+camel-keys、snake-keys、pascal-keys、kebab-keys 和 constant-keys 遞迴轉換英數鍵名為 camelCase、snake_case、PascalCase、kebab-case 和 SCREAMING_SNAKE_CASE，遇同名鍵即停止。加 -jsonl 可逐行處理。
 strip-nulls 和 strip-nulls-jsonl 遞迴移除物件中值為 null 的欄位，保留陣列索引。
 entries 將物件依原順序轉為鍵值對陣列，from-entries 將每組 [字串鍵名, 值] 還原為物件，保留重複鍵。
 to-columns 依首筆欄序把同欄物件陣列轉為欄陣列物件，from-columns 還原等長非空欄。最多 4096 欄。
 transpose 互換二維陣列的行與列，每列需等長且非空。
+sort-asc 和 sort-desc 穩定排序純量陣列，升冪依序為 null、false、true、數字和字串。
+flat 展平一層子陣列，flat-deep 展平所有子陣列，皆保留物件內的陣列。
 reverse 反轉陣列元素順序，reverse-jsonl 反轉逐行紀錄，保留重複值和巢狀順序。
 frequency 統計陣列，frequency-jsonl 統計逐行資料，輸出 value、count 陣列。次數由高到低，同次數按首見順序。
 unique 對陣列去重，unique-jsonl 對逐行資料去重。忽略物件鍵序與字串外空白，保留首筆及數字、字串的原始寫法。
@@ -85,7 +95,7 @@ JSONL 驗證與匯入會略過空白行。from-jsonl 合併為陣列，to-jsonl 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(
         &json!({
-            "format":1,"revision":23,"id":ID,"category":"development",
+            "format":1,"revision":26,"id":ID,"category":"development",
             "name":{"en":"JSON Tools","zh-TW":"JSON 工具","ja":"JSON ツール","ko":"JSON 도구"},
             "fields":[],"actions":[],
             "view":{"type":"web","html":include_str!("../apps/json-tools/index.html"),
@@ -226,10 +236,44 @@ fn transpose(text: &str) -> Result<String> {
     Ok(out)
 }
 
+// 僅拆開連續的外層陣列。遇到物件或到達指定層數，就一次複製整段原始值。
+fn flatten_arrays(text: &str, deep: bool) -> Result<String> {
+    let mut compact = String::with_capacity(text.len());
+    append_document(text, "compact", &mut compact, 0)?;
+    ensure!(compact.starts_with('['), "請輸入 JSON 陣列");
+    let mut rest = &compact[1..compact.len() - 1];
+    let mut out = String::with_capacity(compact.len());
+    out.push('[');
+    let mut depth = 0usize;
+    while let Some(first) = rest.as_bytes().first() {
+        match *first {
+            b'[' if deep || depth == 0 => depth += 1,
+            b']' => depth -= 1,
+            b',' => (),
+            _ => {
+                if out.len() > 1 {
+                    out.push(',');
+                }
+                out.push_str(sort::token(&mut rest)?);
+                continue;
+            }
+        }
+        rest = &rest[1..];
+    }
+    out.push(']');
+    Ok(out)
+}
+
 pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
     ensure!(MODES.contains(&mode), "{HELP}");
     ensure!(text.len() <= LIMIT, "JSON 輸入超過 1 MiB");
     let mut out = String::new();
+    if matches!(mode, "sort-asc" | "sort-desc") {
+        return scalar_order::sort(text, mode == "sort-desc");
+    }
+    if matches!(mode, "flat" | "flat-deep") {
+        return flatten_arrays(text, mode == "flat-deep");
+    }
     if matches!(mode, "entries" | "from-entries") {
         return entries::convert(text, mode == "entries");
     }
@@ -516,6 +560,84 @@ pub(crate) fn keys(text: &str, pointer: &str) -> Result<String> {
 }
 
 // 由原文移除陣列邊界和字串外的空白，保留數字、跳脫字元及重複鍵。
+pub(crate) const SET_MODES: [&str; 4] = ["union", "intersection", "difference", "symmetric-difference"];
+
+pub(crate) fn array_set(left: &str, right: &str, mode: &str) -> Result<String> {
+    use std::collections::HashSet;
+    ensure!(SET_MODES.contains(&mode), "不支援的陣列集合操作");
+    ensure!(left.len() <= LIMIT && right.len() <= LIMIT, "每份陣列上限 1 MiB");
+    let mut first = String::new();
+    let mut second = String::new();
+    append_document(left, "to-jsonl", &mut first, 0)?;
+    append_document(right, "to-jsonl", &mut second, 0)?;
+
+    // 使用與 unique 相同的鍵。先建立右側索引，再依左右輸入順序輸出首筆原文。
+    let mut right_keys = HashSet::new();
+    if mode != "union" {
+        for item in second.lines() {
+            right_keys.insert(sort::sorted(item, false)?);
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut result = String::from("[");
+    let mut emit = |item: &str| {
+        if result.len() > 1 {
+            result.push(',');
+        }
+        result.push_str(item);
+    };
+    for item in first.lines() {
+        let key = sort::sorted(item, false)?;
+        let include = match mode {
+            "intersection" => right_keys.remove(&key),
+            "union" => seen.insert(key),
+            _ => {
+                let common = right_keys.contains(&key);
+                seen.insert(key) && !common
+            }
+        };
+        if include {
+            emit(item);
+        }
+    }
+    if matches!(mode, "union" | "symmetric-difference") {
+        for item in second.lines() {
+            let key = sort::sorted(item, false)?;
+            if seen.insert(key) {
+                emit(item);
+            }
+        }
+    }
+    result.push(']');
+    Ok(result)
+}
+
+pub(crate) fn zip_arrays(left: &str, right: &str) -> Result<String> {
+    ensure!(left.len() <= LIMIT && right.len() <= LIMIT, "每份陣列上限 1 MiB");
+    // 用原始值的精簡表示配對，避免轉為浮點數或覆寫同名鍵。
+    let mut first = String::new();
+    let mut second = String::new();
+    append_with_limit(left, "to-jsonl", &mut first, 0, 127)?;
+    append_with_limit(right, "to-jsonl", &mut second, 0, 127)?;
+    let mut output = String::from("[");
+    let mut values = second.lines();
+    for item in first.lines() {
+        let value = values.next().context("兩份陣列的項目數必須相同")?;
+        if output.len() > 1 {
+            output.push(',');
+        }
+        output.push('[');
+        output.push_str(item);
+        output.push(',');
+        output.push_str(value);
+        output.push(']');
+        ensure!(output.len() < OUTPUT_LIMIT, "JSON 輸出超過 4 MiB");
+    }
+    ensure!(values.next().is_none(), "兩份陣列的項目數必須相同");
+    output.push(']');
+    Ok(output)
+}
+
 pub(crate) fn concat(left: &str, right: &str) -> Result<String> {
     let compact = |text: &str| -> Result<String> {
         ensure!(text.len() <= LIMIT, "每份陣列上限 1 MiB");
@@ -560,15 +682,19 @@ pub fn cli(args: &[String]) -> Result<()> {
     let [mode, rest @ ..] = args else {
         bail!("{HELP}")
     };
-    if let ("patch" | "apply" | "merge" | "concat", [left, right]) = (mode.as_str(), rest) {
+    if let [left, right] = rest
+        && (matches!(mode.as_str(), "patch" | "apply" | "merge" | "concat" | "zip") || SET_MODES.contains(&mode.as_str()))
+    {
         ensure!(left != "-" || right != "-", "只能有一份 JSON 來自標準輸入");
         let text = read(Some(left), LIMIT)?;
         let changes = read(Some(right), if mode == "apply" { OUTPUT_LIMIT } else { LIMIT })?;
         let output = match mode.as_str() {
+            "zip" => zip_arrays(&text, &changes)?,
             "concat" => concat(&text, &changes)?,
             "merge" => merge(&text, &changes)?,
             "apply" => apply(&text, &changes)?.0,
-            _ => patch(&text, &changes)?.0,
+            "patch" => patch(&text, &changes)?.0,
+            op => array_set(&text, &changes, op)?,
         };
         writeln!(std::io::stdout().lock(), "{output}")?;
         return Ok(());
@@ -743,6 +869,20 @@ mod tests {
         assert!(transform("[1,]", "flatten").is_err());
         let large = format!(r#"{{"{}":[{}0]}}"#, "遠".repeat(1500), "0,".repeat(1000));
         assert!(transform(&large, "flatten").unwrap_err().to_string().contains("4 MiB"));
+        Ok(())
+    }
+
+    #[test]
+    fn flat_arrays_keep_object_boundaries_and_tokens() -> Result<()> {
+        let raw = r#"[ [],[1,[],[2]],null,{"x":[[3]],"x":-0},[[1e999]],"[,]"]"#;
+        assert_eq!(transform(raw, "flat")?, r#"[1,[],[2],null,{"x":[[3]],"x":-0},[1e999],"[,]"]"#);
+        assert_eq!(transform(raw, "flat-deep")?, r#"[1,2,null,{"x":[[3]],"x":-0},1e999,"[,]"]"#);
+        for mode in ["flat", "flat-deep"] {
+            assert_eq!(transform("[[],[]]", mode)?, "[]");
+            assert!(transform("{}", mode).is_err());
+            assert!(transform("[[1],]", mode).is_err());
+            assert!(transform(&format!("{}0{}", "[".repeat(129), "]".repeat(129)), mode).is_err());
+        }
         Ok(())
     }
 

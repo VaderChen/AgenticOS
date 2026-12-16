@@ -39,7 +39,7 @@
     output=values.length===1?String(values[0]):rows.map(row=>row.firstChild.textContent+"  "+row.lastChild.textContent).join("\n");
     button.disabled=!output;
   }
-  let render;
+  let render,transferMode,resetTransfer;
   if(stats){
     const modes=[
       "Summary|Character frequency|Word frequency|Line frequency|Total|Distinct|Top 10",
@@ -245,11 +245,102 @@
   }else{
     const sets=JSON.parse(groups);
     sets.splice(7,0,[["C"],["F"],["K"]]);
-    const kinds=["Length|Mass|Volume|Time|Data|Area|Speed|Temperature|Data rate|Frequency|Power|Energy|Pressure|Angle","長度|質量|體積|時間|資料大小|面積|速度|溫度|傳輸速率|頻率|功率|能量|壓力|角度","長さ|質量|体積|時間|データ量|面積|速度|温度|転送速度|周波数|電力|エネルギー|圧力|角度","길이|질량|부피|시간|데이터|면적|속도|온도|전송 속도|주파수|전력|에너지|압력|각도"][lang].split("|");
+    const kinds=["Length|Mass|Volume|Time|Data|Area|Speed|Temperature|Data rate|Frequency|Power|Energy|Pressure|Angle|Fuel economy|EV efficiency","長度|質量|體積|時間|資料大小|面積|速度|溫度|傳輸速率|頻率|功率|能量|壓力|角度|油耗|電耗","長さ|質量|体積|時間|データ量|面積|速度|温度|転送速度|周波数|電力|エネルギー|圧力|角度|燃費|電費","길이|질량|부피|시간|데이터|면적|속도|온도|전송 속도|주파수|전력|에너지|압력|각도|연비|전비"][lang].split("|");
     const kind=select(type,kinds), from=select(source,[]), flip=document.createElement("button");
     flip.textContent="⇄";flip.title=swap;flip.setAttribute("aria-label",swap);
     bar.append(flip);
-    const to=select(target,[]);
+    const to=select(target,[]), all=document.createElement("button");
+    all.id="all-units";
+    all.textContent=["All units","全部單位","すべての単位","모든 단위"][lang];
+    all.setAttribute("aria-pressed","false");
+    all.onclick=()=>{
+      const enabled=!to.disabled;
+      to.disabled=flip.disabled=enabled;
+      all.setAttribute("aria-pressed",String(enabled));
+      all.style.background=enabled?"var(--accent)":"";
+      all.style.color=enabled?"white":"";
+      update();
+    };
+    bar.append(all);
+    const [estimate,solve,size,rate,duration,efficiency,effective,note]=[
+      "Transfer estimate|Calculate|File size|Link speed|Duration|Bandwidth available (%)|Effective speed|Fixed speed estimate, not a network test.",
+      "傳輸估算|推算項目|檔案大小|標稱速率|傳輸時間|可用頻寬比例 (%)|實際可用速率|依固定速率估算，未測量網路。",
+      "転送の見積もり|計算対象|ファイルサイズ|回線速度|転送時間|利用可能な帯域幅 (%)|実効速度|固定速度での見積もりです。通信速度は測定しません。",
+      "전송 예상|계산 항목|파일 크기|회선 속도|전송 시간|가용 대역폭 (%)|유효 속도|고정 속도 기준이며 네트워크를 측정하지 않습니다."
+    ][lang].split("|");
+    kind.add(new Option(estimate,"transfer"));
+    const panel=document.createElement("div");
+    panel.id="transfer";panel.hidden=true;
+    input.after(panel);
+    function field(name,control){
+      const row=document.createElement("section"),label=document.createElement("label");
+      label.htmlFor=control.id;label.textContent=name;
+      label.style.flex="1 0 100%";
+      control.style.flex="1 1 6em";control.style.minWidth="0";
+      row.append(label,control);panel.append(row);
+      return row;
+    }
+    const values=[size,rate,duration,efficiency];
+    const solveFor=document.createElement("select");
+    solveFor.id="solve-for";
+    for(const i of [2,1,0])solveFor.add(new Option(values[i],String(i)));
+    field(solve,solveFor);
+    const scales=["B","bps","s"].map(base=>sets.find(group=>group.some(([id])=>id===base)));
+    const fields=values.map((name,i)=>{
+      const entry=document.createElement("input");
+      entry.inputMode="decimal";entry.id=["transfer-size","transfer-rate","transfer-time","transfer-percent"][i];
+      entry.value=["1","100","60","100"][i];
+      const row=field(name,entry);
+      if(i===3)return {entry};
+      const unit=document.createElement("select");
+      unit.id=entry.id+"-unit";unit.setAttribute("aria-label",name+" · "+type);
+      for(const [id] of scales[i])unit.add(new Option(id,id));
+      unit.value=["GiB","Mbps","s"][i];
+      row.append(unit);
+      return {entry,unit};
+    });
+    function selectUnknown(){
+      fields.forEach(({entry},i)=>entry.disabled=i===Number(solveFor.value));
+    }
+    selectUnknown();solveFor.onchange=selectUnknown;
+    panel.oninput=event=>{if(event.target.tagName==="INPUT")update();};
+    panel.onchange=event=>{if(event.target.tagName==="SELECT")update();};
+    function transfer(){
+      const missing=Number(solveFor.value);
+      const factors=fields.slice(0,3).map(({unit},i)=>scales[i][unit.selectedIndex][1]);
+      const data=fields.map(({entry},i)=>{
+        if(i===missing)return 0;
+        const raw=entry.value.trim(),n=Number(raw);
+        if(!/^\+?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(raw)||!Number.isFinite(n)||n<=0)throw Error();
+        return n*(factors[i]??1);
+      });
+      const fraction=data[3]/100;
+      if(fraction>1)throw Error();
+      if(missing===0)data[0]=data[1]*fraction*data[2]/8;
+      if(missing===1)data[1]=data[0]*8/data[2]/fraction;
+      if(missing===2)data[2]=data[0]*8/(data[1]*fraction);
+      const speed=data[1]*fraction;
+      const result=data[missing]/factors[missing];
+      if(![...data,data[0]*8,speed,result].every(x=>x>0&&Number.isFinite(x)))throw Error();
+      const format=n=>Number(n.toPrecision(15));
+      fields[missing].entry.value=String(format(result));
+      const seconds=Math.ceil(data[2]),pad=n=>String(n).padStart(2,"0");
+      const clock=Number.isSafeInteger(seconds)?
+        [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(pad).join(":"):format(data[2])+" s";
+      show([values[missing],effective,duration+" ≈"],
+        [format(result)+" "+fields[missing].unit.value,format(speed/8e6)+" MB/s",clock]);
+    }
+    function showTransfer(active){
+      panel.hidden=!active;
+      for(const control of [from,to,flip,all,input])control.hidden=active;
+      $("#hint").textContent=active?note:"";
+    }
+    transferMode=()=>kind.value==="transfer";
+    resetTransfer=()=>{
+      fields.forEach(({entry},i)=>entry.value=i===3?"100":"");
+      fields.find(({entry})=>!entry.disabled).entry.focus();
+      update();
+    };
     const measures={
       tsp5:["Teaspoon","茶匙","小さじ","작은술"],
       tbsp15:["Tablespoon","大匙","大さじ","큰술"],
@@ -263,6 +354,8 @@
       return ml ? name+" · "+ml[1]+" mL" : measures[unit]?.[lang] || unit;
     }
     function units(){
+      showTransfer(transferMode());
+      if(transferMode())return;
       for(const el of [from,to]){
         el.replaceChildren();
         for(const [unit] of sets[kind.selectedIndex])el.add(new Option(volumeName(unit),unit));
@@ -273,27 +366,44 @@
     flip.onclick=()=>{[from.value,to.value]=[to.value,from.value];update();};
     input.value="1";
     render=()=>{
+      if(transferMode()){
+        fields[Number(solveFor.value)].entry.value="";
+        return transfer();
+      }
       const n=Number(input.value), group=sets[kind.selectedIndex], a=from.selectedIndex,b=to.selectedIndex;
       if(!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(input.value.trim())||!Number.isFinite(n))throw Error();
-      let result=n;
-      if(a!==b){
-        if(group[0][1]!==undefined)result=n*(group[a][1]/group[b][1]);
-        else{
-          const c=[n,(n-32)/1.8,n-273.15][a];
-          result=[c,c*1.8+32,c+273.15][b];
+      if(group[0][2]!==undefined&&n<0)throw Error();
+      function convert(b){
+        let result=n;
+        if(a!==b){
+          if(group[0][2]!==undefined){
+            const [,x,inv]=group[a], [,y,targetInv]=group[b];
+            const ratio=targetInv ? y/x : x/y;
+            result=inv===targetInv ? n*ratio : ratio/n;
+          }else if(group[0][1]!==undefined)result=n*(group[a][1]/group[b][1]);
+          else{
+            const c=[n,(n-32)/1.8,n-273.15][a];
+            result=[c,c*1.8+32,c+273.15][b];
+          }
         }
+        return result;
       }
+      if(to.disabled){
+        const values=group.map((_,i)=>convert(i));
+        return show(group.map(([unit])=>volumeName(unit)),values.map(v=>Number.isFinite(v)?Number(v.toPrecision(15)):"—"));
+      }
+      const result=convert(b);
       if(!Number.isFinite(result))throw Error();
       show([volumeName(to.value)],[Number(result.toPrecision(15))]);
     };
   }
   function update(){
     status.textContent="";
-    if(!stats&&!input.value.trim())return show([],[]);
+    if(!stats&&!transferMode?.()&&!input.value.trim())return show([],[]);
     try{render();}catch{show([],[]);status.textContent=invalid;}
   }
   input.oninput=update;bar.onchange=update;
-  if(!time)reset.onclick=()=>{input.value="";update();input.focus();};
+  if(!time)reset.onclick=()=>{if(transferMode?.())return resetTransfer();input.value="";update();input.focus();};
   button.onclick=async()=>{
     const host=window.webkit?.messageHandlers?.documentEditor;
     try{

@@ -13,11 +13,17 @@ for term, name in zip(["視窗座標", "視窗置中", "視窗並排", "調整�
     assert json.loads(result)["matches"][0]["tool"]["name"] == name, (term, result[:300])
 
 names.append("desktop_arrange_group")
-for term in ("三窗上下排列","三窗並排", "右側主窗", "上方主窗", "下方主窗", "tile four windows", "3つのウィンドウを並べる", "창 4개 배치"):
+pairs = {
+    "left-main": ["left-two-thirds", "right-third"],
+    "right-main": ["right-two-thirds", "left-third"],
+    "top-main": ["top-two-thirds", "bottom-third"],
+    "bottom-main": ["bottom-two-thirds", "top-third"],
+}
+for term in ("雙窗一大一小","三窗上下排列","三窗並排", "右側主窗", "上方主窗", "下方主窗", "tile four windows", "3つのウィンドウを並べる", "창 4개 배치"):
     hit = json.loads(subprocess.check_output([binary, "--find-tools", term, "--limit", "1", "--json"]))
     tool = hit["matches"][0]["tool"]
     assert tool["name"] == names[-1], (term,tool)
-    assert set(tool["parameters"]["properties"]["layout"]["enum"]) == {"rows","thirds","left-stack","right-stack","top-stack","bottom-stack","grid"}
+    assert set(tool["parameters"]["properties"]["layout"]["enum"]) == {*pairs,"rows","thirds","left-stack","right-stack","top-stack","bottom-stack","grid"}
 
 ui = subprocess.Popen([desktop, fonts], env=dict(os.environ, AOS_WINDOW_PAIR_IPC="1", AOS_WINDOW_WIDE="1"))
 try:
@@ -55,6 +61,8 @@ try:
     call(17, 1, id="terminal", placement="floating")
     three = "terminal,clock,text-editor"
     four = three+",calculator"
+    for i, mode in enumerate(pairs, 35):
+        call(i, 4, layout=mode, ids="terminal,clock")
     call(29, 4, layout="rows", ids=three)
     for i,side in enumerate(("top-third","middle-third","bottom-third","top-two-thirds","bottom-two-thirds"),30):
         call(i, 1, id="terminal", placement=side)
@@ -89,6 +97,14 @@ try:
         result = row["result"]
         assert result["isError"] == (n in (10, 11, 21, 22)), row
         results[n] = result["structuredContent"]
+    for i, (mode, slots) in enumerate(pairs.items(), 35):
+        windows = results[i]["windows"]
+        assert [w["placement"] for w in windows] == slots
+        assert [w["id"] for w in windows] == ["terminal", "clock"]
+        axis, size = ("x","width") if i <= 36 else ("y","height")
+        assert abs(windows[0][size] - 2*windows[1][size] - 6) <= 2
+        first, last = sorted(windows, key=lambda w:w[axis])
+        assert first[axis] + first[size] + 6 == last[axis]
     rows = [results[i] for i in (30,31,32)]
     assert max(w["height"] for w in rows) - min(w["height"] for w in rows) <= 1
     for top,bottom in zip(rows, rows[1:]):
@@ -134,6 +150,9 @@ try:
         placed = windows("tile","files",placement)
         assert placed["placement"] == placement and windows("geometry","files") == placed
         assert windows("desktop","list")["current"] == 1
+    layout = windows("arrange","right-main","monitor,files")
+    assert [w["placement"] for w in layout["windows"]] == pairs["right-main"]
+    assert windows("desktop","list")["current"] == 1
     layout = windows("arrange","thirds",background)
     assert layout["desktop"] == 2 and windows("desktop","list")["current"] == 1
     for mode, expected in stacks.items():

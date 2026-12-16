@@ -12,30 +12,44 @@ use std::{
 const PAGE: usize = 32;
 
 #[derive(Default)]
+struct Bounds {
+    lower: Option<u64>,
+    upper: Option<u64>,
+}
+
+impl Bounds {
+    fn active(&self) -> bool {
+        self.lower.is_some() || self.upper.is_some()
+    }
+
+    fn matches(&self, value: Option<u64>) -> bool {
+        !self.active() || value.is_some_and(|v| {
+            self.lower.is_none_or(|n| v >= n)
+                && self.upper.is_none_or(|n| v <= n)
+        })
+    }
+}
+
+#[derive(Default)]
 struct Thresholds {
-    cpu: Option<u32>,
-    rss: Option<u32>,
-    virt: Option<u32>,
-    threads: Option<u32>,
-    time: Option<u32>,
+    cpu: Bounds,
+    rss: Bounds,
+    virt: Bounds,
+    threads: Bounds,
+    time: Bounds,
+    age: Bounds,
+    nice: Bounds,
 }
 
 impl Thresholds {
-    fn matches(&self, info: Option<&super::Activity<'_>>, cpu: Option<i64>) -> bool {
-        self.cpu
-            .is_none_or(|n| cpu.is_some_and(|v| v >= i64::from(n) * 10))
-            && self.rss.is_none_or(|n| {
-                info.is_some_and(|p| p.mem_kib != u64::MAX && p.mem_kib / 1024 >= u64::from(n))
-            })
-            && self
-                .virt
-                .is_none_or(|n| info.is_some_and(|p| p.virtual_kib / 1024 >= u64::from(n)))
-            && self
-                .threads
-                .is_none_or(|n| info.is_some_and(|p| p.threads >= n))
-            && self
-                .time
-                .is_none_or(|n| info.is_some_and(|p| p.cpu_seconds >= u64::from(n)))
+    fn matches(&self, info: Option<&super::Activity<'_>>, cpu: Option<i64>, age: Option<u64>) -> bool {
+        self.cpu.matches(cpu.and_then(|v| v.try_into().ok()))
+            && self.rss.matches(info.map(|p| p.mem_kib).filter(|&v| v != u64::MAX))
+            && self.virt.matches(info.map(|p| p.virtual_kib))
+            && self.threads.matches(info.map(|p| u64::from(p.threads)))
+            && self.age.matches(age)
+            && self.nice.matches(info.and_then(|p| nice_index(p.nice)))
+            && self.time.matches(info.map(|p| p.cpu_seconds))
     }
 }
 
@@ -54,6 +68,34 @@ fn number(raw: &str) -> Result<u32> {
     raw.parse().context("程序識別碼無效")
 }
 
+// 將 Nice 的 -20 至 19 映射為 0 至 39，沿用其他資源的無號區間判斷。
+fn nice_index(value: i32) -> Option<u64> {
+    (-20..=19).contains(&value).then(|| (value + 20) as u64)
+}
+
+fn threshold(key: &str, token: &str) -> Result<u64> {
+    if key == "nice" {
+        return token.parse::<i32>().ok().and_then(nice_index)
+            .context("Nice 須為 -20 至 19 的整數");
+    }
+    let digits = token.bytes().take_while(u8::is_ascii_digit).count();
+    let (raw, suffix) = token.split_at(digits);
+    let value = raw.parse::<u32>().context("資源門檻須為非負整數")?;
+    let scale: u64 = match (key, suffix.to_ascii_lowercase().as_str()) {
+        ("cpu", "" | "%") => 10,
+        ("rss" | "virt", "kib") => 1,
+        ("rss" | "virt", "" | "mib") => 1 << 10,
+        ("rss" | "virt", "gib") => 1 << 20,
+        ("rss" | "virt", "tib") => 1 << 30,
+        ("time" | "age", "m") => 60,
+        ("time" | "age", "h") => 3600,
+        ("time" | "age", "d") => 86400,
+        ("time" | "age", "" | "s") | ("threads", "") => 1,
+        _ => anyhow::bail!("資源單位無效。CPU 可用 %，記憶體用 KiB、MiB、GiB、TiB，時間用 s、m、h、d，執行緒只填整數"),
+    };
+    Ok(u64::from(value) * scale)
+}
+
 fn parse_query<'a>(
     mut raw: &'a str,
     uid: &mut Option<u32>,
@@ -69,18 +111,34 @@ fn parse_query<'a>(
         *uid = Some(number(id)?);
         raw = rest.trim_start_matches(' ');
     }
-    while let Some((key, value)) = raw.split_once(">=") {
-        let target = match key.to_ascii_lowercase().as_str() {
+    while let Some(pos) = raw.find(['<', '>', ' ']) {
+        let (key, rest) = raw.split_at(pos);
+        let (upper, value) = if let Some(value) = rest.strip_prefix("<=") {
+            (true, value)
+        } else if let Some(value) = rest.strip_prefix(">=") {
+            (false, value)
+        } else {
+            break;
+        };
+        let key = key.to_ascii_lowercase();
+        let target = match key.as_str() {
             "cpu" => &mut limits.cpu,
             "rss" => &mut limits.rss,
             "virt" => &mut limits.virt,
             "threads" => &mut limits.threads,
+            "age" => &mut limits.age,
+            "nice" => &mut limits.nice,
             "time" => &mut limits.time,
             _ => break,
         };
-        ensure!(target.is_none(), "程序資源條件重複");
+        let bound = if upper { &mut target.upper } else { &mut target.lower };
+        ensure!(bound.is_none(), "程序資源條件重複");
         let (value, tail) = value.split_once(' ').unwrap_or((value, ""));
-        *target = Some(number(value).context("資源門檻須為非負整數")?);
+        *bound = Some(threshold(&key, value)?);
+        ensure!(
+            !matches!((target.lower, target.upper), (Some(lo), Some(hi)) if lo > hi),
+            "程序資源下限不可超過上限"
+        );
         raw = tail.trim_start_matches(' ');
     }
     if raw.is_empty() {
@@ -152,6 +210,10 @@ struct Resources {
     threads: u32,
     cpu_seconds: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    age_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nice: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     cpu_percent: Option<f64>,
 }
 
@@ -188,18 +250,11 @@ fn search<'a>(
     );
     let mut limits = Thresholds::default();
     let matcher = parse_query(query, &mut uid_filter, &mut limits)?;
-    let scoped = [
-        limits.cpu,
-        limits.rss,
-        limits.virt,
-        limits.threads,
-        limits.time,
-    ]
-    .iter()
-    .any(Option::is_some);
+    let scoped = [&limits.cpu, &limits.rss, &limits.virt, &limits.threads, &limits.time, &limits.age, &limits.nice]
+        .into_iter().any(Bounds::active);
     let (hz, page) = units()?;
     let mut baseline = std::collections::HashMap::new();
-    if limits.cpu.is_some() {
+    if limits.cpu.active() {
         super::super::visit_cpu_times(root, |pid, _, start, ticks| {
             baseline.insert(
                 pid,
@@ -217,6 +272,21 @@ fn search<'a>(
     let mut pids = Vec::new();
     collect_pids(&directory, &mut pids)?;
     pids.sort_unstable();
+    // 同一輪共用開機時鐘，先扣除起始刻度再換算完整秒數。
+    let boot_ticks = if limits.age.active() {
+        #[cfg(target_os = "linux")]
+        {
+            let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) } != 0 {
+                return Err(io::Error::last_os_error()).context("無法取得開機時間");
+            }
+            Some(now.tv_sec as u64 * hz + now.tv_nsec as u64 * hz / 1_000_000_000)
+        }
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("程序啟動時間篩選需要 Linux")
+    } else {
+        None::<u64>
+    };
     let mut result = Report {
         filter,
         uid_filter,
@@ -255,7 +325,8 @@ fn search<'a>(
                 .get(&pid)?
                 .cpu_tenths(p, hz, std::time::Instant::now())
         });
-        if !limits.matches(info.as_ref(), cpu) {
+        let age = info.as_ref().and_then(|p| boot_ticks?.checked_sub(p.start_ticks)).map(|ticks| ticks / hz);
+        if !limits.matches(info.as_ref(), cpu, age) {
             continue;
         }
         let key = info.as_ref().map_or("unknown", |p| group(p.state));
@@ -282,6 +353,8 @@ fn search<'a>(
                 virtual_kib: p.virtual_kib,
                 threads: p.threads,
                 cpu_seconds: p.cpu_seconds,
+                age_seconds: age,
+                nice: limits.nice.active().then_some(p.nice),
                 cpu_percent: cpu.map(|v| v as f64 / 10.0),
             }),
             name: info.map(|p| p.name.into_owned()),
@@ -335,12 +408,19 @@ pub(crate) fn print(args: &[String]) -> Result<()> {
             write!(out, "{key}={} ", report.counts[key])?;
         }
         let resources = report.entries.iter().any(|r| r.resources.is_some());
-        let extra = if resources {
+        let extra = if report.entries.iter().any(|r| r.resources.as_ref().is_some_and(|v| v.age_seconds.is_some())) {
+            "CPU%\tCPU_S\tRSS_KIB\tVIRT_KIB\tTHREADS\tAGE_S\t"
+        } else if resources {
             "CPU%\tCPU_S\tRSS_KIB\tVIRT_KIB\tTHREADS\t"
         } else {
             ""
         };
-        writeln!(out, "\nPID\tPPID\tSTATE\tSTART_TICKS\tEUID\t{extra}COMMAND")?;
+        let nice = if report.entries.iter().any(|row| row.resources.as_ref().is_some_and(|r| r.nice.is_some())) {
+            "NICE\t"
+        } else {
+            ""
+        };
+        writeln!(out, "\nPID\tPPID\tSTATE\tSTART_TICKS\tEUID\t{extra}{nice}COMMAND")?;
         for row in report.entries {
             let owner = row
                 .effective_uid
@@ -359,6 +439,12 @@ pub(crate) fn print(args: &[String]) -> Result<()> {
                         "{cpu}\t{}\t{rss}\t{}\t{}\t",
                         r.cpu_seconds, r.virtual_kib, r.threads
                     )?;
+                    if let Some(age) = r.age_seconds {
+                        write!(out, "{age}\t")?;
+                    }
+                    if let Some(nice) = r.nice {
+                        write!(out, "{nice}\t")?;
+                    }
                 }
                 writeln!(out, "{name}")?;
             } else {

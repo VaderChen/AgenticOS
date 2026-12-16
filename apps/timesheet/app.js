@@ -18,37 +18,181 @@
   $("#next").textContent=words[12];
   $("main>p").textContent=words[13];
   const period=$("#period"), labels=({
-    en:["Report","Shifts","Daily","Weekly","Monthly","Period start","Shifts","By shift start date. Weeks start on Monday."],
-    zh:["報表","班次明細","日報","週報","月報","期間起日","班次數","按班次開始日彙總，每週從週一開始。"],
-    ja:["レポート","勤務明細","日報","週報","月報","期間開始日","勤務数","勤務開始日で集計します。週は月曜始まりです。"],
-    ko:["보고서","근무 내역","일별","주별","월별","시작일","근무 수","근무 시작일 기준이며 주는 월요일에 시작합니다."]
+    en:["Report","Shifts","Daily","Weekly","Monthly","Period start","Shifts","By shift start date."],
+    zh:["報表","班次明細","日報","週報","月報","期間起日","班次數","按班次開始日彙總。"],
+    ja:["レポート","勤務明細","日報","週報","月報","期間開始日","勤務数","勤務開始日で集計します。"],
+    ko:["보고서","근무 내역","일별","주별","월별","시작일","근무 수","근무 시작일 기준입니다."]
   })[document.documentElement.lang];
   period.setAttribute("aria-label",labels[0]);
   ["shifts","day","week","month"].forEach((v,i)=>period.add(new Option(labels[i+1],v)));
+  const [custom,firstDay,anchorLabel,lengthLabel,invalidPeriod]=({
+    en:["Custom cycle","Week starts on","Cycle start","Days per cycle","Check the period start and cycle length (1–31 days)."],
+    zh:["自訂週期","每週首日","週期起日","每期天數","請確認期間起日及週期天數（1 至 31 天）。"],
+    ja:["カスタム期間","週の開始日","基準日","期間の日数","開始日と日数（1～31日）を確認してください。"],
+    ko:["사용자 지정 주기","주 시작 요일","주기 시작일","주기 일수","시작일과 일수(1~31일)를 확인하세요."]
+  })[document.documentElement.lang];
+  const settings=$("#periodSettings"),weekStart=$("#weekStart"),anchor=$("#cycleStart"),length=$("#cycleDays");
+  period.add(new Option(custom,"cycle"));
+  const gapLabels=({
+    zh:["班間休息","最低間隔","前班結束","下一班開始","間隔","不足","最短","不足次數","加入第二筆班次後即可比較。"],
+    en:["Between shifts","Minimum gap","Previous end","Next start","Gap","Shortfall","Shortest","Below minimum","Add a second shift to compare."],
+    ja:["勤務間隔","最低間隔","前の勤務終了","次の勤務開始","間隔","不足","最短","不足回数","勤務をもう一件追加してください。"],
+    ko:["근무 간 휴식","최소 간격","이전 근무 종료","다음 근무 시작","간격","부족","최단","미달 횟수","비교하려면 근무를 하나 더 추가하세요."]
+  })[document.documentElement.lang];
+  period.add(new Option(gapLabels[0],"gaps"));
+  const streakLabels=({
+    zh:["連續出勤","天數","間休天數","最長連續出勤天數","跨午夜的兩天都計出勤，班數只計一次。"],
+    en:["Work streaks","Days","Days off before","Longest streak","Overnight shifts count toward both days but only one shift."],
+    ja:["連続勤務","日数","直前の休日数","最長連続勤務","夜勤は両日に含め、勤務回数は1回と数えます。"],
+    ko:["연속 근무","일수","직전 휴무일","최장 연속 근무","야간 근무는 양일에 포함하고 근무 횟수는 한 번만 셉니다."]
+  })[document.documentElement.lang];
+  period.add(new Option(streakLabels[0],"streaks"));
+  const weekdays=new Intl.DateTimeFormat(document.documentElement.lang,{weekday:"long",timeZone:"UTC"});
+  for(let day=1;day<=7;day++)weekStart.add(new Option(weekdays.format(Date.UTC(2024,0,day)),day));
+  for(const [input,label] of [[weekStart,firstDay],[anchor,anchorLabel],[length,lengthLabel]]){
+    input.previousElementSibling.textContent=label;
+    input.oninput=update;
+  }
   $("#note").textContent=labels[7];
-  period.onchange=update;
+  const target=$("#target"),balance=$("#balance"),targets=new Map();
+  const goal=({
+    zh:["每期目標","小時:分鐘（選填）","差額","請輸入有效的目標工時，最多"],
+    en:["Target per period","Hours:minutes (optional)","Balance","Enter a valid duration up to"],
+    ja:["期間ごとの目標","時間:分（任意）","差分","有効な目標時間を入力してください。上限"],
+    ko:["기간별 목표","시간:분 (선택)","차이","목표 시간을 확인하세요. 최대"]
+  })[document.documentElement.lang];
+  $("#targetBox label").textContent=goal[0];
+  $("#targetHint").textContent=goal[1];
+  target.oninput=()=>{targets.set(period.value,target.value);update()};
+  const night=$("#nightMode");
+  const nightLabels=({
+    zh:["夜班歸屬","按上班日","按午夜拆分","跨期班次在兩期各計一次，合計只算一班。休息分鐘按兩段時長比例估算。"],
+    en:["Overnight shifts","By start date","Split at midnight","A shift spanning periods counts in each, once overall. Breaks are estimated in proportion to time."],
+    ja:["夜勤の集計","開始日で集計","午前0時で分割","期間をまたぐ勤務は各期間に1回、合計では1回と数えます。休憩は時間に比例して按分します。"],
+    ko:["야간 근무","시작일 기준","자정에 분할","기간을 넘는 근무는 각 기간에 한 번, 합계에서는 한 번만 계산합니다. 휴식은 시간에 비례해 추정합니다."]
+  })[document.documentElement.lang];
+  night.setAttribute("aria-label",nightLabels[0]);
+  night.add(new Option(nightLabels[1],"start"));
+  night.add(new Option(nightLabels[2],"split"));
+  night.onchange=update;
+  period.onchange=()=>{
+    night.hidden=["shifts","gaps"].includes(period.value);
+    const cycle=period.value==="cycle";
+    settings.hidden=!cycle && period.value!=="week";
+    weekStart.parentElement.hidden=cycle;
+    length.parentElement.hidden=anchor.parentElement.hidden=!cycle;
+    if(cycle && !anchor.value){
+      const dates=[...rows.querySelectorAll('input[type="date"]')].map(el=>el.value).filter(Boolean);
+      anchor.value=dates.sort()[0] || today;
+    }
+    $("#targetBox").hidden=period.value==="shifts";
+    for(const el of $("#targetBox").children) if(el!==night) el.hidden=period.value==="streaks";
+    $("#targetBox label").textContent=period.value==="gaps"?gapLabels[1]:goal[0];
+    target.value=targets.get(period.value)||"";
+    target.placeholder=({day:"8:00",week:"40:00",month:"160:00"})[period.value]||"";
+    update();
+  };
   const pad=n=>String(n).padStart(2,"0");
   const duration=n=>Math.floor(n/60)+":"+pad(n%60);
   const now=new Date();
   const today=now.getFullYear()+"-"+pad(now.getMonth()+1)+"-"+pad(now.getDate());
   const tomorrow=date=>new Date(Date.parse(date+"T00:00:00Z")+86400000).toISOString().split("T")[0];
   const minutes=time=>Number(time.slice(0,2))*60+Number(time.slice(3));
-  function grouped(list,rest,net){
+  const signed=n=>(n>0?"+":n<0?"-":"")+duration(Math.abs(n));
+  function periodStart(date){
+    if(period.value==="month")return date.slice(0,8)+"01";
+    if(period.value!=="week" && period.value!=="cycle")return date;
+    const d=new Date(date+"T00:00:00Z");
+    let offset;
+    if(period.value==="week")offset=(d.getUTCDay()+7-Number(weekStart.value))%7;
+    else{
+      const days=length.valueAsNumber;
+      const n=(d.getTime()-Date.parse(anchor.value+"T00:00:00Z"))/86400000;
+      offset=((n%days)+days)%days;
+    }
+    d.setUTCDate(d.getUTCDate()-offset);
+    return d.getUTCFullYear()>0?d.toISOString().slice(0,10):null;
+  }
+  function grouped(list,rest,net,plan){
     const totals=new Map();
-    for(const {line:[date,,,,pause],worked} of list){
-      let key=date;
-      if(period.value==="month")key=date.slice(0,8)+"01";
-      if(period.value==="week"){
-        const d=new Date(date+"T00:00:00Z");
-        d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);
-        key=d.toISOString().slice(0,10);
-      }
+    function add(key,pause,worked,count=1){
       const g=totals.get(key)||{count:0,rest:0,work:0};
-      g.count++;g.rest+=pause;g.work+=worked;
+      g.count+=count;g.rest+=pause;g.work+=worked;
       totals.set(key,g);
     }
+    const split=night.value==="split";
+    for(const {line:[date,start,finish,end,pause],worked} of list){
+      const first=periodStart(date);
+      const last=split && date!==finish && end!=="00:00"?periodStart(finish):first;
+      if(first===last){
+        add(first,pause,worked);
+      }else{
+        const before=1440-minutes(start);
+        const restBefore=Math.round(before*pause/(worked+pause));
+        add(first,restBefore,before-restBefore);
+        add(last,pause-restBefore,worked-before+restBefore,period.value==="streaks"?0:1);
+      }
+    }
+    if(period.value==="streaks")return streaks(totals,list.length,rest,net,split);
     const header=[labels[5],labels[6],words[8],words[9]];
     const lines=Array.from(totals,([date,g])=>[date,g.count,g.rest,duration(g.work)]);
+    const total=[words[4],list.length,rest,duration(net)];
+    if(plan){
+      const planned=plan*lines.length;
+      header.push(goal[0],goal[2]);
+      for(const line of lines)line.push(duration(plan),signed(totals.get(line[0]).work-plan));
+      total.push(duration(planned),signed(net-planned));
+      balance.textContent=goal[2]+" "+signed(net-planned);
+    }
+    $("#note").textContent=split?nightLabels[3]:labels[7];
+    drawTable(header,lines,(tr,index)=>{
+      if(!plan)return;
+      const values=lines[index],bar=document.createElement("progress");
+      bar.max=plan;bar.value=Math.min(plan,totals.get(values[0]).work);
+      bar.setAttribute("aria-label",values[0]+" · "+words[9]+" "+values[3]+" / "+values[4]);
+      tr.cells[3].append(bar);
+    });
+    return [header,...lines,total];
+  }
+  function streaks(totals,count,rest,net,split){
+    const runs=[];
+    for(const [date,g] of totals){
+      const last=runs.at(-1);
+      const gap=last?(Date.parse(date)-Date.parse(last.end))/86400000-1:null;
+      if(gap!==0)runs.push({start:date,days:0,count:0,rest:0,work:0,gap});
+      const run=runs.at(-1);
+      run.end=date;run.days++;run.count+=g.count;run.rest+=g.rest;run.work+=g.work;
+    }
+    const longest=Math.max(...runs.map(r=>r.days));
+    const header=[labels[5],words[19],streakLabels[1],labels[6],streakLabels[2],words[8],words[9]];
+    const lines=runs.map(r=>[r.start,r.end,r.days,r.count,r.gap??"—",r.rest,duration(r.work)]);
+    $("#note").textContent=streakLabels[3]+" · "+longest+"　"+(split?streakLabels[4]:labels[7]);
+    drawTable(header,lines,(tr,i)=>{if(runs[i].days===longest)tr.cells[2].style.fontWeight="bold";});
+    return [header,...lines,[words[4],"",totals.size,count,"",rest,duration(net)]];
+  }
+  function gaps(list,minimum){
+    const header=gapLabels.slice(2,5),lines=[];
+    if(minimum)header.push(gapLabels[1],gapLabels[5]);
+    let shortest=Infinity,below=0;
+    for(let i=1;i<list.length;i++){
+      const [,,finish,end]=list[i-1].line,[date,start]=list[i].line;
+      const gap=(Date.parse(date+"T"+start+"Z")-Date.parse(finish+"T"+end+"Z"))/60000;
+      shortest=Math.min(shortest,gap);
+      const line=[finish+" "+end,date+" "+start,duration(gap)];
+      if(minimum){
+        if(gap<minimum)below++;
+        line.push(duration(minimum),duration(Math.max(0,minimum-gap)));
+      }
+      lines.push(line);
+    }
+    $("#note").textContent=lines.length?gapLabels[6]+" "+duration(shortest):gapLabels[8];
+    if(minimum && lines.length)balance.textContent=gapLabels[7]+" "+below+" / "+lines.length;
+    drawTable(header,lines,(tr,index)=>{
+      if(minimum && lines[index][4]!=="0:00")tr.classList.add("shortfall");
+    });
+    return [header,...lines];
+  }
+  function drawTable(header,lines,decorate){
     function row(values,tag){
       const tr=document.createElement("tr");
       for(const value of values){
@@ -58,9 +202,8 @@
       return tr;
     }
     $("thead").replaceChildren(row(header,"th"));
-    $("tbody").replaceChildren(...lines.map(line=>row(line,"td")));
+    $("tbody").replaceChildren(...lines.map((line,i)=>{const tr=row(line,"td");decorate(tr,i);return tr}));
     $("#groups").hidden=false;
-    return [header,...lines,[words[4],list.length,rest,duration(net)]];
   }
   let report="";
   function update(){
@@ -100,8 +243,23 @@
     $("#next").disabled=$("#add").disabled=rows.children.length>=62;
     const date=rows.lastElementChild.querySelector("input");
     if(!date.validity.valid || date.value==="9999-12-31")$("#next").disabled=true;
+    balance.textContent="";
+    const cycle=period.value==="cycle";
+    const invalidCycle=cycle && !(anchor.validity.valid && length.validity.valid);
+    if(!error && (invalidCycle || !periodStart(list[0].line[0]))){
+      status.className="error";
+      status.textContent=error=invalidPeriod;
+    }
+    const value=target.value.trim(),limit=({gaps:10080,day:1440,week:10080,month:44640,cycle:invalidCycle?0:1440*length.valueAsNumber})[period.value];
+    const plan=/^[0-9]{1,3}:[0-5][0-9]$/.test(value)?Number(value.split(":")[0])*60+Number(value.slice(-2)):0;
+    const bad=!!(limit && value && (!plan || plan>limit));
+    target.setAttribute("aria-invalid",String(bad));
+    if(bad&&!error){
+      status.className="error";
+      status.textContent=error=goal[3]+" "+duration(limit);
+    }
     copy.disabled=!!error;
-    if(!error)report=(period.value==="shifts"?[[5,6,19,7,8,9].map(i=>words[i]),...list.map(item=>item.line),[words[4],"","","",rest,duration(gross-rest)]]:grouped(list,rest,gross-rest)).map(line=>line.join("\t")).join("\n");
+    if(!error)report=(period.value==="shifts"?[[5,6,19,7,8,9].map(i=>words[i]),...list.map(item=>item.line),[words[4],"","","",rest,duration(gross-rest)]]:period.value==="gaps"?gaps(list,plan):grouped(list,rest,gross-rest,plan)).map(line=>line.join("\t")).join("\n");
   }
   function makeRow(values){
     const row=document.createElement("div");

@@ -131,6 +131,25 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                 patch = "--- a/text\n+++ b/text\n@@ -1 +1 @@\n-舊\n+新\n"
                 cases = {
                     "data_pipeline": pipeline,
+                    "convert_all_units": {"value":"1","from":"GiB"},
+                    "find_meeting_time": dict(at="2026-12-16T00:00:00Z",minutes="30",cities="Asia/Taipei,Asia/Tokyo"),
+                    "json_pointer_page": dict(text='{"a":42}', pointer="/a", page="1"),
+                    "json_rank": {"text":"[2,3,1]","from":"array","rows_pointer":"","pointer":"","order":"asc","limit":"2"},
+                    "json_set": dict(text="[1,2]",right="[2,3]",mode="intersection"),
+                    "json_concat": dict(text="[1]",right="[2]"),
+                    "json_zip": dict(text="[1]",right="[2]"),
+                    "text_lines": dict(text="a\na\nb",mode="unique"),
+                    "board_replay": dict(record="go 9 B9 A9 A8 pass pass"),
+                    "board_variation": dict(record="gomoku 15 H8 I8", step="1", moves="J8"),
+                    "mines_hint": dict(board="11#/###"),
+                    "tide_hint": dict(board="/".join(["000000000"] * 14 + ["111111000"]), placement="1 0 4 2"),
+                    "tide_drop": dict(board="/".join(["000000000"] * 14 + ["111111000"]), placement="1 0 7"),
+                    "starlight_hint": dict(board="0011/0111/1111/1111"),
+                    "starlight_play": dict(board="0011/0111/1111/1111", moves="A1"),
+                    "timesheet_total": dict(request="2026-12-15\t09:00\t17:00\t30"),
+                    "image_size_calc": dict(source="4032x3024", target="1920x1080", anchor="center"),
+                    "subnet_calc": dict(query="192.168.1.10/24 192.168.1.20"),
+                    "workday_calc": dict(request='{"start":"2024-02-28","offset":2,"holidays":["2024-02-29"]}'),
                     "json_find_key": dict(text='{"a":42}', key="a"),
                     "text_patch": dict(text="舊\n",patch=patch),
                     "text_patch_reverse": dict(text="新\n",patch=patch),
@@ -153,6 +172,7 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     "color_contrast": dict(foreground="#000", background="#fff"),
                     "text_frequency": dict(text="甲 乙 甲", mode="words"),
                     "text_stats": dict(text="文字🌏"),
+                    "text_diff_ranges": dict(left="a\nb\n", right="a\nx\ny\n", context="1"),
                     "text_diff_whitespace": dict(left=" a", right="a", context="0", whitespace="edges"),
                     "text_diff_select": dict(left="a\nb\n", right="x\na\nc\n", context="0", hunks="2"),
                     "text_diff": dict(left="舊", right="新", context="1"),
@@ -166,13 +186,24 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     "uuid_inspect": dict(text=str(uuid.uuid4())),
                     "regex_test": dict(request='{"pattern":"abc","text":"abc"}'),
                 }
-                assert names == cases.keys(), names
+                assert names == cases.keys(), (names - cases.keys(), cases.keys() - names)
                 results = {}
                 for tool in tools:
                     name = tool["name"]
                     assert tool["strict"] and set(tool["parameters"]["required"]) == cases[name].keys()
                     results[name] = call(name + "\t" + json.dumps(cases[name], ensure_ascii=False))
                     assert "error" not in results[name], (name, results[name])
+                assert results["workday_calc"]["end"] == "2024-03-04"
+                assert results["tide_hint"]["moves"] == ["right","right","right","drop"]
+                assert results["tide_drop"]["waves"] == [1]
+                assert results["starlight_play"]["solved"]
+                assert results["image_size_calc"]["crop_in_source"]["y"] == 378
+                assert results["subnet_calc"]["contains"]
+                assert json.loads(results["json_set"]["text"]) == [2]
+                assert json.loads(results["json_zip"]["text"]) == [[1,2]]
+                assert json.loads(results["json_concat"]["text"]) == [1,2]
+                assert json.loads(results["text_diff_ranges"]["text"]) == dict(
+                    hunk=1, old_start=2, old_count=1, new_start=2, new_count=2)
                 verify_pipeline(results["data_pipeline"])
                 # 不等第一筆回覆，先將四項不同工作送往同一條客體通道。
                 batch = {submit(name + "\t" + json.dumps(cases[name], ensure_ascii=False)): results[name]

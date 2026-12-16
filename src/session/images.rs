@@ -417,7 +417,7 @@ fn exact_output(path: &Path, width: u32, height: u32) -> Result<image::DynamicIm
     Ok(cropped)
 }
 
-use super::model_menu::image_slot;
+use crate::provider::images::image_slot;
 
 fn generate(job: Job, config: &Path, home: &Path) -> Result<serde_json::Value> {
     generate_with(
@@ -427,6 +427,20 @@ fn generate(job: Job, config: &Path, home: &Path) -> Result<serde_json::Value> {
         Resources::current,
         placement::free_cuda_mib,
     )
+}
+
+fn image_config(job: &Job, config: &Path) -> Result<(Option<&'static str>, Option<PathBuf>)> {
+    let slot = job.model.as_deref().map(image_slot).transpose()?;
+    let root = config.parent().and_then(Path::parent).context("圖片設定路徑錯誤")?;
+    let slot = slot.or_else(|| {
+        (job.source.is_some() && job.strength.is_none() && root.join("edit/ready").is_file()
+            && root.join("edit").canonicalize().is_ok_and(|target| root.join("qwen-edit").canonicalize().ok().as_ref() == Some(&target)))
+            .then_some("qwen-edit")
+    });
+    // 舊版只有 current 的安裝也能接受明確的模型名稱。下方仍要核對設定中的名稱。
+    let slot = slot.filter(|name| root.join(name).join("images.json").exists());
+    let selected = slot.map(|name| root.join(name).join("images.json"));
+    Ok((slot, selected))
 }
 
 fn generate_with(
@@ -451,17 +465,12 @@ fn generate_with(
         .seed
         .unwrap_or_else(|| (uuid::Uuid::new_v4().as_u128() as u32) & i32::MAX as u32);
     ensure!(seed <= i32::MAX as u32, "種子須介於 0 和 2147483647");
-    let slot = job.model.as_deref().map(image_slot).transpose()?;
-    let root = config.parent().and_then(Path::parent).context("圖片設定路徑錯誤")?;
-    let slot = slot.or_else(|| {
-        (job.source.is_some() && job.strength.is_none() && root.join("edit/ready").is_file()
-            && root.join("edit").canonicalize().is_ok_and(|target| root.join("qwen-edit").canonicalize().ok().as_ref() == Some(&target)))
-            .then_some("qwen-edit")
-    });
-    let selected = slot.map(|name| root.join(name).join("images.json"));
-    let cfg: Engine = serde_json::from_slice(
-        &fs::read(selected.as_deref().unwrap_or(config)).context("尚未安裝本機生圖模型，請先在本地圖片生成安裝模型")?,
-    )?;
+    let (slot, selected) = image_config(&job, config)?;
+    // 生成期間持有同一份模型設定的共享鎖，移除時須先取得獨佔鎖。
+    let model_file = fs::File::open(selected.as_deref().unwrap_or(config))
+        .context("尚未安裝本機生圖模型，請先在本地圖片生成安裝模型")?;
+    model_file.try_lock_shared().context("模型正在變更，請稍後再試")?;
+    let cfg: Engine = serde_json::from_reader(&model_file)?;
     let model = cfg.model_name.as_deref().unwrap_or("qwen-image-2.1-turbo");
     ensure!(job.model.as_deref().is_none_or(|id| id == model), "選取的圖片模型已變更");
     let chroma = model == "uncanny-chroma-v1.3-flash";
@@ -634,6 +643,24 @@ pub fn worker() -> Result<()> {
 }
 
 pub(crate) fn run(job: Job, stop: Option<&AtomicBool>, until: Option<Instant>) -> Result<Output> {
+    if !crate::local_ai::Feature::Images.enabled() {
+        anyhow::bail!("本地圖片生成已關閉，請在 AI 供應商中開啟");
+    }
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::geteuid() } == 0 && !Path::new(pool::SOCKET).exists()
+        && !stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed))
+        && until.is_none_or(|t| t > Instant::now() + Duration::from_secs(10))
+    {
+        let config = Path::new(CONFIG);
+        let (_, selected) = image_config(&job, config)?;
+        if let Ok(file) = fs::File::open(selected.as_deref().unwrap_or(config))
+            && let Ok(cfg) = serde_json::from_reader::<_, Engine>(file)
+            && cfg.backend.as_deref() == Some("cuda")
+            && cfg.args.starts_with(&["--backend".into(), "cuda0".into()])
+        {
+            placement::release_idle_cuda()?;
+        }
+    }
     let mut cmd = crate::desktop_account::image_command()?;
     #[cfg(test)]
     if let Some(path) = std::env::var_os("AOS_TEST_IMAGE_BINARY") {

@@ -86,23 +86,27 @@ impl<'a> Comparison<'a> {
     }
 
     pub(crate) fn sections(&self, language: &str) -> impl Iterator<Item = Vec<Row>> + '_ {
+        self.report_sections(language, true)
+    }
+
+    pub(super) fn report_sections(&self, language: &str, include_results: bool) -> impl Iterator<Item = Vec<Row>> + '_ {
         let language = crate::LANGUAGES
             .iter()
             .position(|&lang| lang == language)
             .unwrap_or(0);
         let count = self.source.steps.len().max(self.current.steps.len());
-        (0..count).map(move |index| self.section(index, language))
+        (0..count).map(move |index| self.section(index, language, include_results))
     }
 
-    fn section(&self, index: usize, language: usize) -> Vec<Row> {
+    fn section(&self, index: usize, language: usize, include_results: bool) -> Vec<Row> {
         let left = self.source.steps.get(index);
         let right = self.current.steps.get(index);
         let title = right.or(left).map_or("—", |step| step.title.as_str());
         let mut rows = vec![Row {
             section: true,
             label: format!("{}. {title}", index + 1),
-            source: step_status(left, self.source.state, language),
-            current: step_status(right, self.current.state, language),
+            source: step_status(left, self.source.state, language, include_results),
+            current: step_status(right, self.current.state, language, include_results),
         }];
         if let (Some(left), Some(right)) = (left, right)
             && left.title == right.title
@@ -167,13 +171,13 @@ fn definition(step: Option<&Step>) -> String {
     text
 }
 
-fn step_status(step: Option<&Step>, state: State, language: usize) -> String {
+fn step_status(step: Option<&Step>, state: State, language: usize, include_results: bool) -> String {
     let Some(step) = step else {
         return "—".into();
     };
     let [completed, verifying, pending, paused, cancelled, ..] = LABELS[language];
     if let Some(result) = &step.result {
-        format!("{completed} · {result}")
+        if include_results { format!("{completed} · {result}") } else { completed.into() }
     } else {
         match state {
             State::Cancelled => cancelled,
@@ -250,7 +254,7 @@ mod tests {
 
     #[test]
     fn comparison_uses_the_latest_sample_of_each_matching_condition() -> Result<()> {
-        let mut source = Plan::new("檢查磁碟", "", "zh-TW", false)?;
+        let mut source = Plan::new("檢查磁碟", "disk", "zh-TW", false)?;
         source.steps.push(serde_json::from_value(json!({
             "title":"核對磁碟",
             "result":"初次讀值",
@@ -268,6 +272,13 @@ mod tests {
             .next()
             .unwrap();
         assert_eq!(rows[1].source, "符合 · 讀值 #1 · 200");
+        assert!(rows[0].source.contains("初次讀值"));
+        for language in crate::LANGUAGES {
+            let (_, _, report) = crate::plans::report::conversation_comparison(
+                &plans, "disk", "", language,
+            )?;
+            assert!(report.contains("200") && !report.contains("初次讀值"));
+        }
         assert_eq!(rows[1].current, "尚待取樣");
 
         let step = &mut plans[1].steps[0];

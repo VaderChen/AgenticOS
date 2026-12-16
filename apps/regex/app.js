@@ -39,15 +39,25 @@ const [frequency,groupLabel]=({
   ko:["빈도 집계","그룹 번호 또는 이름 (0은 전체 일치)"]
 })[lang]||["Frequency","Group number or name (0 for the full match)"];
 $("frequency-label").textContent=groupLabel;
-[t[10],extract,extract.replace("JSON","CSV"),split,keep,exclude,specific,frequency].forEach((label,i)=>operation.options[i].textContent=label);
+const groupModes=({zh:["擷取群組清單","擷取不重複的值"],ja:["グループの値を抽出","重複を除いて抽出"],ko:["그룹 값 추출","중복 없이 추출"]})[lang]||["Extract group values","Extract unique values"];
+[t[10],extract,extract.replace("JSON","CSV"),split,keep,exclude,specific,frequency,...groupModes].forEach((label,i)=>operation.options[i].textContent=label);
+const [formatMode,formatLabel]=({
+  zh:["依範本擷取","擷取範本（各筆以換行分隔）"],
+  ja:["テンプレートで抽出","抽出テンプレート（改行区切り）"],
+  ko:["템플릿으로 추출","추출 템플릿 (줄바꿈으로 구분)"]
+})[lang]||["Extract with template","Extraction template (newline separated)"];
+operation.add(new Option(formatMode,"format"),1);
 function mode(){
-  $("frequency-box").hidden=$("frequency").disabled=operation.value!=="frequency";
+  const formatting=operation.value==="format";
+  $("replacement").required=formatting;
+  document.querySelector('label[for="replacement"]').textContent=formatting?formatLabel:t[8];
+  $("frequency-box").hidden=$("frequency").disabled=!["frequency","values","unique"].includes(operation.value);
   const limited=operation.value==="only";
   $("selection").hidden=$("only").disabled=!limited;
-  $("template").hidden=!limited&&operation.value!=="replace";
+  $("template").hidden=!formatting&&!limited&&operation.value!=="replace";
   $("around").hidden=$("context").disabled=operation.value!=="keep";
   $("groups").textContent=lineMode()?linesLabel:t[11];
-  $("result").textContent=lineMode()?filtered:limited?specific:operation.value==="replace"?t[10]:operation.value==="csv"?"CSV":"JSON";
+  $("result").textContent=formatting?formatMode:lineMode()?filtered:limited?specific:operation.value==="replace"?t[10]:operation.value==="csv"?"CSV":"JSON";
 }
 operation.onchange=mode;
 const host=window.webkit?.messageHandlers?.documentEditor;
@@ -105,7 +115,7 @@ function show(input,data){
   });
   area.append(read([pos,chars.length]));
   showFrequency(data.frequencies);
-  const output=data.frequencies?JSON.stringify(data.frequencies):data.records||data.parts?JSON.stringify(data.records??data.parts):data.preview;
+  const output=data.values?JSON.stringify(data.values):data.frequencies?JSON.stringify(data.frequencies):data.records||data.parts?JSON.stringify(data.records??data.parts):data.preview;
   $("preview").textContent=output;
   $("copy").disabled=!output;
   $("results").hidden=false;
@@ -121,7 +131,8 @@ async function run(offset=0){
   busy=true;$("run").disabled=true;invalidate();const generation=version;
   status(t[17]);
   const options=lineMode()?{lines:operation.value,context:operation.value==="keep"?Number($("context").value):0}:
-    operation.value==="frequency"?{frequency:$("frequency").value.trim()}:
+    !$("frequency").disabled?{[operation.value]:$("frequency").value.trim()}:
+    operation.value==="format"?{format:$("replacement").value}:
     operation.value==="only"?{only:$("only").value,replacement:$("replacement").value}:
     operation.value==="replace"?{replacement:$("replacement").value}:{[operation.value]:true};
   const req={text:$("text").value,pattern:$("pattern").value,...options,

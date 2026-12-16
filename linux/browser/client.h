@@ -1,6 +1,6 @@
 #pragma once
 #include <stdbool.h>
-enum { APP_STREAMING_FRAME = 0x2e };
+enum { BROWSER_URL_LIMIT = 4095, APP_STREAMING_FRAME = 0x2e };
 #define NETFLIX_APP_ID "media.netflix"
 void browser_open(void),browser_close(void),browser_poll(void),browser_draw(int w,int h);
 #define SPOTIFY_APP_ID "media.spotify"

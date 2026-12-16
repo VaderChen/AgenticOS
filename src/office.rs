@@ -25,7 +25,7 @@ use std::{
 pub const REQUEST_LIMIT: usize = 512 * 1024;
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 const RESPONSE_LIMIT: u64 = 4 * 1024 * 1024 - 2048;
-const INSTALL: &str = "sudo apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community add libreoffice-writer libreoffice-impress libreoffice-calc python3 poppler-utils";
+const INSTALL: &str = include!("../linux/office/install.inc");
 const ENGINE: &str = include_str!("../linux/office/engine.py");
 
 #[derive(Serialize, Deserialize)]
@@ -38,24 +38,89 @@ struct Request {
     page: u32,
     preview: bool,
     statistics: bool,
+    outline: bool,
     search: Option<Search>,
     focus: Option<Focus>,
     edits: Vec<Edit>,
     append: Vec<String>,
+    slide_objects: Vec<SlideObject>,
+    slide_layers: Vec<SlideLayers>,
+    slide_grid: Option<SlideGrid>,
+    slide_mirror: Option<SlideAxisLayout>,
+    slide_spread: Option<SlideAxisLayout>,
     slide_order: Vec<u32>,
-    slide_move: Option<SlideMove>,
+    slide_move: Option<RangeMove>,
     slide_reverse: Option<SlideRange>,
     slide_sort: Option<RangeSort>,
-    paragraph_sort: Option<RangeSort>,
+    slide_step: Option<SlideStep>,
+    paragraph_sort: Option<ParagraphSort>,
+    paragraph_move: Option<RangeMove>,
     select_last: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SlideMove {
+struct SlideAxisLayout {
+    part: u32,
+    ids: Vec<u32>,
+    axis: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlideGrid {
+    part: u32,
+    ids: Vec<u32>,
+    columns: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gap_emu: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    column_gap_emu: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    row_gap_emu: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlideLayers {
+    part: u32,
+    ids: Vec<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlideObject {
+    part: u32,
+    id: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    insert_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    insert_shape: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fill: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RangeMove {
     start: u32,
     count: u32,
     to: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParagraphSort {
+    start: u32,
+    count: u32,
+    #[serde(default)]
+    descending: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reverse: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -65,6 +130,13 @@ struct RangeSort {
     count: u32,
     #[serde(default)]
     descending: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlideStep {
+    pages: Vec<u32>,
+    direction: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -84,15 +156,23 @@ impl Default for Request {
             page: 1,
             preview: false,
             statistics: false,
+            outline: false,
             search: None,
             focus: None,
             edits: Vec::new(),
             append: Vec::new(),
+            slide_objects: Vec::new(),
+            slide_layers: Vec::new(),
+            slide_grid: None,
+            slide_mirror: None,
+            slide_spread: None,
             slide_order: Vec::new(),
             slide_move: None,
             slide_reverse: None,
             slide_sort: None,
+            slide_step: None,
             paragraph_sort: None,
+            paragraph_move: None,
             select_last: false,
         }
     }
@@ -108,6 +188,8 @@ struct Search {
     whole_word: bool,
     #[serde(default)]
     ignore_width: bool,
+    #[serde(default)]
+    flexible_spaces: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     replace_all: Option<String>,
     limit: Option<u32>,
@@ -164,6 +246,7 @@ struct EditInput {
     before: String,
     text: Option<String>,
     replace: Option<Replacement>,
+    width: Option<String>,
     #[serde(rename = "runLengths")]
     run_lengths: Option<Vec<u16>>,
     #[serde(default)]
@@ -180,6 +263,18 @@ struct EditInput {
     indent_left: Option<String>,
     #[serde(rename = "indentRight", skip_serializing_if = "Option::is_none")]
     indent_right: Option<String>,
+    #[serde(rename = "indentFirst", skip_serializing_if = "Option::is_none")]
+    indent_first: Option<String>,
+    #[serde(rename = "outlineLevel", skip_serializing_if = "Option::is_none")]
+    outline_level: Option<String>,
+    #[serde(rename = "keepNext", skip_serializing_if = "Option::is_none")]
+    keep_next: Option<String>,
+    #[serde(rename = "keepLines", skip_serializing_if = "Option::is_none")]
+    keep_lines: Option<String>,
+    #[serde(rename = "pageBreakBefore", skip_serializing_if = "Option::is_none")]
+    page_break_before: Option<String>,
+    #[serde(rename = "widowControl", skip_serializing_if = "Option::is_none")]
+    widow_control: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -187,6 +282,7 @@ struct EditInput {
 struct Edit {
     #[serde(skip_serializing_if = "Option::is_none")]
     replacement_span: Option<(usize, usize)>,
+    preserve_width_runs: bool,
     part: u32,
     id: String,
     before: String,
@@ -207,6 +303,18 @@ struct Edit {
     indent_left: Option<String>,
     #[serde(rename = "indentRight", skip_serializing_if = "Option::is_none")]
     indent_right: Option<String>,
+    #[serde(rename = "indentFirst", skip_serializing_if = "Option::is_none")]
+    indent_first: Option<String>,
+    #[serde(rename = "outlineLevel", skip_serializing_if = "Option::is_none")]
+    outline_level: Option<String>,
+    #[serde(rename = "keepNext", skip_serializing_if = "Option::is_none")]
+    keep_next: Option<String>,
+    #[serde(rename = "keepLines", skip_serializing_if = "Option::is_none")]
+    keep_lines: Option<String>,
+    #[serde(rename = "pageBreakBefore", skip_serializing_if = "Option::is_none")]
+    page_break_before: Option<String>,
+    #[serde(rename = "widowControl", skip_serializing_if = "Option::is_none")]
+    widow_control: Option<String>,
 }
 
 impl TryFrom<EditInput> for Edit {
@@ -219,6 +327,7 @@ impl TryFrom<EditInput> for Edit {
             before,
             text,
             replace,
+            width,
             run_lengths,
             marks,
             alignment,
@@ -227,12 +336,46 @@ impl TryFrom<EditInput> for Edit {
             space_after,
             indent_left,
             indent_right,
+            indent_first,
+            outline_level,
+            keep_next,
+            keep_lines,
+            page_break_before,
+            widow_control,
         } = input;
+        if [keep_next.as_deref(), keep_lines.as_deref(), page_break_before.as_deref(), widow_control.as_deref()]
+            .into_iter().flatten().any(|value| {
+                !matches!(value, "on" | "off" | "inherit")
+                    || !id.starts_with("body/") || id.matches('/').count() != 1
+            })
+        {
+            return Err("正文段落的分頁設定請填 on、off 或 inherit");
+        }
+        if let Some(level) = outline_level.as_deref() {
+            if !(level == "body" || level == "inherit" || matches!(level.as_bytes(), [b'1'..=b'9']))
+                || !id.starts_with("body/") || id.matches('/').count() != 1
+            {
+                return Err("正文段落的大綱層級請填 1 到 9 的字串、body 或 inherit");
+            }
+        }
+        if let Some(first) = indent_first.as_deref() {
+            if first != "inherit" && !first.parse::<i8>().is_ok_and(|n| (-72..=72).contains(&n) && n.to_string() == first) {
+                return Err("首行縮排需為 -72 到 72 的整數點數字串或 inherit");
+            }
+        }
         for gap in [space_before.as_deref(), space_after.as_deref(), indent_left.as_deref(), indent_right.as_deref()].into_iter().flatten() {
             if gap != "inherit" && !gap.parse::<u8>().is_ok_and(|n| n <= 72 && n.to_string() == gap) {
                 return Err("左右縮排及段前與段後間距需為 0 到 72 的整數點數字串或 inherit");
             }
         }
+        let preserve_width_runs = width.is_some();
+        let text = match width.as_deref() {
+            None => text,
+            Some(mode @ ("halfwidth" | "fullwidth"))
+                if text.is_none() && replace.is_none() && run_lengths.is_none() =>
+                Some(crate::table_tools::alphanumeric_width(&before, mode == "halfwidth")),
+            _ => return Err("width 請用 halfwidth 或 fullwidth，不可同時指定 text、replace 或 runLengths"),
+        };
         let (text, replacement_span) = match (text, replace) {
             (Some(text), None) => (text, None),
             (None, Some(change)) if run_lengths.is_none() => {
@@ -279,7 +422,14 @@ impl TryFrom<EditInput> for Edit {
             space_after,
             indent_left,
             indent_right,
+            indent_first,
+            outline_level,
+            keep_next,
+            keep_lines,
+            page_break_before,
+            widow_control,
             replacement_span,
+            preserve_width_runs,
         })
     }
 }
@@ -647,12 +797,105 @@ fn execute(
             && request.focus.is_none() && !request.preview && !request.select_last),
         "字數統計僅供讀取，請與搜尋、定位或預覽分開要求"
     );
+    ensure!(
+        !request.outline || (kind == Document::Word && destination.is_none()
+            && request.search.is_none() && request.focus.is_none() && !request.preview
+            && !request.select_last && !request.statistics
+            && (!existing || request.offset == 0 || request.revision.is_some())),
+        "文件大綱僅可單獨讀取 DOCX，接續讀取時請提供 revision"
+    );
+    ensure!(
+        kind == Document::Word || request.edits.iter().all(|edit| {
+            edit.outline_level.is_none() && edit.keep_next.is_none() && edit.keep_lines.is_none()
+                && edit.page_break_before.is_none() && edit.widow_control.is_none()
+        }),
+        "大綱層級與分頁設定僅適用於 DOCX 正文"
+    );
+    if let Some(spread) = &request.slide_spread {
+        ensure!(
+            existing && kind == Document::Slides && request.revision.is_some()
+                && spread.part > 0 && (2..=256).contains(&spread.ids.len())
+                && matches!(spread.axis.as_str(), "x" | "y")
+                && spread.ids.iter().collect::<std::collections::BTreeSet<_>>().len() == spread.ids.len()
+                && request.slide_objects.is_empty() && request.slide_grid.is_none() && request.slide_mirror.is_none(),
+            "整頁等距需提供既有 PPTX 的 revision、頁碼、2 至 256 個不同物件及方向 x 或 y，不可同時指定座標、格線或鏡射"
+        );
+    }
+    if let Some(mirror) = &request.slide_mirror {
+        ensure!(
+            existing && kind == Document::Slides && request.revision.is_some()
+                && mirror.part > 0 && (2..=256).contains(&mirror.ids.len())
+                && matches!(mirror.axis.as_str(), "x" | "y" | "both")
+                && mirror.ids.iter().collect::<std::collections::BTreeSet<_>>().len() == mirror.ids.len()
+                && request.slide_objects.is_empty() && request.slide_grid.is_none(),
+            "鏡射位置需提供既有 PPTX 的 revision、頁碼、2 至 256 個不同物件及方向 x、y 或 both，不可同時設定座標或格線"
+        );
+    }
+    if let Some(grid) = &request.slide_grid {
+        ensure!(
+            existing && kind == Document::Slides && request.revision.is_some()
+                && grid.part > 0 && (2..=256).contains(&grid.ids.len())
+                && (1..=grid.ids.len()).contains(&grid.columns)
+                && grid.ids.iter().collect::<std::collections::BTreeSet<_>>().len() == grid.ids.len()
+                && request.slide_objects.is_empty(),
+            "格線排列需提供既有 PPTX 的 revision、頁碼、2 至 256 個不同物件及有效欄數，不能同時指定 slide_objects"
+        );
+    }
+    if !request.slide_layers.is_empty() {
+        ensure!(
+            kind == Document::Slides && (!existing || request.revision.is_some())
+                && request.slide_layers.len() <= 256
+                && request.slide_layers.iter().all(|layer| layer.part > 0 && (2..=256).contains(&layer.ids.len())),
+            "投影片圖層需提供頁碼及由後至前的 2 至 256 個物件 ID，既有檔案需提供 revision"
+        );
+    }
+    if !request.slide_objects.is_empty() {
+        ensure!(
+            kind == Document::Slides && (!existing || request.revision.is_some())
+                && request.slide_objects.len() <= 256
+                && request.slide_objects.iter().all(|item| item.part > 0 && item.w > 0 && item.h > 0
+                    && item.insert_shape.as_deref().is_none_or(|shape| item.id > 0 && matches!(
+                        shape, "rect" | "roundRect" | "ellipse" | "triangle" | "diamond" | "rightArrow" | "star5"))
+                    && item.fill.as_deref().is_none_or(|color| item.insert_shape.is_some()
+                        && color.len() == 7 && color.starts_with('#')
+                        && color[1..].bytes().all(|c| c.is_ascii_hexdigit()))
+                    && item.insert_text.as_ref().is_none_or(|text| item.id > 0 && text.len() <= 8192
+                        && !text.trim().is_empty()
+                        && text.chars().all(|c| c == '\t' || (c >= ' ' && c != '\u{fffe}' && c != '\u{ffff}')))),
+            "投影片物件需指定 PPTX、正確頁碼及尺寸，既有檔案需提供 revision，每次最多 256 個物件"
+        );
+    }
+    if let Some(group) = &request.paragraph_move {
+        ensure!(
+            existing && kind == Document::Word && request.revision.is_some()
+                && request.paragraph_sort.is_none() && group.start > 0 && group.to > 0
+                && group.start != group.to && (1..=10_000).contains(&group.count)
+                && group.start.max(group.to) <= 100_001 - group.count
+                && group.start.abs_diff(group.to) <= 10_000 - group.count,
+            "移動正文須提供既有 DOCX 版本、起始段、段數與移動後首段位置，涵蓋範圍最多一萬段，不可與排序合用"
+        );
+    }
     if let Some(sort) = &request.paragraph_sort {
+        ensure!(!(sort.reverse && sort.descending), "反轉段落順序不可同時指定降冪排序");
         ensure!(
             existing && kind == Document::Word && request.revision.is_some()
                 && sort.start > 0 && (2..=10_000).contains(&sort.count)
                 && sort.start <= 100_001 - sort.count,
             "段落排序須提供既有 DOCX 的 revision、起始段落及 2 到 10000 段的範圍"
+        );
+    }
+    if let Some(step) = &request.slide_step {
+        let mut pages = step.pages.clone();
+        pages.sort_unstable();
+        pages.dedup();
+        ensure!(
+            existing && kind == Document::Slides && request.revision.is_some()
+                && request.slide_reverse.is_none() && request.slide_move.is_none()
+                && request.slide_sort.is_none()
+                && matches!(step.direction.as_str(), "up" | "down")
+                && (1..=10_000).contains(&pages.len()) && pages.len() == step.pages.len()
+                && pages[0] > 0,
+            "投影片逐頁移動須提供既有 PPTX 版本、1 至 10000 個不重複的正頁碼及 up 或 down，不可與其他排序合用"
         );
     }
     if let Some(sort) = &request.slide_sort {
@@ -701,11 +944,18 @@ fn execute(
         let output = write.prepare(source, write_revision.as_deref())?;
         if request.edits.is_empty()
             && request.append.is_empty()
+            && request.slide_objects.is_empty()
+            && request.slide_grid.is_none()
+            && request.slide_mirror.is_none()
+            && request.slide_spread.is_none()
+            && request.slide_layers.is_empty()
             && request.slide_order.is_empty()
             && request.slide_move.is_none()
             && request.slide_reverse.is_none()
             && request.slide_sort.is_none()
+            && request.slide_step.is_none()
             && request.paragraph_sort.is_none()
+            && request.paragraph_move.is_none()
             && let Some(value) = output.unchanged()?
         {
             return Ok(value);
@@ -810,7 +1060,10 @@ fn execute(
 pub fn run(args: &[OsString], ui: bool) -> Result<()> {
     let result = match args {
         [action] if action == "status" => Ok(
-            json!({"docx":Document::Word.available(), "pptx":Document::Slides.available(),"install":INSTALL}),
+            json!({"docx":Document::Word.available(), "pptx":Document::Slides.available(),"install":INSTALL,
+                "python3":Path::new("/usr/bin/python3").is_file(),
+                "calc":Path::new("/usr/lib/libreoffice/program/libsclo.so").is_file(),
+                "pdf":Path::new("/usr/bin/pdftoppm").is_file()}),
         ),
         [action, source] if action == "read" => {
             execute(Path::new(source), None, Request::default())
@@ -833,7 +1086,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
                 )
             }),
         _ => {
-            let usage = "PPTX 可用 revision 及 slide_sort 依標題自然排序。start 從 1 起算，count 為 2 至 10000，descending 預設 false。\nDOCX 可用 revision 及 paragraph_sort 指定正文排序。start 從 1 起算，count 為 2 至 10000，descending 預設 false。\n匯出 PDF 可用 pdf_pages 指定單頁或多段頁碼，例如 1,3-5,8，依序排列且不可重複。\n螢光筆使用 marks[].highlight，填標準色碼（例如 #FFFF00）或 inherit。\n文字顏色使用 marks[].fontColor，填 #RRGGBB 或 inherit。\n字級使用 marks[].fontSize，1 至 400 點，DOCX 以半點為單位，0 恢復繼承。\n左縮排 indentLeft、右縮排 indentRight、段前 spaceBefore、段後 spaceAfter 可填 0 到 72 的整數點數字串或 inherit。段落行距 lineSpacing 可填字串 1、1.15、1.5、2 或 inherit。段落修改可指定 alignment（left、center、right、justify、inherit）。\n字數統計可在 read 傳入 statistics=true。\n用法  agenticos --office status\n      agenticos --office read DOCX或PPTX絕對路徑 [--stdin]\n      agenticos --office save 來源或docx|pptx 輸出路徑 --stdin\n      agenticos --office update 原檔絕對路徑 --stdin\n      agenticos --office pdf 來源或docx|pptx 新檔.pdf [--stdin]";
+            let usage = "PPTX 可傳 revision 與 slide_spread（part 頁碼、ids 為 2 至 256 個不同物件 ID、axis 為 x 水平或 y 垂直）依原位置整頁等距，含兩端留白。PPTX 可用 revision 與 slide_mirror（part、ids、axis 為 x 左右、y 上下或 both 雙軸）鏡射選取物件位置，保留內容方向。可用 revision 與 slide_grid（part、ids、columns，可選 gap_emu 統一間距，column_gap_emu、row_gap_emu 分別覆寫欄距、列距，1 mm 為 36000 EMU）按選取順序排成格線。讀取 slide_geometry 後可傳 slide_objects（part、id、x、y、w、h，單位 EMU），新增文字方塊使用 next_id 和 insert_text，新增圖案使用 next_id、insert_shape 及選填的 fill（#RRGGBB），既有檔案需 revision。\nPPTX 可用 slide_layers（part、ids 由後至前）調整物件順序。\nPPTX 可用 revision 及 slide_step（pages 為目前排列中的頁碼陣列，direction 為 up 或 down）將各選取段前移或後移一頁。\nPPTX 可用 revision 及 slide_sort 依標題自然排序。start 從 1 起算，count 為 2 至 10000，descending 預設 false。\nDOCX 可用 revision 及 paragraph_move 移動正文。start 從 1 起算，count 是段數，to 是移動後的首段位置，整個範圍最多一萬段。不可同時排序。\nDOCX 可用 revision 及 paragraph_sort 指定正文排序。reverse=true 反轉原段落順序，不能搭配 descending=true。start 從 1 起算，count 為 2 至 10000，descending 預設 false。\n匯出 PDF 可用 pdf_pages 指定單頁或多段頁碼，例如 1,3-5,8，依序排列且不可重複。\n螢光筆使用 marks[].highlight，填標準色碼（例如 #FFFF00）或 inherit。\n文字顏色使用 marks[].fontColor，填 #RRGGBB 或 inherit。\n字級使用 marks[].fontSize，1 至 400 點，DOCX 以半點為單位，0 恢復繼承。\n首行縮排 indentFirst 為 -72 到 72 的整數點數字串，負值為懸掛縮排，inherit 恢復繼承。左縮排 indentLeft、右縮排 indentRight、段前 spaceBefore、段後 spaceAfter 可填 0 到 72 的整數點數字串或 inherit。段落行距 lineSpacing 可填字串 1、1.15、1.5、2 或 inherit。段落修改可指定 alignment（left、center、right、justify、inherit）。\nDOCX 正文 edits[] 可設定 keepNext（與下段同頁）、keepLines（段落不分頁）、pageBreakBefore（段前分頁）、widowControl（孤行控制），值為 on、off 或 inherit。DOCX 正文可用 edits[].outlineLevel 設定大綱層級（字串 1 到 9、body、inherit）。文件大綱可在 read 傳入 outline=true，接續讀取需 offset 及 revision。\n字數統計可在 read 傳入 statistics=true。\n用法  agenticos --office status\n      agenticos --office read DOCX或PPTX絕對路徑 [--stdin]\n      agenticos --office save 來源或docx|pptx 輸出路徑 --stdin\n      agenticos --office update 原檔絕對路徑 --stdin\n      agenticos --office pdf 來源或docx|pptx 新檔.pdf [--stdin]";
             if matches!(args,[help] if help == "--help" || help == "-h") {
                 println!("{usage}");
                 return Ok(());

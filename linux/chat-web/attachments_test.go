@@ -2,34 +2,27 @@ package main
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestInstalledChoices(t *testing.T) {
-	root := t.TempDir() + "/"
-	dir := root + "qwen-edit/"
-	if err := os.Mkdir(dir, 0700); err != nil {
+func TestProviderFeatures(t *testing.T) {
+	var p replyProfile
+	if err := json.Unmarshal([]byte(`{"group":"local","local_chat_enabled":false,"local_images_enabled":true,"image_models":["example"]}`), &p); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(dir, "ready")
-	vision := dir + "vision"
-	b, _ := json.Marshal(map[string]string{"model_name": editName, "diffusion_model": file, "llm": file, "vision": vision, "vae": file, "exe": file})
-	for path, data := range map[string][]byte{file: []byte("ok"), dir + "images.json": b} {
-		if err := os.WriteFile(path, data, 0600); err != nil {
-			t.Fatal(err)
-		}
+	chat := request{Mode: "chat", Text: "hi"}
+	edit := request{Mode: "edit"}
+	if p.disabled(chat) == "" || p.disabled(edit) != "" || len(p.Images) != 1 {
+		t.Fatal(p)
 	}
-	if names := installedImages(root); len(names) != 0 {
-		t.Fatal(names)
+	if p.disabled(request{Mode: "chat", Text: "/plans"}) != "" || p.disabled(request{Mode: "chat", Text: "/plans", File: "x"}) == "" {
+		t.Fatal("plan command")
 	}
-	if err := os.WriteFile(vision, []byte("vision"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if names := installedImages(root); len(names) != 1 || names[0] != editName {
-		t.Fatal(names)
+	p.Group = "account"
+	*p.LocalImages = false
+	if p.disabled(chat) != "" || p.disabled(edit) == "" || p.disabled(request{Mode: "generate"}) == "" {
+		t.Fatal("feature isolation")
 	}
 }
 func TestAttachmentNames(t *testing.T) {

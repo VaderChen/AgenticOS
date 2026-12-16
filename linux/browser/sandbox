@@ -20,6 +20,17 @@ wait_ready() {
     "$@"
 }
 
+# Chrome 的 127.0.0.1 屬於私有網路。僅銜接官方登入的固定回呼埠，
+# 不解析網址、不記錄請求，也不把主機服務綁到外部介面。
+start_login_callback() {
+    [ "$mode" = chrome ] && [ -z "${AGENTICOS_STREAMING_APP:-}" ] || return 0
+    command -v socat >/dev/null || return 0
+    grep -q '^tap0[[:space:]]*00000000[[:space:]]*0202000A' /proc/net/route || return 0
+    socat -T60 TCP4-LISTEN:1455,bind=127.0.0.1,reuseaddr,fork,max-children=8 \
+        TCP4:10.0.2.2:1455,connect-timeout=3 </dev/null >/dev/null 2>&1 &
+    login_callback=$!
+}
+
 webview_nvidia() {
     # 只提供已選取的 NVIDIA GPU，缺少同版使用者空間組件時仍讓 Mesa 嘗試其他卡。
     case "${AGENTICOS_WEBVIEW_RENDER_NODE:-}" in
@@ -59,7 +70,12 @@ if [ "${1:-}" = --mounted ]; then
     root=$runtime/root
     fuse2fs -f -o ro,norecovery,cache_size=8M "$image" "$root" </dev/null > "$runtime/fuse.log" 2>&1 &
     fs=$!
+    login_callback=''
     cleanup_mount() {
+        if [ -n "$login_callback" ]; then
+            kill "$login_callback" 2>/dev/null || :
+            wait "$login_callback" 2>/dev/null || :
+        fi
         kill "$fs" 2>/dev/null || :
         wait "$fs" 2>/dev/null || :
         umount "$root" 2>/dev/null || :
@@ -82,11 +98,14 @@ if [ "${1:-}" = --mounted ]; then
             if [ -f "$runtime/slirp.log" ]; then cat "$runtime/slirp.log" >&2; fi
             exit 125
         fi
+        start_login_callback
         set -- --bind "$profile" /tmp/browser \
             --ro-bind "$runtime/resolv.conf" /run/resolv.conf \
             --setenv HOME /tmp/browser -- /usr/bin/dbus-run-session -- "$engine"
         if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ] || [ "${AGENTICOS_STREAMING_APP:-}" = spotify ]; then
             set -- --setenv AGENTICOS_STREAMING_APP "$AGENTICOS_STREAMING_APP" "$@"
+        elif [ -n "$native_engine" ]; then
+            set -- --ro-bind "$native_engine" "$engine" "$@"
         fi
         if [ -d "$runtime/commands" ]; then
             set -- --ro-bind "$runtime/commands" /run/agenticos-browser "$@"
@@ -156,7 +175,14 @@ image=${1:-}
 [ "$(stat -c %u "$image")" = 0 ] || exit 125
 native_engine=''
 nvidia_root='' nvidia_gpu=''
-if [ "$mode" = web ]; then
+if [ "$mode" = chrome ]; then
+    # 更新桌面後，舊瀏覽器映像也能使用隨系統更新的啟動程式。
+    candidate=/usr/local/libexec/agenticos-chrome-session
+    if [ -f "$candidate" ] && [ ! -L "$candidate" ] && [ -x "$candidate" ] &&
+       [ ! -w "$candidate" ] && [ "$(stat -c %u:%a "$candidate")" = 0:755 ]; then
+        native_engine=$candidate
+    fi
+elif [ "$mode" = web ]; then
     image_dir=$(dirname "$image")
     candidate="$image_dir/agenticos-webview-native"
     if [ -d "$image_dir" ] && [ ! -w "$image_dir" ] && [ "$(stat -c %u "$image_dir")" = 0 ] &&

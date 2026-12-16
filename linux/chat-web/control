@@ -18,14 +18,18 @@ http|https) svc=agenticos-chat-$1;;
 *) exit 2;;
 esac
 case "${2:-}" in
-on)
+enable|start|on)
  if test "$1" = https && test ! -e "$base/cert.pem" && test ! -e "$base/key.pem"; then
   /opt/agenticos/chat-web/server certificate "$(cat "$base/address")"
  fi
+ if test "$2" = start; then exec rc-service "$svc" start; fi
  rc-update add "$svc" default
+ if test "$2" = enable; then exit 0; fi
  if ! rc-service "$svc" start; then rc-update del "$svc" default; exit 1; fi;;
+stop) exec rc-service "$svc" stop;;
+disable) exec rc-update del "$svc" default;;
 off)
  if test -L "/etc/runlevels/default/$svc"; then rc-update del "$svc" default; fi
  if rc-service "$svc" status >/dev/null 2>&1; then rc-service "$svc" stop; fi;;
-*) echo '用法 agenticos-chat-web status | http on|off | https on|off' >&2;exit 2;;
+*) echo '用法 agenticos-chat-web status | http on|off|start|stop|enable|disable | https on|off|start|stop|enable|disable' >&2;exit 2;;
 esac

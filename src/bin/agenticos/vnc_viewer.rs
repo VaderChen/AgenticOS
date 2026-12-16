@@ -91,7 +91,11 @@ fn challenge_response(challenge: &mut [u8; 16], password: &[u8]) {
     }
 }
 
-fn authenticate(socket: &mut TcpStream, password: &[u8]) -> Result<()> {
+fn authenticate(
+    socket: &mut (impl Read + Write + AsRawFd),
+    password: &[u8],
+    local: bool,
+) -> Result<()> {
     let greeting = read::<12>(socket)?;
     let version = match &greeting {
         b"RFB 003.003\n" => 3,
@@ -100,7 +104,7 @@ fn authenticate(socket: &mut TcpStream, password: &[u8]) -> Result<()> {
         _ => bail!("不支援的 RFB 版本"),
     };
     socket.write_all(&greeting)?;
-    let allow_none = password.is_empty() && socket.peer_addr()?.ip().is_loopback();
+    let allow_none = password.is_empty() && local;
     let allows = |security| match security {
         1 => allow_none,
         2 => !password.is_empty(),
@@ -167,13 +171,21 @@ impl Screen {
         Ok(())
     }
 
-    fn request(&self, socket: &mut TcpStream, incremental: bool) -> io::Result<()> {
+    fn request(
+        &self,
+        socket: &mut (impl Read + Write + AsRawFd),
+        incremental: bool,
+    ) -> io::Result<()> {
         let [w1, w2] = self.width.to_be_bytes();
         let [h1, h2] = self.height.to_be_bytes();
         socket.write_all(&[3, u8::from(incremental), 0, 0, 0, 0, w1, w2, h1, h2])
     }
 
-    fn update(&mut self, socket: &mut TcpStream, output: &mut impl Write) -> Result<()> {
+    fn update(
+        &mut self,
+        socket: &mut (impl Read + Write + AsRawFd),
+        output: &mut impl Write,
+    ) -> Result<()> {
         let [_, high, low] = read(socket)?;
         let rectangles = u16::from_be_bytes([high, low]);
         ensure!(rectangles <= 4096, "VNC 畫面區塊過多");
@@ -224,7 +236,11 @@ impl Screen {
         Ok(())
     }
 
-    fn input(&self, control: &mut UnixStream, socket: &mut TcpStream) -> Result<()> {
+    fn input(
+        &self,
+        control: &mut UnixStream,
+        socket: &mut (impl Read + Write + AsRawFd),
+    ) -> Result<()> {
         let command = read::<20>(control)?;
         let value = |index: usize| {
             u32::from_le_bytes(command[index * 4..index * 4 + 4].try_into().unwrap())
@@ -250,7 +266,7 @@ impl Screen {
     }
 }
 
-fn skip(socket: &mut TcpStream, length: u32, limit: u32) -> Result<()> {
+fn skip(socket: &mut (impl Read + Write + AsRawFd), length: u32, limit: u32) -> Result<()> {
     ensure!(length <= limit, "VNC 文字超出長度限制");
     let length = u64::from(length);
     ensure!(
@@ -263,7 +279,8 @@ fn skip(socket: &mut TcpStream, length: u32, limit: u32) -> Result<()> {
 fn session(
     control: &mut UnixStream,
     output: &mut BufWriter<UnixStream>,
-    socket: &mut TcpStream,
+    socket: &mut (impl Read + Write + AsRawFd),
+    mut app: Option<(&mut std::process::Child, &super::android::Diagnostics)>,
 ) -> Result<()> {
     let [w1, w2, h1, h2] = read(socket)?;
     let _format = read::<16>(socket)?;
@@ -298,7 +315,17 @@ fn session(
     ];
     loop {
         // poll 只在這個有獨立身分的工作程序等待。
-        let ready = unsafe { libc::poll(waiters.as_mut_ptr(), waiters.len() as _, -1) };
+        let timeout = if let Some((child, errors)) = app.as_mut() {
+            if let Some(event) = errors.poll(child)? {
+                packet(output, event)?;
+                output.flush()?;
+                return Ok(());
+            }
+            250
+        } else {
+            -1
+        };
+        let ready = unsafe { libc::poll(waiters.as_mut_ptr(), waiters.len() as _, timeout) };
         if ready < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
@@ -347,12 +374,24 @@ pub fn run() -> Result<()> {
     let remote = std::str::from_utf8(&address_bytes[..nul(&address_bytes)])?;
     let mut socket = connect(address(remote)?)?;
     let mut output = BufWriter::with_capacity(65536, control.try_clone()?);
-    let auth = authenticate(&mut socket, &password[..nul(&*password)]);
+    let local = socket.peer_addr()?.ip().is_loopback();
+    let auth = authenticate(&mut socket, &password[..nul(&*password)], local);
     password.zeroize();
     if auth.is_err() {
         packet(&mut output, [AUTH_ERROR, 0, 0, 0, 0])?;
         output.flush()?;
         return Ok(());
     }
-    session(&mut control, &mut output, &mut socket)
+    session(&mut control, &mut output, &mut socket, None)
+}
+
+pub(super) fn local_display(
+    mut control: UnixStream,
+    mut socket: UnixStream,
+    app: &mut std::process::Child,
+    errors: &super::android::Diagnostics,
+) -> Result<()> {
+    let mut output = BufWriter::with_capacity(65536, control.try_clone()?);
+    authenticate(&mut socket, &[], true)?;
+    session(&mut control, &mut output, &mut socket, Some((app, errors)))
 }

@@ -14,8 +14,8 @@ AgenticOS は、ホーム画面から AI アシスタントに話しかけられ
 
 | デバイス | インストール方法 | サイズ |
 | --- | --- | ---: |
-| Intel または AMD の x64 UEFI 搭載 PC、x64 仮想マシン | [x64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-X64-standard.iso) | 781.3 MiB |
-| ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
+| Intel または AMD の x64 UEFI 搭載 PC、x64 仮想マシン | [x64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1216-build.1741/AgenticOS-X64-standard.iso) | 846.3 MiB |
+| ARM64 UEFI 仮想マシン | [ARM64 標準 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1216-build.1741/AgenticOS-ARM64-standard.iso) | 851.7 MiB |
 | Lenovo Tab P10（root 権限が必要、参考用） | [タブレットへのインストール、USB 復旧、OTA 更新](ota/README.md) | ボード用パッケージによる |
 | Apple シリコン搭載 Mac（macOS 14 以降） | [Apple アプリのプロトタイプ（Xcode でビルド）](#apple-app) | ビルド内容による |
 | iPad（iPadOS 17 以降） | [Apple アプリのプロトタイプ（Xcode で署名して実機にインストール）](#apple-app) | ビルド内容による |
@@ -46,6 +46,12 @@ Linux がハードウェアとプロセスを管理します。C 製のネイテ
 ## オンライン更新
 
 左上のシステムメニューから「ソフトウェア更新」を開くと、更新を確認できます。署名付き一覧には、直近 5 件の OTA バージョンと各バージョンのインストールメディアやパッケージが掲載されています。[署名付きバージョン一覧](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+
+**0.26.1216 build 1741 · ISO / OTA · デスクトップ Agent、ターミナルと Office**
+
+アカウント、API キー、ローカルモデルを切り替えられます。Office からターミナルで変換ツールを導入できます。SVG は画像ビューアー、PDF は専用リーダーで開きます。旅費計算も追加しました。
+
+内蔵ターミナルの共有アカウント `agenticos` で通常の `sudo` コマンドを実行すると、既定の実行先は root になります。パスワード認証と権限の規則は維持されます。`sudo id -u` で `0` を確認できます。
 
 **0.26.1215 build 1740 · OTA · Agent のチャットと画像編集**
 
@@ -108,7 +114,7 @@ Agentic Office でページ範囲を指定して PDF に書き出せるように
 Linux デスクトップ向けの OTA 更新です。インストール ISO はビルド 0612 のままです。インストール後にソフトウェアを更新して再起動してください。文書エンジンまたは Calc がない場合は、インターネットに接続して端末で次のコマンドを実行してください。
 
 ```sh
-sudo apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community add libreoffice-writer libreoffice-impress libreoffice-calc python3 poppler-utils
+sudo -u root /sbin/apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/main --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community --wait 30 add python3 libreoffice-writer libreoffice-impress libreoffice-calc poppler-utils
 ```
 
 **0.26.1211 build 1846** · Linux デスクトップの壁紙プレビューとぼかしは Vulkan で MP4 のフレームを直接参照します。RTX デコードは低消費電力が既定で、自動ブーストも選択できます。

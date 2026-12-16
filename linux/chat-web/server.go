@@ -1,6 +1,8 @@
 package main
 
 import (
+	"agenticos/chat-web/internal/localaccess"
+
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -106,6 +108,16 @@ func (b *broker) handle(q request) response {
 		r.Token = token
 		return r
 	}
+	// 網路程序會以連線資訊覆寫 JSON 的 IP，本機不簽發可攜出站台的登入憑證。
+	if localaccess.Loopback(q.IP) && q.Token == "" {
+		switch q.Op {
+		case "resume":
+			return loginSession{preferences: "local"}.info()
+		case "logout":
+			return ok()
+		}
+		return b.run(q)
+	}
 	if _, ok := b.sessions[q.Token]; !ok {
 		return fail(401, "請重新登入。")
 	}
@@ -191,7 +203,9 @@ func handler(mode, addr string, call func(request) response) http.HandlerFunc {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'")
-		if r.Host != addr {
+		_, port, _ := net.SplitHostPort(addr)
+		direct := localaccess.Direct(r, mode, port)
+		if !direct && r.Host != addr {
 			w.WriteHeader(403)
 			return
 		}
@@ -220,7 +234,7 @@ func handler(mode, addr string, call func(request) response) http.HandlerFunc {
 			}
 			return
 		}
-		if r.Method != "POST" || r.URL.Path != "/api" || r.Header.Get("Origin") != mode+"://"+addr || r.Header.Get("Content-Type") != "application/json" {
+		if r.Method != "POST" || r.URL.Path != "/api" || (!direct && r.Header.Get("Origin") != mode+"://"+addr) || r.Header.Get("Content-Type") != "application/json" {
 			w.WriteHeader(403)
 			return
 		}
@@ -238,6 +252,9 @@ func handler(mode, addr string, call func(request) response) http.HandlerFunc {
 			return
 		}
 		q.IP, _, _ = net.SplitHostPort(r.RemoteAddr)
+		if !direct && localaccess.Loopback(q.IP) {
+			q.IP = "proxy"
+		}
 		q.Secure = mode == "https"
 		cookie := &http.Cookie{Name: "aos_chat_" + mode, Path: "/api", Secure: q.Secure, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1}
 		q.Token = ""
@@ -245,7 +262,7 @@ func handler(mode, addr string, call func(request) response) http.HandlerFunc {
 			q.Token, _ = strings.CutPrefix(auth, "Bearer ")
 		} else if saved, err := r.Cookie(cookie.Name); err == nil {
 			q.Token = saved.Value
-		} else if q.Op == "resume" {
+		} else if q.Op == "resume" && !direct {
 			h.Set("Content-Type", "application/json")
 			w.WriteHeader(401)
 			w.Write([]byte("{}"))
@@ -283,8 +300,27 @@ func serve(mode, addr string) error {
 		return res
 	})
 	s := http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 8192}
-	if mode == "http" {
+	// 保留原來的區網綁定，只增加回送位址，不擴大到其他網卡。
+	listen := func() error {
+		host, port, _ := net.SplitHostPort(addr)
+		if !net.ParseIP(host).IsLoopback() {
+			local, err := net.Listen("tcp4", "127.0.0.1:"+port)
+			if err != nil {
+				return err
+			}
+			defer local.Close()
+			if s.TLSConfig != nil {
+				local = tls.NewListener(local, s.TLSConfig)
+			}
+			go s.Serve(local)
+		}
+		if s.TLSConfig != nil {
+			return s.ListenAndServeTLS("", "")
+		}
 		return s.ListenAndServe()
+	}
+	if mode == "http" {
+		return listen()
 	}
 	read := func(n uintptr) []byte {
 		f := os.NewFile(n, "tls")
@@ -297,7 +333,7 @@ func serve(mode, addr string) error {
 		return e
 	}
 	s.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
-	return s.ListenAndServeTLS("", "")
+	return listen()
 }
 func certificate(ip net.IP) error {
 	dir := "/etc/agenticos/chat-web/"
@@ -309,7 +345,7 @@ func certificate(ip net.IP) error {
 		return e
 	}
 	now := time.Now()
-	cert := x509.Certificate{SerialNumber: new(big.Int).SetBytes([]byte(nonce()[:16])), Subject: pkix.Name{CommonName: "AgenticOS"}, IPAddresses: []net.IP{ip, net.IPv4(127, 0, 0, 1)}, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	cert := x509.Certificate{SerialNumber: new(big.Int).SetBytes([]byte(nonce()[:16])), Subject: pkix.Name{CommonName: "AgenticOS"}, DNSNames: []string{"localhost"}, IPAddresses: []net.IP{ip, net.IPv4(127, 0, 0, 1)}, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(1, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, e := x509.CreateCertificate(rand.Reader, &cert, &cert, &priv.PublicKey, priv)
 	if e != nil {
 		return e

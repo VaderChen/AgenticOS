@@ -973,6 +973,18 @@ static void check_terminal_cli_output(const char *option,const char *action,cons
     assert(!setgid(user->pw_gid) && !setuid(user->pw_uid));
     assert(dup2(output[1],STDOUT_FILENO) == STDOUT_FILENO);
     assert(!setenv("HOME",user->pw_dir,1));
+    if (!strcmp(option,"--mcp")) {
+      int data[2];
+      assert(!pipe(data));
+      dprintf(data[1],"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}\n"
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+              "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"%s\",\"arguments\":%s}}\n",action,flag);
+      close(data[1]);
+      assert(dup2(data[0],STDIN_FILENO)==STDIN_FILENO);
+      close(data[0]);
+      execl("/opt/agenticos/agenticos","agenticos","--mcp","--desktop-agent",(char *)NULL);
+      _exit(127);
+    }
     char *const args[] = {"agenticos",(char *)option,(char *)action,(char *)flag,(char *)extra,(char *)format,NULL};
     execv("/opt/agenticos/agenticos",args);
     _exit(127);
@@ -989,7 +1001,7 @@ static void check_terminal_cli_output(const char *option,const char *action,cons
     assert(hal.millis() < deadline);
   }
   assert(WIFEXITED(status) && WEXITSTATUS(status) == exit_code);
-  char result[2048] = "";
+  char result[8192] = "";
   ssize_t size = read(output[0],result,sizeof result-1);
   close(output[0]);
   if (expected) {
@@ -1771,6 +1783,65 @@ static void check_pane_actions(void) {
   puts("終端機窗格放大、還原、交換及跨分頁移動通過，Shell、PTY 與工作目錄均保留。");
 }
 
+/* 只使用測試網址，驗證終端程式定位換行及複製授權。 */
+static void check_agent_links(void) {
+  struct Terminal t={.agent=true,.cols=24,.rows=8,.master=-1};
+  t.screen.cells=calloc(ROWS,sizeof t.screen.cells[0]);
+  assert(t.screen.cells && !agent_pane);
+  agent_pane=&t;
+  const char *url="https://example.invalid/?a=1&b=22%2Fc#done";
+  char actual[BROWSER_URL_LIMIT+1];
+  feed_text(&t,"press c to copy it:\r\n\033[4;36mhttps://example.invalid/\r\n?a=1&b=22%2Fc#done\033[0m\r\n");
+  assert(!t.screen.wrapped[1] && visible_link(&t,-1,-1,actual) && !strcmp(actual,url));
+  assert(terminal_agent_link_at(12,7+1*CELL_H,false));
+  assert(terminal_agent_link_at(12+8*CELL_W,7+2*CELL_H,false));
+  assert(!terminal_agent_link_at(12,7+3*CELL_H,false));
+  assert(!terminal_agent_link_at(11,7+1*CELL_H,false));
+  assert(encoded_link_matches("aHR0cHM6Ly9leGFtcGxlLmludmFsaWQvP2E9MSZiPTIyJTJGYyNkb25l",url) && !encoded_link_matches("AAAA",url));
+  assert(clipboard_copy("keep"));
+  uint64_t old=clipboard_files.revision,history=clipboard_history_revision();
+  feed_text(&t,"\033]52;c;aHR0cHM6Ly9leGFtcGxlLmludmFsaWQvP2E9MSZiPTIyJTJGYyNkb25l\007");
+  assert(old==clipboard_files.revision);
+  assert(terminal_agent_copy_shortcut());
+  char text[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(text) && !strcmp(text,url));
+  assert(history==clipboard_history_revision());
+  feed_text(&t,"https://two.invalid/\r\n");
+  assert(!terminal_agent_copy_shortcut() && !terminal_agent_copy_link(false));
+  char path[PATH_MAX];
+  feed_text(&t,"\033[2J\033[H\033[4;36m(sandbox:/home/agenticos\033[0m\r\n|    \033[4;36m/Pictures/a%20b.png)\033[0m");
+  assert(visible_image(&t,12+3*CELL_W,7,path) && !strcmp(path,"/home/agenticos/Pictures/a b.png"));
+  assert(terminal_agent_link_at(12+12*CELL_W,7+CELL_H,false));
+  assert(!terminal_agent_link_at(12,7+CELL_H,false));
+  assert(!visible_link(&t,-1,-1,actual));
+  feed_text(&t,"\033[2J\033[Hfile:///tmp/咖啡.PNG\r\n~/Pictures/abc.webp");
+  assert(visible_image(&t,12+13*CELL_W,7,path) && !strcmp(path,"/tmp/咖啡.PNG"));
+  assert(visible_image(&t,12,7+CELL_H,path) && !strcmp(path,"~/Pictures/abc.webp"));
+  feed_text(&t,"\033[2J\033[Hsandbox:/home/agenticos/a%20b.SVG\r\n~/Pictures/report.PDF");
+  assert(visible_image(&t,12+10*CELL_W,7,path) && !strcmp(path,"/home/agenticos/a b.SVG"));
+  assert(visible_image(&t,12,7+2*CELL_H,path) && !strcmp(path,"~/Pictures/report.PDF"));
+  feed_text(&t,"\033[2J\033[Hsandbox:/a/../b.png\r\nsandbox:/a%00b.png\r\nsandbox:/a.sh\r\nfile://host/a.png");
+  for (int row=0;row<4;row++) assert(!terminal_agent_link_at(12+10*CELL_W,7+row*CELL_H,false));
+  t.agent=false;
+  assert(!terminal_agent_link_at(12,7+2*CELL_H,false));
+  agent_pane=NULL;
+  free(t.screen.styles);
+  free(t.screen.cells);
+  clipboard_clear();
+}
+
+static void check_agent_unicode(void) {
+  struct Terminal t={.agent=true,.cols=24,.rows=8,.master=-1};
+  t.screen.cells=calloc(ROWS,sizeof t.screen.cells[0]);
+  assert(t.screen.cells);
+  feed_text(&t,"A你🙂！⚠️x");
+  assert(t.screen.col==9 && t.screen.cells[0][8]=='x');
+  assert(t.screen.cells[0][2]==WIDE_TRAIL && t.screen.cells[0][4]==WIDE_TRAIL);
+  feed_text(&t,"\033[1;24H好");
+  assert(t.screen.line==1 && t.screen.col==2 && t.screen.cells[1][0]==0x597d);
+  free(t.screen.cells);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load(argv[1]) >= 2);
   for (unsigned locale = 0; locale < 4; ++locale) {
@@ -1781,6 +1852,101 @@ int main(int argc, char **argv) {
   }
   desktop_set_language(1);
   windows_size(WIDTH, HEIGHT);
+  if (getenv("AOS_OFFICE_INSTALL_TEST")) {
+    assert(terminal_open_draft("id\n",3)==4);
+    assert(!terminal_open_draft("echo pending",12));
+    struct Terminal *first=terminal_current(false);
+    wait_cell(first,0,2,'e');
+    assert(terminal_install_office());
+    assert(tab_count==2 && terminal_current(false)!=first && window_focus()==WIN_TERMINAL);
+    uint64_t until=hal.millis()+5000;
+    while (access("/tmp/office-test-args",F_OK) && hal.millis()<until) wait_io();
+    assert(!access("/tmp/office-test-args",F_OK) && first->screen.line==0);
+    terminal_close(false);
+    return 0;
+  }
+  if (getenv("AOS_DRAFT_TEST")) {
+    desktop_open_start();
+    assert(terminal_open_draft("id\r",3)==4 && terminal_open_draft("id\n",3)==4);
+    assert(terminal_open_draft("id\033",3)==4 && terminal_open_draft("id\0",3)==4);
+    assert(terminal_open_draft("\342\200\256",3)==4 && !tab_count);
+    check_terminal_cli_request("--terminal-open",NULL,NULL,NULL,true,0,"opened");
+    struct Terminal *first=terminal_current(false);
+    assert(first && tab_count==1);
+    wait_cell(first,0,0,'$');
+    check_terminal_cli_request("--mcp","terminal_open","{\"draft\":\"echo ready > /tmp/aos-draft-test\"}",NULL,true,0,"\"draft_queued\":true");
+    struct Terminal *second=terminal_current(false);
+    assert(second!=first && tab_count==2 && window_focus()==WIN_TERMINAL);
+    wait_cell(second,0,2,'e');
+    wait_cell(second,0,33,'t');
+    assert(access("/tmp/aos-draft-test",F_OK)!=0);
+    assert(!first->screen.cells[0][2] || first->screen.cells[0][2]==' ');
+    for(int width=540;width<=1300;width+=10) {
+      struct TerminalBar bar=terminal_bar(width);
+      assert(terminal_tabs_layout(width).add.w<=36);
+      assert(pane_tools(width).columns.w==32 && pane_tools(width).rows.w==32);
+      for(int i=BAR_EXPORT;i<BAR_COUNT;i++) {
+        assert(bar.box[i].w==32 && *tr(bar_titles[i]));
+      }
+      for(int i=1;i<BAR_COUNT;i++) assert(bar.box[i-1].x+bar.box[i-1].w<=bar.box[i].x);
+      assert(bar.box[BAR_DOWN].x+bar.box[BAR_DOWN].w<=width);
+    }
+    render(getenv("AOS_DRAFT_SCREEN"));
+    terminal_bytes(false,"\r");
+    wait_file("/tmp/aos-draft-test","ready\n");
+    check_terminal_cli_request("--mcp","terminal_tabs","{}",NULL,true,0,"active_pane");
+    check_terminal_cli_request("--mcp","terminal_focus_tab","{\"tab_id\":\"1\",\"pane\":\"keep\"}",NULL,true,0,"acknowledged");
+    assert(terminal_current(false)==first);
+    check_terminal_cli_request("--mcp","terminal_place_tab","{\"tab_id\":\"1\",\"position\":\"2\"}",NULL,true,0,"acknowledged");
+    assert(active_tab==1 && terminal_current(false)==first);
+    check_terminal_cli_request("--terminal-open",NULL,NULL,NULL,false,0,"rejected");
+    assert(tab_count==2);
+    check_terminal_cli_request("--mcp","terminal_open","{\"draft\":\"\"}",NULL,true,0,"\"opened\":true");
+    assert(tab_count==3);
+    struct TerminalBar toolbar=terminal_bar(860);
+    struct ControlRect plus=toolbar.box[BAR_PLUS], clear=toolbar.box[BAR_CLEAR], close=toolbar.box[BAR_CLOSE];
+    assert(terminal_bar_tap(plus.x+5,plus.y+5,860)==BAR_HANDLED);
+    assert(terminal_current(false)->font_step==1);
+    assert(terminal_bar_tap(clear.x+5,clear.y+5,860)==BAR_HANDLED);
+    assert(terminal_bar_tap(close.x+5,close.y+5,860)==BAR_HANDLED && tab_count==2);
+    terminal_close(false);
+    puts("終端機開啟、分頁、預填、手動送出及鎖定測試通過");
+    return 0;
+  }
+  check_agent_unicode();
+  check_agent_links();
+  if (getenv("AOS_AGENT_READER_LINKS")) {
+    desktop_open_start();
+    check_terminal_cli_args("--open-result","preview","/home/agenticos/logo.SVG",true,0,"desktop_acknowledged");
+    assert(window_focus()==WIN_IMAGE_VIEWER);
+    window_close(WIN_IMAGE_VIEWER);
+    check_terminal_cli_args("--mcp","host_file_present","{\"action\":\"preview\",\"path\":\"/home/agenticos/logo.SVG\"}",true,0,"desktop_acknowledged");
+    assert(window_focus()==WIN_IMAGE_VIEWER);
+    check_terminal_cli_args("--mcp","host_file_present","{\"action\":\"preview\",\"path\":\"/home/agenticos/report.pdf\"}",true,0,"desktop_acknowledged");
+    assert(window_focus()==WIN_PDF_READER && window_get(WIN_IMAGE_VIEWER)->open);
+    check_terminal_cli_args("--mcp","host_file_present","{\"action\":\"preview\",\"path\":\"/home/agenticos/outside.svg\"}",true,0,"\"isError\":true");
+    assert(window_focus()==WIN_PDF_READER);
+    window_close(WIN_PDF_READER);
+    window_close(WIN_IMAGE_VIEWER);
+    puts("CLI、桌面 Agent MCP、SVG 與 PDF 路由及跨目錄連結限制通過");
+    return 0;
+  }
+  if (getenv("AOS_TERMINAL_AGENT_LINKS")) {
+    const struct passwd *owner = getpwnam("agenticos");
+    assert(owner);
+    struct Terminal t={.agent=true,.cols=48,.rows=6,.master=-1,.owner=owner->pw_uid};
+    t.screen.cells=calloc(ROWS,sizeof t.screen.cells[0]);
+    assert(t.screen.cells);
+    agent_pane=&t;
+    feed_text(&t,"(sandbox:/home/agenticos/Pictures/咖啡%20店.png)");
+    assert(terminal_agent_link_at(12+18*CELL_W,7,true));
+    assert(!t.input_notice && window_focus()==WIN_IMAGE_VIEWER);
+    agent_pane=NULL;
+    free(t.screen.styles);
+    free(t.screen.cells);
+    puts("桌面圖片預覽、跨行連結、中文、登入連結與拒絕非圖片測試通過。");
+    return 0;
+  }
   check_pty_events();
   if (getenv("AOS_TERMINAL_ROW_DAMAGE")) {
     check_terminal_row_damage();

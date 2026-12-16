@@ -35,6 +35,7 @@ lag、lead 如 [3] 取同區前、後 shift 列的原文，附加 lag_3、lead_3
 partition_sum、partition_avg、partition_min、partition_max、partition_range 如 [3] 在各筆明細附加分區合計、平均、最小值、最大值與全距（最大值減最小值）。partition_by 可省略，忽略空白，全部空白留空，分頁前計算。
 frequency、occurrence 如 [2] 分別附加同值總次數和本列為第幾次出現。依原文比較，包含空值，支援 partition_by，排序去重後分頁前計算。
 rank、dense_rank 如 [3] 由大至小計算一般與密集名次，支援 partition_by。並列如 1、1、3 或 1、1、2，略過空白並保持列序，先排名再分頁。
+moving_nonblank、moving_blank 如 [3] 按分區計算最近 window 列非空白與空白格數，含本列，文字與零皆為非空白。
 moving_min、moving_max 如 [3] 按分區計算最近 window 列最小值、最大值，附加 moving_min_3、moving_max_3。空白占列，全空留空。
 moving_sum 如 [3] 按最近 window 列精確加總，附加 moving_sum_3。可與 moving_avg 共用視窗及分區，平均欄在前。全空白時留空。
 moving_avg 如 [3] 搭配 window 指定最近幾列（含本列，預設 3，範圍 1 至 32768），附加 moving_avg_3。支援 partition_by。空白占一列但不算入平均，無值時留空，四捨五入到小數第六位。
@@ -46,7 +47,7 @@ sort.numeric 設為 true 可依十進位數值排序，空白與非數值置後�
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(&json!({
- "format":1,"revision":4,"id":ID,"category":"development",
+ "format":1,"revision":5,"id":ID,"category":"development",
  "name":{"en":"Table Tools","zh-TW":"表格工具","ja":"表ツール","ko":"표 도구"},
  "fields":[],"actions":[],
  "view":{"type":"web","html":include_str!("../apps/table-tools/index.html"),"script":include_str!("../apps/table-tools/table.bundle.js")}
@@ -140,6 +141,8 @@ pub(crate) struct Query {
     moving_sum: Option<Vec<usize>>,
     moving_min: Option<Vec<usize>>,
     moving_max: Option<Vec<usize>>,
+    moving_nonblank: Option<Vec<usize>>,
+    moving_blank: Option<Vec<usize>>,
     rank: Option<Vec<usize>>,
     dense_rank: Option<Vec<usize>>,
     frequency: Option<Vec<usize>>,
@@ -819,8 +822,8 @@ impl MovingExtreme {
 }
 
 // 依資料出現順序逐筆累計，交錯的鍵共用同一份餘額，不改變輸出順序。
-fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], fields: &[usize], deltas: &[usize], averages: &[usize], totals: &[usize], minima: &[usize], maxima: &[usize], window: usize) -> Result<()> {
-    ensure!(rows.len() * (width + fields.len() + deltas.len() + averages.len() + totals.len() + minima.len() + maxima.len()) <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
+fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], fields: &[usize], deltas: &[usize], averages: &[usize], totals: &[usize], minima: &[usize], maxima: &[usize], nonblank: &[usize], blank: &[usize], window: usize) -> Result<()> {
+    ensure!(rows.len() * (width + fields.len() + deltas.len() + averages.len() + totals.len() + minima.len() + maxima.len() + nonblank.len() + blank.len()) <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
     if start == 1 {
         let names: HashSet<_> = rows[0].iter().map(String::as_str).collect();
         let extra: Vec<_> = fields.iter().map(|col| format!("running_sum_{}", col + 1))
@@ -828,7 +831,9 @@ fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], 
             .chain(averages.iter().map(|col| format!("moving_avg_{}", col + 1)))
             .chain(totals.iter().map(|col| format!("moving_sum_{}", col + 1)))
             .chain(minima.iter().map(|col| format!("moving_min_{}", col + 1)))
-            .chain(maxima.iter().map(|col| format!("moving_max_{}", col + 1))).collect();
+            .chain(maxima.iter().map(|col| format!("moving_max_{}", col + 1)))
+            .chain(nonblank.iter().map(|col| format!("moving_nonblank_{}", col + 1)))
+            .chain(blank.iter().map(|col| format!("moving_blank_{}", col + 1))).collect();
         ensure!(!extra.iter().any(|name| names.contains(name.as_str())), "逐筆計算欄名與原欄名重複");
         rows[0].extend(extra);
     }
@@ -837,11 +842,12 @@ fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], 
     let mut budget = 4 * MAX_BYTES;
     for row in &mut rows[start..] {
         let key: Vec<_> = keys.iter().map(|&i| row[i].clone()).collect();
-        let (sums, previous, moving, extremes) = groups.entry(key).or_insert_with(|| (
+        let (sums, previous, moving, extremes, presence) = groups.entry(key).or_insert_with(|| (
             Vec::from_iter(fields.iter().map(|_| Sum::default())),
             vec![None; deltas.len()],
             Vec::from_iter(averages.iter().chain(totals).map(|_| MovingWindow::default())),
             Vec::from_iter(minima.iter().chain(maxima).map(|_| MovingExtreme::default())),
+            vec![(VecDeque::new(), 0usize); nonblank.len() + blank.len()],
         ));
         for (&col, sum) in fields.iter().zip(sums) {
             if !is_blank(&row[col]) {
@@ -874,6 +880,16 @@ fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], 
         }
         for (i, (&col, state)) in minima.iter().chain(maxima).zip(extremes).enumerate() {
             row.push(state.push(read(&row[col], col)?, window, i >= minima.len(), &mut budget)?);
+        }
+        // 只保留每格是否符合條件，無須複製儲存格文字或重掃整個視窗。
+        for (i, (&col, (queue, count))) in nonblank.iter().chain(blank).zip(presence).enumerate() {
+            if queue.len() == window && queue.pop_front() == Some(true) {
+                *count -= 1;
+            }
+            let hit = is_blank(&row[col]) == (i >= nonblank.len());
+            queue.push_back(hit);
+            *count += usize::from(hit);
+            row.push(count.to_string());
         }
     }
     Ok(())
@@ -1101,7 +1117,8 @@ impl Query {
         }
         let window = self.window.unwrap_or(3);
         let has_window = self.moving_avg.is_some() || self.moving_sum.is_some()
-            || self.moving_min.is_some() || self.moving_max.is_some();
+            || self.moving_min.is_some() || self.moving_max.is_some()
+            || self.moving_nonblank.is_some() || self.moving_blank.is_some();
         ensure!(self.window.is_none() || has_window, "視窗列數需搭配移動統計欄");
         ensure!((1..=MAX_CELLS).contains(&window), "視窗列數須為 1 至 {MAX_CELLS}");
         let counts = self.frequency.is_some() || self.occurrence.is_some();
@@ -1123,6 +1140,8 @@ impl Query {
             let totals = resolve(&self.moving_sum)?;
             let minima = resolve(&self.moving_min)?;
             let maxima = resolve(&self.moving_max)?;
+            let nonblank = resolve(&self.moving_nonblank)?;
+            let blank = resolve(&self.moving_blank)?;
             let ranks = resolve(&self.rank)?;
             let dense = resolve(&self.dense_rank)?;
             let frequency = resolve(&self.frequency)?;
@@ -1132,11 +1151,11 @@ impl Query {
                 resolve(&self.partition_min)?, resolve(&self.partition_max)?, resolve(&self.partition_range)?,
                 resolve(&self.lag)?, resolve(&self.lead)?,
             ];
-            let running = fields.len() + deltas.len() + averages.len() + totals.len() + minima.len() + maxima.len();
+            let running = fields.len() + deltas.len() + averages.len() + totals.len() + minima.len() + maxima.len() + nonblank.len() + blank.len();
             let result_width = width + running + ranks.len() + dense.len() + frequency.len() + occurrence.len() + grouped.iter().map(Vec::len).sum::<usize>();
             ensure!(rows.len() * result_width <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
             if running != 0 {
-                running_metrics(rows, start, width, &keys, &fields, &deltas, &averages, &totals, &minima, &maxima, window)?;
+                running_metrics(rows, start, width, &keys, &fields, &deltas, &averages, &totals, &minima, &maxima, &nonblank, &blank, window)?;
             }
             if counts || summaries || neighbors || !ranks.is_empty() || !dense.is_empty() {
                 append_partition_columns(rows, start, &keys, &ranks, &dense, [&frequency, &occurrence], grouped.each_ref().map(Vec::as_slice), shift)?;
@@ -1377,13 +1396,7 @@ fn process(
                 if narrow && value.is_ascii() {
                     continue;
                 }
-                *value = value.chars().map(|c| match c {
-                    '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' if narrow =>
-                        char::from_u32(c as u32 - 0xfee0).unwrap(),
-                    c if !narrow && c.is_ascii_alphanumeric() =>
-                        char::from_u32(c as u32 + 0xfee0).unwrap(),
-                    _ => c,
-                }).collect();
+                *value = alphanumeric_width(value, narrow);
             }
         }
         "trim" | "drop_blank_rows" | "drop_blank_columns" | "clean" => {
@@ -2149,4 +2162,16 @@ mod tests {
         );
         Ok(())
     }
+}
+
+
+/// 只改英數寬度，每個字元對應一個碼點，保留空白、標點和假名。
+pub(crate) fn alphanumeric_width(text: &str, narrow: bool) -> String {
+    text.chars().map(|c| match c {
+        '０'..='９' | 'Ａ'..='Ｚ' | 'ａ'..='ｚ' if narrow =>
+            char::from_u32(c as u32 - 0xfee0).unwrap(),
+        c if !narrow && c.is_ascii_alphanumeric() =>
+            char::from_u32(c as u32 + 0xfee0).unwrap(),
+        _ => c,
+    }).collect()
 }

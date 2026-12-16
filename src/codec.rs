@@ -1,4 +1,6 @@
 //! 在位元組層轉換表示法。僅命令列可讀寫未編碼的二進位資料。
+mod base58;
+mod base85;
 mod hexdump;
 mod quoted_printable;
 use anyhow::{Context, Result, bail, ensure};
@@ -10,12 +12,16 @@ use serde_json::json;
 use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.codec";
-pub(crate) const FORMATS: [&str; 22] = [
+pub(crate) const FORMATS: [&str; 28] = [
     "utf8",
     "base64",
     "base64url",
     "base32",
     "base32hex",
+    "base58",
+    "ascii85",
+    "base85",
+    "z85",
     "hex",
     "url",
     "form",
@@ -33,11 +39,16 @@ pub(crate) const FORMATS: [&str; 22] = [
     "utf8-cr",
     "hexdump",
     "quoted-printable",
+    "utf16le-hex",
+    "utf16be-hex",
 ];
 const LIMIT: usize = 1 << 20;
 const HELP: &str = "agenticos --codec 來源格式 目標格式 [檔案|-]
 utf8-lf、utf8-crlf、utf8-cr 將混合換行統一成指定格式，保留末尾換行狀態。
-可用格式為 utf8、utf8-lf、utf8-crlf、utf8-cr、base64、base64url、base32、base32hex、hex、url、form、json-string、xml-text、codepoints、unicode-escape、binary、octal、json-bytes、hex-array、hex-escape、hexdump、quoted-printable 和 raw。
+可用格式為 utf8、utf8-lf、utf8-crlf、utf8-cr、base64、base64url、base32、base32hex、base58、ascii85、base85、z85、hex、url、form、json-string、xml-text、codepoints、unicode-escape、binary、octal、json-bytes、hex-array、hex-escape、hexdump、quoted-printable、utf16le-hex、utf16be-hex 和 raw。
+utf16le-hex 和 utf16be-hex 用十六進位表示 UTF-16。命令列另支援 utf16le、utf16be 直接讀寫二進位檔，保留原有 BOM。
+base58 使用 Bitcoin 字母表，最多 4096 位元組，保留前置零。
+z85 使用 ZeroMQ 字母表，每 4 位元組對應 5 個字元，不自動補齊。
 quoted-printable 適用於 MIME 郵件本文，保留原始位元組，長行以等號和 CRLF 折行。
 hexdump 採用 hexdump -Cv 格式，包含位移、ASCII 預覽與末行總長。
 binary 每組八位，octal 每組三位。json-bytes 使用 [0,255]，hex-array 使用 {0x00,0xFF}，hex-escape 使用連續的 \\x00\\xFF。
@@ -47,10 +58,10 @@ Base32 和 Base32hex 接受大小寫，須保留等號填補。url 代表單一 
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(&json!({
-        "format":1,"revision":9,"id":ID,"category":"development",
+        "format":1,"revision":12,"id":ID,"category":"development",
         "name":{"en":"Data Converter","zh-TW":"編解碼工具","ja":"データ変換","ko":"데이터 변환"},
         "fields":[],"actions":[],
-        "view":{"type":"web","html":include_str!("../apps/codec/index.html"),"script":concat!(include_str!("../apps/codec/base32.js"), "\n", include_str!("../apps/codec/codec.js"))}
+        "view":{"type":"web","html":include_str!("../apps/codec/index.html"),"script":concat!(include_str!("../apps/codec/base32.js"), "\n", include_str!("../apps/codec/base58.js"), "\n", include_str!("../apps/codec/base85.js"), "\n", include_str!("../apps/codec/codec.js"))}
     }).to_string())
 }
 
@@ -373,10 +384,45 @@ fn normalize_lines(input: &[u8], format: &str) -> Result<Vec<u8>> {
     Ok(out.into_bytes())
 }
 
+fn decode_utf16(bytes: &[u8], format: &str) -> Result<Vec<u8>> {
+    ensure!(bytes.len() % 2 == 0, "UTF-16 位元組數必須為偶數");
+    let little = format.starts_with("utf16le");
+    let units = bytes.chunks_exact(2).map(|pair| {
+        let word = [pair[0], pair[1]];
+        if little { u16::from_le_bytes(word) } else { u16::from_be_bytes(word) }
+    });
+    let mut text = String::with_capacity(bytes.len());
+    for ch in char::decode_utf16(units) {
+        text.push(ch.context("UTF-16 代理對不完整")?);
+    }
+    Ok(text.into_bytes())
+}
+
+fn encode_utf16(bytes: &[u8], format: &str) -> Result<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).context("轉成 UTF-16 需要有效的 UTF-8")?;
+    let little = format.starts_with("utf16le");
+    let mut out = Vec::with_capacity(bytes.len() * 2);
+    for unit in text.encode_utf16() {
+        let pair = if little { unit.to_le_bytes() } else { unit.to_be_bytes() };
+        if format.ends_with("-hex") {
+            const DIGITS: &[u8] = b"0123456789ABCDEF";
+            for byte in pair {
+                out.extend([DIGITS[(byte >> 4) as usize], DIGITS[(byte & 15) as usize]]);
+            }
+        } else {
+            out.extend(pair);
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
     ensure!(input.len() <= LIMIT, "輸入超過 1 MiB");
     let bytes = match from {
         "raw" => input.to_vec(),
+        "utf16le" | "utf16be" => decode_utf16(input, from)?,
+        "ascii85" | "base85" | "z85" => base85::decode(input, from)?,
+        "base58" => base58::decode(input)?,
         "hexdump" => hexdump::decode(input)?,
         "quoted-printable" => quoted_printable::decode(input)?,
         "utf8-lf" | "utf8-crlf" | "utf8-cr" => normalize_lines(input, from)?,
@@ -386,7 +432,7 @@ pub(crate) fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
         }
         "codepoints" | "unicode-escape" => decode_unicode(input, from)?,
         "utf8" => std::str::from_utf8(input)?.as_bytes().to_vec(),
-        "base64" | "base64url" | "base32" | "base32hex" | "hex" => {
+        "base64" | "base64url" | "base32" | "base32hex" | "hex" | "utf16le-hex" | "utf16be-hex" => {
             let compact: Vec<u8> = input
                 .iter()
                 .copied()
@@ -394,10 +440,10 @@ pub(crate) fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
                 .collect();
             match from {
                 "base32" | "base32hex" => decode32(&compact, from)?,
-                "hex" => compact
-                    .chunks(2)
-                    .map(decode_pair)
-                    .collect::<Result<Vec<_>>>()?,
+                "hex" | "utf16le-hex" | "utf16be-hex" => {
+                    let bytes = compact.chunks(2).map(decode_pair).collect::<Result<Vec<_>>>()?;
+                    if from == "hex" { bytes } else { decode_utf16(&bytes, from)? }
+                }
                 "base64" => STANDARD.decode(compact).context("Base64 格式錯誤")?,
                 _ => URL_SAFE_NO_PAD
                     .decode(compact)
@@ -433,6 +479,9 @@ pub(crate) fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
     };
     match to {
         "raw" => Ok(bytes),
+        "utf16le" | "utf16be" | "utf16le-hex" | "utf16be-hex" => encode_utf16(&bytes, to),
+        "ascii85" | "base85" | "z85" => base85::encode(&bytes, to),
+        "base58" => base58::encode(&bytes),
         "hexdump" => Ok(hexdump::encode(&bytes)),
         "quoted-printable" => Ok(quoted_printable::encode(&bytes)),
         "utf8-lf" | "utf8-crlf" | "utf8-cr" => normalize_lines(&bytes, to),
@@ -492,7 +541,7 @@ pub fn cli(args: &[String]) -> Result<()> {
         tail.len() <= 1
             && [from, to]
                 .iter()
-                .all(|v| *v == "raw" || FORMATS.contains(&v.as_str())),
+                .all(|v| matches!(v.as_str(), "raw" | "utf16le" | "utf16be") || FORMATS.contains(&v.as_str())),
         "{HELP}"
     );
     let reader: Box<dyn Read> = match tail.first().map(String::as_str) {
@@ -604,6 +653,7 @@ mod tests {
             "hex",
             "hexdump",
             "quoted-printable",
+            "z85",
             "url",
             "form",
         ] {

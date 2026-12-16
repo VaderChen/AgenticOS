@@ -70,13 +70,30 @@ static const struct ZhuyinPhrase *smart_phrase(uint64_t key) {
 }
 
 void zhuyin_sentence(const char *keys, char *out, size_t capacity, bool finalize) {
+  zhuyin_render(keys,out,capacity,finalize,NULL);
+}
+
+static void emit_reading(const char *keys, const char *start, unsigned character,
+                         char *out, size_t capacity, struct ZhuyinEdit *edit) {
+  if (edit) {
+    size_t pos = start - keys;
+    edit->byte[pos] = strlen(out);
+    if (edit->locked[pos]) character = edit->locked[pos];
+  }
+  if (character) append_unicode(out, capacity, character);
+}
+
+void zhuyin_render(const char *keys, char *out, size_t capacity, bool finalize, struct ZhuyinEdit *edit) {
   struct Syllable { const char *start, *end; unsigned id; } syllables[IME_CODE_MAX];
   unsigned count = 0;
   const char *p = keys;
+  if (edit && (strlen(keys)>IME_CODE_MAX || edit->cursor>strlen(keys))) edit=NULL;
+  const char *caret=edit ? keys+edit->cursor : NULL;
   while (*p && count < IME_CODE_MAX) {
     const char *start = p;
     uint32_t reading = 0;
-    while (*p && p - start < 3) {
+    // 在句中插入注音時，尚未輸入聲調的讀音不能併入右側的字。
+    while (*p && p - start < 3 && (p == start || p != caret)) {
       unsigned symbol = zhuyin_symbol(*p);
       if (!symbol) break;
       reading = reading * 38 + symbol - 0x3105 + 1;
@@ -84,7 +101,7 @@ void zhuyin_sentence(const char *keys, char *out, size_t capacity, bool finalize
     }
     unsigned tone = zhuyin_tone(*p);
     unsigned id = 0;
-    if (reading && (tone || finalize || *p))
+    if (reading && (tone || finalize || (*p && p != caret)))
       id = smart_reading(reading * 6 + (tone ? tone : 1));
     if (tone || p == start) ++p;
     syllables[count++] = (struct Syllable){start, p, id};
@@ -115,11 +132,13 @@ void zhuyin_sentence(const char *keys, char *out, size_t capacity, bool finalize
   out[0] = 0;
   for (unsigned i = 0; i < count; i = chosen[i].next) {
     if (chosen[i].phrase) {
-      for (const char *text = chosen[i].phrase; *text;)
-        append_unicode(out, capacity, next_unicode(&text));
-    } else if (chosen[i].character) {
-      append_unicode(out, capacity, chosen[i].character);
+      const char *text = chosen[i].phrase;
+      for (unsigned j=i; j<chosen[i].next && *text; ++j)
+        emit_reading(keys,syllables[j].start,next_unicode(&text),out,capacity,edit);
+    } else if (chosen[i].character || (edit && edit->locked[syllables[i].start-keys])) {
+      emit_reading(keys,syllables[i].start,chosen[i].character,out,capacity,edit);
     } else {
+      if (edit) edit->byte[syllables[i].start-keys]=strlen(out);
       static const unsigned marks[] = {0, 0, 0x02ca, 0x02c7, 0x02cb, 0x02d9};
       for (p = syllables[i].start; p != syllables[i].end; ++p) {
         unsigned symbol = zhuyin_symbol(*p);
@@ -128,6 +147,7 @@ void zhuyin_sentence(const char *keys, char *out, size_t capacity, bool finalize
       }
     }
   }
+  if (edit) edit->byte[strlen(keys)]=strlen(out);
 }
 
 /* 平假名與片假名共用羅馬字表。常用的赫本式與訓令式拼法落在同一個假名。 */
@@ -175,9 +195,11 @@ static const struct Kana kana[] = {
   {"xtu","っ"}, {"ltu","っ"}, {"xtsu","っ"}, {"ltsu","っ"}, {"xwa","ゎ"}, {"lwa","ゎ"},
 };
 static int vowel(char c) { return c && strchr("aiueo", c); }
-void japanese_reading(const char *keys, char *out, size_t capacity, int katakana) {
+static void japanese_render(const char *keys, char *out, size_t capacity, int katakana, size_t *offsets) {
+  const char *begin=keys;
   out[0] = 0;
   while (*keys) {
+    if (offsets) offsets[keys-begin]=strlen(out);
     const struct Kana *best = NULL;
     size_t size = 0;
     for (unsigned i = 0; i < sizeof kana / sizeof kana[0]; ++i) {
@@ -235,7 +257,7 @@ static void syllable(const char *keys, const int *score, unsigned char *step, un
     *code = 0xac00 + (lead * 21 + v) * 28 + tail;
   }
 }
-void korean_reading(const char *keys, char *out, size_t capacity) {
+static void korean_render(const char *keys, char *out, size_t capacity, size_t *offsets) {
   int score[IME_CODE_MAX + 1];
   unsigned char step[IME_CODE_MAX];
   unsigned code[IME_CODE_MAX];
@@ -262,6 +284,24 @@ void korean_reading(const char *keys, char *out, size_t capacity) {
     }
   }
   out[0] = 0;
-  for (size_t i = 0; i < count; i += step[i])
+  for (size_t i = 0; i < count; i += step[i]) {
+    if (offsets) offsets[i]=strlen(out);
     if (code[i]) append_unicode(out, capacity, code[i]);
+  }
+}
+
+void japanese_reading(const char *keys, char *out, size_t capacity, int katakana) {
+  japanese_render(keys,out,capacity,katakana,NULL);
+}
+void korean_reading(const char *keys, char *out, size_t capacity) {
+  korean_render(keys,out,capacity,NULL);
+}
+// 只在轉換單元的起點與結尾記錄位置，避免將假名、韓文音節截斷。
+void ime_reading_map(unsigned method,const char *keys,char *out,size_t cap,int katakana,size_t *offsets) {
+  size_t count=strlen(keys);
+  if (count>IME_CODE_MAX || !cap) return;
+  for (size_t i=0;i<count;i++) offsets[i]=(size_t)-1;
+  if (method==IME_JAPANESE) japanese_render(keys,out,cap,katakana,offsets);
+  else korean_render(keys,out,cap,offsets);
+  offsets[count]=strlen(out);
 }

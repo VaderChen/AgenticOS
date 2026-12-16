@@ -41,7 +41,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t reader, writer;
 static int linkfd = -1;
 static int url_fd = -1;
-enum { BROWSER_URL_LIMIT = 4095, BROWSER_URL_QUEUE = 16384, BROWSER_URL_FD = 5 };
+enum { BROWSER_URL_QUEUE = 16384, BROWSER_URL_FD = 5 };
 enum { BROWSER_DOWNLOAD_FD = 6, BROWSER_IMAGE_FD = 7, BROWSER_AUDIO_FD = 8 };
 static const char download_helper[] = "/usr/local/libexec/agenticos-chrome-downloads";
 static int download_fd = -1;
@@ -151,9 +151,10 @@ static ssize_t receive_pixels(void *dst, size_t size) {
   if (preview_pending) {
     ssize_t ready = recv(linkfd, dst, size, MSG_DONTWAIT);
     if (ready >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) return ready;
-    /* 後續資料若在 48 ms 內到達，直接合併。慢批次每秒最多四次中途提示。 */
+    /* 等候約一個 60 Hz 畫格，僅公布收齊的矩形。慢批次限制中途更新頻率。 */
+    enum { MERGE_MS = 16, PREVIEW_MS = 100 };
     uint64_t now = monotonic_ms();
-    int wait_ms = preview_after > now + 48 ? (int)(preview_after - now) : 48;
+    int wait_ms = preview_after > now + MERGE_MS ? (int)(preview_after - now) : MERGE_MS;
     struct pollfd fd = {.fd = linkfd, .events = POLLIN};
     int result = poll(&fd, 1, wait_ms);
     if (result < 0) return -1;
@@ -161,7 +162,7 @@ static ssize_t receive_pixels(void *dst, size_t size) {
       pthread_mutex_lock(&lock);
       notify_display();
       pthread_mutex_unlock(&lock);
-      preview_after = monotonic_ms() + 250;
+      preview_after = monotonic_ms() + PREVIEW_MS;
       preview_pending = false;
     }
   }
@@ -599,7 +600,7 @@ static struct DamageRegions rectangle_damage(const uint32_t *old, unsigned strid
   enum { RFB_FINE_MIN_PIXELS = 16384, RFB_DAMAGE_COLS = 32, RFB_DAMAGE_ROWS = 8 };
   unsigned area = box.w * box.h;
   if (area < RFB_FINE_MIN_PIXELS || area * 6 < frame_pixels)
-    return preview_pending || rectangle_differs(old,stride,next,box.w,box.w,box.h) ? whole : updates;
+    return rectangle_differs(old,stride,next,box.w,box.w,box.h) ? whole : updates;
   /* 大片捲動時，若分散的取樣位置都有變更，直接沿用原矩形。 */
   if (box.w >= 2 * RFB_DAMAGE_COLS) {
     bool dense = true;
@@ -687,7 +688,7 @@ static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
   pthread_mutex_lock(&lock);
   uint32_t *dest = display + (size_t)y * w + x;
   const uint32_t *src = display + (size_t)sy * w + sx;
-  if (!first_content || preview_pending || rectangle_differs(dest, w, src, w, rw, rh)) {
+  if (!first_content || rectangle_differs(dest, w, src, w, rw, rh)) {
     if (rw == w) {
       memmove(dest, src, (size_t)rh * w * sizeof *display);
     } else {
@@ -757,6 +758,28 @@ static bool read_layout(unsigned reason,unsigned status,unsigned w,unsigned h,
   }
   return true;
 }
+/* 接收執行緒是唯一寫入者。鎖外比對單色區塊的上下邊界，避免長時間阻塞輸入。 */
+static bool solid_row(const uint32_t *row, unsigned w, uint32_t color) {
+  if (row[0] != color || row[w-1] != color) return false;
+  uint32_t different = 0;
+  for (unsigned x = 0; x < w; ++x) different |= row[x] ^ color;
+  return different == 0;
+}
+static void commit_solid(uint32_t *display,unsigned stride,struct Region box,uint32_t color) {
+  uint32_t *dst = display + (size_t)box.y * stride + box.x;
+  unsigned first = 0, end = box.h;
+  while (first < end && solid_row(dst + (size_t)first * stride,box.w,color)) ++first;
+  if (first == end) return;
+  while (end > first+1 && solid_row(dst + (size_t)(end-1) * stride,box.w,color)) --end;
+  pthread_mutex_lock(&lock);
+  for (unsigned row = first; row < end; ++row)
+    for (unsigned col = 0; col < box.w; ++col)
+      dst[(size_t)row * stride + col] = color;
+  mark_frame_damage(box.x,box.y+first,box.w,end-first);
+  preview_pending = true;
+  pthread_mutex_unlock(&lock);
+}
+
 static bool session(void) {
   input_start = input_end = 0;
   preview_pending = false;
@@ -855,22 +878,7 @@ static bool session(void) {
           uint32_t color;
           memcpy(&color, incoming + input_start + 4, sizeof color);
           input_start += 8;
-          pthread_mutex_lock(&lock);
-          for (unsigned row = 0; row < rh; row++) {
-            uint32_t *dst = display + (size_t)(y + row) * w + x;
-            if (!preview_pending) {
-              uint32_t different = 0;
-              for (unsigned col = 0; col < rw; col++)
-                different |= dst[col] ^ color;
-              preview_pending = different != 0;
-            }
-            if (preview_pending)
-              for (unsigned col = 0; col < rw; col++)
-                dst[col] = color;
-          }
-          if (preview_pending)
-            mark_frame_damage(x, y, rw, rh);
-          pthread_mutex_unlock(&lock);
+          commit_solid(display,w,(struct Region){x,y,rw,rh},color);
           continue;
         }
       }

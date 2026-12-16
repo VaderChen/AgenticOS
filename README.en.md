@@ -14,8 +14,8 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 | Device | Installation method | Size |
 | --- | --- | ---: |
-| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-X64-standard.iso) | 781.3 MiB |
-| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
+| Intel or AMD x64 UEFI PC, or x64 virtual machine | [x64 standard ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1216-build.1741/AgenticOS-X64-standard.iso) | 846.3 MiB |
+| ARM64 UEFI virtual machine | [ARM64 standard ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1216-build.1741/AgenticOS-ARM64-standard.iso) | 851.7 MiB |
 | Lenovo Tab P10 (root required, for reference only) | [Tablet installation, USB recovery and OTA](ota/README.md) | Varies by board package |
 | Apple silicon Mac (macOS 14 or later) | [Apple app prototype (build with Xcode)](#apple-app) | Varies by build |
 | iPad (iPadOS 17 or later) | [Apple app prototype (sign and install with Xcode)](#apple-app) | Varies by build |
@@ -46,6 +46,12 @@ Linux manages hardware and processes. The native C desktop handles windows, touc
 ## Online updates
 
 Open Software update from the top-left system menu to check for updates. The signed index lists the five most recent OTA versions, with installation media and packages for each version. [Signed version index](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+
+**0.26.1216 build 1741 · ISO / OTA · Desktop agents, Terminal and Office**
+
+Switch between account, API key and local providers. Office can install conversion tools through Terminal. Open SVGs in the image viewer and PDFs in the standalone reader. A trip cost calculator is included.
+
+In Terminal, ordinary `sudo` commands from the shared `agenticos` account now target root by default. Existing password checks and authorization rules still apply. Verify with `sudo id -u` and expect `0`.
 
 **0.26.1215 build 1740 · OTA · Agent chat and image editing**
 
@@ -108,7 +114,7 @@ Documents and slides support 16 highlight colors. Workbooks support formulas, na
 This is a Linux desktop OTA update. The installation ISOs remain at build 0612. After installation, run Software Update and restart. If the document engine or Calc is missing, connect to the internet and run the following command in Terminal.
 
 ```sh
-sudo apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community add libreoffice-writer libreoffice-impress libreoffice-calc python3 poppler-utils
+sudo -u root /sbin/apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/main --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community --wait 30 add python3 libreoffice-writer libreoffice-impress libreoffice-calc poppler-utils
 ```
 
 **0.26.1211 build 1846** · The Linux desktop samples MP4 frames directly in Vulkan for wallpaper previews and blur. RTX decoding defaults to low power, with auto boost available in Wallpaper settings.

@@ -12,6 +12,7 @@ int linux_font_ink(unsigned cp, int scale, int *x, int *y, int *w, int *h);
 int linux_font_pixel_ink(unsigned cp, int pixels, int *x, int *y, int *w, int *h);
 void linux_font_vertical_ink(int pixels,int baseline,int *top,int *bottom);
 int linux_font_size(unsigned cp, int pixels);
+bool linux_font_cell(int x,int baseline,unsigned cp,unsigned rgb,int pixels,int width,bool bold);
 int linux_font_paint(int x, int baseline, unsigned cp, unsigned rgb, int pixels, unsigned style);
 void linux_blend(int x,int y,unsigned rgb,uint8_t alpha);
 bool linux_try_blend_bitmap(int x,int y,unsigned rgb,const uint8_t *alpha,int w,int h,int pitch);

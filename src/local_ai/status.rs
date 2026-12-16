@@ -253,6 +253,15 @@ fn pool_ui() -> Option<String> {
         .filter(|name| !name.is_empty() && name.len() <= 96 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b)))
         .collect();
     let models = if names.is_empty() { "-".to_owned() } else { names.join(" + ") };
+    // 舊桌面只接受單一數值。由新版桌面主動要求容量欄位。
+    if std::env::var_os("AGENTICOS_BUDGET_CAPACITY").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let total = data["total_mib"].as_u64().and_then(|n| u32::try_from(n).ok());
+        if let (Some(free), Some(total)) = (free, total) {
+            if total > 0 && free <= total {
+                return Some(format!("P {free}/{total} {models}"));
+            }
+        }
+    }
     Some(format!("P {} {models}", display_value(free)))
 }
 

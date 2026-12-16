@@ -1,0 +1,25 @@
+#!/bin/sh
+# 僅作為測試虛擬機的 PID 1 使用。
+[ "$$" = 1 ] || exit 1
+export PATH=/usr/sbin:/usr/bin:/bin:/sbin
+/usr/bin/busybox --install -s /usr/bin
+trap 'sync; poweroff -f' EXIT
+set -eu
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+date -u -s "@$(cat /epoch)"
+for mod in virtio_pci virtio_blk ext4 squashfs; do modprobe "$mod"; done
+for i in $(seq 1 50); do [ ! -b /dev/vdb ] || break; sleep .1; done
+mkdir -p /mnt /mods
+mount /dev/vda /mnt
+mount -t squashfs -o ro /dev/vdb /mods
+mount -o bind /mods/modules /usr/lib/modules
+modprobe vkms
+ls -l /dev/dri/
+for x in dev proc sys; do mount -o bind /$x /mnt/$x; done
+mkdir -p /mnt/dev/shm /mnt/dev/pts
+mount -t tmpfs tmpfs /mnt/dev/shm
+mount -t devpts devpts /mnt/dev/pts
+cp /guest /probe.sh /package /mnt/
+AOS_APK_TEST_GUEST=1 chroot /mnt /bin/sh /guest

@@ -48,7 +48,9 @@ static const struct {
   {"all",T_planner_all}, {"running",T_plan_running}, {"done",T_plan_done}, {"paused",T_plan_paused},
   {"active",T_plan_filter_active},
   {"attention",T_plan_filter_attention}, {"finished",T_plan_filter_finished},
-  {"failures",T_plan_filter_failures}, {"retrying",T_plan_retry_wait},
+  {"failures",T_plan_filter_failures}, {"unresolved",T_plan_filter_unresolved},
+  {"repeated",T_plan_filter_repeated}, {"regressed",T_plan_filter_regressed},
+  {"recovered",T_plan_filter_recovered}, {"retrying",T_plan_retry_wait},
   {"resumable",T_plan_filter_resumable}, {"limited",T_plan_filter_limited},
   {"question",T_plan_question_waiting}
 };

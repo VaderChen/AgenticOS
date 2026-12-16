@@ -194,7 +194,10 @@ static const struct Conversion { const char *label,*from,*to; } conversions[][4]
   {UNIT_PAIR("GHz","MHz"),UNIT_PAIR("kHz","Hz")},
   {UNIT_PAIR("kW","W"),UNIT_PAIR("W","mW")},
   {UNIT_PAIR("kWh","MJ"),UNIT_PAIR("Wh","J")},
-  {UNIT_PAIR("atm","hPa"),UNIT_PAIR("bar","kPa")}
+  {UNIT_PAIR("atm","hPa"),UNIT_PAIR("bar","kPa")},
+  {UNIT_PAIR("km/L","L/100km")},
+  {UNIT_PAIR("km/kWh","kWh/100km")},
+  {UNIT_PAIR("Wh/km","kWh/100km")}
 };
 #undef UNIT_PAIR
 enum ScienceGroup { BASIC_FUNCTIONS, TRIG, INVERSE_TRIG, LOGARITHMS, SCIENCE_GROUPS };

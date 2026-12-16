@@ -176,82 +176,59 @@ type chatChoice struct {
 	Efforts []string `json:"efforts"`
 }
 type replyProfile struct {
-	Models     []chatChoice `json:"models"`
-	Images     []string     `json:"image_models"`
-	ImageModel string       `json:"image_model"`
-	Model      string       `json:"model"`
-	Efforts    []string     `json:"efforts"`
+	ChatInstalled   *bool        `json:"local_chat_installed,omitempty"`
+	ImagesInstalled *bool        `json:"local_images_installed,omitempty"`
+	LocalChat       *bool        `json:"local_chat_enabled,omitempty"`
+	LocalImages     *bool        `json:"local_images_enabled,omitempty"`
+	EditModel       string       `json:"image_edit_model,omitempty"`
+	AutoEdit        string       `json:"automatic_edit_model,omitempty"`
+	Provider        string       `json:"provider,omitempty"`
+	Agent           string       `json:"agent,omitempty"`
+	Group           string       `json:"group,omitempty"`
+	Models          []chatChoice `json:"models"`
+	Images          []string     `json:"image_models"`
+	ImageModel      string       `json:"image_model"`
+	Model           string       `json:"model"`
+	Efforts         []string     `json:"efforts"`
 }
 
-// 與桌面生圖程序讀同一份啟用設定，舊設定可能沒有 model_name。
-func imageModel(path string) string {
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
+// 模型及權重狀態由 Provider Manager 統一核對。關閉本地對話不影響線上供應商。
+func (p replyProfile) disabled(q request) string {
+	if q.Mode == "chat" {
+		if p.Group != "local" || planCommand(q) {
+			return ""
+		}
+		if p.ChatInstalled != nil && !*p.ChatInstalled {
+			return "尚未安裝本地對話模型。"
+		}
+		if p.LocalChat != nil && !*p.LocalChat {
+			return "本地對話已關閉，請在設備的 AI 供應商設定中開啟。"
+		}
+	} else if q.Mode == "generate" || q.Mode == "edit" {
+		if p.ImagesInstalled != nil && !*p.ImagesInstalled {
+			return "尚未設定生圖模型"
+		}
+		if p.LocalImages != nil && !*p.LocalImages {
+			return "本地圖片生成已關閉，請在設備的 AI 供應商設定中開啟。"
+		}
 	}
-	defer f.Close()
-	var config struct {
-		Name    string `json:"model_name"`
-		Weights string `json:"diffusion_model"`
-	}
-	if json.NewDecoder(io.LimitReader(f, 65536)).Decode(&config) != nil {
-		return ""
-	}
-	if config.Name == "" && config.Weights != "" {
-		return "qwen-image-2.1-turbo"
-	}
-	return config.Name
+	return ""
 }
 
-const imageRoot = "/opt/agenticos/local-ai/image/"
-const editName = "qwen-image-edit-2511-uncensored"
-
-func installedImages(root string) []string {
-	var names []string
-	for _, slot := range []string{"image", "z-image", "qwen-edit", "chroma", "ernie", "current"} {
-		dir := root + slot + "/"
-		if _, err := os.Stat(dir + "ready"); err != nil {
-			continue
-		}
-		name := imageModel(dir + "images.json")
-		if !slices.Contains([]string{"qwen-image-2.1-turbo", "z-image-turbo", editName, "uncanny-chroma-v1.3-flash", "ernie-image-turbo-unfiltered-q8"}, name) || slices.Contains(names, name) {
-			continue
-		}
-		var cfg struct {
-			Diffusion             string `json:"diffusion_model"`
-			LLM, VAE, Vision, Exe string
-		}
-		b, err := os.ReadFile(dir + "images.json")
-		if err != nil || json.Unmarshal(b, &cfg) != nil {
-			continue
-		}
-		files := []string{cfg.Diffusion, cfg.LLM, cfg.VAE, cfg.Exe}
-		if name == editName {
-			files = append(files, cfg.Vision)
-		}
-		ready := true
-		for _, f := range files {
-			if st, e := os.Stat(f); e != nil || !st.Mode().IsRegular() || st.Size() == 0 {
-				ready = false
-				break
-			}
-		}
-		if ready {
-			names = append(names, name)
-		}
+func planCommand(q request) bool {
+	text := strings.TrimSpace(q.Text)
+	if q.File != "" || len(q.Data) != 0 || strings.ContainsAny(text, "\r\n") {
+		return false
 	}
-	return names
+	fields := strings.Fields(text)
+	return len(fields) > 0 && slices.Contains([]string{"/plans", "/handoff", "/compare"}, fields[0])
 }
 
 func currentProfile() replyProfile {
 	var p replyProfile
-	r := cli(false, "", "--reply-profile")
+	r := cli(false, "", "--provider-manager", "profile")
 	if r.Status != 200 || json.Unmarshal(r.Body, &p) != nil {
 		p = replyProfile{}
-	}
-	p.Images = installedImages(imageRoot)
-	if active := imageModel(imageRoot + "current/images.json"); slices.Contains(p.Images, active) {
-		p.ImageModel = active
 	}
 	return p
 }
@@ -425,12 +402,14 @@ func agent(q request) response {
 		if len(text) > 2048 {
 			return fail(400, "訊息超過 2048 位元組。")
 		}
-		args := []string{"--reply-send", dest, "--stdin"}
+		args := []string{"--provider-manager", "send", dest, "--stdin"}
 		var change string
-		var profile replyProfile
+		profile := currentProfile()
+		if reason := profile.disabled(q); reason != "" {
+			return fail(409, reason)
+		}
 		unavailable := fail(409, "所選模型無法使用，請重新整理。")
 		if q.Mode == "chat" && (q.Model != "" || q.Effort != "" && q.Effort != "auto") {
-			profile = currentProfile()
 			if q.Model != "" && q.Model != profile.Model {
 				for _, m := range profile.Models {
 					if m.Name == q.Model {
@@ -463,10 +442,10 @@ func agent(q request) response {
 			return invalid
 		}
 		if q.Mode != "chat" && q.Model != "" {
-			if !slices.Contains(installedImages(imageRoot), q.Model) {
+			if !slices.Contains(profile.Images, q.Model) {
 				return unavailable
 			}
-			if q.Model == editName && q.Mode != "edit" {
+			if q.Model == profile.EditModel && q.Mode != "edit" {
 				return invalid
 			}
 			size = "--model " + q.Model + " " + size

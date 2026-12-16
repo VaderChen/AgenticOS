@@ -1025,6 +1025,9 @@ impl Model for Responses {
     ) -> Result<Round> {
         self.input_usage = None;
         self.inference = None;
+        if self.local && self.base == crate::provider::LOCAL_BASE && !crate::local_ai::Feature::Chat.enabled() {
+            anyhow::bail!("本地對話已關閉，請在 AI 供應商中開啟");
+        }
         if self.local && self.base == crate::provider::LOCAL_BASE
             && let Some(alias) = crate::local_ai::installed_alias()
             && alias != self.model {

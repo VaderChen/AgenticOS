@@ -55,15 +55,6 @@ fn batch(inspection: Option<&Inspection>, base: &str) -> Vec<BatchEntry> {
     }).collect()
 }
 
-// 暫存結果合併後序號可能改變。以步驟與內容辨識，同一步的重送不重複通知。
-pub(super) fn reading_refs(plan: &Plan, from: usize) -> impl Iterator<Item = String> + '_ {
-    plan.steps.iter().enumerate().skip(from).flat_map(move |(i, step)| {
-        let staged = staged_readings(step_inspection(plan, i));
-        step.readings.iter().chain(staged.iter().flatten())
-            .map(move |read| format!("{}:{}:{}", plan.id, i + 1, evidence_reference(read)))
-    })
-}
-
 #[derive(serde::Serialize)]
 pub(super) struct FailureSummary {
     pub count: usize,
@@ -71,7 +62,7 @@ pub(super) struct FailureSummary {
 }
 
 // 保留原本的證據順序。尚未收到、無法解析的回覆都不算失敗。
-pub(super) fn readings(plan: &Plan, index: usize) -> impl Iterator<Item = &Reading> {
+pub(super) fn readings(plan: &Plan, index: usize) -> impl DoubleEndedIterator<Item = &Reading> {
     let staged = staged_readings(step_inspection(plan, index));
     plan.steps[index].readings.iter().chain(staged.iter().flatten())
 }

@@ -3,7 +3,7 @@ use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
-const SOCKET: &str = "/run/agenticos-local-ai/render.sock";
+pub(super) const SOCKET: &str = "/run/agenticos-local-ai/render.sock";
 
 fn client(seconds: u64) -> Result<reqwest::blocking::Client> {
     Ok(reqwest::blocking::Client::builder()
@@ -15,6 +15,11 @@ fn client(seconds: u64) -> Result<reqwest::blocking::Client> {
 }
 
 pub fn pool_control(action: &str) -> Result<serde_json::Value> {
+    // 模型池是選用服務。未啟動時仍可查詢狀態，卸載和連線失敗則照常回報錯誤。
+    if action == "status" && !Path::new(SOCKET).try_exists()? {
+        return Ok(serde_json::json!({"available":false, "reason":"socket_missing",
+            "busy":null, "text":null, "image":null, "free_mib":null, "total_mib":null}));
+    }
     let client = client(10)?;
     let request = match action {
         "status" => client.get("http://localhost/pool"),

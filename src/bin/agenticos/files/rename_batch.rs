@@ -14,6 +14,8 @@ use std::{
 
 enum Rule<'a> {
     Extension(&'a [u8]),
+    StripPrefix(&'a [u8]),
+    StripSuffix(&'a [u8]),
     Prefix(&'a [u8]),
     Suffix(&'a [u8]),
     Replace(&'a [u8], &'a [u8]),
@@ -55,6 +57,8 @@ impl<'a> Rule<'a> {
                 }
                 Ok((Self::Extension(ext), rest))
             }
+            (Some("strip_prefix"), _) => Ok((Self::StripPrefix(first), rest)),
+            (Some("strip_suffix"), _) => Ok((Self::StripSuffix(first), rest)),
             (Some("prefix"), _) => Ok((Self::Prefix(first), rest)),
             (Some("suffix"), _) => Ok((Self::Suffix(first), rest)),
             (Some("replace"), [replacement, names @ ..]) => {
@@ -114,6 +118,8 @@ impl<'a> Rule<'a> {
                     name.extend_from_slice(ext);
                 }
             }
+            Self::StripPrefix(text) => name.extend_from_slice(stem.strip_prefix(text).unwrap_or(stem)),
+            Self::StripSuffix(text) => name.extend_from_slice(stem.strip_suffix(text).unwrap_or(stem)),
             Self::Prefix(text) => {
                 name.extend_from_slice(text);
                 name.extend_from_slice(stem);
@@ -228,6 +234,10 @@ pub(super) fn run_json(dir: &Path, token: Option<&OsStr>, out: &mut impl Write) 
             text: String,
             names: Vec<String>,
         },
+        #[serde(rename = "strip_prefix")]
+        StripPrefix { text: String, names: Vec<String> },
+        #[serde(rename = "strip_suffix")]
+        StripSuffix { text: String, names: Vec<String> },
         Prefix {
             text: String,
             names: Vec<String>,
@@ -259,6 +269,8 @@ pub(super) fn run_json(dir: &Path, token: Option<&OsStr>, out: &mut impl Write) 
     }
     let (parts, names) = match serde_json::from_slice(&data)? {
         Request::Extension { text, names } => (vec!["extension".into(), text], names),
+        Request::StripPrefix { text, names } => (vec!["strip_prefix".into(), text], names),
+        Request::StripSuffix { text, names } => (vec!["strip_suffix".into(), text], names),
         Request::Prefix { text, names } => (vec!["prefix".into(), text], names),
         Request::Suffix { text, names } => (vec!["suffix".into(), text], names),
         Request::Replace {

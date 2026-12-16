@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <poll.h>
+#include "clipboard.h"
+#include "desktop-scans.h"
 #include "graphics/damage.h"
 
 enum { SCREEN_SHARE_PACKET_BYTES = 8 };
@@ -10,11 +12,14 @@ struct ScreenShare {
   int channel;
   char pairing_id[28];
   unsigned pairing_bytes;
-  bool keys[128], requested, patches, force, connected, replying;
+  bool keys[DESKTOP_SCAN_COUNT], requested, patches, force, connected, replying;
   unsigned buttons, width, height, encoder;
   struct DamageRegions damage;
   uint8_t *pixels, *spare;
   unsigned idle_requests;
+  uint64_t clip_revision;
+  size_t clip_read,clip_need,clip_sent,clip_size;
+  char clip[CLIPBOARD_CAPACITY];
   unsigned char input[SCREEN_SHARE_PACKET_BYTES], output[SCREEN_SHARE_PACKET_BYTES];
   size_t received, header_sent, pixels_sent, pixel_bytes;
 };

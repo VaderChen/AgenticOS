@@ -80,7 +80,7 @@ impl Manifest {
             "studio.notebook" => Category::Productivity,
             "system.calculator" => Category::Utilities,
             "system.solid" | "studio.counter" | "samples.system-ai" | "samples.hello-web" => Category::Development,
-            "games.gomoku" | "games.go" | "games.minesweeper" | "games.starlight" => Category::Games,
+            "games.gomoku" | "games.go" | "games.minesweeper" | "games.starlight" | "games.tide" => Category::Games,
             _ => Category::Other,
         })
     }

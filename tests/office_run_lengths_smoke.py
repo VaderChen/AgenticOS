@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from office_slide_shapes_smoke import A, office
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-WORDS = ("原🙂", "", "粗體", "尾")
+WORDS = ("A🙂", "", "粗2", "z")
 LENGTHS = [len(text) for text in WORDS]
 
 
@@ -65,6 +65,14 @@ def test(binary, root, kind):
     locator = block["id"]
     assert block["editable"] and block["runLengths"] == LENGTHS
 
+    for mode, expected in [("fullwidth", ["Ａ🙂", "", "粗２", "ｚ"]), ("halfwidth", WORDS)]:
+        edit = dict(part=1, id=locator, before=full["blocks"][0]["text"], width=mode)
+        request = dict(revision=full["revision"], edits=[edit])
+        office(binary, "update", source, request=request)
+        full = office(binary, "read", source)
+        assert full["blocks"][0]["text"] == "".join(expected)
+        assert spans(source, part, ns) == [(word, style) for word, (_, style) in zip(expected, initial_spans)]
+
     def change(before, text, revision, lengths=None):
         edit = {"part": 1, "id": locator, "before": before, "text": text}
         if lengths is not None:
@@ -96,7 +104,7 @@ def test(binary, root, kind):
     office(binary, "update", source, request=change(original, original, restored["revision"], altered))
     assert office(binary, "read", source)["blocks"][0]["runLengths"] == altered
     final = spans(source, part, ns)
-    assert [s[0] for s in final] == ["原", "🙂", "粗體", "尾"]
+    assert [s[0] for s in final] == ["A", "🙂", "粗2", "z"]
     assert [s[1] for s in final] == [s[1] for s in initial_spans]
     print(f"{kind} 的粗體、斜體、空白文字節點及 emoji 分布經儲存、復原及重開比對一致。")
 

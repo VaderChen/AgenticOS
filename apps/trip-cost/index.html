@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>行車費用</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:14px/1.45 system-ui,sans-serif;--accent:var(--aos-accent,#1967c8);--line:var(--aos-border,#ccd8e4);--paper:var(--aos-surface,#fff);--muted:var(--aos-secondary,#506379);color:var(--aos-text,#172c40);background:var(--aos-canvas,#f4f8fc)}
+*{box-sizing:border-box;min-width:0}body,h1,h2,p{margin:0}main{max-width:980px;margin:auto;padding:16px}
+header,.bar,.toggle{display:flex;align-items:center;gap:8px;flex-wrap:wrap}h1{font-size:21px;margin-right:auto}h2{font-size:16px;margin-right:auto}
+button,input,select,textarea{border:1px solid var(--line);font:inherit;color:inherit;background:var(--paper);border-radius:7px;padding:6px 10px;min-height:34px}
+button,select,.toggle{cursor:pointer}button:hover:enabled{border-color:var(--accent)}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+section,article{border:1px solid var(--line);border-radius:12px;background:var(--paper);padding:14px;margin-top:12px}
+.fields,.car{display:grid;gap:12px;grid-template-columns:repeat(4,1fr);margin-top:10px}
+.car{grid-template-columns:28px 1.1fr 1fr 1fr;align-items:end}.car b{background:var(--accent);color:white;border-radius:7px;padding:7px 0;text-align:center}
+label{display:grid;gap:4px;color:var(--muted)}input,select,textarea{width:100%;font-variant-numeric:tabular-nums;color:var(--aos-text,#172c40)}
+.toggle input{width:18px;height:18px;min-height:0;margin:0;accent-color:var(--accent)}
+#results{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:12px}
+article{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}article strong{font-size:25px;color:var(--accent)}
+.row{display:flex;justify-content:space-between;gap:8px;align-items:baseline;padding:3px 0}.row span{color:var(--muted)}.row :last-child{text-align:right}
+.row:last-child{margin-top:6px;border-top:1px solid var(--line);padding-top:9px}
+footer{margin-top:12px}#summary{font-weight:600;flex:1}#status{color:var(--muted)}#copy{background:var(--accent);color:#fff;border-color:transparent}
+[aria-invalid=true]{border-color:#cf5945}[hidden]{display:none}
+@media(min-width:651px) and (max-height:700px){
+ main{padding:10px 14px}section,article{margin-top:8px;padding:9px 13px}
+ .fields,.car{margin-top:6px}.row{padding:1px 0}.row:last-child{margin-top:4px;padding-top:6px}footer{margin-top:8px}
+}
+@media(max-width:650px){main{padding:10px}.fields{grid-template-columns:1fr 1fr}.car{grid-template-columns:28px 1fr 1fr}.car label:first-of-type{grid-column:2/-1}.car label:nth-of-type(2){grid-column:2}.bar{row-gap:10px}}
+</style></head>
+<body><main>
+<header><h1></h1><button id="example"></button><button id="reset"></button></header>
+<section><div class="bar"><h2 id="route"></h2><label class="toggle"><input type="checkbox" id="round"><span></span></label></div>
+<div class="fields"><label><span></span><input id="km" inputmode="decimal" placeholder="km"></label>
+<label><span></span><input id="people" inputmode="numeric" value="1"></label>
+<label><span></span><input id="tolls" inputmode="decimal" placeholder="0"></label>
+<label><span></span><input id="parking" inputmode="decimal" placeholder="0"></label></div></section>
+<section><div class="bar"><h2 id="cars"></h2><label class="toggle"><input type="checkbox" id="compare"><span></span></label></div>
+<div class="car" id="a"><b>A</b><label><span></span><select><option value="km_per_l">km/L</option><option value="l_per_100km">L/100 km</option><option value="kwh_per_100km">kWh/100 km</option></select></label>
+<label><span></span><input class="rate" inputmode="decimal"></label><label><span></span><input class="price" inputmode="decimal"></label></div></section>
+<div id="results"></div><footer class="bar"><p id="summary" aria-live="polite"></p><span role="status" id="status"></span><button id="copy"></button></footer>
+<textarea id="fallback" hidden readonly rows="6"></textarea></main></body></html>

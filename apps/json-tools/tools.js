@@ -32,19 +32,46 @@ direction.options[1].textContent=a[0];
 direction.options[3].textContent=concatLabels[0];
 $("compare").textContent=d[0]+" / "+mergeLabels[0];
 direction.options[2].textContent=mergeLabels[0];
-direction.setAttribute("aria-label",[d[0],a[0],mergeLabels[0],concatLabels[0]].join(" / "));
+const setModes=["union","intersection","difference","symmetric-difference"];
+const setLabels=({
+  zh:["聯集","交集","原文獨有","僅單邊出現","每項只保留首次出現的寫法，忽略物件鍵序"],
+  ja:["和集合","積集合","元の配列のみ","対称差","キー順を無視し、最初の表記を保持します"],
+  ko:["합집합","교집합","원본에만 있음","대칭 차집합","키 순서를 무시하고 첫 번째 표기를 유지합니다"]
+})[locale]||["Union","Intersection","Left only","Symmetric difference","Ignore object key order and keep the first representation"];
+setModes.forEach((mode,i)=>direction.add(new Option(setLabels[i],mode)));
+const zipLabels=({
+  zh:["逐項配對","依位置配對兩份等長陣列","兩份陣列的項目數必須相同"],
+  ja:["ペアを作成","同じ長さの配列を順番にペアにします","配列の要素数を揃えてください"],
+  ko:["짝짓기","같은 길이의 배열을 순서대로 짝지어요","두 배열의 항목 수가 같아야 합니다"]
+})[locale]||["Zip arrays","Pair items at the same index","Both arrays must have the same length"];
+direction.add(new Option(zipLabels[0],"zip"));
+const recordLabels=({
+  zh:["依鍵值比對","陣列路徑","識別欄位",'根陣列路徑留白。識別欄位可填 /id 或 ["/pid","/start_ticks"]',"請使用有效路徑與字串或整數鍵","指定路徑不是陣列","識別值重複"],
+  ja:["キーで比較","配列パス","キー",'ルートは空欄。キー例 /id または ["/pid","/start_ticks"]',"パスまたは文字列・整数キーを確認してください","配列がありません","キーが重複しています"],
+  ko:["키로 비교","배열 경로","식별 키",'루트는 빈칸입니다. 키 예시 /id 또는 ["/pid","/start_ticks"]',"경로와 문자열 또는 정수 키를 확인하세요","배열이 없습니다","키가 중복됩니다"]
+})[locale]||["Compare by key","Array path","Key",'Leave the root path blank. Use /id or ["/pid","/start_ticks"]',"Check the path and string or integer key","Expected an array","Duplicate key"];
+direction.add(new Option(recordLabels[0],"records"));
+for(const [i,id] of ["array-path","record-key"].entries()){
+  $(id).previousElementSibling.textContent=recordLabels[i+1];
+  $(id).oninput=reset;
+}
+direction.setAttribute("aria-label",[recordLabels[0],zipLabels[0],d[0],a[0],mergeLabels[0],concatLabels[0],...setLabels.slice(0,4)].join(" / "));
+const draftKey=mode=>mode==="records"?"diff":mode==="zip"||setModes.includes(mode)?"concat":mode;
 const drafts={diff:"",apply:"",merge:"",concat:""};
 let current="diff",customPatch=false;
 function updateMode() {
-  $("target-label").textContent=current==="concat" ? concatLabels[1] : current==="merge" ? mergeLabels[1] : current==="apply" ? "JSON Patch" : d[1];
+  const records=current==="records"&&!$("target-panel").hidden;
+  $("record-fields").hidden=!records;
+  document.querySelector("main").classList.toggle("records",records);
+  $("target-label").textContent=draftKey(current)==="concat" ? concatLabels[1] : current==="merge" ? mergeLabels[1] : current==="apply" ? "JSON Patch" : d[1];
   $("output").textContent=!$("target-panel").hidden && current==="diff" ? "JSON Patch" : t[5];
-  $("generate").textContent=current==="diff" ? d[2] : a[1];
+  $("generate").textContent=records?recordLabels[0]:current==="diff" ? d[2] : a[1];
   reset();
 }
 direction.onchange=()=>{
-  drafts[current]=target.value;
+  drafts[draftKey(current)]=target.value;
   current=direction.value;
-  target.value=drafts[current];
+  target.value=drafts[draftKey(current)];
   updateMode();
 };
 $("preview").textContent=a[2];
@@ -65,7 +92,7 @@ function reset() {
   $("preview").hidden=true;
   status.className = "";
   $("target-count").textContent=bytes(target.value)+" B";
-  status.textContent = !$("target-panel").hidden ? (current==="concat" ? concatLabels[2] : current==="merge" ? mergeLabels[2] : current==="apply" ? a[3] : d[3]) : !$("lines").hidden ? lineLabels[3] : panel.hidden ? t[7] : b[15];
+  status.textContent = !$("target-panel").hidden ? (current==="records"?recordLabels[3]:current==="zip" ? zipLabels[1] : setModes.includes(current) ? setLabels[4] : current==="concat" ? concatLabels[2] : current==="merge" ? mergeLabels[2] : current==="apply" ? a[3] : d[3]) : !$("lines").hidden ? lineLabels[3] : panel.hidden ? t[7] : b[15];
   result.value = "";
   $("copy").disabled = true;
   $("size").textContent = "";
@@ -96,7 +123,11 @@ const group=$("group-count"), groupLabels=({
 })[locale]||["Group and count","The name count is reserved","Group fields must be scalar"];
 $("group-label").textContent=groupLabels[0];
 $("project").textContent=b[7];
-group.onchange=()=>{ $("project").textContent=group.checked?groupLabels[0]:b[7]; };
+const distinctEnabled=$("distinct-enabled"),distinctInput=$("distinct-pointer");
+$("distinct-label").textContent=({zh:"統計不重複值",ja:"異なる値の数",ko:"고유 값 개수"})[locale]||"Count distinct values";
+distinctInput.setAttribute("aria-labelledby","distinct-label");
+distinctEnabled.onchange=()=>{distinctInput.disabled=!distinctEnabled.checked;reset();};
+group.onchange=()=>shape.onchange();
 const shape=$("shape"), single=$("column");
 const formats=({
   zh:["欄位物件","單欄陣列","逐行清單","請選擇不含換行的純量"],
@@ -123,6 +154,7 @@ shape.onchange=()=>{
   const flat=ranking || [1,2].includes(shape.selectedIndex);
   for(const el of [fields,$("headings"),$("add"),$("field-count")])el.hidden=flat;
   group.parentElement.hidden=shape.selectedIndex!==0;
+  $("distinct").hidden=!(shape.value==="group-rows" || (shape.selectedIndex===0 && group.checked));
   $("single").hidden=!flat;
   $("project").textContent=ranking?rankLabels[0]:flat?pt[0]:shape.selectedIndex?shape.selectedOptions[0].textContent:group.checked?groupLabels[0]:b[7];
   reset();
@@ -180,15 +212,37 @@ const pairs = ({
 $("entries").textContent=pairs[0];
 $("from-entries").textContent=pairs[1];
 $("transpose").textContent=({zh:"行列互換",ja:"行列の入れ替え",ko:"행과 열 바꾸기"})[locale]||"Transpose";
+const arrayDepth=$("array-depth");
+const flatLabels=({
+  zh:["陣列操作","展平一層","展平全部","升冪排序","降冪排序"],
+  ja:["配列操作","1 階層だけ平坦化","すべての階層を平坦化","昇順","降順"],
+  ko:["배열 작업","한 단계 평탄화","모두 평탄화","오름차순","내림차순"]
+})[locale] || ["Array actions","Flatten one level","Flatten all levels","Sort ascending","Sort descending"];
+arrayDepth.setAttribute("aria-label",flatLabels[0]);
+flatLabels.forEach((label,i)=>arrayDepth.options[i].textContent=label);
+arrayDepth.onchange=()=>{
+  const mode=arrayDepth.value;
+  arrayDepth.selectedIndex=0;
+  run(mode);
+};
 $("reverse").textContent=({zh:"反轉順序",ja:"逆順にする",ko:"역순 정렬"})[locale]||"Reverse order";
 $("frequency").textContent=({zh:"出現次數",ja:"出現回数",ko:"출현 빈도"})[locale]||"Frequency";
 const keyLabels=({zh:["鍵名","轉換後有重複鍵名"],ja:["キー","変換後のキーが重複しています"],ko:["키","변환된 키가 중복됩니다"]})[locale]||["Keys","Duplicate key after conversion"];
-$("camel-keys").textContent=keyLabels[0]+" → camelCase";
-$("snake-keys").textContent=keyLabels[0]+" → snake_case";
+for(const suffix of ["","-jsonl"]) {
+  const menu=$("key-style"+suffix);
+  const title=(suffix?"JSONL · ":"")+keyLabels[0];
+  menu.options[0].textContent=title;
+  menu.setAttribute("aria-label",title);
+  menu.onchange=()=>{
+    const mode=menu.value;
+    menu.selectedIndex=0;
+    if(mode)run(mode);
+  };
+}
 $("strip-nulls").textContent=({zh:"移除 null 欄位",ja:"null 項目を削除",ko:"null 필드 제거"})[locale]||"Remove null fields";
 $("unique").textContent=({zh:"資料去重",ja:"重複削除",ko:"중복 제거"})[locale]||"Remove duplicates";
 $("summary-jsonl").onclick=()=>run("summary-jsonl");
-for (const mode of ["duplicates","flatten","profile","camel-keys","snake-keys","strip-nulls","unique","frequency","reverse"]) {
+for (const mode of ["duplicates","flatten","profile","strip-nulls","unique","frequency","reverse"]) {
   const button=$(mode+"-jsonl");
   button.textContent="JSONL · "+$(mode).textContent;
   button.onclick=()=>run(mode+"-jsonl");
@@ -333,13 +387,20 @@ function project(text,stepsOnly) {
   const keep=["first","last"][shape.selectedIndex-3];
   const details=shape.value==="group-rows";
   const counts=keep||details||(!flat&&group.checked)?new Map():null;
+  const distinct=counts&&!keep&&distinctEnabled.checked?new Map():null;
+  const distinct_pointer=distinct?distinctInput.value:undefined;
+  let distinctPath;
+  if(distinct){
+    try{distinctPath=parsePath(distinct_pointer);}
+    catch(error){distinctInput.focus();throw error;}
+  }
   const from=$("format").value, names=new Set(), plan=[], columns=[];
   if(flat) plan.push(["",parsePath(single.value)]);
   else for (const row of fields.children) {
     const [label,path]=row.children;
     const name=label.value, pointer=path.value;
     if (name.length>4096) { label.focus(); throw Error(b[11]); }
-    if (counts && !keep && (name==="count" || (details && name==="rows"))) {
+    if (counts && !keep && (name==="count" || (details && name==="rows") || (distinct && name==="distinct_count"))) {
       label.focus();
       throw Error(groupLabels[1].replace("count",name));
     }
@@ -353,7 +414,7 @@ function project(text,stepsOnly) {
   let path;
   try { path=parsePath(rows_pointer); }
   catch (error) { $("rows-pointer").focus(); throw error; }
-  const steps=JSON.stringify([{from,rows_pointer:rows_pointer||undefined,...(ranking?ranking.step:flat?{op:"pluck",pointer:single.value,lines}:{op:keep?"dedup":counts?"group_count":"project",keep,include_rows:details||undefined,fields:columns})}]);
+  const steps=JSON.stringify([{from,rows_pointer:rows_pointer||undefined,...(ranking?ranking.step:flat?{op:"pluck",pointer:single.value,lines}:{op:keep?"dedup":counts?"group_count":"project",keep,distinct_pointer,include_rows:details||undefined,fields:columns})}]);
   if (bytes(steps)>4096) throw Error(b[11]);
   if (stepsOnly) return steps;
   const max=256*1024;
@@ -391,6 +452,16 @@ function project(text,stepsOnly) {
         return;
       }
       if (!counts.has(key)) used+=bytes(key)+11+(counts.size?1:0);
+      if(distinct){
+        let value;
+        try{
+          value=selectValue(raw,distinctPath);
+          if(/^[{[]/.test(value))throw Error(groupLabels[2]);
+          if(value[0]==='"')value=JSON.stringify(JSON.parse(value));
+        }catch(error){throw Error(b[12]+" "+line+" · "+$("distinct-label").textContent+" · "+error.message);}
+        if(!distinct.has(key)){distinct.set(key,new Set());used+=19;}
+        distinct.get(key).add(value);
+      }
       if(details){
         if(!counts.has(key)){
           used+=10;
@@ -427,8 +498,12 @@ function project(text,stepsOnly) {
   if (counts) for (const [key,n] of counts) {
     if(output.length>1) output+=",";
     if(keep) output+=n;
-    else if(details) output+=key+',"count":'+n.length+',"rows":['+n.join(",")+']}';
-    else output+=key+',"count":'+n+'}';
+    else {
+      output+=key+',"count":'+(details?n.length:n);
+      if(distinct)output+=',"distinct_count":'+distinct.get(key).size;
+      if(details)output+=',"rows":['+n.join(",")+']';
+      output+='}';
+    }
   }
   if(!lines)output+="]";
   if (bytes(output)>max) throw Error(b[10]);
@@ -655,8 +730,8 @@ function stripComments(text){
   return data.join("");
 }
 // 在語法和深度驗證後逐項輸出原始詞元，保留重複鍵及數值精度。
-const fieldModes=new Set(["strip-nulls","camel-keys","snake-keys"]);
-function convertKey(name,camel) {
+const fieldModes=new Set(["strip-nulls","camel-keys","snake-keys","pascal-keys","kebab-keys","constant-keys"]);
+function convertKey(name,mode) {
   if(/[\uD800-\uDFFF]/u.test(name)) throw new SyntaxError("Unicode");
   let start=0,end=name.length;
   while(name[start]==="_")start++;
@@ -668,8 +743,10 @@ function convertKey(name,camel) {
     const c=body[i];
     if(/[ _-]/.test(c)){boundary=true;continue;}
     if(i && /[A-Z]/.test(c) && (/[a-z0-9]/.test(body[i-1]) || /[a-z]/.test(body[i+1]||"")))boundary=true;
-    if(boundary && !camel)out+="_";
-    out+=boundary && camel?c.toUpperCase():c.toLowerCase();
+    if(boundary && (mode==="snake-keys" || mode==="constant-keys"))out+="_";
+    if(boundary && mode==="kebab-keys")out+="-";
+    const upper=mode==="constant-keys" || (mode==="pascal-keys" && (!i || boundary)) || (mode==="camel-keys" && boundary);
+    out+=upper?c.toUpperCase():c.toLowerCase();
     boundary=false;
   }
   return out+name.slice(end);
@@ -691,7 +768,7 @@ function writeFields(text,mode) {
         next();
         item=next();
         if(names){
-          const original=JSON.parse(key), changed=convertKey(original,mode==="camel-keys");
+          const original=JSON.parse(key), changed=convertKey(original,mode);
           if(names.has(changed))throw Error(keyLabels[1]);
           names.add(changed);
           if(original!==changed)key=JSON.stringify(changed);
@@ -706,7 +783,76 @@ function writeFields(text,mode) {
   write(next());
   return out;
 }
+// 在已驗證的緊湊原文上逐一讀取詞元，物件和保留的子陣列視為完整的值。
+function flatArray(raw,deep) {
+  if(raw[0]!=="[") throw Error(b[9]);
+  let out="[", depth=0, kept=0;
+  for(const [token] of raw.slice(1,-1).matchAll(tokens)){
+    if(!kept){
+      if(token==="[" && (deep || !depth)){ depth++; continue; }
+      if(token==="]"){ depth--; continue; }
+      if(token===",") continue;
+      if(out.length>1) out+=",";
+    }
+    if(token==="{" || token==="[") kept++;
+    if(token==="}" || token==="]") kept--;
+    out+=token;
+  }
+  return out+"]";
+}
+// 保留原始數字，指數逐位比較，避免浮點溢位或對相近的大整數捨入。
+function numberKey(raw){
+  const [base,exp=""]=raw.split(/[eE]/);
+  const fraction=(base.split(".")[1]||"").length;
+  const digits=base.replace("-","").replace(".","").replace(/^0+/,"");
+  let end=digits.length;
+  while(end && digits[end-1]==="0") end--;
+  return {sign:!end?0:raw[0]==="-"?-1:1,shift:digits.length-fraction,exp,digits:digits.slice(0,end)};
+}
+function compareNumbers(a,b){
+  if(a.sign!==b.sign || !a.sign)return a.sign-b.sign;
+  function digit(exp,i){
+    const n=exp.charCodeAt(exp.length-1-i)-48;
+    return n>=0 && n<=9 ? (exp[0]==="-" ? -n : n) : 0;
+  }
+  let carry=a.shift-b.shift, order=0;
+  for(let i=0;i<Math.max(a.exp.length,b.exp.length);i++){
+    carry+=digit(a.exp,i)-digit(b.exp,i);
+    if(carry%10)order=Math.sign(carry);
+    carry=Math.trunc(carry/10);
+  }
+  return a.sign*(carry || order || (a.digits===b.digits?0:a.digits<b.digits?-1:1));
+}
+function sortScalars(text,descending){
+  const rows=format(text,"to-jsonl");
+  if(!rows)return "[]";
+  const items=rows.split("\n").map((raw,index)=>{
+    if(raw[0]==="[" || raw[0]==="{"){
+      const message=({zh:"只支援純量陣列",ja:"スカラーの配列のみ対応",ko:"스칼라 배열만 지원"})[locale] || "Expected an array of scalars";
+      throw Error("#"+(index+1)+" · "+message);
+    }
+    const kind=raw==="null"?0:raw==="false"?1:raw==="true"?2:raw[0]==='"'?4:3;
+    const key=kind===3?numberKey(raw):kind===4?JSON.parse(raw):null;
+    if(kind===4 && /[\uD800-\uDFFF]/u.test(key))throw new SyntaxError("Unicode");
+    return {raw,kind,key};
+  });
+  function compare(a,b){
+    if(a.kind!==b.kind)return a.kind-b.kind;
+    if(a.kind===3)return compareNumbers(a.key,b.key);
+    if(a.kind!==4)return 0;
+    for(let i=0;i<Math.min(a.key.length,b.key.length);){
+      const left=a.key.codePointAt(i), right=b.key.codePointAt(i);
+      if(left!==right)return left-right;
+      i+=left>65535?2:1;
+    }
+    return a.key.length-b.key.length;
+  }
+  items.sort((a,b)=>descending?compare(b,a):compare(a,b));
+  return "["+items.map(item=>item.raw).join(",")+"]";
+}
 function format(text,mode,base=0,maxDepth=128,totals=null) {
+  if(mode==="sort-asc" || mode==="sort-desc")return sortScalars(text,mode==="sort-desc");
+  if(mode==="flat" || mode==="flat-deep")return flatArray(format(text,"compact"),mode==="flat-deep");
   if(mode==="to-columns" || mode==="from-columns")return convertColumns(format(text,"compact"),mode==="to-columns");
   if(mode==="entries" || mode==="from-entries"){
     const encode=mode==="entries";
@@ -999,7 +1145,136 @@ function appendArrays() {
   status.textContent=t[8];
   return first==="[]" ? second : second==="[]" ? first : first.slice(0,-1)+","+second.slice(1);
 }
-const compareActions={diff:patch,apply:applyPatch,merge:mergePatch,concat:appendArrays};
+function arrayOperation() {
+  if(bytes(target.value)>limit)throw Error(t[11]);
+  const rows=text=>format(text,"to-jsonl",0,current==="zip"?127:128).split("\n").filter(Boolean);
+  const left=rows(source.value),right=rows(target.value);
+  if(current==="zip"){
+    if(left.length!==right.length)throw Error(zipLabels[2]);
+    status.textContent=t[8];
+    return "["+left.map((item,i)=>"["+item+","+right[i]+"]").join(",")+"]";
+  }
+  const keys=new Set(),seen=new Set(),out=[];
+  if(current!=="union")for(const item of right)keys.add(sortedDocument(item));
+  for(const item of left){
+    const key=sortedDocument(item);
+    if(current==="intersection"){
+      if(keys.delete(key))out.push(item);
+    }else if(!seen.has(key)){
+      seen.add(key);
+      if(!keys.has(key))out.push(item);
+    }
+  }
+  if(current==="union" || current==="symmetric-difference"){
+    for(const item of right){
+      const key=sortedDocument(item);
+      if(!seen.has(key)){seen.add(key);out.push(item);}
+    }
+  }
+  status.textContent=direction.selectedOptions[0].textContent+" · "+left.length+" / "+right.length+" → "+out.length;
+  return "["+out.join(",")+"]";
+}
+// 以原始整數詞元建索引，避免 64 位元識別碼在 Number 轉換時合併。
+function compareRecords(){
+  const pointer=$("array-path").value,key=$("record-key").value;
+  const invalid=()=>{throw Error(recordLabels[4])};
+  function path(s){
+    if(typeof s!=="string"||bytes(s)>256||(s&&!s.startsWith("/"))||/~(?![01])/.test(s))invalid();
+    return s.split("/").slice(1).map(k=>k.replaceAll("~1","/").replaceAll("~0","~"));
+  }
+  const root=path(pointer);
+  let keys=[key];
+  if(key.startsWith("[")){
+    if(bytes(key)>256)invalid();
+    keys=JSON.parse(key);
+    if(!Array.isArray(keys)||keys.length<2||keys.length>4||keys.includes("")||new Set(keys).size!==keys.length)invalid();
+  }
+  const paths=keys.map(path);
+  function at(node,parts){
+    for(const k of parts){
+      if(node instanceof Map)node=node.get(k);
+      else if(Array.isArray(node)&&/^(0|[1-9][0-9]*)$/.test(k))node=node[k];
+      else return undefined;
+    }
+    return node;
+  }
+  function integer(v){
+    if(typeof v!=="string"||v.length>20||!/^(-?[1-9][0-9]*|0)$/.test(v))return false;
+    const n=BigInt(v);
+    return n>=-9223372036854775808n&&n<=18446744073709551615n;
+  }
+  function index(text,label){
+    if(bytes(text)>32768)throw Error(label+" · 32 KiB");
+    format(text,"validate");
+    const rows=at(sortedDocument(text,true,true),root);
+    if(!Array.isArray(rows))throw Error(label+" · "+recordLabels[5]);
+    const map=new Map();
+    rows.forEach((row,i)=>{
+      const fail=msg=>{throw Error(label+" #"+(i+1)+" · "+msg)};
+      const parts=paths.map(p=>{
+        const v=at(row,p);
+        if(typeof v==="string"&&v.startsWith('"'))return JSON.stringify(JSON.parse(v));
+        if(!integer(v))fail(recordLabels[4]);
+        return v;
+      });
+      const id=parts.length===1?parts[0]:"["+parts.join(",")+"]";
+      if(bytes(id)>128)fail(recordLabels[4]);
+      if(map.has(id))fail(recordLabels[6]);
+      map.set(id,{row,i});
+    });
+    return map;
+  }
+  const left=index(source.value,t[0]),right=index(target.value,d[1]);
+  const changes=[];
+  let used=0;
+  function preview(v){
+    if(v===undefined)return "null";
+    const type=v instanceof Map?"object":Array.isArray(v)?"array":v[0]==='"'?"string":
+      v==="null"?"null":v==="true"||v==="false"?"boolean":"number";
+    const raw=type==="string"?JSON.stringify(JSON.parse(v)):writeTree(v);
+    return '{"type":"'+type+'"'+(bytes(raw)<=128?',"value":'+raw:"")+'}';
+  }
+  function visit(x,y,ptr,row){
+    if(x===y)return;
+    if(x instanceof Map&&y instanceof Map){
+      const fields=new Set([...x.keys(),...y.keys()]);
+      const sub=k=>ptr+"/"+k.replaceAll("~","~0").replaceAll("/","~1");
+      if(Array.from(fields).every(k=>bytes(sub(k))<=256)){
+        for(const k of fields)visit(x.get(k),y.get(k),sub(k),row);
+        return;
+      }
+    }
+    if(Array.isArray(x)&&Array.isArray(y)){
+      const n=Math.max(x.length,y.length);
+      if(bytes(ptr+"/"+n)<=256){
+        for(let i=0;i<n;i++)visit(x[i],y[i],ptr+"/"+i,row);
+        return;
+      }
+    }
+    if(typeof x==="string"&&typeof y==="string"){
+      if(x[0]==='"'&&y[0]==='"'&&JSON.parse(x)===JSON.parse(y))return;
+      if(!integer(x)&&!integer(y)&&/^[-0-9]/.test(x)&&/^[-0-9]/.test(y)&&
+         compareNumbers(numberKey(x),numberKey(y))===0)return;
+    }else if(x!==undefined&&y!==undefined&&writeTree(x)===writeTree(y))return;
+    const kind=x===undefined?"added":y===undefined?"removed":"changed";
+    const delta=integer(x)&&integer(y)?',"integer_delta":"'+(BigInt(y)-BigInt(x))+'"':"";
+    const change='{"row":'+row+',"pointer":'+JSON.stringify(ptr)+',"kind":"'+kind+
+      '","before":'+preview(x)+',"after":'+preview(y)+delta+'}';
+    used+=bytes(change)+2;
+    if(used>4*limit)throw Error(t[12]);
+    changes.push(change);
+  }
+  function match(id,l,r){
+    const row='{"key":'+id+',"before_index":'+(l?.i??null)+',"after_index":'+(r?.i??null)+'}';
+    visit(l?.row,r?.row,"",row);
+  }
+  for(const [id,l] of left)match(id,l,right.get(id));
+  for(const [id,r] of right)if(!left.has(id))match(id,undefined,r);
+  status.textContent=recordLabels[0]+" · "+changes.length;
+  return changes.length?"[\n"+changes.join(",\n")+"\n]":"[]";
+}
+const compareActions={records:compareRecords,diff:patch,apply:applyPatch,merge:mergePatch,concat:appendArrays};
+for(const mode of [...setModes,"zip"])compareActions[mode]=arrayOperation;
 function applyPatch() {
   if (bytes(target.value)>4*limit) throw Error(a[5]);
   format(source.value,"validate");
@@ -1072,31 +1347,6 @@ function applyPatch() {
     return value;
   }
   // 比較有效數字與十進位位移，指數逐位相減以保留完整精度。
-  function equalNumbers(x,y) {
-    function split(raw) {
-      const [base,exp=""]=raw.split(/[eE]/);
-      const fraction=(base.split(".")[1]||"").length;
-      const digits=base.replace("-","").replace(".","");
-      let end=digits.length;
-      while (end && digits[end-1]==="0") end--;
-      return [digits.slice(0,end).replace(/^0+/,""),digits.length-end-fraction,exp];
-    }
-    function digit(exp,i) {
-      const n=exp.charCodeAt(exp.length-1-i)-48;
-      return n>=0 && n<=9 ? (exp[0]==="-" ? -n : n) : 0;
-    }
-    const [left,u,e]=split(x), [right,v,f]=split(y);
-    if (left!==right) return false;
-    if (!left) return true;
-    if ((x[0]==="-")!==(y[0]==="-")) return false;
-    let carry=u-v;
-    for (let i=0;i<Math.max(e.length,f.length);i++) {
-      carry+=digit(e,i)-digit(f,i);
-      if (carry%10) return false;
-      carry/=10;
-    }
-    return carry===0;
-  }
   function equal(x,y) {
     if (x===y) return true;
     if (x instanceof Map) return y instanceof Map && x.size===y.size &&
@@ -1105,7 +1355,7 @@ function applyPatch() {
       x.every((item,i)=>equal(item,y[i]));
     if (typeof y!=="string") return false;
     if (x[0]==='"' && y[0]==='"') return string(x)===string(y);
-    return /^[-0-9]/.test(x) && /^[-0-9]/.test(y) && equalNumbers(x,y);
+    return /^[-0-9]/.test(x) && /^[-0-9]/.test(y) && compareNumbers(numberKey(x),numberKey(y))===0;
   }
   function edit(step) {
     check(step instanceof Map);
@@ -1184,7 +1434,7 @@ function run(mode) {
     status.textContent = error instanceof SyntaxError ? t[14] + " · " + error.message : error.message;
   }
 }
-for (const mode of ["validate","compact","pretty","sort","from-jsonc","duplicates","flatten","summary","profile","camel-keys","snake-keys","strip-nulls","unique","frequency","reverse","entries","from-entries","to-columns","from-columns","transpose"]) $(mode).onclick = () => run(mode);
+for (const mode of ["validate","compact","pretty","sort","from-jsonc","duplicates","flatten","summary","profile","strip-nulls","unique","frequency","reverse","entries","from-entries","to-columns","from-columns","transpose"]) $(mode).onclick = () => run(mode);
 $("keys").textContent=keysLabel[0];
 $("keys").onclick=()=>run("keys");
 const searchLabels=({

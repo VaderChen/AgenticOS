@@ -220,11 +220,62 @@ static void verify_state_filters(void) {
   order=BY_PID;
   descending=false;
   struct Process sample={.state='S',.cpu=-1,.rss=UINT64_MAX};
-  const char *invalid[]={"cpu>=0","rss>=0","threads>=-1","cpu>=2 cpu>=3","rss>=4294967296","time>=-1","virt>=3 virt>=2","time>=1 TIME>=2"};
+  strcpy(filter.text,"Nice>=-20 NICE<=-1");
+  assert(!process_matches(&sample,process_filter()));
+  sample.nice=-20;
+  assert(process_matches(&sample,process_filter()));
+  sample.nice=-1;
+  assert(process_matches(&sample,process_filter()));
+  sample.nice=19;
+  strcpy(filter.text,"nice>=+19 nice<=19 threads<=1");
+  assert(process_matches(&sample,process_filter()));
+  sample.nice=0;
+  const char *invalid[]={"nice<=-21","nice>=20","nice>=1s","nice>=0 nice<=-1",
+    "nice>=-","nice<=+","nice>=--1","nice>=0 NICE>=0","age>=5 age<=4","age<=-1","AGE>=1 age>=2","cpu>=0","rss>=0","cpu<=50","rss<=200","threads<=2 threads<=1","time<=1 time>=2","threads>=-1","cpu>=2 cpu>=3","rss>=4294967296","time>=-1","virt>=3 virt>=2","time>=1 TIME>=2"};
   for (size_t i=0;i<sizeof invalid/sizeof *invalid;i++) {
     strcpy(filter.text,invalid[i]);
     assert(!process_matches(&sample,process_filter()));
   }
+  const char *bad_units[]={"age>=1h age<=59m","rss>=1GiB rss<=1023MiB","time>=1ms","age>=m","threads<=4s",
+    "cpu>=2%%","virt>=1GB","rss>=4294967296KiB","age>=1h30m","time>=1.5h","cpu>=1GiB"};
+  for (size_t i=0;i<sizeof bad_units/sizeof *bad_units;i++) {
+    strcpy(filter.text,bad_units[i]);
+    assert(process_filter().invalid);
+  }
+  strcpy(filter.text,"AGE>=1M age<=60s");
+  struct ProcessFilter clock_query=process_filter();
+  assert(clock_query.hz && !clock_query.invalid);
+  clock_query.hz=100;
+  clock_query.boot_ticks=10001;
+  struct Process timed={.state='S',.start=4001};
+  assert(process_matches(&timed,clock_query));
+  timed.start++;
+  assert(!process_matches(&timed,clock_query));
+  timed.start=3902;
+  assert(process_matches(&timed,clock_query));
+  timed.start=3901;
+  assert(!process_matches(&timed,clock_query));
+  timed.start=10002;
+  assert(!process_matches(&timed,clock_query));
+  struct Process edge={.state='S',.cpu=200,.rss=524288,.virt=1048576,.threads=8,.seconds=60};
+  strcpy(filter.text,"cpu>=20% rss>=524288KiB rss<=512 virt<=1gIb time>=1m time<=60s");
+  assert(process_matches(&edge,process_filter()));
+  edge.rss--;
+  assert(!process_matches(&edge,process_filter()));
+  edge.rss++;
+  strcpy(filter.text,"virt>=4294967295TiB age<=1D");
+  struct ProcessFilter large=process_filter();
+  assert(!large.invalid && large.virt.lower==((uint64_t)UINT32_MAX<<30) && large.age.upper==86400);
+  strcpy(filter.text,"cpu<=20 cpu>=20 rss>=512 RSS<=512 threads<=8 virt<=1024 time<=60");
+  assert(process_matches(&edge,process_filter()));
+  edge.cpu++;
+  assert(!process_matches(&edge,process_filter()));
+  edge.cpu--;
+  edge.rss++;
+  assert(!process_matches(&edge,process_filter()));
+  edge.rss--;
+  edge.virt++;
+  assert(!process_matches(&edge,process_filter()));
   strcpy(filter.text,"uid:1000 CPU>=20 rss>=512 threads>=8 VIRT>=1024 time>=60 child");
   for (int mode=0;mode<2;++mode) {
     if (mode) toggle_tree_view();
@@ -237,6 +288,27 @@ static void verify_state_filters(void) {
       assert(process_view_append(root) && process_view_append(child));
       process_view_end();
       assert(visible_processes()==(i%2 ? mode+1 : 0));
+    }
+  }
+  toggle_tree_view();
+  // PID、名稱與排序固定時，單獨的時間與虛擬記憶體條件也必須刷新。
+  for (int mode=0;mode<2;++mode) {
+    if (mode) toggle_tree_view();
+    const char *ranges[]={"virt>=1024","virt<=1023","time>=60","time<=59","threads<=7"};
+    for (size_t k=0;k<sizeof ranges/sizeof *ranges;++k) {
+      strcpy(filter.text,ranges[k]);
+      for (int i=0;i<3;++i) {
+        process_view_begin();
+        char root[]="P\t1\t10\t0\tS\t10\t0\t25\t512\t1024\t1\tparent\t0";
+        char child[128];
+        snprintf(child,sizeof child,"P\t2\t11\t1\tS\t%d\t0\t200\t524288\t%d\t%d\tchild\t1000",
+                 i==1?7:8,i==1?1048576:1047552,i==1?60:59);
+        assert(process_view_append(root) && process_view_append(child));
+        process_view_end();
+        bool upper=k==1 || k==3;
+        int count=visible_processes();
+        assert(count==(upper ? (i==1?1:2) : (i==1?mode+1:0)));
+      }
     }
   }
   toggle_tree_view();
@@ -688,6 +760,16 @@ static void verify_memory_wire(void) {
   memory_value(memory_field("locked"),value,sizeof value);
   assert(!strcmp(value,"0 KiB"));
   assert(resources.breakdown.kib[memory_field("page_tables")]==12);
+  memory_value(memory_field("pinned"),value,sizeof value);
+  assert(!strcmp(value,"—"));
+  static const char segments[]="M\tshared_rss\t23\nM\tpinned\t0\nM\tvirtual_data\t75\n"
+      "M\tvirtual_stack\t16\nM\tvirtual_code\t32\nM\tvirtual_library\t64\n";
+  assert(resource_bytes(segments,sizeof segments-1));
+  assert(resources.breakdown.kib[MEMORY_SHARED]==23 && resources.breakdown.kib[MEMORY_STACK]==16);
+  assert(resources.breakdown.kib[MEMORY_DATA]==75 && resources.breakdown.kib[MEMORY_CODE]==32);
+  assert(resources.breakdown.kib[MEMORY_LIBRARY]==64);
+  memory_value(MEMORY_PINNED,value,sizeof value);
+  assert(!strcmp(value,"0 KiB"));
   static const char peaks[]="M\tpeak_rss\t222\nM\tpeak_virtual\t4096\n";
   assert(resource_bytes(peaks,sizeof peaks-1));
   assert(resources.breakdown.kib[memory_field("peak_rss")]==222);
@@ -777,6 +859,9 @@ static void verify_memory(int left,int right) {
   assert(resources.breakdown.kib[memory_field("private_rss")] ==
          resources.breakdown.kib[memory_field("private_clean")] + private_dirty);
   assert(resources.breakdown.kib[memory_field("virtual_size")] >= ALLOCATION/1024);
+  assert(resources.breakdown.kib[MEMORY_SHARED] ==
+         resources.breakdown.kib[memory_field("shared_clean")] + resources.breakdown.kib[memory_field("shared_dirty")]);
+  assert(resources.breakdown.kib[MEMORY_STACK] > 0);
   draw(getenv("AOS_PROC_MEMORY_SCREENSHOT"));
 
   key(KEY_END);

@@ -21,7 +21,17 @@
     ["공백 비교","정확히 비교","줄 끝 공백 무시","줄 양끝 공백 무시","연속 공백 합치기","모든 공백 무시","이 모드에서는 차이 없음"]
   ][lang];
   $("whitespace").setAttribute("aria-label",spaceLabels[0]);
-  ["exact","trailing","edges","collapse","all"].forEach((mode,i)=>$("whitespace").add(new Option(spaceLabels[i+1],mode)));
+  const [leading,indentLabel]=[
+    ["Ignore leading spaces","Indent width"],["忽略行首空白","縮排寬度"],
+    ["行頭の空白を無視","インデント幅"],["줄 시작 공백 무시","들여쓰기 너비"]
+  ][lang];
+  const modes={exact:spaceLabels[1],leading,trailing:spaceLabels[2],edges:spaceLabels[3],
+    collapse:spaceLabels[4],all:spaceLabels[5]};
+  for(const [mode,label] of Object.entries(modes))$("whitespace").add(new Option(label,mode));
+  const stops=document.createElement("optgroup");
+  stops.label=indentLabel;
+  for(const width of [2,4,8])stops.append(new Option(indentLabel+" · Tab "+width,"tabs"+width));
+  $("whitespace").append(stops);
   const left=$("left"), right=$("right"), article=document.querySelector("article"), pre=document.querySelector("pre");
   function lines(s){
     if(s.length>262144 || new TextEncoder().encode(s).length>262144 || s.includes("\0")) throw Error(words[14]);
@@ -66,11 +76,20 @@
   function compare(a,b,context){
     const mode=$("whitespace").value;
     const ignoreCase=$("ignoreCase").checked;
+    const width=mode.startsWith("tabs")?Number(mode.slice(4)):0;
     function normalized(line){
       if(mode==="exact")return line;
       const ending=line.endsWith("\n")?"\n":"";
       let start=0,end=line.length-ending.length;
       if(ending&&line[end-1]==="\r")end--;
+      if(width||mode==="leading"){
+        let column=0;
+        while(start<end&&(line[start]===" "||line[start]==="\t")){
+          if(width)column+=line[start]==="\t"?width-column%width:1;
+          start++;
+        }
+        return (width?column+":":"")+line.slice(start,end)+ending;
+      }
       if(mode==="all")return line.slice(0,end).replace(/[ \t]/g,"")+ending;
       while(end>0&&(line[end-1]===" "||line[end-1]==="\t"))end--;
       if(mode==="collapse")return line.slice(0,end).replace(/[ \t]+/g," ")+ending;
@@ -106,6 +125,7 @@
       chunk.rows=rows;
       chunk.header="@@ -"+range(old,x-old)+" +"+range(now,y-now)+" @@";
       chunk.old=old;
+      chunk.now=now;
       chunk.before=x-old;
       chunk.after=y-now;
       chunk.include=true;
@@ -121,9 +141,29 @@
   ][lang];
   output.setAttribute("aria-label",formats[0]);
   ["patch","added","removed","merged"].forEach((key,i)=>output.add(new Option(formats[i+1],key)));
+  output.add(new Option(["Changed lines (JSONL)","變更行號 (JSONL)","変更行番号 (JSONL)","변경된 줄 번호 (JSONL)"][lang],"ranges"));
   $("copy").textContent=formats[5];
   output.onchange=()=>{if(result?.chunks.length)updateSelection();};
   function selectedPatch(chunks){
+    if(output.value==="ranges"){
+      const records=[];
+      for(const [i,c] of chunks.entries()){
+        if(!c.include)continue;
+        let x=c.old+1,y=c.now+1,run=null;
+        for(const [,,line] of c.rows){
+          const op=line[0];
+          if(op===" "){run=null;x++;y++;continue;}
+          if(op!=="+" && op!=="-")continue;
+          if(!run){
+            run={hunk:i+1,old_start:x,old_count:0,new_start:y,new_count:0};
+            records.push(run);
+          }
+          if(op==="-"){run.old_count++;x++;}
+          else{run.new_count++;y++;}
+        }
+      }
+      return records.map(r=>JSON.stringify(r)+"\n").join("");
+    }
     if(output.value!=="patch"){
       const merged=output.value==="merged",source=merged?lines(left.value):null;
       const prefix=output.value==="added"?"+":"-",parts=[];
@@ -161,33 +201,146 @@
     ["이 변경 포함","모두 선택","선택 해제","선택됨"]
   ][lang];
   $("includeLabel").textContent=selectionLabels[0];
+  const [rangeLabel,invertLabel,hint,invalid]=[
+    ["Hunks","Invert","!2-4 excludes 2–4","Use valid, non-overlapping ranges. Esc restores the selection."],
+    ["區塊","反選","!2-4 排除第 2 至 4 處","請檢查編號與範圍是否重複或超出界限。按 Esc 還原選取。"],
+    ["範囲","選択を反転","!2-4 で 2～4 を除外","番号の範囲と重複を確認してください。Esc で選択を復元します。"],
+    ["범위","선택 반전","!2-4 입력 시 2~4 제외","범위와 중복을 확인하세요. Esc 키로 선택을 복원합니다."]
+  ][lang];
+  const ranges=$("hunks");
+  const scope=$("scope");
+  const [filterLabel,changed,added,removed,keyword,searchHint,noHits]=[
+    ["Select hunks by","Changed lines","Added lines","Removed lines","Find text","Case-sensitive · Esc shows hunk numbers","No matching changes"],
+    ["選取區塊方式","全部變更","只搜新增","只搜刪除","搜尋文字","區分大小寫 · Esc 顯示區塊編號","沒有符合的變更"],
+    ["差分の選択方法","変更行","追加行のみ","削除行のみ","検索文字列","大文字小文字を区別 · Esc で番号表示","該当する変更なし"],
+    ["변경 선택 방식","변경된 줄","추가된 줄만","삭제된 줄만","검색어","대소문자 구분 · Esc로 번호 표시","일치하는 변경 없음"]
+  ][lang];
+  scope.setAttribute("aria-label",filterLabel);
+  for(const [i,key] of ["ranges","changed","added","removed"].entries())
+    scope.add(new Option([rangeLabel,changed,added,removed][i],key));
+  function searching(){return scope.value!=="ranges";}
+  function setMode(){
+    ranges.placeholder=searching()?keyword:"1-3,6";
+    ranges.setAttribute("aria-label",searching()?keyword:rangeLabel);
+    $("rangeHint").textContent=searching()?searchHint:hint;
+  }
+  scope.onchange=()=>{
+    if(!searching())syncRanges();
+    else{
+      setMode();
+      ranges.value=ranges.dataset.query||"";
+      ranges.oninput();
+    }
+    ranges.focus();
+  };
+  $("invert").textContent=invertLabel;
+  $("rangeHint").textContent=hint;
+  $("rangeError").textContent=invalid;
+  function rangeText(){
+    const parts=[],chunks=result.chunks;
+    for(let i=0;i<chunks.length;i++){
+      if(!chunks[i].include)continue;
+      const start=i+1;
+      while(chunks[i+1]?.include)i++;
+      parts.push(start===i+1?String(start):start+"-"+(i+1));
+    }
+    return parts.join(",");
+  }
+  function readRanges(text,count){
+    const exclude=text.startsWith("!"),flags=new Uint8Array(count);
+    if(!text)return flags;
+    for(const field of (exclude?text.slice(1):text).split(",")){
+      const match=/^\s*\+?(\d+)(?:\s*-\s*\+?(\d+))?\s*$/.exec(field);
+      if(!match)return null;
+      const first=Number(match[1]),last=Number(match[2]??match[1]);
+      if(first<1 || last>count || last<first)return null;
+      for(let n=first;n<=last;n++){
+        if(flags[n-1])return null;
+        flags[n-1]=1;
+      }
+    }
+    return exclude?flags.map(flag=>1-flag):flags;
+  }
+  function selectWhere(predicate){
+    result.count=0;
+    result.chunks.forEach((chunk,i)=>{
+      chunk.include=predicate(chunk,i);
+      if(chunk.include)result.count++;
+    });
+  }
+  ranges.oninput=()=>{
+    if(searching()){
+      const query=ranges.value,kind=scope.value;
+      ranges.dataset.query=query;
+      $("rangeError").hidden=true;
+      ranges.setAttribute("aria-invalid","false");
+      selectWhere(chunk=>!query || chunk.rows.some(([,,line])=>
+        ((line[0]==="+" && kind!=="removed") || (line[0]==="-" && kind!=="added")) &&
+        line.slice(1).includes(query)));
+      const first=result.chunks.findIndex(c=>c.include);
+      if(first>=0)show(first);
+      else updateSelection();
+      return;
+    }
+    const flags=readRanges(ranges.value.trim(),result.chunks.length);
+    if(flags)selectWhere((_,i)=>!!flags[i]);
+    $("rangeError").hidden=!!flags;
+    ranges.setAttribute("aria-invalid",String(!flags));
+    updateSelection();
+  };
+  ranges.onkeydown=e=>{
+    if(e.key==="Escape"){e.preventDefault();syncRanges();}
+  };
+  function syncRanges(){
+    scope.value="ranges";
+    setMode();
+    ranges.value=rangeText();
+    ranges.setAttribute("aria-invalid","false");
+    $("rangeError").hidden=true;
+    updateSelection();
+  }
+  function adjacent(step){
+    for(let i=index+step;i>=0 && i<result.chunks.length;i+=step)
+      if(!searching() || result.chunks[i].include)return i;
+    return -1;
+  }
   function updateSelection(){
     const {chunks,count}=result;
     $("include").checked=chunks[index].include;
     $("selected").textContent=selectionLabels[3]+" "+count+" / "+chunks.length;
     $("selection").hidden=chunks.length<2;
     $("toggle").textContent=selectionLabels[count===chunks.length?2:1];
-    $("copy").disabled=count===0 || (output.value!=="patch" && output.value!=="merged" &&
+    $("copy").disabled=!$("rangeError").hidden || count===0 || (["added","removed"].includes(output.value) &&
       !chunks.some(c=>c.include && c[output.value]));
     $("patch").hidden=true;
     $("patch").value="";
-    $("message").textContent=result.coarse?words[15]:"";
+    $("prev").disabled=adjacent(-1)<0;
+    $("next").disabled=adjacent(1)<0;
+    const empty=searching() && !count;
+    article.hidden=empty;
+    $("more").hidden=empty || offset>=chunks[index].rows.length;
+    $("message").textContent=empty?noHits:result.coarse?words[15]:"";
   }
   $("toggle").onclick=()=>{
     const include=result.count!==result.chunks.length;
-    for(const c of result.chunks)c.include=include;
-    result.count=include?result.chunks.length:0;
-    updateSelection();
+    selectWhere(()=>include);
+    syncRanges();
+  };
+  $("invert").onclick=()=>{
+    selectWhere(chunk=>!chunk.include);
+    syncRanges();
   };
   $("include").onchange=()=>{
     const c=result.chunks[index];
     c.include=$("include").checked;
     result.count+=c.include?1:-1;
-    updateSelection();
+    syncRanges();
   };
   let result=null,index=0,offset=0;
   function reset(){
     result=null;
+    delete ranges.dataset.query;
+    scope.value="ranges";
     $("patch").hidden=true;
     $("patch").value="";
     pre.replaceChildren();
@@ -217,17 +370,18 @@
     article.hidden=false;
     article.scrollTop=article.scrollLeft=0;
     $("range").textContent=result.chunks[i].header;
-    $("prev").disabled=i===0;
-    $("next").disabled=i+1===result.chunks.length;
+
     updateSelection();
     $("status").textContent="+"+result.added+"   −"+result.removed+"   ·   "+(i+1)+" / "+result.chunks.length;
     more();
   }
   function run(){
+    const mode=$("whitespace").value;
+    document.documentElement.style.setProperty("--diff-tab-size",mode.startsWith("tabs")?mode.slice(4):"4");
     reset();
     try{result=compare(lines(left.value),lines(right.value),Number($("context").value));}
     catch(error){$("message").textContent=error.message;return;}
-    if(result.chunks.length)show(0);
+    if(result.chunks.length){show(0);syncRanges();}
     else $("status").textContent=left.value===right.value?words[11]:spaceLabels[6];
   }
   const labels=[
@@ -321,8 +475,8 @@
   $("ignoreCase").onchange=$("whitespace").onchange=$("context").onchange=$("compare").onclick=run;
   $("swap").onclick=()=>{[left.value,right.value]=[right.value,left.value];run();};
   $("clear").onclick=()=>{left.value=right.value=input.value="";invalidate();reset();left.focus();};
-  $("prev").onclick=()=>show(index-1);
-  $("next").onclick=()=>show(index+1);
+  $("prev").onclick=()=>show(adjacent(-1));
+  $("next").onclick=()=>show(adjacent(1));
   $("more").onclick=more;
   $("copy").onclick=async()=>{
     const current=result, patch=selectedPatch(current.chunks);

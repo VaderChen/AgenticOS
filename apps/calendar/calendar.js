@@ -276,11 +276,19 @@ const finder=$("availability"), slots=$("slots"), note=$("free-note"), more=$("m
 $("find-free").textContent=$("free-title").textContent=freeText[0];
 finder.querySelectorAll("label span:not([id])").forEach((s,i)=>s.textContent=freeText[i+1]);
 const scheduling=({
-  zh:["行程前後緩衝（分鐘）","開始時間對齊","只查週一至週五","不對齊"],
-  ja:["前後の余裕（分）","開始時刻の間隔","月曜から金曜のみ","指定なし"],
-  ko:["일정 전후 여유(분)","시작 시간 간격","월요일부터 금요일만","제한 없음"]
-})[lang.split("-")[0]]||["Buffer each side (min)","Align start times","Monday to Friday only","No rounding"];
+  zh:["行程前緩衝（分鐘）","開始時間對齊","只查週一至週五","不對齊"],
+  ja:["予定前の余裕（分）","開始時刻の間隔","月曜から金曜のみ","指定なし"],
+  ko:["일정 전 여유(분)","시작 시간 간격","월요일부터 금요일만","제한 없음"]
+})[lang.split("-")[0]]||["Before events (min)","Align start times","Monday to Friday only","No rounding"];
 ["buffer","align","weekdays"].forEach((id,i)=>$(id+"-label").textContent=scheduling[i]);
+const afterBuffer=$("buffer-after");
+const afterLabels=({
+  zh:["行程後緩衝（分鐘）","同行程前"],
+  ja:["予定後の余裕（分）","予定前と同じ"],
+  ko:["일정 후 여유(분)","일정 전과 동일"]
+})[lang.split("-")[0]]||["After events (min)","Same as before"];
+$("buffer-after-label").textContent=afterLabels[0];
+afterBuffer.placeholder=afterLabels[1];
 for(const n of [1,5,10,15,20,30,60])$("align").add(new Option(n===1?scheduling[3]:n+" "+freeText[11],String(n)));
 $("free-submit").textContent=freeText[8];
 $("free-close").textContent=t[20];
@@ -294,6 +302,19 @@ const commonPicker=$("common-picker"),commonDate=$("common-date");
 $("fixed-label").textContent=({
   zh:"依所需時間分段",ja:"所要時間ごとに分割",ko:"소요 시간 단위로 나누기"
 })[lang.split("-")[0]]||"Split into equal time slots";
+function updateStartOptions(){
+  const enabled=$("fixed-slots").checked;
+  $("start-options").hidden=!enabled;
+  if(!enabled)$("all-starts").checked=false;
+  const step=$("align").value;
+  $("starts-label").textContent=({
+    zh:"列出每個可用起點（每 "+step+" 分鐘，候選可重疊）",
+    ja:step+" 分ごとの開始候補をすべて表示（重複可）",
+    ko:step+"분 간격으로 가능한 모든 시작 시간 표시 (중복 허용)"
+  })[lang.split("-")[0]]||"Show every available start ("+step+" min intervals, may overlap)";
+}
+$("fixed-slots").onchange=$("align").onchange=updateStartOptions;
+updateStartOptions();
 $("common-label").textContent=commonText[0];
 $("common-date-label").textContent=commonText[1];
 const [proposalLocale,proposalHint,copyLabel,copiedLabel,manualLabel]=({
@@ -466,11 +487,14 @@ const calendarZone=fmt({}).resolvedOptions().timeZone||"UTC";
 const zoneLabel=element("small",zoneText[1]+" · "+calendarZone);
 zoneLabel.hidden=true;
 const participants=[];
-const addZone=button("＋ "+zoneText[0],()=>{
+function loadZoneList(){
   if(!zoneList.children.length){
     const names=Intl.supportedValuesOf?.("timeZone")||["Asia/Taipei","Asia/Tokyo","Europe/London","America/New_York"];
     for(const name of ["UTC",...names])zoneList.append(new Option(name,name));
   }
+}
+const addZone=button("＋ "+zoneText[0],()=>{
+  loadZoneList();
   clearSlots();
   const row=element("div"), pair=element("div",undefined,"free-pair");
   const field=(parent,title,type,value)=>{
@@ -517,8 +541,12 @@ $("free-form").onsubmit=e=>{
     }),
     ...(participants.length?{meeting:{calendar_zone:calendarZone,participants:participants.map(read=>read())}}:{}),
     ...($("fixed-slots").checked?{fixed_slots:true}:{}),
+    ...($("fixed-slots").checked && $("all-starts").checked?{all_starts:true}:{}),
     ...($("common-only").checked?{common_only:true}:{}),
-    buffer_minutes:Number($("buffer").value),align_minutes:Number($("align").value),
+    ...(afterBuffer.value==="" ? {buffer_minutes:Number($("buffer").value)} : {
+      buffer_before_minutes:Number($("buffer").value),buffer_after_minutes:afterBuffer.valueAsNumber
+    }),
+    align_minutes:Number($("align").value),
     ...(workdays.checked?{weekdays_only:true}:{weekdays:chosenDays()}),
     point_minutes:Number($("point").value),ignore_all_day:$("ignore-day").checked});
 };
@@ -566,6 +594,11 @@ const agendaStyle=element("style",`#agenda-share{width:min(460px,94%);max-height
 #agenda-items input{flex:none;width:18px;height:18px;min-height:0;accent-color:var(--accent);margin:1px}
 #agenda-info,#agenda-hint{font-size:.88em;color:var(--dim)}
 #agenda-subject{display:block;margin:6px 0}
+#ics-mode{background:var(--tint);padding:10px 12px;border-radius:9px;font-size:.91em}
+#ics-mode label{margin:0;min-width:0}
+#ics-mode label+label{margin-top:9px}
+#ics-mode input,#ics-mode select{min-width:0;color:inherit}
+#ics-mode small{display:block;margin-top:5px;color:var(--dim)}
 `);
 document.head.append(agendaStyle);
 document.body.insertAdjacentHTML("beforeend",`<dialog id="agenda-share" aria-labelledby="agenda-title">
@@ -573,6 +606,12 @@ document.body.insertAdjacentHTML("beforeend",`<dialog id="agenda-share" aria-lab
 <select id="agenda-scope"></select><p id="agenda-hint"></p>
 <div id="agenda-items"></div><strong id="agenda-subject"></strong>
 <textarea id="agenda-body" readonly hidden rows="6"></textarea>
+<div id="ics-mode" hidden>
+<label class="all-day"><input id="ics-fixed" type="checkbox"><span id="ics-label"></span></label>
+<label id="ics-source" hidden><span></span><input id="ics-zone" list="zone-list" maxlength="128" autocomplete="off" spellcheck="false"></label>
+<label id="ics-repeat" hidden><span></span><select id="ics-fold"></select></label>
+<small id="ics-help"></small>
+</div>
 <p id="agenda-info" role="status"></p>
 <div class="controls"><button id="agenda-close" class="outline"></button><button id="agenda-export" class="outline"></button><button id="agenda-preview" class="outline"></button><button id="agenda-copy" class="primary" hidden></button></div>
 </fieldset></dialog>
@@ -596,6 +635,37 @@ const icsLabels=({
   ko:[".ics 내보내기","캘린더를 저장했습니다","다른 파일 이름을 사용하세요.",".ics 확장자를 사용하세요."]
 })[lang.split("-")[0]]||["Export .ics","Calendar file saved","File exists. Choose another name.","Use the .ics extension."];
 const exportIcs=$("agenda-export");
+const zoneExport=({
+  zh:["匯出 .ics 時固定同一時刻","各地匯入後會看到相同的鐘面時間。","依來源時區換算為 UTC，全天行程保留原日期。","行程的來源時區","重複時段","請選擇","第一次","第二次","請輸入有效的城市或時區。","這個時間不存在，請調整行程或時區。","這個時間出現兩次，請選擇要匯出的時刻。"],
+  ja:[".ics の時刻を世界共通にする","各地で同じ時計の時刻を表示します。","元の時間帯から UTC に変換します。終日予定の日付は変わりません。","予定の元の時間帯","重複する時刻","選択してください","1 回目","2 回目","都市または時間帯を確認してください。","存在しない時刻です。予定または時間帯を確認してください。","同じ時刻が 2 回あります。どちらかを選択してください。"],
+  ko:[".ics에서 같은 시점으로 고정","모든 지역에서 같은 시각으로 표시됩니다.","원래 시간대에서 UTC로 변환합니다. 종일 일정은 날짜를 유지합니다.","일정의 원래 시간대","반복 시간","선택하세요","첫 번째","두 번째","도시 또는 시간대를 확인하세요.","존재하지 않는 시간입니다. 일정 또는 시간대를 조정하세요.","두 번 나타나는 시간입니다. 하나를 선택하세요."]
+})[lang.split("-")[0]]||["Keep the same instant in .ics","Imported events use the same clock time in each location.","Convert to UTC from the source zone. All-day dates stay unchanged.","Event source time zone","Repeated hour","Choose an occurrence","First","Second","Enter a valid city or time zone.","Time does not exist. Check the event or zone.","Time occurs twice. Choose an occurrence."];
+const fixed=$("ics-fixed"),sourceZone=$("ics-zone"),fold=$("ics-fold");
+$("ics-label").textContent=zoneExport[0];
+$("ics-source").firstElementChild.textContent=zoneExport[3];
+$("ics-repeat").firstElementChild.textContent=zoneExport[4];
+["","earlier","later"].forEach((value,i)=>fold.add(new Option(zoneExport[5+i],value)));
+function resetFold(){
+  $("ics-repeat").hidden=true;
+  fold.value=info.textContent="";
+}
+function refreshZone(){
+  resetFold();
+  $("ics-source").hidden=!fixed.checked;
+  $("ics-help").textContent=zoneExport[fixed.checked?2:1];
+  if(fixed.checked)loadZoneList();
+}
+fixed.onchange=refreshZone;
+sourceZone.oninput=resetFold;
+fold.onchange=()=>{info.textContent="";};
+function exportProblem(result){
+  const at=[result.date,result.time].filter(Boolean).join(" ");
+  const problem={invalid_zone:8,nonexistent_time:9,ambiguous_time:10}[result.error];
+  info.textContent=problem?[at,zoneExport[problem]].filter(Boolean).join(" · "):
+    result.error==="calendar_changed"?conflict:result.error==="exists"?icsLabels[2]:
+    result.error==="extension"?icsLabels[3]:t[25];
+  if(result.error==="ambiguous_time")$("ics-repeat").hidden=false;
+}
 exportIcs.textContent=icsLabels[0];
 exportIcs.onclick=async()=>{
   if(busy || !calendarRevision)return;
@@ -604,15 +674,25 @@ exportIcs.onclick=async()=>{
   busy=$("agenda-fields").disabled=true;
   info.textContent="";
   try{
-    const reply=await host.postMessage("ics\n"+JSON.stringify({revision:calendarRevision,icalendar:{ids}}));
+    const request={revision:calendarRevision,icalendar:{ids}};
+    if(fixed.checked&&!$("ics-mode").hidden){
+      request.icalendar.calendar_zone=sourceZone.value.trim();
+      if(fold.value)request.icalendar.fold=fold.value;
+      // 先檢查時區與夏令時間，避免使用者選好檔名後才發現時刻有歧義。
+      const check=JSON.parse(await host.postMessage(JSON.stringify({op:"calendar_query",...request})));
+      if(check.error)return exportProblem(check);
+      if(!check.icalendar||check.revision!==calendarRevision)throw Error();
+    }
+    const reply=await host.postMessage("ics\n"+JSON.stringify(request));
     if(reply==="C")return;
     const result=JSON.parse(reply);
-    info.textContent=result.saved?icsLabels[1]:result.error==="calendar_changed"?conflict:
-      result.error==="exists"?icsLabels[2]:result.error==="extension"?icsLabels[3]:t[25];
+    if(result.saved)info.textContent=icsLabels[1];
+    else exportProblem(result);
   }catch{info.textContent=t[25];}
   finally{busy=$("agenda-fields").disabled=false;}
 };
 function updateSelection(){
+  $("ics-mode").hidden=!choices.querySelector("input[data-timed]:checked");
   const count=choices.querySelectorAll(":checked").length;
   exportIcs.disabled=inspect.disabled=!count;
   inspect.textContent=agendaLabels[2]+" ("+count+"/12)";
@@ -628,6 +708,7 @@ function listAgenda(){
     for(const e of list){
       const label=element("label"),box=element("input");
       box.type="checkbox";box.value=e.id;
+      if(e.time)box.dataset.timed="true";
       label.append(box,element("span",(e.end?e.time+"–"+e.end:e.time||t[15])+" · "+e.title));
       choices.append(label);
     }
@@ -636,13 +717,16 @@ function listAgenda(){
   choices.scrollTop=0;
   updateSelection();
 }
-choices.onchange=updateSelection;
+choices.onchange=()=>{resetFold();updateSelection();};
 scope.onchange=listAgenda;
 $("agenda-open").onclick=()=>{
   if(busy)return;
   const day=key(selected),month=day.slice(0,7);
   scope.replaceChildren(new Option(agendaLabels[4]+" · "+day,day),new Option(agendaLabels[5]+" · "+month,month));
   scope.selectedIndex=mode===5?1:0;
+  fixed.checked=false;
+  sourceZone.value=calendarZone;
+  refreshZone();
   listAgenda();
   share.showModal();
 };

@@ -15,7 +15,7 @@ for(const q of ["app:"+id,"色彩對比","color contrast","色のコントラス
   const tool=JSON.parse(call(["--find-tools",q,"--limit","1","--json"])).matches[0].tool;
   assert.equal(tool.name,name);
 }
-const vectors=[["#000","fff"],["#77767c","FFFFFF"],["#abc","AABBCC"],["f00","fff"],["#00f","#fff"],[" #0f0 ","#111"]];
+const vectors=[["#000","fff"],["#77767c","FFFFFF"],["#abc","AABBCC"],["f00","fff"],["#00f","#fff"],["777","777"],["fff","fff"],["000","000"],[" #0f0 ","#111"]];
 const results=vectors.map(([a,b])=>JSON.parse(call(["--color-contrast",a,b])));
 assert.equal(results[0].ratio,21);
 assert.ok(results[1].ratio<4.5 && results[1].ratio>4.499 && !results[1].normal.aa);
@@ -53,6 +53,22 @@ for(const deferred of [false,true]){
         for(const [i,[fg,bg]] of vectors.entries()){
           await page.fill("#foreground",fg);await page.fill("#background",bg);
           const r=results[i];
+          const fixes=page.locator("#fixes button:not(#undo)");
+          const options=r.suggestions.filter(s=>s.foreground);
+          assert.deepEqual(await fixes.allTextContents(),options.map(s=>s.target+":1 · "+s.foreground));
+          assert.equal(await page.locator("#fixes span").count(),r.suggestions.length-options.length);
+          assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+          if(options.length){
+            const choice=options.at(-1);
+            await fixes.last().click();
+            assert.equal(await page.inputValue("#foreground"),choice.foreground);
+            assert.equal(await page.inputValue("#background"),bg);
+            assert.equal(await page.textContent("#ratio"),Math.floor(choice.ratio*1000)/1000+" : 1");
+            await page.click("#copy");
+            assert.equal(await page.evaluate(()=>window.copied),"clip\ncolor: "+choice.foreground+"; background-color: "+r.background.hex+";");
+            await page.click("#undo");
+            assert.equal(await page.inputValue("#foreground"),fg);
+          }
           assert.equal(await page.inputValue("#css"),r.css);
           assert.equal(await page.textContent("#ratio"),Math.floor(r.ratio*1000)/1000+" : 1");
           assert.deepEqual(await page.locator("td").evaluateAll(cells=>cells.map(c=>c.dataset.pass==="true")),
@@ -67,6 +83,7 @@ for(const deferred of [false,true]){
         await page.fill("#foreground","1234");
         assert.equal(await page.inputValue("#css"),"");
         assert.ok(await page.isDisabled("#copy"));
+        assert.equal(await page.textContent("#fixes"),"");
         await page.click("#reset");
         assert.equal(await page.inputValue("#foreground"),"#1556A5");
         assert.deepEqual(errors,[]);

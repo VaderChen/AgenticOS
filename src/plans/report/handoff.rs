@@ -205,6 +205,7 @@ pub(crate) fn handoff(plan: &Plan, language: &str) -> Result<String> {
 pub(crate) enum PlanCommand<'a> {
     List(&'a str),
     Handoff(&'a str),
+    Compare(&'a str),
 }
 
 const CHAT_LABELS: [[&str; 5]; 4] = [
@@ -251,6 +252,7 @@ impl<'a> PlanCommand<'a> {
         }
         match argument(prompt) {
             ("/plans", args) => Some(Self::List(args)),
+            ("/compare", id) => Some(Self::Compare(id)),
             ("/handoff", id) => Some(Self::Handoff(id)),
             _ => None,
         }
@@ -265,6 +267,17 @@ impl<'a> PlanCommand<'a> {
         let words = CHAT_LABELS[lang];
         let args = match self {
             Self::List(args) => args,
+            Self::Compare(id) => {
+                return match super::conversation_comparison(plans, thread, id, language) {
+                    Ok((_, _, report)) => Ok(report),
+                    Err(_) => Ok(format!("{} `/plans`", [
+                        "Choose a copied plan whose source is in this chat.",
+                        "請選擇來源也在本對話中的計畫副本。",
+                        "元の計画もこの会話にあるコピーを選んでください。",
+                        "원본도 이 대화에 있는 계획 사본을 선택하세요.",
+                    ][lang])),
+                };
+            }
             Self::Handoff(id) => {
                 return match conversation_plan(plans, thread, id) {
                     Ok(plan) => handoff(plan, language),
@@ -315,6 +328,10 @@ impl<'a> PlanCommand<'a> {
                 next,
                 format_args!("`/handoff {}`", plan.id)
             )?;
+            if plan.origin.as_ref().is_some_and(|origin| !origin.id.is_empty()
+                && conversation_plan(plans, thread, &origin.id).is_ok()) {
+                writeln!(out, "  `/compare {}`", plan.id)?;
+            }
         }
         if let Some(id) = cursor {
             let state = if state.is_empty() { "all" } else { state };

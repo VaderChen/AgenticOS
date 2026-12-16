@@ -146,9 +146,9 @@ struct DesktopInput {
   struct input_absinfo ax, ay;
   bool down, context_pending, absolute, multitouch, show_cursor, updated, valid_x, valid_y, power_key;
   bool readable, discard_wake_report, monotonic_clock, touchpad_lost;
-  uint8_t keys[128];
-  uint8_t chord[128];
-  uint64_t last_release[128];
+  uint8_t keys[DESKTOP_SCAN_COUNT];
+  uint8_t chord[DESKTOP_SCAN_COUNT];
+  uint64_t last_release[DESKTOP_SCAN_COUNT];
 };
 static struct DesktopInput inputs[32];
 static unsigned input_count;
@@ -560,8 +560,10 @@ static void idle(void) {
   bool desktop_active = screen_awake && !power_waiting();
   if (!desktop_active) close_kms();
   bool clock_visible = desktop_active && !screen_guard_active();
+  struct RemoteViewer *android=remote_viewer(WIN_ANDROID);
   struct RemoteViewer *vnc=remote_viewer(WIN_VNC_VIEWER), *yourdesk=remote_viewer(WIN_YOURDESK);
   if (!clock_visible) {
+    remote_viewer_poll(android,0,false);
     remote_viewer_poll(vnc,0,false);
     remote_viewer_poll(yourdesk,0,false);
     yourdesk_host_poll(0,false);
@@ -573,13 +575,13 @@ static void idle(void) {
   int webview_fd = desktop_active ? webview_descriptor() : -1;
   enum { INPUT_WATCH = 2, GRAPHICS = 6, SCREENSHOT = 10,
          DIRECTORY_WATCH = 18, LOG_EXPORT = 20, OPENER = LOG_EXPORT + 1, VNC_SHARE = OPENER + DESKTOP_OPEN_FDS,
-         VNC_VIEWER = VNC_SHARE + VNC_SHARE_WAITERS, YOURDESK = VNC_VIEWER + 1,
+         VNC_VIEWER = VNC_SHARE + VNC_SHARE_WAITERS, ANDROID_VIEW = VNC_VIEWER + 1, YOURDESK = ANDROID_VIEW + 1,
          YOURDESK_HOST = YOURDESK + 1, CAPTURE_CLIENT = YOURDESK_HOST + 1,
          FILE_LAYOUT = CAPTURE_CLIENT + 1, WORLD_CLOCK = FILE_LAYOUT + 1,
          BATTERY_ESTIMATE = WORLD_CLOCK + 1, HARDWARE_EVENTS = BATTERY_ESTIMATE + 1,
          HARDWARE_QUERY = HARDWARE_EVENTS + 1, FILE_THUMBNAILS = HARDWARE_QUERY + 1,
          POWER_PROFILE = FILE_THUMBNAILS + 1, FILE_BACKGROUND = POWER_PROFILE + 1,
-         WALLPAPER = FILE_BACKGROUND + 1, AUDIO_DEVICES = WALLPAPER + 1,
+         READER_FD = FILE_BACKGROUND + 1, WALLPAPER = READER_FD + 2, AUDIO_DEVICES = WALLPAPER + 1,
          AUDIO_HOTPLUG = AUDIO_DEVICES + 1, PANEL_MODE = AUDIO_HOTPLUG + 1,
          DESKTOP_FOLDER = PANEL_MODE + 1, THEME = DESKTOP_FOLDER + DESKTOP_FOLDER_WAITERS,
          WALLPAPER_VIDEO = THEME + 1, KMS_FLIP = WALLPAPER_VIDEO + 1, SVN = KMS_FLIP + 1, EXTRA_CONTENT = SVN + 1, BASE_WAITERS = EXTRA_CONTENT + 2*(CONTENT_LIMIT-1) };
@@ -608,6 +610,7 @@ static void idle(void) {
   waiters[SVN]=(struct pollfd){svn_fd(),POLLIN,0};
   desktop_open_waiters(waiters+OPENER);
   vnc_share_waiters(waiters+VNC_SHARE);
+  waiters[ANDROID_VIEW]=(struct pollfd){remote_viewer_fd(android),POLLIN,0};
   waiters[VNC_VIEWER]=(struct pollfd){remote_viewer_fd(vnc),POLLIN,0};
   waiters[YOURDESK]=(struct pollfd){remote_viewer_fd(yourdesk),POLLIN,0};
   waiters[YOURDESK_HOST]=yourdesk_host_waiter();
@@ -619,6 +622,7 @@ static void idle(void) {
   waiters[HARDWARE_QUERY]=(struct pollfd){desktop_active ? hardware_query_fd() : -1,POLLIN,0};
   waiters[FILE_THUMBNAILS]=(struct pollfd){clock_visible ? files_thumbnail_fd() : -1,POLLIN,0};
   waiters[POWER_PROFILE]=(struct pollfd){power_profile_fd(),POLLIN,0};
+  for (int i=0;i<2;++i) waiters[READER_FD+i]=(struct pollfd){desktop_active ? files_reader_fd(i) : -1,POLLIN,0};
   waiters[FILE_BACKGROUND]=(struct pollfd){files_background_fd(),POLLIN,0};
   waiters[WALLPAPER]=(struct pollfd){wallpaper_fd(),POLLIN,0};
   waiters[WALLPAPER_VIDEO]=(struct pollfd){wallpaper_video_fd(),POLLIN,0};
@@ -643,7 +647,7 @@ static void idle(void) {
                        process_view_resources_pending() || video_view_reap_pending() || media_view_reap_pending() ||
                        file_picker_reap_pending() || text_editor_pending() || monitor_service_action_pending() ||
                        monitor_health_reap_pending() || svn_reaping() || git_view_reaping() || print_view_reaping() ||
-                       remote_viewer_reaping(vnc) || remote_viewer_reaping(yourdesk) ||
+                       remote_viewer_reaping(android) || remote_viewer_reaping(vnc) || remote_viewer_reaping(yourdesk) ||
                        yourdesk_host_reaping() || files_layout_pending() || files_thumbnail_pending() || clock_world_pending() ||
                        linux_battery_estimate_pending() || power_profile_pending() || files_need_poll ||
                        wallpaper_reap_pending() || audio_devices_reap_pending())) wait_ms = 80;
@@ -711,6 +715,7 @@ static void idle(void) {
   video_view_poll();
   media_view_poll();
   vnc_share_poll(waiters+VNC_SHARE,desktop_active && !screen_guard_active());
+  remote_viewer_poll(android,ready>0 ? waiters[ANDROID_VIEW].revents : 0,desktop_active && !screen_guard_active());
   remote_viewer_poll(vnc,ready>0 ? waiters[VNC_VIEWER].revents : 0,desktop_active && !screen_guard_active());
   remote_viewer_poll(yourdesk,ready>0 ? waiters[YOURDESK].revents : 0,desktop_active && !screen_guard_active());
   yourdesk_host_poll(ready>0 ? waiters[YOURDESK_HOST].revents : 0,desktop_active && !screen_guard_active());
@@ -771,14 +776,14 @@ static void touch(unsigned i) {
                 inputs[i].show_cursor);
 }
 bool linux_physical_key_held(unsigned key) {
-  if (key>=128) return false;
+  if (!desktop_scan_supported(key)) return false;
   for (unsigned i=0; i<input_count; ++i)
     if (inputs[i].keys[key] == INPUT_KEY_FORWARDED) return true;
   return false;
 }
 
 static bool forwarded_keyboard(enum WinId focus) {
-  return focus == WIN_BROWSER || focus == WIN_VNC_VIEWER || focus == WIN_YOURDESK;
+  return focus == WIN_BROWSER || focus == WIN_ANDROID || focus == WIN_VNC_VIEWER || focus == WIN_YOURDESK;
 }
 
 static bool native_repeat_allowed(unsigned key,enum WinId focus) {
@@ -1212,7 +1217,7 @@ static void poll_inputs(void) {
             linux_cancel_slow_keys();
             inputs[i].context_pending = true;
             inputs[i].updated = true;
-          } else if (e.code < 128) {
+          } else if (desktop_scan_supported(e.code)) {
             /* 同一批 evdev 資料內的按鍵間隔仍以核心事件時間為準。 */
             uint64_t event_at = inputs[i].monotonic_clock
                 ? (uint64_t)e.input_event_sec * 1000 + (uint64_t)e.input_event_usec / 1000 : 0;
@@ -1298,7 +1303,7 @@ static void enumerate_inputs(void) {
     if (sticky_keys_enabled()) linux_reset_sticky_keys();
     mouse_keys_detach(inputs[i].fd);
     if (inputs[i].keys[KEY_LEFT_ALT] || inputs[i].keys[KEY_RIGHT_ALT]) windows_switcher_cancel();
-    for (unsigned key = 0; key < 128; ++key) {
+    for (unsigned key = 0; key < DESKTOP_SCAN_COUNT; ++key) {
       if (inputs[i].keys[key] != INPUT_KEY_FORWARDED) continue;
       bool held = false;
       for (unsigned j = 0; j < input_count; ++j)

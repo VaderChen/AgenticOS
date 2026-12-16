@@ -1,6 +1,7 @@
 """以原簡報的版面配置及主題，在 OOXML 封裝中追加可編輯的投影片。"""
 from itertools import count
 import posixpath
+import re
 from xml.sax.saxutils import escape, quoteattr
 
 P = "http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -163,6 +164,23 @@ def move_order(total, start, count, to):
     return order
 
 
+def step_order(total, order, pages, direction):
+    """選取頁碼以目前排列為準，從靠近目標的一端開始移動，保留各段內部順序。"""
+    result = list(order or range(1, total + 1))
+    selected = set(pages)
+    if (len(result) != total or not selected or len(selected) != len(pages)
+            or min(selected) < 1 or max(selected) > total or direction not in ("up", "down")):
+        raise ValueError("invalid_part")
+    delta = -1 if direction == "up" else 1
+    for page in sorted(pages, reverse=delta > 0):
+        target = page + delta
+        if 1 <= target <= total and target not in selected:
+            result[page - 1], result[target - 1] = result[target - 1], result[page - 1]
+            selected.remove(page)
+            selected.add(target)
+    return result
+
+
 def reverse_order(total, start, count):
     """反轉指定範圍內的播放順序，頁碼從 1 開始。"""
     if not (2 <= count <= total and 1 <= start <= total - count + 1):
@@ -244,3 +262,248 @@ def reorder_slides(archive, order, preserve):
             preserve.boundary()
         permute(members)
     return {PRESENTATION: part.bytes()}
+
+
+def shape_xml(item):
+    """新增可編輯的圖案或文字方塊，沿用簡報主題字型。"""
+    ident = item["id"]
+    text = escape(item.get("insert_text") or "")
+    preset = item.get("insert_shape")
+    name, flags, paint, anchor, align = "TextBox", ' txBox="1"', "<a:noFill/>", "", ""
+    ink = '<a:schemeClr val="tx1"/>'
+    if preset is not None:
+        color = item.get("fill") or "#4472C4"
+        if preset not in ("rect", "roundRect", "ellipse", "triangle", "diamond", "rightArrow", "star5") or not re.fullmatch(r"#[a-fA-F0-9]{6}", color):
+            raise ValueError("invalid_edit")
+        name, flags, anchor, align = preset, "", ' anchor="ctr"', '<a:pPr algn="ctr"/>'
+        paint = f'<a:solidFill><a:srgbClr val="{color[1:].upper()}"/></a:solidFill>'
+        r, g, b = bytes.fromhex(color[1:])
+        ink = '<a:srgbClr val="000000"/>' if 299*r + 587*g + 114*b >= 145000 else '<a:srgbClr val="FFFFFF"/>'
+    return f'''<p:sp xmlns:p="{P}" xmlns:a="{A}">
+<p:nvSpPr><p:cNvPr id="{ident}" name="{name} {ident}"/><p:cNvSpPr{flags}/><p:nvPr/></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="{item["x"]}" y="{item["y"]}"/><a:ext cx="{item["w"]}" cy="{item["h"]}"/></a:xfrm>
+<a:prstGeom prst="{preset or 'rect'}"><a:avLst/></a:prstGeom>{paint}<a:ln><a:noFill/></a:ln></p:spPr>
+<p:txBody><a:bodyPr wrap="square"{anchor}><a:noAutofit/></a:bodyPr><a:lstStyle><a:lvl1pPr><a:defRPr sz="1800">
+<a:solidFill>{ink}</a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/>
+<a:cs typeface="+mn-cs"/></a:defRPr></a:lvl1pPr></a:lstStyle>
+<a:p>{align}<a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>'''.encode("utf-8")
+
+
+def slide_geometry(archive, name, preserve):
+    """只編輯有明確座標、未鎖定且未旋轉的頂層物件。座標單位為 EMU。"""
+    size = preserve.xml_part(archive, PRESENTATION).root.find(f"{{{P}}}sldSz")
+    if size is None:
+        preserve.boundary()
+    width, height = int(size.get("cx", "0")), int(size.get("cy", "0"))
+    if not (0 < width <= 51206400 and 0 < height <= 51206400):
+        preserve.boundary()
+    part = preserve.xml_part(archive, name, {f"{{{A}}}off", f"{{{A}}}ext", f"{{{P}}}spTree", f"{{{P}}}extLst", f"{{{P}}}sp", f"{{{P}}}pic"})
+    tree = part.root.find(f"{{{P}}}cSld/{{{P}}}spTree")
+    if tree is None:
+        preserve.boundary()
+    objects = {}
+    ids = set()
+    for node in tree.iter(f"{{{P}}}cNvPr"):
+        ident = int(node.attrib["id"])
+        if ident in ids:
+            preserve.boundary()
+        ids.add(ident)
+    # 文字區塊一次只載入 24 段，計算每個頂層物件首段的位置以供畫布直接跳轉。
+    offsets = {}
+    for offset, (path, _) in enumerate(preserve.slide_paragraphs(tree, "slide")):
+        offsets.setdefault(int(path.split("/", 2)[1]), offset)
+    for index, shape in preserve.indexed_shapes(tree):
+        if shape.tag not in (f"{{{P}}}sp", f"{{{P}}}pic"):
+            continue
+        meta = shape.find(f"*/{{{P}}}cNvPr")
+        xf = shape.find(f"{{{P}}}spPr/{{{A}}}xfrm")
+        if meta is None or xf is None or int(xf.get("rot", "0")):
+            continue
+        if meta.get("hidden","0") not in ("0","false") or any(
+                lock.get(key, "0") not in ("0", "false")
+                for lock in shape.iter() for key in ("noMove", "noResize", "noSelect")):
+            continue
+        off, ext = xf.find(f"{{{A}}}off"), xf.find(f"{{{A}}}ext")
+        if off is None or ext is None:
+            continue
+        x, y = int(off.attrib["x"]), int(off.attrib["y"])
+        w, h = int(ext.attrib["cx"]), int(ext.attrib["cy"])
+        if x < 0 or y < 0 or w <= 0 or h <= 0 or x+w > width or y+h > height:
+            continue
+        ident = int(meta.attrib["id"])
+        info = dict(id=ident, name=meta.get("name","")[:100], x=x, y=y, w=w, h=h)
+        if shape.find(f"{{{P}}}txBody/{{{A}}}p") is not None:
+            info["text_index"] = index
+            info["text_offset"] = offsets[index]
+        if any(lock.get("noChangeAspect", "0") not in ("0", "false") for lock in shape.iter()):
+            info["lockAspect"] = True
+        objects[ident] = (info, off, ext)
+    bounds = dict(width=width, height=height, objects=[v[0] for v in objects.values()][:256])
+    if len(objects) < 256:
+        bounds["next_id"] = next(i for i in count(2) if i not in ids)
+    return part, bounds, objects
+
+
+def grid_positions(grid, bounds, objects):
+    """依識別碼順序逐列排列，每欄及每列以最大物件為準。"""
+    ids, columns = grid["ids"], grid["columns"]
+    for key in ("gap_emu", "column_gap_emu", "row_gap_emu"):
+        value = grid.get(key)
+        if value is not None and (type(value) is not int or not 0 <= value <= 4294967295):
+            raise ValueError("invalid_edit")
+    if (not 2 <= len(ids) <= 256 or not 1 <= columns <= len(ids)
+            or len(set(ids)) != len(ids) or any(i not in objects for i in ids)):
+        raise ValueError("invalid_edit")
+    items = [objects[i][0] for i in ids]
+
+    def layout(axis, size, limit, slots):
+        spacing = grid.get("column_gap_emu" if axis == "x" else "row_gap_emu")
+        if spacing is None:
+            spacing = grid.get("gap_emu")
+        widths = [0] * (max(slots) + 1)
+        for item, slot in zip(items, slots):
+            widths[slot] = max(widths[slot], item[size])
+        required = sum(widths)
+        if required > limit:
+            raise ValueError("invalid_edit")
+        low = min(item[axis] for item in items)
+        high = max(item[axis] + item[size] for item in items)
+        count = len(widths) - 1
+        if spacing is None:
+            span = min(limit, max(high-low, required + count*72000)) if count else required
+        else:
+            span = required + count * spacing
+            if span > limit:
+                raise ValueError("invalid_edit")
+        origin = max(0, min(limit-span, (low+high-span+1)//2))
+        offsets = []
+        for index, width in enumerate(widths):
+            gap = (2*index*(span-required)+count)//(2*count) if count else 0
+            offsets.append(origin+gap)
+            origin += width
+        return [offsets[slot] + (widths[slot]-item[size]+1)//2 for item, slot in zip(items, slots)]
+
+    xs = layout("x", "w", bounds["width"], [i % columns for i in range(len(ids))])
+    ys = layout("y", "h", bounds["height"], [i // columns for i in range(len(ids))])
+    return {item["id"]: dict(item, x=x, y=y) for item, x, y in zip(items, xs, ys)}
+
+
+def mirror_positions(mirror, objects):
+    """依整組外框換算位置，原本的形狀、圖文與圖層都保留。"""
+    ids, axis = mirror["ids"], mirror["axis"]
+    if (axis not in ("x", "y", "both") or not 2 <= len(ids) <= 256
+            or len(set(ids)) != len(ids) or any(i not in objects for i in ids)):
+        raise ValueError("invalid_edit")
+    moves = {i: dict(objects[i][0]) for i in ids}
+    for coord, size in (("x", "w"), ("y", "h")):
+        if axis not in (coord, "both"):
+            continue
+        low = min(r[coord] for r in moves.values())
+        high = max(r[coord] + r[size] for r in moves.values())
+        for r in moves.values():
+            r[coord] = low + high - r[coord] - r[size]
+    return moves
+
+
+def spread_positions(spread, bounds, objects):
+    """保留原座標順序，同座標時依選取順序。累計間距再取整以免誤差累積。"""
+    ids, axis = spread["ids"], spread["axis"]
+    if (axis not in ("x", "y") or not 2 <= len(ids) <= 256
+            or len(set(ids)) != len(ids) or any(i not in objects for i in ids)):
+        raise ValueError("invalid_edit")
+    size, limit = ("w", "width") if axis == "x" else ("h", "height")
+    moves = {i: dict(objects[i][0]) for i in ids}
+    available = bounds[limit] - sum(r[size] for r in moves.values())
+    if available < 0:
+        raise ValueError("invalid_edit")
+    occupied, gaps = 0, len(ids) + 1
+    for index, rect in enumerate(sorted(moves.values(), key=lambda r: r[axis]), 1):
+        rect[axis] = occupied + (available * index + gaps // 2) // gaps
+        occupied += rect[size]
+    return moves
+
+
+def position_objects(archive, moves, preserve, grid=None, mirror=None, spread=None):
+    names = preserve.slide_names(archive)
+    grouped = {}
+    layout = grid or mirror or spread
+    if layout:
+        if moves or sum(map(bool, (grid, mirror, spread))) > 1 or not 1 <= layout["part"] <= len(names):
+            raise ValueError("invalid_edit")
+        grouped[layout["part"]] = {}
+    for item in moves:
+        page, ident = item["part"], item["id"]
+        bucket = grouped.setdefault(page, {})
+        if not 1 <= page <= len(names) or ident in bucket:
+            raise ValueError("invalid_edit")
+        bucket[ident] = item
+    changes = {}
+    for page, bucket in grouped.items():
+        name = names[page-1]
+        part, bounds, objects = slide_geometry(archive, name, preserve)
+        if grid:
+            bucket = grid_positions(grid, bounds, objects)
+        elif mirror:
+            bucket = mirror_positions(mirror, objects)
+        elif spread:
+            bucket = spread_positions(spread, bounds, objects)
+        tree = part.root.find(f"{{{P}}}cSld/{{{P}}}spTree")
+        ids = {int(node.attrib["id"]) for node in tree.iter(f"{{{P}}}cNvPr")}
+        additions = []
+        for ident, item in bucket.items():
+            if item["x"]+item["w"] > bounds["width"] or item["y"]+item["h"] > bounds["height"]:
+                raise ValueError("invalid_edit")
+            if item.get("insert_text") is not None or item.get("insert_shape") is not None:
+                if ident in ids or len(objects) + len(additions) >= 256:
+                    raise ValueError("invalid_edit")
+                additions.append(shape_xml(item).decode("utf-8").encode(part.encoding, "xmlcharrefreplace"))
+                continue
+            if ident not in objects:
+                raise ValueError("invalid_edit")
+            previous, off, ext = objects[ident]
+            if previous.get("lockAspect"):
+                # 允許等比縮放後四捨五入至整數 EMU。
+                error = abs(item["w"] * previous["h"] - item["h"] * previous["w"])
+                if 2 * error > previous["w"] + previous["h"]:
+                    raise ValueError("invalid_edit")
+            for key, node, attr in (("x",off,"x"), ("y",off,"y"), ("w",ext,"cx"), ("h",ext,"cy")):
+                if item[key] != previous[key]:
+                    preserve.patch_drawing_attribute(part, None, node, attr, str(item[key]))
+        if additions:
+            extension = tree.find(f"{{{P}}}extLst")
+            if extension is None:
+                append_children(part, tree, b"".join(additions))
+            else:
+                pos = part.spans[extension][0]
+                part.patches.append((pos, pos, b"".join(additions)))
+        changes[name] = part.bytes()
+    return changes
+
+def layer_objects(archive, layers, preserve):
+    """只交換選定的頂層物件原始位元組，保留未選物件、圖片關聯和 XML 前綴。"""
+    names = preserve.slide_names(archive)
+    changes = {}
+    for layer in layers:
+        page, ids = layer["part"], layer["ids"]
+        chosen = set(ids)
+        if not 1 <= page <= len(names) or len(chosen) != len(ids):
+            raise ValueError("invalid_edit")
+        name = names[page-1]
+        if name in changes:
+            raise ValueError("invalid_edit")
+        part, bounds, _ = slide_geometry(archive, name, preserve)
+        if not chosen.issubset(obj["id"] for obj in bounds["objects"]):
+            raise ValueError("invalid_edit")
+        tree = part.root.find(f"{{{P}}}cSld/{{{P}}}spTree")
+        slots = {}
+        for _, shape in preserve.indexed_shapes(tree):
+            meta = shape.find(f"*/{{{P}}}cNvPr")
+            if meta is not None and int(meta.get("id", "-1")) in chosen:
+                slots[int(meta.get("id"))] = part.extent(shape)
+        if len(slots) != len(ids):
+            raise ValueError("invalid_edit")
+        for (start, end), ident in zip(slots.values(), ids):
+            left, right = slots[ident]
+            part.patches.append((start, end, part.data[left:right]))
+        changes[name] = part.bytes()
+    return changes

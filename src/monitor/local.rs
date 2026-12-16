@@ -343,10 +343,10 @@ impl Sampler {
         if let Some(khz) = scalar("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") {
             rows.push(Metric::number("cpu_freq", "CPU 0", khz / 1000.0, "MHz"));
         }
-        for (i, path) in entries("/sys/class/kgsl")
+        let mut gpus = Vec::new();
+        for path in entries("/sys/class/kgsl")
             .into_iter()
             .filter(|p| p.join("gpubusy").exists() || p.join("gpuclk").exists())
-            .enumerate()
         {
             let name = read(path.join("gpu_model")).unwrap_or_else(|| "GPU".into());
             #[cfg(target_os = "linux")]
@@ -359,15 +359,11 @@ impl Sampler {
                 let total = numbers.next()?;
                 (total > 0.0).then_some(100.0 * busy / total)
             });
-            push_gpu(
-                rows,
-                i,
-                &name,
-                usage,
-                scalar(path.join("gpuclk")).map(|hz| hz / 1e6),
-            );
+            gpus.push((name, usage, scalar(path.join("gpuclk")).map(|hz| hz / 1e6)));
         }
-        for (i, path) in entries("/sys/class/drm")
+        #[cfg(target_os = "linux")]
+        let nvidia = std::cell::OnceCell::new();
+        for path in entries("/sys/class/drm")
             .into_iter()
             .filter(|p| {
                 p.file_name()
@@ -375,7 +371,6 @@ impl Sampler {
                     .and_then(|n| n.strip_prefix("card"))
                     .is_some_and(|n| !n.is_empty() && n.bytes().all(|v| v.is_ascii_digit()))
             })
-            .enumerate()
         {
             let dev = path.join("device");
             let name = fs::read_link(dev.join("driver"))
@@ -384,7 +379,33 @@ impl Sampler {
                 .unwrap_or_else(|| "DRM GPU".into());
             let mhz = scalar(path.join("gt_cur_freq_mhz"))
                 .or_else(|| scalar(path.join("gt/gt0/rps_cur_freq_mhz")));
-            push_gpu(rows, i, &name, scalar(dev.join("gpu_busy_percent")), mhz);
+            let usage = scalar(dev.join("gpu_busy_percent"));
+            #[cfg(target_os = "linux")]
+            if name == "nvidia"
+                && read(dev.join("power/runtime_status")).as_deref() != Some("suspended")
+                && let Ok(device) = fs::canonicalize(&dev)
+                && let Some(id) = device.file_name().and_then(|n| n.to_str()).and_then(super::gpu_devices::pci_address)
+                && let Some((model, metrics)) = nvidia.get_or_init(|| super::gpu_devices::nvidia_query(None))
+                    .as_ref().and_then(|map| map.get(&id))
+            {
+                gpus.push((model.clone(), metrics.utilization_percent.or(usage), mhz));
+                continue;
+            }
+            gpus.push((name, usage, mhz));
+        }
+        // 先依裝置順序區分同型號，負載變動不影響圖例。舊版用戶端只讀取第一筆。
+        let mut names = std::collections::HashMap::new();
+        for (name, usage, _) in &mut gpus {
+            let count = names.entry(name.clone()).or_insert(0);
+            *count += 1;
+            if *count > 1 {
+                name.push_str(&format!(" #{count}"));
+            }
+            *usage = usage.filter(|n| (0.0..=100.0).contains(n));
+        }
+        gpus.sort_by(|a, b| b.1.unwrap_or(-1.0).total_cmp(&a.1.unwrap_or(-1.0)));
+        for (i, (name, usage, mhz)) in gpus.into_iter().enumerate() {
+            push_gpu(rows, i, &name, usage, mhz);
         }
         self.zones.visit(
             Path::new("/sys/class/thermal"),

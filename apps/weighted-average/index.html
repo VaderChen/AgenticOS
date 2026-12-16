@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>加權平均</title>
+<script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);--ink:var(--aos-text,#182f46);--sub:var(--aos-secondary,#4d657b);--paper:var(--aos-surface,#fff);--line:var(--aos-border,#ccd8e4);--blue:var(--aos-accent,#165fc4);--danger:var(--aos-danger,#b83236);font:15px/1.45 system-ui,sans-serif;color:var(--ink);background:var(--aos-canvas,#f3f7fb);font-variant-numeric:tabular-nums}
+*{box-sizing:border-box;min-width:0}
+body,h1,h2,p{margin:0}
+main{max-width:990px;margin:auto;padding:18px;container-type:inline-size}
+header,footer,.actions,.spread{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,footer,.spread{justify-content:space-between}
+h1{font-size:1.4rem}h2{font-size:1.04rem}
+button,input,textarea{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:7px 11px;min-height:38px}
+input,textarea{width:100%;font-size:16px}
+input[inputmode]{text-align:right}
+button,summary{cursor:pointer}
+button.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+button:disabled{opacity:.48;cursor:default}
+button:enabled:hover{border-color:var(--blue);box-shadow:0 1px 3px #19354a1c}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+section,details[open]{margin-top:14px;border:1px solid var(--line);border-radius:13px;background:var(--paper);padding:15px}
+.summary{display:grid;grid-template-columns:1fr 1.5fr 1.65fr;gap:16px}
+.summary>div+div{border-left:1px solid var(--line);padding-left:16px}
+strong{display:block;font-size:1.53rem;line-height:1.35;margin:4px 0}
+#average,#required,summary{color:var(--blue)}
+small,label,.muted{color:var(--sub);font-size:.9rem}
+#target{width:80px;padding:4px 6px;min-height:30px}
+#required{font-size:1.17rem;overflow-wrap:anywhere}
+.track{background:var(--line);overflow:hidden;border-radius:6px;height:7px;margin:10px 0 6px}
+#progress{height:100%;background:var(--blue);border-radius:6px}
+.rows{margin:12px 0}
+.row{display:grid;grid-template-columns:1.7fr 1fr 1fr 1fr 40px;gap:10px;align-items:end;margin-top:9px}
+.row label{display:block;margin-bottom:5px}
+.row:not(:first-child) label,.row:not(:first-child) .points span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.points{text-align:right;padding:0 6px}
+.points b{display:block;line-height:39px}
+.remove{font-size:21px;line-height:1;padding:5px}
+.remove:enabled:hover{color:var(--danger);border-color:currentColor}
+[aria-invalid=true]{border-color:var(--danger)}
+#error,#importError{color:var(--danger)}
+p:not(:empty){margin-top:7px}
+details{margin:12px 0}summary{width:fit-content}
+textarea{margin:8px 0;resize:vertical}
+@container(max-width:610px){
+.summary{grid-template-columns:1fr 1.5fr;gap:10px}
+.summary>div:last-child{grid-column:1/-1;border:0;border-top:1px solid var(--line);padding:9px 0 0}
+.row{grid-template-columns:1fr 1fr 1fr 38px;gap:6px}
+.row>div:first-child{grid-column:1/4}
+.row .remove{grid-row:1;grid-column:4}
+.row:not(:first-child){border-top:1px solid var(--line);padding-top:8px}
+.row:not(:first-child) label,.row:not(:first-child) .points span{position:static;clip-path:none;width:auto;height:auto}
+.row input{padding:6px}.points{padding:0;grid-column:3/5}
+section{padding:11px}strong{font-size:1.18rem}
+}
+</style>
+<main>
+<header><h1 data-t="0"></h1><div class="actions"><button id="example" data-t="1"></button><button id="reset" data-t="2"></button></div></header>
+<section class="summary">
+<div><span class="muted" data-t="3"></span><strong id="average"></strong><small id="count"></small></div>
+<div><span class="muted" data-t="4"></span><strong id="range"></strong><div class="track"><div id="progress"></div></div><small id="completed"></small></div>
+<div><div class="spread"><label for="target" data-t="5"></label><input id="target" inputmode="decimal" placeholder="0–100" maxlength="6"></div><p id="required" role="status"></p></div>
+</section>
+<section>
+<div class="spread"><h2 data-t="6"></h2><small id="total"></small></div>
+<p class="muted" data-t="7"></p>
+<div class="rows" id="rows"></div>
+<p id="error" role="alert"></p>
+<footer><button id="add" data-t="8"></button><button class="primary" id="copy" data-t="9"></button></footer>
+<p id="notice" role="status"></p>
+<textarea hidden id="fallback" readonly></textarea>
+</section>
+<details id="import"><summary data-t="10"></summary>
+<label for="tsv" data-t="11"></label>
+<textarea id="tsv" rows="4" spellcheck="false"></textarea>
+<button id="replace" data-t="12"></button><p id="importError" role="alert"></p>
+</details>
+</main>
+</html>

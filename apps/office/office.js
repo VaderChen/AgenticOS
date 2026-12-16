@@ -15,16 +15,30 @@ document.documentElement.lang = locale === "zh" ? "zh-TW" : locale in translatio
 const labels = ["title","word","slides","open","save","setup-heading","copy-install","refresh-runtime","edit-heading","prev-slide","next-slide","block-label","text-label","apply","prev-block","next-block","preview-heading","preview","prev-page","next-page","discard-heading","cancel","discard"];
 labels.forEach((id,index) => { $(id).textContent = t[index]; });
 ["file-tab","home-tab","view-tab","office-home","cut","copy","paste","slide-label","slide-jump","update","append-paragraph","append-slide","bold","italic","underline"].forEach((id,index) => { $(id).textContent = t[31+index]; });
-const host = window.webkit?.messageHandlers?.documentEditor;
+const bridge = window.webkit?.messageHandlers?.documentEditor;
+let pendingBridge=Promise.resolve();
+// 原生橋接只容許一筆進行中的請求，前景操作最多等待一張縮圖。
+const host=bridge && {postMessage(message){
+  const task=pendingBridge.then(()=>bridge.postMessage(message));
+  pendingBridge=task.catch(()=>{});
+  return task;
+}};
 const editor = $("text"), block = $("block"), modal = $("discard-modal");
 const changes = new Map();
 const appended = [];
-let slideOrder, paragraphSort;
+let slideOrder, paragraphSort, paragraphMove;
+const moveLabels=({
+  zh:["上移","下移","還原順序","請先儲存文字與格式變更。","無法移到此位置，請確認段數並避開表格、分節與欄位。"],
+  ja:["上へ","下へ","順序を戻す","先に変更を保存してください。","段落数、表、セクション、フィールドを確認してください。"],
+  ko:["위로","아래로","순서 복원","변경 사항을 먼저 저장하세요.","단락 수, 표, 구역 및 필드를 확인하세요."]
+})[locale] || ["Move up","Move down","Reset order","Save edits first.","Check the paragraph count, tables, section breaks and fields."];
+["up","down"].forEach((key,i)=>setText($("paragraph-"+key),moveLabels[i]));
 const sortLabels=({
   zh:["從此段起算","升冪","降冪","還原排序","請先儲存文字與格式變更，再調整段落順序。","請選取至少兩個連續的正文段落，避開表格、分節與欄位。"],
   ja:["この段落からの数","昇順","降順","元に戻す","並べ替える前に変更を保存してください。","表、セクション、フィールドを含まない本文を2段落以上選択してください。"],
   ko:["현재부터 단락 수","오름차순","내림차순","정렬 복원","정렬하기 전에 변경 내용을 저장하세요.","표, 구역, 필드를 제외한 본문 단락을 두 개 이상 선택하세요."]
 })[locale] || ["Paragraphs from here","Ascending","Descending","Reset sort","Save edits before sorting.","Choose at least two body paragraphs without tables, section breaks or fields."];
+setText($("paragraph-reverse"),({zh:"反轉順序",ja:"逆順にする",ko:"순서 뒤집기"})[locale] || "Reverse order");
 const paragraphCount=$("paragraph-count");
 ["range","asc","desc","reset"].forEach((key,i)=>setText($("paragraph-"+key),sortLabels[i]));
 function currentParagraph(){
@@ -34,20 +48,33 @@ function currentParagraph(){
 function paragraphControls(){
   $("paragraph-sort").hidden=view?.format!=="docx" || !view.revision;
   const unavailable=busy || !currentParagraph();
-  paragraphCount.disabled=unavailable;
-  $("paragraph-asc").disabled=$("paragraph-desc").disabled=unavailable || !paragraphCount.validity.valid;
-  $("paragraph-reset").disabled=busy || !paragraphSort;
+  const invalid=unavailable || !paragraphCount.validity.valid;
+  const moving=!!paragraphMove;
+  paragraphCount.disabled=unavailable || moving;
+  $("paragraph-asc").disabled=$("paragraph-desc").disabled=$("paragraph-reverse").disabled=invalid || moving || paragraphCount.valueAsNumber<2;
+  const locked=invalid || !!paragraphSort || (moving && currentParagraph()!==paragraphMove.to);
+  $("paragraph-up").disabled=locked || currentParagraph()<=1;
+  $("paragraph-down").disabled=locked || currentParagraph()+paragraphCount.valueAsNumber>100000;
+  $("paragraph-reset").disabled=busy || !(paragraphSort || moving);
+  setText($("paragraph-reset"),moving ? moveLabels[2] : sortLabels[3]);
 }
 paragraphCount.oninput=paragraphControls;
 function sortParagraphs(mode){
   if (busy || !view?.revision || view.format!=="docx") return;
   const reset=mode==="reset", start=currentParagraph();
+  const step=mode==="up" ? -1 : mode==="down" ? 1 : 0;
   if (!reset && (!start || !paragraphCount.reportValidity())) return;
-  if (!commit() || changes.size || appended.length) { status(sortLabels[4]); return; }
-  const sort=reset ? null : {start,count:paragraphCount.valueAsNumber,descending:mode==="desc"};
-  operation("page",{paragraph_sort:sort,preview:true,page:visiblePage?.page || 1});
+  if (!commit() || changes.size || appended.length) { status(moveLabels[3]); return; }
+  const count=paragraphCount.valueAsNumber;
+  const sort=reset || step ? null : {start,count,descending:mode==="desc"};
+  if(mode==="reverse") sort.reverse=true;
+  // 連續移動同一組段落時，將草稿位置換回磁碟原件的起始段。
+  const origin=paragraphMove?.start ?? start;
+  const to=reset ? origin : start+step;
+  const move=step && to!==origin ? {start:origin,count,to} : null;
+  operation("page",{paragraph_sort:sort,paragraph_move:move,preview:true,page:visiblePage?.page || 1},"body/"+to);
 }
-for (const key of ["asc","desc","reset"]) $("paragraph-"+key).onclick=()=>sortParagraphs(key);
+for (const key of ["up","down","asc","desc","reverse","reset"]) $("paragraph-"+key).onclick=()=>sortParagraphs(key);
 const moveSlide=document.createElement("button");
 moveSlide.type="button";
 moveSlide.id="move-slide";
@@ -71,31 +98,35 @@ const titleSortButtons=["asc","desc"].map((direction,index)=>{
   return button;
 });
 $("move-group").append(moveSlide,reverseSlides,...titleSortButtons,resetSlides);
-function reorderSlides(mode) {
+function reorderSlides(mode,from=view?.part,to) {
   if (busy || !view) return;
   const moving=mode==="move", reset=mode==="reset";
-  const part=moving ? $("slide-target").valueAsNumber : view.part;
-  if (moving && (!$("slide-go").reportValidity() || part===view.part)) return;
-  if (!reset && !slideCount.reportValidity()) return;
-  const count=slideCount.valueAsNumber;
+  const part=moving ? to ?? $("slide-target").valueAsNumber : view.part;
+  if (moving && (to===undefined && !$("slide-go").reportValidity() || part===from)) return;
+  if (!reset && !to && !slideCount.reportValidity()) return;
+  const count=to ? 1 : slideCount.valueAsNumber;
   if (moving && part+count-1>view.parts) {
     status((({zh:"目的頁上限",ja:"移動先の上限",ko:"최대 대상 페이지"})[locale] || "Last valid destination")+" "+(view.parts-count+1));
     return;
   }
-  if (!view.revision || changes.size || appended.length || editor.value!==baseline) {
-    status(({zh:"請先儲存文字和新增的投影片，再調整順序",ja:"並べ替え前に編集と追加を保存してください",ko:"정렬 전에 편집 내용과 새 슬라이드를 저장하세요"})[locale] || "Save edits and new slides before reordering.");
-    return;
-  }
+  if (!canArrangeSlides()) return;
   if (mode==="asc" || mode==="desc") {
     operation("page",{slide_sort:{start:part,count,descending:mode==="desc"},part,page:part,offset:0,preview:true});
     return;
   }
   const order=!reset && slideOrder ? slideOrder.slice() : Array.from({length:view.parts},(_,i)=>i+1);
   if (!reset) {
-    const group=order.splice(view.part-1,count);
+    const group=order.splice(from-1,count);
     order.splice(part-1,0,...(moving ? group : group.reverse()));
   }
   operation("page",{slide_order:order,part,page:part,offset:0,preview:true});
+}
+function canArrangeSlides() {
+  if (!view.revision || objectLayers.size || objectPositions.size || changes.size || appended.length || editor.value!==baseline) {
+    status(({zh:"請先儲存文字和新增的投影片，再調整順序",ja:"並べ替え前に編集と追加を保存してください",ko:"정렬 전에 편집 내용과 새 슬라이드를 저장하세요"})[locale] || "Save edits and new slides before reordering.");
+    return false;
+  }
+  return true;
 }
 moveSlide.onclick=()=>reorderSlides("move");
 reverseSlides.onclick=()=>reorderSlides("reverse");
@@ -221,8 +252,11 @@ function syncDraft() {
 }
 function renderFormat() {
   styledText.hidden = !draft.marks.length;
+  styledText.replaceChildren(formattedText(draft));
+}
+function formattedText(draft) {
   const fragment = document.createDocumentFragment();
-  if (!styledText.hidden) {
+  if (draft.marks?.length) {
     const letters = [...draft.text];
     let previous=0;
     for (const mark of draft.marks) {
@@ -247,7 +281,7 @@ function renderFormat() {
     }
     if (previous<letters.length) fragment.append(letters.slice(previous).join(""));
   }
-  styledText.replaceChildren(fragment);
+  return fragment;
 }
 const alignments=["left","center","right","justify"];
 const alignNames=({
@@ -512,6 +546,26 @@ listen(editor,"keydown",event=>{
     changeCase.click();
   }
 });
+const widthNames=({zh:["英數轉半形","英數轉全形"],ja:["英数字を半角にする","英数字を全角にする"],ko:["영숫자 반각 변환","영숫자 전각 변환"]})[locale]||["Halfwidth letters and digits","Fullwidth letters and digits"];
+const widths=widthNames.map((label,i)=>{
+  const button=formatAction(i?"fullwidth":"halfwidth",label,i?
+    "M2 4v16M22 4v16M5 12h14M9 8l-4 4 4 4M15 8l4 4-4 4":
+    "M12 4v16M1 12h8M5 8l4 4-4 4M23 12h-8M19 8l-4 4 4 4");
+  button.onclick=()=>{
+    const selection=editorSelection(),[a,b]=selection;
+    if(busy || a===b || editor.readOnly || !commit())return;
+    restoreSelection(selection);
+    const original=draft.text.slice(a,b);
+    const result=original.replace(i?/[a-zA-Z0-9]/g:/[ａ-ｚＡ-Ｚ０-９]/g,
+      c=>String.fromCharCode(c.charCodeAt(0)+(i?0xfee0:-0xfee0)));
+    if(original===result)return;
+    const text=draft.text.slice(0,a)+result+draft.text.slice(b);
+    if(!validBlockText(text))return status(t[28]);
+    if(!recordEdit(block.selectedIndex,text,draft.runs,draft.marks,selection))return status(t[26]);
+    restoreSelection(selection);
+  };
+  return button;
+});
 changeCase.onclick=()=>{
   const [start,end]=range();
   const selection=editorSelection(), a=selection[0];
@@ -554,23 +608,36 @@ const alignButtons=[...alignments,"inherit"].map((mode,i)=>{
   };
   return button;
 });
-const spacingKeys=["lineSpacing","spaceBefore","spaceAfter","indentLeft","indentRight"];
+const spacingKeys=["lineSpacing","spaceBefore","spaceAfter","indentLeft","indentRight","outlineLevel","indentFirst"];
+const [firstLabel,hangingLabel]=({
+  zh:"首行縮排|懸掛縮排",ja:"字下げ|ぶら下げ",ko:"첫 줄 들여쓰기|내어쓰기"
+}[locale]||"First line|Hanging").split("|");
+const firstCaption=value=>(value<0?hangingLabel:firstLabel)+" · "+Math.abs(value)+" pt";
+const [outlineName,bodyName,headingName,inheritName]=({
+  zh:"大綱層級|本文|標題|繼承樣式",ja:"アウトライン レベル|本文|見出し|スタイルを継承",
+  ko:"개요 수준|본문|제목|스타일 상속"
+}[locale] || "Outline level|Body Text|Heading|Inherit style").split("|");
 const spacingLabels=({
   zh:["行距","段前","段後","左縮排","右縮排","自訂"],ja:["行間","段落前","段落後","左インデント","右インデント","カスタム"],
   ko:["줄 간격","단락 앞","단락 뒤","왼쪽 들여쓰기","오른쪽 들여쓰기","사용자 지정"]
 })[locale]||["Line spacing","Before","After","Left indent","Right indent","Custom"];
-const spacingOf=item=>Object.fromEntries(spacingKeys.map(key=>[key,item?.[key]??"inherit"]));
+const pageKeys=["keepNext","keepLines","pageBreakBefore","widowControl"];
+const paragraphKeys=[...spacingKeys,...pageKeys];
+const spacingOf=item=>Object.fromEntries(paragraphKeys.map(key=>[key,item?.[key]??"inherit"]));
 const spacingControls=spacingKeys.map((key,index)=>{
-  const select=makeElement("select"),label=spacingLabels[index];
-  select.id=["line-spacing","space-before","space-after","indent-left","indent-right"][index];
+  const outline=key==="outlineLevel",first=key==="indentFirst";
+  const select=makeElement("select"),label=first?firstLabel:outline?outlineName:spacingLabels[index];
+  select.id=["line-spacing","space-before","space-after","indent-left","indent-right","outline-level","indent-first"][index];
   select.title=label;
   aria(select,"label",label);
   select.style.cssText=fontSize.style.cssText;
   select.style.width="auto";
-  const values=index ? [0,3,6,9,12,18,24,36,48,60,72] : [1,1.15,1.5,2];
+  const values=outline?["body",1,2,3,4,5,6,7,8,9]:index ? [0,3,6,9,12,18,24,36,48,60,72] : [1,1.15,1.5,2];
+  if(first) values.push(...values.slice(1).map(n=>-n));
   for(const value of ["inherit",...values,"unsupported"]){
-    const text=value==="inherit"?sizeLabels[1]:value==="unsupported"?spacingLabels[spacingKeys.length]:value+(index?" pt":"×");
-    const option=new Option(label+" · "+text,value);
+    const text=value==="inherit"?sizeLabels[1]:value==="unsupported"?spacingLabels.at(-1):value+(index?" pt":"×");
+    const name=first && typeof value==="number"?firstCaption(value):outline?({inherit:inheritName,body:bodyName,unsupported:spacingLabels.at(-1)})[value] || headingName+" "+value:label+" · "+text;
+    const option=new Option(name,value);
     option.disabled=value==="unsupported";
     select.add(option);
   }
@@ -586,19 +653,72 @@ const spacingControls=spacingKeys.map((key,index)=>{
   };
   return select;
 });
+const pageLabels=({
+  zh:"分頁設定|與下段同頁|段落不分頁|段前分頁|孤行控制|開啟|關閉",
+  ja:"改ページ設定|次の段落と分離しない|段落を分割しない|段落前で改ページ|改ページ時の孤立行防止|オン|オフ",
+  ko:"페이지 나누기|다음 단락과 함께|단락 나누지 않기|단락 앞에서 페이지 나누기|단락의 첫 줄이나 마지막 줄 분리 방지|켜기|끄기"
+}[locale]||"Pagination|Keep with next|Keep lines together|Page break before|Widow/Orphan control|On|Off").split("|");
+const pagesSelect=makeElement("select");
+pagesSelect.id="paragraph-pages";
+pagesSelect.title=pageLabels[0];
+aria(pagesSelect,"label",pageLabels[0]);
+pagesSelect.style.cssText=spacingControls[0].style.cssText;
+pagesSelect.add(new Option(pageLabels[0],""));
+pagesSelect.options[0].disabled=true;
+const pageGroups=pageKeys.map((key,i)=>{
+  const group=makeElement("optgroup");
+  group.label=pageLabels[i+1];
+  for(const [value,label] of [["on",pageLabels[5]],["off",pageLabels[6]],["inherit",inheritName]]){
+    const option=new Option(label,key+":"+value);
+    option.dataset.label=label;
+    group.append(option);
+  }
+  pagesSelect.append(group);
+  return group;
+});
+$("cut").before(pagesSelect);
+pagesSelect.onchange=()=>{
+  const selection=editorSelection(),[key,value]=pagesSelect.value.split(":");
+  pagesSelect.selectedIndex=0;
+  if(!pageKeys.includes(key) || pagesSelect.disabled || busy || !commit()) return;
+  const i=block.selectedIndex,item=view.blocks[i],spacing=spacingOf(item);
+  if(spacing[key]!==value && !recordEdit(i,item.text,item.runLengths,item.marks||[],selection,undefined,{...spacing,[key]:value})){
+    status(t[26]);
+  }
+  restoreSelection(selection);
+};
 function formatButtons() {
   const selected = view?.blocks[block.selectedIndex];
+  pagesSelect.hidden=(view?.format || editorFormat)!=="docx";
+  pagesSelect.disabled=pagesSelect.hidden || !currentParagraph() || busy || !selected?.editable;
+  pagesSelect.selectedIndex=0;
+  if(!pagesSelect.hidden) pageGroups.forEach((group,i)=>{
+    const key=pageKeys[i],value=selected?.[key]??"inherit";
+    if(group.dataset.value===value) return;
+    group.dataset.value=value;
+    group.disabled=value==="unsupported";
+    for(const option of group.children){
+      option.textContent=(option.value===key+":"+value?"✓ ":"")+option.dataset.label;
+    }
+  });
   spacingControls.forEach((select,i)=>{
     const value=selected?.[spacingKeys[i]]??"inherit";
     select.value=value;
-    if(!select.value && i && /^([0-9]|[1-6][0-9]|7[0-2])$/.test(value)){
-      select.add(new Option(select.title+" · "+value+" pt",value));
+    if(!select.value && i && /^([0-9]|[1-6][0-9]|7[0-2])$/.test(spacingKeys[i]==="indentFirst"?value.replace(/^-/,""):value)){
+      select.add(new Option(spacingKeys[i]==="indentFirst"?firstCaption(value):select.title+" · "+value+" pt",value));
       select.value=value;
     }
-    select.disabled=busy || !selected?.editable || select.value==="unsupported";
+    if(spacingKeys[i]==="outlineLevel"){
+      select.hidden=(view?.format || editorFormat)!=="docx";
+      select.disabled=select.hidden || !currentParagraph() || busy || !selected?.editable || select.value==="unsupported";
+    }else select.disabled=busy || !selected?.editable || select.value==="unsupported";
   });
+  const first=Number(selected?.indentFirst)||0;
+  const leading=getComputedStyle(editor).direction==="rtl"?"Right":"Left";
+  // 懸掛超出左邊距時為首行保留可見空間，檔案中的縮排值維持原樣。
+  for(const box of [editor,styledText]) box.style.textIndent=first?first+"pt":"";
   for(const side of ["Left","Right"]){
-    const points=Number(selected?.["indent"+side]);
+    const points=Math.max(Number(selected?.["indent"+side])||0,side===leading?-first:0);
     for(const box of [editor,styledText])
       box.style["padding"+side]=points ? "calc(min("+points+"pt, 35%) + "+(box===editor?"9px":".7em")+")":"";
   }
@@ -617,6 +737,7 @@ function formatButtons() {
   if (typing && (start!==end || typing.at!==start)) typing=null;
   const textLength = draft && (start===end) ? [...draft.text].length : 0;
   changeCase.disabled=busy || !selected?.editable || start===end;
+  for(const button of widths)button.disabled=changeCase.disabled;
   painter.disabled=busy || (!brush && !selected?.editable);
   showSize(selected,start,end);
   showColor(selected,start,end,textLength,colorButton,"fontColor",colorHex);
@@ -645,7 +766,7 @@ function formatButtons() {
 }
 
 function status(text) { $("state").textContent = text; }
-function dirty() { return !!paragraphSort || !!slideOrder || appended.length > 0 || changes.size > 0 || editor.value !== baseline; }
+function dirty() { return objectLayers.size>0 || objectPositions.size>0 || !!paragraphMove || !!paragraphSort || !!slideOrder || appended.length > 0 || changes.size > 0 || editor.value !== baseline; }
 // 成功寫入的段落或投影片成為歷程分界；後續文字仍可復原。
 function canUndo() {
   const entry = editHistory.peekUndo;
@@ -661,8 +782,8 @@ function historyButtons() {
   $("redo").disabled = busy || !view || draft || (undoneDraft === null && !editHistory.canRedo);
 }
 function showInputState() {
-  if (visiblePage && editor.value !== baseline) showPreview(null);
   syncDraft();
+  if (visiblePage && editor.value !== baseline) showPreview(null);
   formatButtons();
   editor.setCustomValidity("");
   editor.removeAttribute("aria-invalid");
@@ -730,7 +851,7 @@ async function startShow(first,low=1,high=view.parts) {
   stage.append(screen,bar);
   screen.style.cssText="width:100%;height:100%;max-height:none;object-fit:contain;cursor:pointer";
   screen.alt="";
-  bar.style.cssText="position:absolute;bottom:8px;left:50%;transform:translateX(-50%);max-width:98%;display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;background:#192334ec;border-radius:12px;padding:6px 10px;font-variant-numeric:tabular-nums;white-space:nowrap";
+  bar.style.cssText="position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 16px);box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;background:#192334ec;border-radius:12px;padding:6px 10px;font-variant-numeric:tabular-nums;white-space:nowrap";
   const control=(label,symbol,action)=>{
     const button=makeElement("button");
     button.style.color="var(--ink)";
@@ -745,7 +866,20 @@ async function startShow(first,low=1,high=view.parts) {
     return button;
   };
   let current=first, total=view.parts, loaded=0, blank=false, hide, clock;
-  const previous=control($("prev-slide").textContent,"‹",()=>go(current-1));
+  // 頁碼仍指向原投影片，放映順序只影響依序翻頁，保留筆跡和瀏覽紀錄。
+  let order=null;
+  const beginning=()=>order?.[0] ?? low;
+  const ending=()=>order?.at(-1) ?? high;
+  function step(delta) {
+    const target=order ? order[order.indexOf(current)+delta] : current+delta;
+    if(target>=low && target<=high) go(target);
+  }
+  function navigation(){
+    previous.disabled=current===beginning();
+    next.disabled=current===ending();
+    shuffle.disabled=low===high;
+  }
+  const previous=control($("prev-slide").textContent,"‹",()=>step(-1));
   const counter=makeElement("output");
   counter.style.color="inherit";
   const jump=makeElement("input");
@@ -771,7 +905,87 @@ async function startShow(first,low=1,high=view.parts) {
     counter.hidden=false;
     schedule();
   };
-  const next=control($("next-slide").textContent,"›",()=>go(current+1));
+  const next=control($("next-slide").textContent,"›",()=>step(1));
+  // 只保留已顯示的頁碼。翻頁中的中間請求不占用歷史，也不額外保存圖片。
+  const visits=[];
+  let cursor=-1, destination=-1;
+  const historyLabels=({
+    zh:["返回看過的投影片","前進到看過的投影片"],
+    ja:["表示履歴を戻る","表示履歴を進む"],
+    ko:["이전 기록으로","다음 기록으로"]
+  })[locale] || ["Back in slide history","Forward in slide history"];
+  const historyButtons=historyLabels.map((label,i)=>{
+    const button=control(label+(i?" (])":" ([)"),i?"↪":"↩",()=>{
+      const target=cursor+(i?1:-1);
+      if (ready && target>=0 && target<visits.length) go(visits[target],target);
+    });
+    button.id=i?"show-forward":"show-back";
+    button.disabled=true;
+    return button;
+  });
+  function recordVisit() {
+    if (destination>=0) cursor=destination;
+    else if (visits[cursor]!==current) {
+      visits.length=cursor+1;
+      visits.push(current);
+      if (visits.length>100) visits.shift();
+      cursor=visits.length-1;
+    }
+    historyButtons[0].disabled=cursor<=0;
+    historyButtons[1].disabled=cursor>=visits.length-1;
+  }
+  // 書籤只保存本次放映的原始頁碼，與隨機順序及圖片快取分開。
+  const bookmarks=new Set();
+  const [bookmarkLabel,listLabel]=({
+    zh:["標記投影片","跳到書籤"],ja:["スライドにしおりを付ける","しおりへ移動"],
+    ko:["슬라이드 책갈피","책갈피로 이동"]
+  })[locale] || ["Bookmark slide","Go to bookmark"];
+  const bookmark=control(bookmarkLabel+" (M)","☆",()=>changeBookmark(!bookmarks.has(current)));
+  bookmark.id="show-bookmark";
+  const marked=makeElement("select");
+  marked.id="show-bookmarks";
+  marked.title=listLabel+" (N / Shift+N)";
+  aria(marked,"label",listLabel);
+  marked.style.cssText="width:auto;max-width:10em;color:var(--ink)";
+  marked.hidden=true;
+  bar.append(marked);
+  function updateBookmark(){
+    const active=bookmarks.has(current);
+    setText(bookmark,active?"★":"☆");
+    aria(bookmark,"pressed",String(active));
+    bookmark.disabled=!ready;
+    marked.disabled=!ready;
+    marked.value=active?String(current):"";
+  }
+  function changeBookmark(value){
+    if(!ready || value===bookmarks.has(current)) return;
+    if(value) bookmarks.add(current);
+    else bookmarks.delete(current);
+    marked.replaceChildren(new Option(listLabel,""));
+    marked.options[0].disabled=true;
+    for(const page of [...bookmarks].sort((a,b)=>a-b)) marked.add(new Option("#"+page,String(page)));
+    marked.hidden=!bookmarks.size;
+    updateBookmark();
+    reveal();
+  }
+  function visitBookmark(reverse){
+    if(!ready || !bookmarks.size) return;
+    let target;
+    for(const page of bookmarks){
+      if(reverse?page<current:page>current){
+        if(target===undefined || (reverse?page>target:page<target)) target=page;
+      }
+    }
+    const wrap=marked.options[reverse?marked.options.length-1:1];
+    target ??= Number(wrap.value);
+    if(target!==current) go(target);
+  }
+  marked.onchange=()=>{
+    const target=Number(marked.value);
+    stage.focus();
+    if(ready && bookmarks.has(target) && current!==target) go(target);
+  };
+  marked.onfocus=marked.onblur=()=>schedule();
   const timer=makeElement("span");
   timer.title=showLabels[4];
   setText(timer,"00:00");
@@ -783,7 +997,7 @@ async function startShow(first,low=1,high=view.parts) {
   })[locale] || ["Manual","Advance every","s","Pause","Resume","Loop"];
   const speed=makeElement("select");
   speed.id="show-speed";
-  speed.style.color="var(--ink)";
+  speed.style.cssText="width:auto;color:var(--ink)";
   aria(speed,"label",interval);
   speed.title=interval;
   for (const n of [0,3,5,10,15,30,60]) speed.add(new Option(n?n+" "+unit:manual,String(n)));
@@ -798,6 +1012,27 @@ async function startShow(first,low=1,high=view.parts) {
     schedule();
     reveal();
   });
+  const shuffleLabel=({zh:"隨機放映",ja:"シャッフル再生",ko:"무작위 재생"})[locale] || "Shuffle slides";
+  const shuffle=control(shuffleLabel+" (S)","⤨",()=>{
+    if(order) order=null;
+    else {
+      order=Array.from({length:high-low+1},(_,i)=>low+i);
+      order[current-low]=low;
+      order[0]=current;
+      for(let i=order.length-1;i>1;--i){
+        const j=1+Math.floor(Math.random()*i);
+        [order[i],order[j]]=[order[j],order[i]];
+      }
+    }
+    aria(shuffle,"pressed",String(!!order));
+    shuffle.classList.toggle("primary",!!order);
+    shuffle.style.color=order?"white":"var(--ink)";
+    navigation();
+    schedule();
+    reveal();
+  });
+  shuffle.id="show-shuffle";
+  aria(shuffle,"pressed","false");
   pause.id="show-pause";
   loop.id="show-loop";
   aria(loop,"pressed","false");
@@ -816,16 +1051,16 @@ async function startShow(first,low=1,high=view.parts) {
     }
     const ms=Number(speed.value)*1000;
     if (reset) remaining=ms;
-    const end=current===high && !looping;
+    const end=current===ending() && !looping;
     pause.disabled=!ms || end || low===high;
     setText(pause,paused?"▶":"Ⅱ");
     pause.title=(paused?resume:stop)+" (P)";
     aria(pause,"label",pause.title);
-    if (!stage.open || !ready || pause.disabled || paused || writing || blank || !jump.hidden || document.hidden) return;
+    if (!stage.open || !ready || pause.disabled || paused || writing || blank || !jump.hidden || document.activeElement===marked || document.hidden) return;
     due=performance.now()+remaining;
     advance=setTimeout(()=>{
       advance=undefined;
-      if (stage.open && !document.hidden) go(current===high?low:current+1);
+      if (stage.open && !document.hidden) current===ending()?go(beginning()):step(1);
     },remaining);
   }
   function action({detail:a}) {
@@ -835,13 +1070,20 @@ async function startShow(first,low=1,high=view.parts) {
     } else if(a==="end")stage.close();
     else if(a==="next")next.click();
     else if(a==="previous")previous.click();
-    else if(a==="first" || a==="last")go(a==="first"?low:high);
+    else if(a==="back" || a==="forward") historyButtons[Number(a==="forward")].click();
+    else if(a==="first" || a==="last")go(a==="first"?beginning():ending());
+    else if(a==="shuffle" || a==="ordered"){
+      if(!!order!==(a==="shuffle")) shuffle.click();
+    }
     else if(a==="black" || a==="white" || a==="reveal") curtain(a==="reveal"?false:a);
-    else if(a==="laser" || a==="pointer" || a==="pen") setTool(a);
+    else if(a==="laser" || a==="pointer" || a==="pen" || a==="highlighter") setTool(a);
     else if(typeof a==="string" && Object.hasOwn(inkColors,a)){
-      palette.value=a;
+      penColor=a;
       setTool("pen");
     }
+    else if(a==="bookmark" || a==="unbookmark") changeBookmark(a==="bookmark");
+    else if(a==="nextmark" || a==="prevmark") visitBookmark(a==="prevmark");
+    else if(a==="redoink") redoInk.click();
     else if(a==="undoink" || a==="clearink") erase(a==="clearink");
     else if(a==="pause" || a==="resume") {
       if(paused!==(a==="pause"))pause.click();
@@ -861,7 +1103,10 @@ async function startShow(first,low=1,high=view.parts) {
   screen.onload=()=>{
     if (stage.open && loaded===current) {
       ready=true;
+      recordVisit();
+      updateBookmark();
       redrawInk();
+      aria(stage,"busy","false");
       schedule(true);
     }
   };
@@ -884,12 +1129,52 @@ async function startShow(first,low=1,high=view.parts) {
     ja:["ペン","最後の線を元に戻す","このページのインクを消去","インクの上限です。一部を消去してください"],
     ko:["펜","마지막 획 취소","현재 페이지 잉크 지우기","잉크 한도에 도달했습니다. 일부를 지워 주세요"]
   })[locale] || ["Pen","Undo last stroke","Clear ink on this slide","Ink limit reached. Clear some strokes first."];
-  const ink=makeElement("canvas"), pages=new Map();
+  const ink=makeElement("canvas"), pages=new Map(), undone=new Map();
   ink.id="show-ink";
   ink.style.cssText="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;touch-action:none;cursor:crosshair";
   aria(ink,"label",penLabel);
   stage.insertBefore(ink,spot);
-  const pen=control(penLabel+" (I)","✎",()=>setTool(writing?"pointer":"pen"));
+  const pen=control(penLabel+" (I)","✎",()=>setTool(writing && !marking?"pointer":"pen"));
+  const markerLabel=({zh:"螢光筆",ja:"蛍光ペン",ko:"형광펜"})[locale] || "Highlighter";
+  const marker=control(markerLabel+" (H)","▰",()=>setTool(marking?"pointer":"highlighter"));
+  marker.id="show-highlighter";
+  marker.style.color="#ffda29";
+  aria(marker,"pressed","false");
+  // 繪製中的螢光筆使用獨立的不透明圖層，在整筆完成時才混色一次。
+  let marking=false, penColor="pen-red", markerColor="pen-yellow", overlay;
+  function markerLayer(){
+    if(!overlay){
+      overlay=makeElement("canvas");
+      overlay.style.cssText=ink.style.cssText;
+      overlay.style.pointerEvents="none";
+      overlay.style.opacity=".4";
+      aria(overlay,"hidden","true");
+      stage.insertBefore(overlay,spot);
+    }
+    if(overlay.width!==ink.width || overlay.height!==ink.height){
+      overlay.width=ink.width;
+      overlay.height=ink.height;
+    }
+    overlay.hidden=false;
+    const layer=overlay.getContext("2d");
+    layer.clearRect(0,0,ink.width,ink.height);
+    layer.lineWidth=Math.max(10,ink.width/48);
+    layer.lineCap="round";
+    return layer;
+  }
+  function paintMarker(line,color){
+    ctx.save();
+    ctx.globalAlpha=.4;
+    ctx.lineWidth=Math.max(10,ink.width/48);
+    ctx.lineJoin="round";
+    ctx.strokeStyle=color;
+    ctx.beginPath();
+    ctx.moveTo(line[0],line[1]);
+    if(line.length===2) ctx.lineTo(line[0]+.01,line[1]);
+    for(let i=2;i<line.length;i+=2) ctx.lineTo(line[i],line[i+1]);
+    ctx.stroke();
+    ctx.restore();
+  }
   const inkColors={"pen-red":"#ed243e","pen-blue":"#2574ff","pen-green":"#10af62","pen-yellow":"#ffda29","pen-white":"#ffffff","pen-black":"#000000"};
   const [colorLabel,...names]=({
     zh:["畫筆顏色","紅","藍","綠","黃","白","黑"],
@@ -902,10 +1187,17 @@ async function startShow(first,low=1,high=view.parts) {
   aria(palette,"label",colorLabel);
   palette.style.cssText="width:auto;color:var(--ink);border-left:6px solid";
   Object.keys(inkColors).forEach((key,i)=>palette.add(new Option(names[i],key)));
-  palette.onchange=()=>setTool("pen");
+  palette.onchange=()=>{
+    if(marking) markerColor=palette.value;
+    else penColor=palette.value;
+    setTool(marking?"highlighter":"pen");
+  };
   palette.hidden=true;
   bar.append(palette);
   const undoInk=control(undoLabel+" (Z)","↶",()=>erase(false));
+  const redoLabel=({zh:"重做本頁筆跡",ja:"線をやり直す",ko:"획 다시 실행"})[locale] || "Redo stroke";
+  const redoInk=control(redoLabel+" (Y)","↷",()=>moveStroke(undone,pages));
+  redoInk.id="show-redo";
   const clearInk=control(clearLabel+" (E)","⌫",()=>erase(true));
   pen.id="show-pen";
   undoInk.id="show-undo";
@@ -915,17 +1207,23 @@ async function startShow(first,low=1,high=view.parts) {
   function updateInk(){
     ink.hidden=!!blank || !ready || (!writing && !pages.has(current));
     ink.style.pointerEvents=writing && ready && !blank?"auto":"none";
-    undoInk.disabled=clearInk.disabled=!ready || !!blank || !pages.has(current);
+    undoInk.disabled=!ready || !!blank || !pages.has(current);
+    redoInk.disabled=!ready || !!blank || !undone.has(current);
+    clearInk.disabled=undoInk.disabled && redoInk.disabled;
   }
   function lift(){
     if(pointerId!==undefined && ink.hasPointerCapture(pointerId)) ink.releasePointerCapture(pointerId);
+    if(stroke && marking){
+      paintMarker(stroke,pages.get(current).at(-1).color);
+      overlay.hidden=true;
+    }
     stroke=pointerId=undefined;
   }
-  function segment(x,y,u,v){
-    ctx.beginPath();
-    ctx.moveTo(x,y);
-    ctx.lineTo(u,v);
-    ctx.stroke();
+  function segment(x,y,u,v,brush=ctx){
+    brush.beginPath();
+    brush.moveTo(x,y);
+    brush.lineTo(u,v);
+    brush.stroke();
   }
   function redrawInk(){
     updateInk();
@@ -938,18 +1236,32 @@ async function startShow(first,low=1,high=view.parts) {
     ctx.clearRect(0,0,ink.width,ink.height);
     ctx.lineWidth=Math.max(2,ink.width/320);
     ctx.lineCap="round";
-    for(const {line,color} of pages.get(current)||[]){
+    for(const {line,color,highlight} of pages.get(current)||[]){
+      if(highlight){paintMarker(line,color); continue;}
       ctx.strokeStyle=color;
       segment(line[0],line[1],line[0]+.01,line[1]);
       for(let i=2;i<line.length;i+=2) segment(line[i-2],line[i-1],line[i],line[i+1]);
     }
   }
-  function erase(all){
-    if(undoInk.disabled) return;
+  function discard(linesBySlide){
+    for(const item of linesBySlide.get(current)||[]) points-=item.line.length/2;
+    linesBySlide.delete(current);
+  }
+  function moveStroke(from,to){
+    if(!ready || blank || !from.has(current)) return;
     lift();
-    const lines=pages.get(current);
-    do { points-=lines.pop().line.length/2; } while(all && lines.length);
-    if(!lines.length) pages.delete(current);
+    const lines=from.get(current);
+    if(!to.has(current)) to.set(current,[]);
+    to.get(current).push(lines.pop());
+    if(!lines.length) from.delete(current);
+    redrawInk();
+  }
+  function erase(all){
+    if(!all) return moveStroke(pages,undone);
+    if(clearInk.disabled) return;
+    lift();
+    discard(pages);
+    discard(undone);
     pen.title=penLabel+" (I)";
     redrawInk();
   }
@@ -962,6 +1274,7 @@ async function startShow(first,low=1,high=view.parts) {
     const x=(event.clientX-box.left-box.width/2)/scale+ink.width/2;
     const y=(event.clientY-box.top-box.height/2)/scale+ink.height/2;
     if(start && (x<0 || y<0 || x>ink.width || y>ink.height)) return;
+    if(start) discard(undone);
     if(points>=100000){
       lift();
       pen.title=fullLabel;
@@ -973,14 +1286,15 @@ async function startShow(first,low=1,high=view.parts) {
       pointerId=event.pointerId;
       if(!pages.has(current)) pages.set(current,[]);
       stroke=[];
-      ctx.strokeStyle=inkColors[palette.value];
-      pages.get(current).push({line:stroke,color:ctx.strokeStyle});
-      segment(x,y,x+.01,y);
+      const brush=marking?markerLayer():ctx;
+      brush.strokeStyle=inkColors[palette.value];
+      pages.get(current).push({line:stroke,color:brush.strokeStyle,highlight:marking});
+      segment(x,y,x+.01,y,brush);
       updateInk();
     } else {
       const u=stroke.at(-2),v=stroke.at(-1);
       if(u===x && v===y) return;
-      segment(u,v,x,y);
+      segment(u,v,x,y,marking?overlay.getContext("2d"):ctx);
     }
     stroke.push(x,y);
     points++;
@@ -995,11 +1309,16 @@ async function startShow(first,low=1,high=view.parts) {
   function setTool(tool) {
     lift();
     const value=tool==="laser";
-    writing=tool==="pen";
+    marking=tool==="highlighter";
+    writing=tool==="pen" || marking;
+    palette.value=marking?markerColor:penColor;
+    marker.classList.toggle("primary",marking);
+    aria(marker,"pressed",String(marking));
+    aria(ink,"label",marking?markerLabel:penLabel);
     palette.hidden=!writing;
     palette.style.borderLeftColor=inkColors[palette.value];
-    pen.classList.toggle("primary",writing);
-    aria(pen,"pressed",String(writing));
+    pen.classList.toggle("primary",tool==="pen");
+    aria(pen,"pressed",String(tool==="pen"));
     redrawInk();
     schedule();
     pointing=value;
@@ -1052,7 +1371,11 @@ async function startShow(first,low=1,high=view.parts) {
           const preview=result?.preview;
           if (!preview?.png || preview.page!==page) throw Error(t[26]);
           total=preview.pages;
-          high=Math.min(high,total);
+          if (high>total) {
+            high=total;
+            if(order) order=order.filter(n=>n<=high);
+            navigation();
+          }
           cache.set(page,"data:image/png;base64,"+preview.png);
           if (cache.size>3) cache.delete(cache.keys().next().value);
           if (current!==page) continue;
@@ -1081,17 +1404,20 @@ async function startShow(first,low=1,high=view.parts) {
       if (!stage.open) finish();
     }
   }
-  function go(page) {
+  function go(page,visit=-1) {
+    destination=visit;
+    for (const button of historyButtons) button.disabled=true;
     ready=false;
+    aria(stage,"busy","true");
     lift();
     updateInk();
     if(!jump.hidden) stage.focus();
     spot.hidden=true;
     if (blank) curtain(false);
     current=Math.min(high,Math.max(low,page));
+    updateBookmark();
     schedule(true);
-    previous.disabled=current===low;
-    next.disabled=current===high;
+    navigation();
     setText(counter,current+" / "+total+" …");
     clearTimeout(hide);
     bar.style.visibility="visible";
@@ -1106,13 +1432,14 @@ async function startShow(first,low=1,high=view.parts) {
     if (!fetching && stage.isConnected) {
       lift();
       pages.clear();
+      undone.clear();
       stage.remove();
       busy=false;
       enable();
     }
   }
   stage.onclose=finish;
-  screen.onclick=()=>{ if(blank) curtain(false); else if(!pointing) go(current+1); };
+  screen.onclick=()=>{ if(blank) curtain(false); else if(!pointing) step(1); };
   stage.onpointerdown=event=>{ if(event.target!==ink) reveal(); };
   stage.onpointermove=event=>{ if((event.target!==ink && (!pointing || blank || event.target!==screen)) || event.clientY>innerHeight-75) reveal(); };
   bar.onfocusout=reveal;
@@ -1126,21 +1453,28 @@ async function startShow(first,low=1,high=view.parts) {
         if(jump.reportValidity()) go(jump.valueAsNumber);
       } else return;
     }
+    else if(event.target===marked && key!=="Tab") return;
     else if (/^[0-9]$/.test(key) && event.target!==speed && event.target!==palette) editPage(key);
     else if (key==="Escape") stage.close();
     else if (key==="p" || key==="P") pause.click();
     else if (key==="l" || key==="L") loop.click();
     else if ((event.target===speed || event.target===palette) && key!=="Tab") return;
     else if (key===" " && event.target.tagName==="BUTTON") return;
+    else if (key==="[" || key==="]") historyButtons[Number(key==="]")].click();
     else if (key==="b" || key==="B" || key===".") toggle("black");
     else if (key==="w" || key==="W" || key===",") toggle("white");
+    else if (key==="m" || key==="M") { if(!event.repeat) bookmark.click(); }
+    else if (key==="n" || key==="N") visitBookmark(event.shiftKey);
     else if (key==="i" || key==="I") pen.click();
+    else if (key==="h" || key==="H") marker.click();
     else if (key==="z" || key==="Z") undoInk.click();
+    else if (key==="y" || key==="Y") redoInk.click();
     else if (key==="e" || key==="E") clearInk.click();
     else if (key==="r" || key==="R") setTool(pointing?"pointer":"laser");
-    else if (key==="Home" || key==="End") go(key==="Home"?low:high);
-    else if (["ArrowRight","ArrowDown","PageDown"," "].includes(key)) go(current+1);
-    else if (["ArrowLeft","ArrowUp","PageUp","Backspace"].includes(key)) go(current-1);
+    else if (key==="Home" || key==="End") go(key==="Home"?beginning():ending());
+    else if (key==="s" || key==="S") shuffle.click();
+    else if (["ArrowRight","ArrowDown","PageDown"," "].includes(key)) step(1);
+    else if (["ArrowLeft","ArrowUp","PageUp","Backspace"].includes(key)) step(-1);
     else if (key==="Tab") reveal();
     else return;
     if (key!=="Tab") event.preventDefault();
@@ -1160,6 +1494,9 @@ listen(document,"keydown",event=>{
   }
 });
 function enable() {
+  wordOutline.sync();
+  objectFormat.update();
+  deck.sync();
   paragraphControls();
   orderControls();
   for (const button of showButtons) {
@@ -1176,9 +1513,9 @@ function enable() {
     $(id).hidden = format !== kind;
     $(id).disabled = busy || view?.format !== kind;
   }
-  for (const id of ["office-home","word","slides","open","update","save","pdf","pdf-range","preview","prev-slide","next-slide","slide-target","slide-jump","prev-page","next-page","prev-block","next-block","apply","block","refresh-runtime","copy-install","cut","copy","paste"]) {
+  for (const id of ["office-home","word","slides","open","update","save","pdf","pdf-range","preview","prev-slide","next-slide","slide-target","slide-jump","prev-page","next-page","prev-block","next-block","apply","block","refresh-runtime","copy-install","install-office","cut","copy","paste"]) {
     $(id).disabled = busy || !!({
-      word: !available.docx, slides: !available.pptx, open: !available.docx && !available.pptx,
+      "install-office": !available.install, word: !available.docx, slides: !available.pptx, open: !available.docx && !available.pptx,
       save: !view, pdf: !view, "pdf-range": !view, update: !view, preview: !view, "prev-slide": !view || view.part <= 1,
       "next-slide": !view || view.part >= view.parts, "prev-page": !visiblePage || visiblePage.page <= 1,
       "next-page": !visiblePage || visiblePage.page >= visiblePage.pages, "prev-block": !view?.offset,
@@ -1192,6 +1529,7 @@ function enable() {
   historyButtons();
 }
 function showBlock() {
+  wordOutline.highlight();
   lastSelection = block.selectedIndex;
   undoneDraft = null;
   const selected = view?.blocks[Number(block.value)];
@@ -1222,10 +1560,13 @@ function refresh(next, selectedId = null) {
   slideCount.value=1;
   orderControls();
   showBlock();
+  deck.refreshRail();
   title();
 }
 function showPreview(preview) {
   visiblePage = preview;
+  drawObjects(preview);
+  deck.redraw();
   $("page-number").parentElement.hidden = !preview;
   previewAction.hidden = !view || !!preview;
   const image = $("image");
@@ -1236,6 +1577,7 @@ function showPreview(preview) {
     image.removeAttribute("src");
     return;
   }
+  $("paper").style.setProperty("--page-ratio",String(preview.width/preview.height));
   image.width = preview.width;
   image.height = preview.height;
   image.alt = `${t[29]} ${preview.page}`;
@@ -1276,7 +1618,7 @@ function setChange(part, item, text, runLengths, desiredMarks, batch=false, alig
   alignment ??= existing?.alignment ?? savedAlignment;
   const previous = addition?.text;
   if (addition) { addition.text=text; runLengths=undefined; }
-  if (text===before && sameRuns(savedRuns,runLengths) && !marks.length && alignment===savedAlignment && spacingKeys.every(k=>spacing[k]===savedSpacing[k])) changes.delete(key);
+  if (text===before && sameRuns(savedRuns,runLengths) && !marks.length && alignment===savedAlignment && paragraphKeys.every(k=>spacing[k]===savedSpacing[k])) changes.delete(key);
   else changes.set(key,{part,id:item.id,before,text,savedRuns,savedMarks,savedCaret,runLengths,marks,savedAlignment,alignment,savedSpacing,spacing});
   if (batch || requestFits()) return true;
   if (addition) addition.text=previous;
@@ -1286,10 +1628,12 @@ function setChange(part, item, text, runLengths, desiredMarks, batch=false, alig
 function displayEdit(index, text, runLengths, marks, alignment, spacing) {
   const item = view.blocks[index];
   item.text = baseline = editor.value = text;
+  const outlineChanged=(item.outlineLevel??"inherit")!==spacing?.outlineLevel;
   item.runLengths = runLengths;
   item.marks = marks;
   item.alignment = alignment;
   Object.assign(item,spacing);
+  wordOutline.edited(item,outlineChanged);
   resetDraft(item);
   block.options[index].textContent = `${view.offset+index+1} · ${text.trim().slice(0,45) || "—"}`;
   undoneDraft = null;
@@ -1406,6 +1750,30 @@ async function moveHistory(backwards) {
   }
   const entry = backwards ? editHistory.peekUndo : editHistory.peekRedo;
   if (!entry) return;
+  if(entry.box){
+    if(await changeSlideShape(entry.box,!backwards)){
+      if(backwards) editHistory.undo(item=>item===entry);
+      else editHistory.redo(item=>item===entry);
+      historyButtons();
+    }
+    return;
+  }
+  if(entry.layers){
+    if(await applyLayers(entry.part,entry.id,backwards?entry.before:entry.after)){
+      if(backwards) editHistory.undo(item=>item===entry);
+      else editHistory.redo(item=>item===entry);
+      historyButtons();
+    }
+    return;
+  }
+  if(entry.position){
+    if(await positionObject(backwards?entry.after:entry.before,backwards?entry.before:entry.after,false)){
+      if(backwards) editHistory.undo(item=>item===entry);
+      else editHistory.redo(item=>item===entry);
+      historyButtons();
+    }
+    return;
+  }
   if (entry.batch) {
     if (await applyBatch(entry,backwards)) {
       if (backwards) editHistory.undo(item=>item===entry);
@@ -1450,8 +1818,8 @@ async function moveHistory(backwards) {
   historyButtons();
 }
 function payload(extra) {
-  return JSON.stringify({paragraph_sort:paragraphSort,slide_order:slideOrder,revision:view?.revision,part:view?.part || 1,offset:view?.offset || 0,
-    edits:Array.from(changes.values(),({part,id,before,text,runLengths,marks,alignment,savedAlignment,spacing,savedSpacing}) => ({part,id,before,text,runLengths,...Object.fromEntries(spacingKeys.filter(k=>spacing[k]!==savedSpacing[k]).map(k=>[k,spacing[k]])),alignment:alignment!==savedAlignment?alignment:undefined,marks:marks.length ? marks : undefined})),
+  return JSON.stringify({slide_layers:objectLayers.size?[...objectLayers].map(([part,ids])=>({part,ids})):undefined,slide_objects:objectPositions.size?[...objectPositions.values()].map(item=>item.current):undefined,paragraph_move:paragraphMove,paragraph_sort:paragraphSort,slide_order:slideOrder,revision:view?.revision,part:view?.part || 1,offset:view?.offset || 0,
+    edits:Array.from(changes.values(),({part,id,before,text,runLengths,marks,alignment,savedAlignment,spacing,savedSpacing}) => ({part,id,before,text,runLengths,...Object.fromEntries(paragraphKeys.filter(k=>spacing[k]!==savedSpacing[k]).map(k=>[k,spacing[k]])),alignment:alignment!==savedAlignment?alignment:undefined,marks:marks.length ? marks : undefined})),
     ...(appended.length ? {append:appended.map(entry => entry.text)} : {}),...extra});
 }
 function requestFits(extra = {}) {
@@ -1528,15 +1896,39 @@ async function operation(command, extra = {}, destinationId = null) {
     }
     if (next.exported) { status("PDF ✓ " + next.name); return true; }
     if (next.saved) {
+      if(view.format==="docx") wordOutline.changed();
       const styled = [...changes.entries()].filter(([,change]) => change.marks.length);
       for (const [key] of styled) layoutVersions.set(key,next.revision);
       changes.clear();
       appended.length = 0;
+      paragraphMove=undefined;
       paragraphSort=undefined;
       slideOrder=undefined;
+      const reordered=objectLayers.size>0;
+      if(reordered || [...editHistory].some(entry=>entry.box || entry.layers)) editHistory.clear();
+      if(reordered){
+        layoutVersions.clear();
+        closeOfficeFind(true);
+        deck.reset();
+        objectLayers.clear();
+      }
+      objectPositions.clear();
       view.name = next.name;
       view.revision = next.revision;
-      if (styled.length) {
+      if (reordered) {
+        // 寫回後段落會依新的物件順序編號，不再使用舊的段落 ID。
+        const part=view.part;
+        showPreview(null);
+        view.blocks=[];
+        block.replaceChildren();
+        showBlock();
+        try {
+          const page=parse(await host.postMessage("page\n"+payload({part,page:part,preview:true,offset:0})));
+          if(!page) throw Error(t[26]);
+          refresh(page);
+          showPreview(page.preview);
+        } catch(error){title();status(t[25]+" · "+error.message);return true;}
+      } else if (styled.length) {
         // 存檔後格式範圍可能拆出新的字元 run，下一次輸入採用磁碟的新分布。
         for (const item of view.blocks) {
           if (layoutVersions.get(view.part+":"+item.id)===next.revision) item.runLengths=undefined;
@@ -1551,11 +1943,12 @@ async function operation(command, extra = {}, destinationId = null) {
       title();
       status(next.directory_synced ? t[25] : t[30]);
     } else {
-      if (extra.slide_sort) {
+      if (extra.slide_sort || extra.slide_step) {
         if (!Array.isArray(next.slide_order) || next.slide_order.length!==view.parts) throw new Error(t[26]);
         extra.slide_order=next.slide_order;
       }
       if (replacing || extra.slide_order || "paragraph_sort" in extra) {
+        paragraphMove=extra.paragraph_move || undefined;
         paragraphSort=extra.paragraph_sort || undefined;
         slideOrder=extra.slide_order?.some((n,i)=>n!==i+1) ? extra.slide_order : undefined;
         setBrush(null);
@@ -1564,7 +1957,12 @@ async function operation(command, extra = {}, destinationId = null) {
         appended.length = 0;
         editHistory.clear();
         layoutVersions.clear();
+        deck.reset();
+        objectLayers.clear();
+        objectPositions.clear();
       }
+      if(replacing) wordOutline.clear();
+      else if("paragraph_sort" in extra || "paragraph_move" in extra) wordOutline.changed();
       if (extra.select_last && !next.blocks[0]?.editable) throw Error(t[26]);
       refresh(next, replacing || extra.select_last ? null : destinationId ?? selectedId);
       if (extra.slide_sort) slideCount.value=extra.slide_sort.count;
@@ -1573,8 +1971,8 @@ async function operation(command, extra = {}, destinationId = null) {
       status(dirty() ? t[27] : "");
     }
   } catch (error) {
-    status(extra.paragraph_sort && /invalid_part|text_style_boundary/.test(error.message) ?
-      sortLabels[5] : error instanceof SyntaxError ? t[26] : error.message);
+    status((extra.paragraph_sort || extra.paragraph_move) && /invalid_part|text_style_boundary/.test(error.message) ?
+      (extra.paragraph_move ? moveLabels[4] : sortLabels[5]) : error instanceof SyntaxError ? t[26] : error.message);
     return false;
   }
   finally { busy = false; enable(); }
@@ -1584,15 +1982,26 @@ async function operation(command, extra = {}, destinationId = null) {
 function officeCanFind() {
   return !!(view && host && !busy && !modal.open);
 }
-const widthOption = makeElement("input");
-widthOption.type = "checkbox";
-widthOption.id = "ignore-width";
-widthOption.onchange = clearFindResults;
-const widthLabel = makeElement("label");
-widthLabel.append(widthOption,({zh:"忽略英數符號全半形",ja:"英数字・記号の全半角を無視",ko:"영숫자 및 기호 전각·반각 무시"})[locale] || "Ignore ASCII width");
-$("office-find").querySelector("input[type=checkbox]").closest("div").append(" ",widthLabel);
+const findOptions=$("office-find").querySelector("input[type=checkbox]").closest("div");
+Object.assign(findOptions.style,{display:"flex",flexWrap:"wrap",gap:"6px 12px"});
+function documentFindOption(id,labels) {
+  const option=makeElement("input"), label=makeElement("label");
+  option.type="checkbox";
+  option.id=id;
+  option.onchange=clearFindResults;
+  label.append(option,labels[locale] || labels.en);
+  findOptions.append(label);
+  return option;
+}
+const widthOption=documentFindOption("ignore-width",{
+  zh:"忽略英數符號全半形",ja:"英数字・記号の全半角を無視",ko:"영숫자 및 기호 전각·반각 무시",en:"Ignore ASCII width"
+});
+const spaceOption=documentFindOption("flexible-spaces",{
+  zh:"彈性空白",ja:"連続する空白を同一視",ko:"연속 공백 구분 안 함",en:"Flexible spaces"
+});
 async function officeSearchPage(search) {
   if (widthOption.checked) search.ignore_width = true;
+  if (spaceOption.checked) search.flexible_spaces = true;
   if (!officeCanFind() || !commit()) throw Error(t[26]);
   busy = true;
   enable();
@@ -1688,7 +2097,7 @@ async function checkRuntime() {
   enable();
   try {
     available = parse(await host.postMessage("status")) || {};
-    $("setup").hidden = !!(available.docx && available.pptx);
+    $("setup").hidden = !!(["docx","pptx","python3","calc","pdf"].every(key => available[key] !== false) && available.docx && available.pptx);
     setText($("install"),available.install || "");
   } catch { status(t[26]); }
   finally { busy = false; enable(); }
@@ -1727,6 +2136,7 @@ listen(editor,"input",() => {
   undoneDraft = null;
   showInputState();
 });
+bindOfficeInstaller(false);
 $("refresh-runtime").onclick = checkRuntime;
 $("copy-install").onclick = () => {
   if (!available.install || busy) return;
@@ -1847,5 +2257,1288 @@ listen(window,"agenticos-editor-close",async () => {
   const close = !busy && await confirmDiscard();
   host.postMessage(close ? "close" : "stay").catch(() => {});
 });
+// 縮圖沿用放映的頁面渲染。僅保留可見範圍附近的縮圖，切換文件時丟棄舊回覆。
+function installDeck() {
+  const [slides,outline,normal,sorter,draftLabel,empty,play]=({
+    zh:["投影片","大綱","標準模式","投影片瀏覽","文字草稿","按一下以編輯文字","從目前投影片放映"],
+    ja:["スライド","アウトライン","標準","スライド一覧","テキスト下書き","クリックして編集","現在のスライドから"],
+    ko:["슬라이드","개요","기본","여러 슬라이드","텍스트 초안","클릭하여 편집","현재 슬라이드부터"]
+  })[locale] || ["Slides","Outline","Normal","Slide sorter","Text draft","Click to edit","From current slide"];
+  const main=document.querySelector("main"), rail=makeElement("aside"), list=makeElement("div");
+  rail.id="slide-rail";
+  list.id="slide-list";
+  aria(list,"label",slides);
+  main.prepend(rail);
+  const draftPage=makeElement("div");
+  draftPage.id="slide-draft";
+  draftPage.hidden=true;
+  aria(draftPage,"label",draftLabel);
+  $("paper").after(draftPage);
+  const action=(id,text,fn)=>{
+    const b=makeElement("button");
+    b.type="button";
+    b.id=id;
+    b.textContent=text;
+    b.onclick=fn;
+    return b;
+  };
+  const toggle=action("slide-outline",outline,()=>{
+    rail.classList.toggle("outline");
+    aria(toggle,"pressed",rail.classList.contains("outline"));
+    schedule();
+  });
+  const browse=action("slide-sorter",sorter,()=>mode(!main.classList.contains("sorting")));
+  const start=action("slide-play","▷ "+play,()=>$("show-current").click());
+  const [selectLabel,firstLabel,lastLabel,clearLabel]=({
+    zh:["多選","移至最前","移至最後","清除選取"],
+    ja:["複数選択","先頭に移動","末尾に移動","選択解除"],
+    ko:["다중 선택","맨 앞으로","맨 뒤로","선택 해제"]
+  })[locale] || ["Select multiple","Move to start","Move to end","Clear selection"];
+  const tools=makeElement("div"), picked=new Set();
+  tools.id="slide-selection";
+  let anchor=0, multi=false;
+  const select=action("slide-multi",selectLabel,()=>selection(!multi));
+  const first=action("slide-first",firstLabel,()=>movePicked(1));
+  const last=action("slide-last",lastLabel,()=>movePicked(view.parts-picked.size+1));
+  const clear=action("slide-clear",clearLabel,()=>selection(false));
+  const steps=({zh:["前移一頁","後移一頁"],ja:["1枚前へ","1枚後ろへ"],ko:["한 장 앞으로","한 장 뒤로"]})[locale] || ["Move up one","Move down one"];
+  const up=action("slide-step-up",steps[0],()=>stepPicked("up"));
+  const down=action("slide-step-down",steps[1],()=>stepPicked("down"));
+  tools.append(select,up,down,first,last,clear);
+  rail.append(toggle,tools,list);
+  function controls(){
+    select.disabled=busy || !view || view.parts<2;
+    aria(select,"pressed",multi);
+    select.textContent=selectLabel+(picked.size?" · "+picked.size:"");
+    clear.disabled=busy || !picked.size;
+    first.disabled=last.disabled=clear.disabled || picked.size===view?.parts;
+    const blocked=first.disabled || picked.size>10000;
+    up.disabled=blocked || !Array.from(picked).some(n=>n>1 && !picked.has(n-1));
+    down.disabled=blocked || !Array.from(picked).some(n=>n<view.parts && !picked.has(n+1));
+    for(const b of [up,down,first,last,clear]) b.hidden=!multi;
+  }
+  function selection(on){
+    for(const n of picked) list.children[n-1]?.removeAttribute("aria-pressed");
+    picked.clear();
+    anchor=0;
+    multi=on;
+    controls();
+  }
+  function pick(n,range){
+    multi=true;
+    if(range){
+      anchor ||= view.part;
+      for(let i=Math.min(n,anchor);i<=Math.max(n,anchor);i++){
+        picked.add(i);
+        aria(list.children[i-1],"pressed",true);
+      }
+    }else{
+      anchor=n;
+      if(picked.delete(n)) list.children[n-1].removeAttribute("aria-pressed");
+      else { picked.add(n); aria(list.children[n-1],"pressed",true); }
+    }
+    controls();
+  }
+  async function stepPicked(direction){
+    if(busy || !view || (direction==="up"?up:down).disabled || !canArrangeSlides()) return;
+    const pages=Array.from(picked).sort((a,b)=>a-b);
+    // 頁碼隨排列變動，以原檔頁碼追蹤同一批縮圖。
+    const original=new Set(pages.map(n=>slideOrder?.[n-1] ?? n));
+    const part=direction==="up"?Math.max(1,pages[0]-1):pages[0]+1;
+    const request={slide_step:{pages,direction},part,page:part,offset:0,preview:true};
+    if(!await operation("page",request) || !main.classList.contains("sorting")) return;
+    multi=true;
+    for(let n=1;n<=view.parts;n++){
+      if(!original.has(slideOrder?.[n-1] ?? n)) continue;
+      picked.add(n);
+      aria(list.children[n-1],"pressed",true);
+    }
+    anchor=part;
+    controls();
+    list.children[part-1].focus();
+  }
+  async function movePicked(part){
+    if(!picked.size || busy || !view || !canArrangeSlides()) return;
+    // 依目前頁序取出選取項，索引仍指向原始檔的頁碼。
+    const group=[],rest=[];
+    for(let n=1;n<=view.parts;n++) (picked.has(n)?group:rest).push(slideOrder?.[n-1] ?? n);
+    const order=rest.slice(0,part-1).concat(group,rest.slice(part-1));
+    if(order.every((item,i)=>item===(slideOrder?.[i] ?? i+1))) return;
+    if(await operation("page",{slide_order:order,part,page:part,offset:0,preview:true}) && main.classList.contains("sorting")){
+      pick(part,false);
+      if(group.length>1) pick(part+group.length-1,true);
+      list.children[part-1].focus();
+    }
+  }
+  $("view-tools").prepend(browse);
+  document.querySelector(".office-title-row").append(start);
+  const queue=new Set();
+  let timer,generation=0,dragFrom;
+  function mode(sort){
+    if(!sort) selection(false);
+    main.classList.toggle("sorting",sort);
+    browse.textContent=sort?normal:sorter;
+    aria(browse,"pressed",sort);
+    list.querySelector("[aria-current=true]")?.scrollIntoView({block:"nearest"});
+    schedule();
+  }
+  function jump(n){
+    if(busy || !view) return;
+    mode(false);
+    if(n!==view.part) previewPage(n);
+    else editor.focus();
+  }
+  listen(list,"keydown",event=>{
+    if (!view || busy || event.altKey || event.metaKey || event.ctrlKey) return;
+    const n=Number(event.target.closest("button")?.value);
+    const next={ArrowUp:n-1,ArrowDown:n+1,Home:1,End:view.parts}[event.key];
+    if(!next || next>view.parts) return;
+    event.preventDefault();
+    list.children[next-1].focus();
+    if(!main.classList.contains("sorting")) jump(next);
+  });
+  listen(list,"click",event=>{
+    const b=event.target.closest("button");
+    if(!b || busy || !view) return;
+    if(main.classList.contains("sorting") && (multi || event.ctrlKey || event.metaKey || event.shiftKey))
+      pick(Number(b.value),event.shiftKey);
+    else jump(Number(b.value));
+  });
+  listen(list,"dragstart",event=>{
+    dragFrom=Number(event.target.closest("button")?.value);
+    event.dataTransfer.setData("text/plain",String(dragFrom));
+    event.dataTransfer.effectAllowed="move";
+  });
+  listen(list,"dragend",()=>{dragFrom=null;});
+  listen(list,"dragover",event=>{if(dragFrom) event.preventDefault();});
+  listen(list,"drop",event=>{
+    event.preventDefault();
+    const to=Number(event.target.closest("button")?.value);
+    if(!dragFrom || !to || dragFrom===to || !view || busy) return;
+    if(picked.has(dragFrom)){
+      if(!picked.has(to)){
+        // 往後拖曳時放在目標之後，往前拖曳時放在目標之前。
+        let part=to+Number(to>dragFrom);
+        for(const n of picked) if(n<to) part--;
+        movePicked(part);
+      }
+    }else reorderSlides("move",dragFrom,to);
+    dragFrom=null;
+  });
+  function thumbnail(b,preview){
+    if(!preview?.png || preview.page!==Number(b.value)) return;
+    const img=new Image();
+    img.alt="";
+    img.draggable=false;
+    img.src="data:image/png;base64,"+preview.png;
+    b.firstElementChild.replaceChildren(img);
+    b.firstElementChild.style.aspectRatio=preview.width+" / "+preview.height;
+    b.dataset.ready="1";
+  }
+  function schedule(){
+    clearTimeout(timer);
+    timer=setTimeout(load,400);
+  }
+  const observer=new IntersectionObserver(entries=>{
+    for(const e of entries){
+      const b=e.target;
+      if(e.isIntersecting && b.isConnected) queue.add(b);
+      else {
+        queue.delete(b);
+        b.querySelector("img")?.remove();
+        delete b.dataset.ready;
+      }
+    }
+    schedule();
+  },{root:list,rootMargin:"120px"});
+  let pending=false;
+  async function load(){
+    if(pending || !view || view.format!=="pptx" || document.hidden) return;
+    const b=[...queue].find(node=>node.isConnected && !node.dataset.ready && Number(node.value)!==view.part);
+    if(!b) return;
+    if(busy || document.querySelector("dialog[open]")) return;
+    const page=Number(b.value), version=generation;
+    pending=true;
+    try {
+      const result=parse(await host.postMessage("page\n"+payload({preview:true,page,part:page,offset:0})));
+      if(version!==generation || !queue.has(b) || view?.part===page) return;
+      b.lastElementChild.textContent=result?.blocks?.find(item=>item.text.trim())?.text.slice(0,120) || slides+" "+page;
+      thumbnail(b,result?.preview);
+      b.dataset.ready="1";
+    } catch {
+      if(version===generation) b.dataset.ready="error";
+    } finally {pending=false;schedule();}
+  }
+  listen(document,"visibilitychange",schedule);
+  listen(document,"close",schedule,true);
+  function reset(){
+    selection(false);
+    generation++;
+    dragFrom=null;
+    queue.clear();
+    observer.disconnect();
+    list.replaceChildren();
+  }
+  function refreshRail(){
+    const active=view?.format==="pptx";
+    main.classList.toggle("deck",active);
+    rail.hidden=browse.hidden=start.hidden=!active;
+    if(!active){reset();mode(false);redraw();return;}
+    if(list.childElementCount!==view.parts){
+      reset();
+      for(let n=1;n<=view.parts;n++){
+        const b=makeElement("button");
+        b.type="button";
+        b.draggable=true;
+        b.value=String(n);
+        aria(b,"label",slides+" "+n);
+        b.append(makeElement("span"),makeElement("small"));
+        b.lastElementChild.textContent=slides+" "+n;
+        list.append(b);
+        observer.observe(b);
+      }
+    }
+    const previous=list.querySelector("[aria-current=true]");
+    previous?.removeAttribute("aria-current");
+    const b=list.children[view.part-1];
+    aria(b,"current",true);
+    if(b!==previous) b.scrollIntoView({block:"nearest"});
+    redraw();
+    schedule();
+  }
+  function redraw(){
+    draftPage.hidden=!view || !!visiblePage;
+    if(!view) return;
+    const value=(item,i)=>i===block.selectedIndex?editor.value:item.text;
+    if(view.format==="pptx"){
+      const b=list.children[view.part-1];
+      if(!b) return;
+      const title=view.blocks.map(value).find(s=>s.trim())?.slice(0,120) || slides+" "+view.part;
+      b.lastElementChild.textContent=title;
+      if(visiblePage){thumbnail(b,visiblePage);return;}
+      b.firstElementChild.textContent=title;
+      delete b.dataset.ready;
+    }else if(visiblePage) return;
+    draftPage.replaceChildren(...view.blocks.map((item,i)=>{
+      const line=makeElement("button");
+      const source=i===block.selectedIndex?draft:item;
+      if(source.marks?.length && source.text===value(item,i)) line.append(formattedText(source));
+      else line.textContent=value(item,i)||empty;
+      if(i===block.selectedIndex) aria(line,"current",true);
+      line.disabled=!item.editable;
+      if(["left","center","right","justify"].includes(item.alignment)) line.style.textAlign=item.alignment;
+      line.onclick=()=>{
+        if(busy || !commit()) return;
+        block.selectedIndex=i;
+        showBlock();
+        redraw();
+        editor.focus();
+      };
+      return line;
+    }));
+  }
+  listen($("paper"),"dblclick",()=>{if(view?.format==="pptx") editor.focus();});
+  listen(document,"keydown",event=>{
+    if(event.key==="Escape" && main.classList.contains("sorting") && !document.querySelector("dialog[open]")) mode(false);
+  });
+  listen(editor,"input",redraw);
+  listen(block,"change",redraw);
+  refreshRail();
+  return {reset,refreshRail,redraw,sync(){
+    controls();
+    start.disabled=busy || !view;
+    if(!busy && view?.format==="pptx") schedule();
+  }};
+}
+// 使用投影片原生座標保存位置。拖曳時只更新外框，放開後重新產生一次預覽。
+const objectPositions=new Map();
+const objectLayers=new Map();
+async function applyLayers(part,id,ids){
+  if(busy) return false;
+  const previous=objectLayers.get(part);
+  function set(value){
+    if(value) objectLayers.set(part,value);
+    else objectLayers.delete(part);
+  }
+  set(ids);
+  if(objectLayers.size>256 || !requestFits() ||
+      !await operation("page",{part,page:part,preview:true,offset:view.part===part?view.offset:0})){
+    set(previous);
+    title();
+    return false;
+  }
+  objectFormat.select(String(id));
+  return true;
+}
+// 文字方塊和移動共用同一筆草稿，避免拖曳時再新增一次物件。
+const shapeLabels=({
+  zh:"圖案|填滿色彩|在投影片上按一下或拖曳以繪製圖案，Esc 取消。|矩形|圓角矩形|橢圓形|三角形|菱形|向右箭號|五角星形",
+  ja:"図形|塗りつぶし|クリックまたはドラッグで描画。Esc でキャンセル。|長方形|角丸四角形|楕円|三角形|ひし形|右矢印|星形",
+  ko:"도형|채우기 색|클릭하거나 드래그하여 그리세요. Esc로 취소합니다.|직사각형|둥근 사각형|타원|삼각형|마름모|오른쪽 화살표|별"
+}[locale] || "Shapes|Fill color|Click or drag to draw a shape. Esc cancels.|Rectangle|Rounded Rectangle|Oval|Triangle|Diamond|Right Arrow|Star").split("|");
+const boxLabels=({
+  zh:["文字方塊","在投影片上按一下或拖曳以放置文字方塊，Esc 取消。","請輸入單行文字（最多 8192 位元組）。","此頁無法再加入文字方塊。"],
+  ja:["テキスト ボックス","クリックまたはドラッグで配置。Esc でキャンセル。","1 行のテキストを入力してください（8192 バイト以内）。","このページに追加できません。"],
+  ko:["텍스트 상자","클릭하거나 드래그하여 배치하세요. Esc로 취소합니다.","한 줄로 입력하세요(최대 8192바이트).","이 페이지에 추가할 수 없습니다."]
+})[locale] || ["Text Box","Click or drag on the slide to place text. Esc cancels.","Enter one line of text (up to 8192 bytes).","Cannot add another text box on this slide."];
+
+async function changeSlideShape(box,adding){
+  const key=box.part+":"+box.id;
+  const previous=objectPositions.get(key);
+  if(busy || !!previous===adding) return false;
+  if(adding) objectPositions.set(key,{original:null,current:box});
+  else objectPositions.delete(key);
+  const fits=objectPositions.size<=256 && requestFits();
+  if(!fits || !await operation("page",{part:box.part,page:box.part,offset:0,preview:true})){
+    if(previous) objectPositions.set(key,previous);
+    else objectPositions.delete(key);
+    if(!fits) status(t[26]);
+    title();
+    return false;
+  }
+  if(adding) await selectObjectText(box.id,false);
+  return true;
+}
+
+async function selectObjectText(id,focus){
+  const shape=view.slide_geometry?.objects.find(item=>item.id===id);
+  if(!shape?.text_index || busy || !commit()) return;
+  const prefix="slide/"+view.part+"/"+shape.text_index+"/";
+  const locate=()=>view.blocks.findIndex(item=>item.id.startsWith(prefix));
+  let target=locate();
+  if(target<0 && Number.isInteger(shape.text_offset) && shape.text_offset<=100000){
+    if(!await operation("page",{offset:shape.text_offset})) return;
+    target=locate();
+  }
+  if(target<0) return;
+  block.selectedIndex=target;
+  showBlock();
+  if(focus) editor.focus();
+}
+
+function enterBoxText(rect){
+  const modal=makeElement("dialog"),form=makeElement("form"),field=makeElement("input");
+  modal.id="box-entry";
+  aria(modal,"label",boxLabels[0]);
+  field.required=true;
+  field.placeholder=boxLabels[0];
+  aria(field,"label",boxLabels[0]);
+  const cancel=makeElement("button"),add=makeElement("button");
+  cancel.textContent=t[21];
+  cancel.type="button";
+  cancel.onclick=()=>modal.close();
+  add.textContent=$("insert-tab").textContent;
+  add.className="primary";
+  field.oninput=()=>field.setCustomValidity("");
+  form.append(field,cancel,add);
+  modal.append(form);
+  document.body.append(modal);
+  modal.onclose=()=>modal.remove();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(!field.value.trim() || !validBlockText(field.value)){
+      field.setCustomValidity(boxLabels[2]);
+      field.reportValidity();
+      return;
+    }
+    const box={...rect,insert_text:field.value};
+    modal.close();
+    await addSlideShape(box);
+  };
+  modal.showModal();
+  field.focus();
+}
+
+async function addSlideShape(box){
+  if(await changeSlideShape(box,true)){
+    editHistory.record({box});
+    historyButtons();
+    $("slide-objects")?.querySelector('[data-object="'+box.id+'"]')?.focus({preventScroll:true});
+  }
+}
+
+async function beginBox(shape=null){
+  const hint=shape?shapeLabels[2]:boxLabels[1];
+  if(view?.format!=="pptx" || busy) return;
+  if($("box-placement")) return $("box-placement").blur();
+  if(!commit()) return;
+  if(!visiblePage && !await operation("page",{page:view.part,preview:true})) return;
+  const geometry=view.slide_geometry,part=view.part;
+  if(!geometry?.next_id || visiblePage?.page!==part){status(boxLabels[3]);return;}
+  const area=makeElement("div"),outline=makeElement("span");
+  area.tabIndex=0;
+  area.id="box-placement";
+  aria(area,"label",hint);
+  area.append(outline);
+  $("paper").append(area);
+  area.focus({preventScroll:true});
+  status(hint);
+  const finish=rect=>{
+    area.onblur=null;
+    area.remove();
+    status(dirty()?t[27]:"");
+    if(!rect || busy || view.part!==part) return;
+    const box={part,id:geometry.next_id,...rect};
+    if(shape) addSlideShape({...box,...shape});
+    else enterBoxText(box);
+  };
+  const {width,height}=geometry;
+  const rectangle=(x,y,w,h)=>({
+    x:Math.min(x,width-w),y:Math.min(y,height-h),w,h
+  });
+  const side=Math.ceil(Math.min(width,height)*.22);
+  const standard=(x,y)=>shape?rectangle(x,y,side,side):rectangle(x,y,Math.ceil(width*.4),Math.ceil(height*.16));
+  let start;
+  function point(e){
+    const r=area.getBoundingClientRect();
+    return {x:Math.round(width*Math.min(1,Math.max(0,(e.clientX-r.left)/r.width))),
+      y:Math.round(height*Math.min(1,Math.max(0,(e.clientY-r.top)/r.height)))};
+  }
+  function region(e){
+    const end=point(e);
+    return rectangle(Math.min(start.x,end.x),Math.min(start.y,end.y),
+      Math.abs(start.x-end.x),Math.abs(start.y-end.y));
+  }
+  area.onpointerdown=e=>{
+    if(!e.isPrimary || e.button!==0) return;
+    e.preventDefault();
+    area.setPointerCapture(e.pointerId);
+    start={...point(e),id:e.pointerId};
+  };
+  area.onpointermove=e=>{
+    if(start?.id!==e.pointerId) return;
+    const r=region(e);
+    outline.style.cssText="left:"+100*r.x/width+"%;top:"+100*r.y/height+"%;width:"+100*r.w/width+"%;height:"+100*r.h/height+"%";
+  };
+  area.onpointerup=e=>{
+    if(start?.id!==e.pointerId) return;
+    const r=region(e);
+    finish(r.w<width*.02 || r.h<height*.02?standard(start.x,start.y):r);
+  };
+  area.onpointercancel=()=>finish();
+  area.onblur=()=>{if(area.isConnected) finish();};
+  area.onkeydown=e=>{
+    if(e.key==="Escape") finish();
+    if(e.key==="Enter"){e.preventDefault();finish(standard(Math.round(width*.3),Math.round(height*.42)));}
+  };
+}
+
+function samePosition(a,b){
+  return ["x","y","w","h"].every(k=>a[k]===b[k]);
+}
+async function positionObject(before,after,record=true){
+  const from=[].concat(before),to=[].concat(after);
+  if(busy || !to.length || to.every((r,i)=>samePosition(from[i],r))) return false;
+  const page=to[0].part;
+  // 一組物件只要求一次預覽，失敗時連同新增圖案的內容一起還原。
+  const saved=new Map(objectPositions);
+  for(const [i,rect] of to.entries()){
+    const key=page+":"+rect.id;
+    const previous=objectPositions.get(key);
+    const original=previous?previous.original:from[i];
+    if(original && samePosition(original,rect)) objectPositions.delete(key);
+    else objectPositions.set(key,{original,current:original?rect:{...previous.current,...rect}});
+  }
+  const fits=objectPositions.size<=256 && requestFits();
+  if(!fits || !await operation("page",{part:page,page,preview:true,offset:page===view.part?view.offset:0})){
+    objectPositions.clear();
+    for(const [key,value] of saved) objectPositions.set(key,value);
+    title();
+    if(!fits) status(t[26]);
+    return false;
+  }
+  if(to.length>1) objectFormat.restore(to);
+  if(record) editHistory.record({position:true,before,after,batchSize:to.length*128});
+  historyButtons();
+  return true;
+}
+// 數值欄以公分顯示。未修改的軸保留原始 EMU，避免重複套用時出現捨入誤差。
+function installObjectFormat(){
+  const [caption,choose,align,size,apply,invalid,...labels]=({
+    zh:"物件格式|選取物件|對齊投影片|位置及大小（公分）|套用|請輸入投影片範圍內的位置及大小。|靠左|水平置中|靠右|靠上|垂直置中|靠下|水平位置|垂直位置|寬度|高度",
+    ja:"オブジェクトの書式|オブジェクトの選択|スライドに配置|位置とサイズ (cm)|適用|スライド内に収まる値を入力してください。|左揃え|左右中央揃え|右揃え|上揃え|上下中央揃え|下揃え|横位置|縦位置|幅|高さ",
+    ko:"개체 서식|개체 선택|슬라이드에 맞춤|위치 및 크기 (cm)|적용|슬라이드 안에 들어가는 값을 입력하세요.|왼쪽|가로 가운데|오른쪽|위쪽|세로 가운데|아래쪽|가로 위치|세로 위치|너비|높이"
+  }[locale] || "Object Format|Select object|Align to slide|Position and size (cm)|Apply|Enter a position and size within the slide.|Align left|Center horizontally|Align right|Align top|Center vertically|Align bottom|Horizontal position|Vertical position|Width|Height").split("|");
+  const tab=makeElement("button"), panel=makeElement("div"), picker=makeElement("select");
+  tab.id="object-tab";
+  tab.className="office-tab";
+  tab.role="tab";
+  tab.textContent=caption;
+  panel.id="object-tools";
+  panel.className="office-tools";
+  panel.role="tabpanel";
+  aria(tab,"controls",panel.id);
+  aria(panel,"labelledby",tab.id);
+  $("view-tab").after(tab);
+  $("view-tools").after(panel);
+  picker.id="object-picker";
+  aria(picker,"label",choose);
+  panel.append(picker);
+  function group(text){
+    const node=makeElement("div");
+    node.className="ribbon-group";
+    node.dataset.caption=text;
+    node.role="group";
+    aria(node,"label",text);
+    panel.append(node);
+    return node;
+  }
+  const commands=group(align), dimensions=group(size);
+  const unit=360000;
+  const display=n=>String(+(n/unit).toFixed(2) || n/unit);
+  let target=null, geometry=null, resized=null;
+  const fields={};
+  const actions=[];
+  const [order,...directions]=({
+    zh:"排列|移到最前面|上移一層|下移一層|移到最後面",
+    ja:"配置|最前面へ移動|前面へ移動|背面へ移動|最背面へ移動",
+    ko:"정렬|맨 앞으로 가져오기|앞으로 가져오기|뒤로 보내기|맨 뒤로 보내기"
+  }[locale] || "Arrange|Bring to Front|Bring Forward|Send Backward|Send to Back").split("|");
+  const stack=group(order);
+  dimensions.before(stack);
+  const layerButtons=["front","forward","backward","back"].map((name,i)=>{
+    const button=makeElement("button");
+    button.id="layer-"+name;
+    button.title=directions[i];
+    aria(button,"label",button.title);
+    button.textContent=["⤒","↑","↓","⤓"][i];
+    button.onclick=async()=>{
+      if(!target || busy) return;
+      const part=view.part,id=target.id;
+      const before=objectLayers.get(part);
+      const after=geometry.objects.map(item=>item.id);
+      const at=after.indexOf(id), to=[after.length-1,at+1,at-1,0][i];
+      if(at<0 || at===to || to<0 || to>=after.length) return;
+      after.splice(at,1);
+      after.splice(to,0,id);
+      if(await applyLayers(part,id,after)){
+        editHistory.record({layers:true,part,id,before,after});
+        historyButtons();
+      }
+    };
+    stack.append(button);
+    return button;
+  });
+  const [multiText,selectionText,horizontal,vertical,noSpace]=({
+    zh:"多選|對齊選取物件|水平等距|垂直等距|選取範圍不足，請先將最外側物件移遠。",
+    ja:"複数選択|選択範囲に揃える|左右に均等配置|上下に均等配置|間隔が足りません。両端の物を離してください。",
+    ko:"다중 선택|선택한 개체에 맞춤|가로 간격 동일하게|세로 간격 동일하게|양 끝 개체를 더 멀리 이동하세요."
+  }[locale] || "Multi-select|Align selected objects|Distribute horizontally|Distribute vertically|Move the outer objects farther apart to make room.").split("|");
+  const picked=new Set(), multi=makeElement("button"), distribution=[];
+  let collecting=false;
+  multi.id="object-multi";
+  multi.onclick=()=>{
+    collecting=!collecting;
+    if(!collecting) select(picker.value);
+    else update();
+  };
+  picker.after(multi);
+  const [matchTitle,matchWidth,matchHeight,matchBoth,aspectError]=({
+    zh:"依首選物件調整|等寬|等高|相同大小|圖片已鎖定比例，請只統一寬度或高度。",
+    ja:"最初の選択に合わせる|幅を揃える|高さを揃える|サイズを揃える|縦横比が固定されています。幅か高さを選んでください。",
+    ko:"첫 선택 개체 기준|너비 맞춤|높이 맞춤|크기 맞춤|비율이 고정되어 있습니다. 너비 또는 높이만 맞추세요."
+  }[locale] || "Match first selection|Same width|Same height|Same size|Aspect ratio locked. Match width or height only.").split("|");
+  const [arrangement,swap,cycle]=({
+    zh:"排列選取物件|交換位置|依選取順序輪換位置",
+    ja:"選択したオブジェクトの配置|位置を交換|選択順に位置を入れ替え",
+    ko:"선택 개체 정렬|위치 바꾸기|선택 순서대로 위치 바꾸기"
+  }[locale] || "Arrange selection|Swap positions|Cycle positions in selection order").split("|");
+  const match=makeElement("select");
+  match.id="object-match";
+  aria(match,"label",arrangement);
+  match.add(new Option(arrangement,""));
+  match.options[0].disabled=true;
+  const exchange=new Option(swap,"swap");
+  match.add(exchange);
+  const mirrors=makeElement("optgroup");
+  const [mirrorTitle,...mirrorLabels]=({
+    zh:"鏡射位置，保留內容方向|左右鏡射位置|上下鏡射位置|雙軸鏡射位置",
+    ja:"内容の向きを維持して配置を反転|配置を左右反転|配置を上下反転|配置を上下左右反転",
+    ko:"내용 방향을 유지하고 위치 반전|위치 좌우 반전|위치 상하 반전|위치 상하좌우 반전"
+  }[locale] || "Mirror positions without flipping content|Mirror left to right|Mirror top to bottom|Mirror both axes").split("|");
+  mirrors.label=mirrorTitle;
+  for(const [i,axis] of ["x","y","both"].entries())
+    mirrors.append(new Option(mirrorLabels[i],"mirror-"+axis));
+  match.append(mirrors);
+  const [gridTitle,rowLabel,columnLabel,columnCount,gridError]=({
+    zh:"依選取順序排成格線|單列|單欄|% 欄|物件超出投影片，請調整欄數或縮小物件。",
+    ja:"選択順にグリッド配置|横一列|縦一列|% 列|スライドに収まりません。列数やサイズを調整してください。",
+    ko:"선택 순서대로 격자 배치|한 행|한 열|%열|슬라이드에 맞게 열 수나 개체 크기를 조정하세요."
+  }[locale] || "Grid in selection order|Single row|Single column|% columns|Adjust the column count or object sizes to fit the slide.").split("|");
+  const grid=makeElement("optgroup");
+  grid.label=gridTitle;
+  match.append(grid);
+  let gridSize=0;
+  function gridOptions(n){
+    if(n===gridSize || n<2)return;
+    gridSize=n;
+    grid.replaceChildren(new Option(rowLabel,"grid-"+n),new Option(columnLabel,"grid-1"));
+    for(let i=2;i<n;i++)grid.append(new Option(columnCount.replace("%",i),"grid-"+i));
+  }
+  // 各欄、列取最大的尺寸；盡量保留原範圍及 2 mm 間距，空間不足時先縮小間距。
+  function gridAxis(rects,axis,size,limit,slot,spacing){
+    const widths=[];
+    let low=limit,high=0;
+    rects.forEach((r,i)=>{
+      const j=slot(i);
+      widths[j]=Math.max(widths[j]||0,r[size]);
+      low=Math.min(low,r[axis]);
+      high=Math.max(high,r[axis]+r[size]);
+    });
+    const required=widths.reduce((a,b)=>a+b,0);
+    if(required>limit)return null;
+    const count=widths.length-1;
+    const span=spacing===null
+      ? (count?Math.min(limit,Math.max(high-low,required+count*72000)):required)
+      : required+count*spacing;
+    if(span>limit)return null;
+    let origin=Math.max(0,Math.min(limit-span,Math.round((low+high-span)/2)));
+    const offsets=widths.map((width,i)=>{
+      const start=origin+(count?Math.round(i*(span-required)/count):0);
+      origin+=width;
+      return start;
+    });
+    return rects.map((r,i)=>offsets[slot(i)]+Math.round((widths[slot(i)]-r[size])/2));
+  }
+  const [placeTitle,centerBoth]=({
+    zh:"整組對齊投影片|整組置中",
+    ja:"選択全体をスライドに配置|上下左右中央揃え",
+    ko:"선택 영역을 슬라이드에 맞춤|정중앙에 배치"
+  }[locale] || "Align selection to slide|Center on slide").split("|");
+  const placement=makeElement("optgroup");
+  placement.label=placeTitle;
+  const anchors=new Map([
+    ["slide-center",[1,1]],["slide-left",[0,null]],["slide-horizontal",[1,null]],
+    ["slide-right",[2,null]],["slide-top",[null,0]],["slide-vertical",[null,1]],["slide-bottom",[null,2]]
+  ]);
+  const choices=[centerBoth,...labels.slice(0,6)];
+  for(const [i,key] of [...anchors.keys()].entries()) placement.append(new Option(choices[i],key));
+  match.append(placement);
+  const spread=makeElement("optgroup");
+  spread.label=({zh:"整頁等距（含兩端留白）",ja:"スライド全体に均等配置（両端の余白を含む）",ko:"슬라이드 전체에 균등 배치 (양쪽 여백 포함)"})[locale]||"Distribute across slide including margins";
+  spread.append(new Option(horizontal,"spread-x"),new Option(vertical,"spread-y"));
+  match.append(spread);
+  const sizes=makeElement("optgroup");
+  sizes.label=matchTitle;
+  match.append(sizes);
+  for(const [i,label] of [matchWidth,matchHeight,matchBoth].entries())
+    sizes.append(new Option(label,["w","h","both"][i]));
+  match.value="";
+  const [gapLabel,autoGap,gapError]=({
+    zh:"格線間距 (mm)|自動|格線超出投影片，請縮小間距或調整欄數。",
+    ja:"グリッド間隔 (mm)|自動|間隔を狭めるか列数を調整してください。",
+    ko:"격자 간격 (mm)|자동|간격을 줄이거나 열 수를 조정하세요."
+  }[locale] || "Grid gap (mm)|Auto|Reduce the gap or adjust the column count to fit the slide.").split("|");
+  const [columnTitle,rowTitle,splitTitle,joinTitle]=({
+    zh:"欄距 (mm)|列距 (mm)|分別設定|統一間距",
+    ja:"列間隔 (mm)|行間隔 (mm)|個別設定|間隔を統一",
+    ko:"열 간격 (mm)|행 간격 (mm)|개별 설정|간격 통일"
+  }[locale] || "Column gap (mm)|Row gap (mm)|Separate gaps|Link gaps").split("|");
+  function gapControl(id,title){
+    const field=makeElement("label"),input=makeElement("input");
+    Object.assign(input,{id,type:"number",min:"0",step:"any",max:String(4294967295/36000),placeholder:autoGap});
+    field.append(title,input);
+    return {field,input};
+  }
+  const column=gapControl("object-grid-gap",gapLabel);
+  const row=gapControl("object-grid-row-gap",rowTitle);
+  const split=makeElement("button");
+  split.id="object-grid-split";
+  split.type="button";
+  let separate=false;
+  split.onclick=()=>{
+    separate=!separate;
+    if(separate)row.input.value=column.input.value;
+    update();
+  };
+  commands.after(match,column.field,row.field,split);
+  match.onchange=()=>{
+    const key=match.value;
+    match.value="";
+    if(!key || busy || picked.size<2) return;
+    const before=selection(), after=[];
+    if(before.length!==picked.size) return;
+    if(key.startsWith("spread-")) return arrange(key.slice(7),4);
+    if(key.startsWith("mirror-")){
+      const axis=key.slice(7);
+      const moved=before.map(r=>({...r}));
+      for(const [coord,size] of [["x","w"],["y","h"]]){
+        if(axis!==coord && axis!=="both") continue;
+        const low=Math.min(...before.map(r=>r[coord]));
+        const high=Math.max(...before.map(r=>r[coord]+r[size]));
+        for(const r of moved) r[coord]=low+high-r[coord]-r[size];
+      }
+      return positionObject(before,moved);
+    }
+    if(key.startsWith("grid-")){
+      if(!column.input.reportValidity() || (separate && !row.input.reportValidity()))return;
+      const gap=control=>control.input.value===""?null:Math.round(control.input.valueAsNumber*36000);
+      const dx=gap(column),dy=separate?gap(row):dx;
+      const columns=Number(key.slice(5));
+      const xs=gridAxis(before,"x","w",geometry.width,i=>i%columns,dx);
+      const ys=gridAxis(before,"y","h",geometry.height,i=>Math.floor(i/columns),dy);
+      if(!xs || !ys){status(dx===null && dy===null?gridError:gapError);return;}
+      return positionObject(before,before.map((r,i)=>({...r,x:xs[i],y:ys[i]})));
+    }
+    if(anchors.has(key)){
+      // 同一軸只計算一次位移，避免各物件四捨五入後間距改變。
+      const [horizontal,vertical]=anchors.get(key);
+      const offset=(axis,size,limit,index)=>{
+        if(index===null) return 0;
+        const low=Math.min(...before.map(r=>r[axis]));
+        const high=Math.max(...before.map(r=>r[axis]+r[size]));
+        return Math.round((limit-(high-low))*index/2)-low;
+      };
+      const dx=offset("x","w",geometry.width,horizontal);
+      const dy=offset("y","h",geometry.height,vertical);
+      for(const r of before){
+        const x=r.x+dx,y=r.y+dy;
+        if(x<0 || y<0 || x+r.w>geometry.width || y+r.h>geometry.height){
+          status(invalid);
+          return;
+        }
+        after.push({...r,x,y});
+      }
+      return positionObject(before,after);
+    }
+    if(key==="swap"){
+      // 每個物件移到下一個選取物件的左上角，最後一個回到第一個位置。
+      for(const [i,r] of before.entries()){
+        const {x,y}=before[(i+1)%before.length];
+        if(x<0 || y<0 || x+r.w>geometry.width || y+r.h>geometry.height){
+          status(invalid);
+          return;
+        }
+        after.push({...r,x,y});
+      }
+      return positionObject(before,after);
+    }
+    const reference=before[0];
+    const locked=new Set(geometry.objects.filter(o=>o.lockAspect).map(o=>o.id));
+    for(const r of before){
+      let w=key==="h"?r.w:reference.w, h=key==="w"?r.h:reference.h;
+      if(locked.has(r.id)){
+        if(key==="w") h=Math.round(w*r.h/r.w);
+        else if(key==="h") w=Math.round(h*r.w/r.h);
+        else if(Math.round(w*r.h/r.w)!==h && Math.round(h*r.w/r.h)!==w){
+          status(aspectError);
+          return;
+        }
+      }
+      if(w<1 || h<1 || r.x+w>geometry.width || r.y+h>geometry.height){
+        status(invalid);
+        return;
+      }
+      after.push({...r,w,h});
+    }
+    return positionObject(before,after);
+  };
+  function update(){
+    const disabled=busy || !target || !picker.value;
+    const grouped=picked.size>1;
+    $("slide-objects")?.classList.toggle("grouped",grouped);
+    gridOptions(picked.size);
+    exchange.text=picked.size>2?cycle:swap;
+    split.hidden=column.field.hidden=!grouped;
+    split.disabled=column.input.disabled=disabled || !grouped;
+    split.textContent=separate?joinTitle:splitTitle;
+    column.field.firstChild.nodeValue=separate?columnTitle:gapLabel;
+    row.field.hidden=!grouped || !separate;
+    row.input.disabled=column.input.disabled || !separate;
+    match.hidden=!grouped;
+    match.disabled=disabled || !grouped;
+    multi.disabled=busy || !geometry || geometry.objects.length<2;
+    aria(multi,"pressed",collecting);
+    multi.textContent=multiText+(grouped?" · "+picked.size:"");
+    commands.dataset.caption=grouped?selectionText:align;
+    aria(commands,"label",commands.dataset.caption);
+    picker.disabled=busy || !geometry;
+    for(const el of actions) el.disabled=disabled || (grouped && dimensions.contains(el));
+    for(const b of distribution) b.disabled=disabled || picked.size<3;
+    layerButtons.forEach((button,i)=>{
+      button.disabled=disabled || grouped || target===geometry.objects[i<2?geometry.objects.length-1:0];
+    });
+  }
+  function select(id,toggle=false){
+    resized=null;
+    if(!toggle) picked.clear();
+    if(toggle && picked.has(id)) picked.delete(id);
+    else if(id) picked.add(id);
+    if(!picked.has(id)) id=[...picked].at(-1) || "";
+    target=geometry?.objects.find(o=>String(o.id)===id);
+    picker.value=target?id:"";
+    for(const b of document.querySelectorAll("#slide-objects button")){
+      const selected=picked.has(b.dataset.object);
+      b.classList.toggle("object-selected",selected);
+      aria(b,"pressed",selected);
+    }
+    for(const [key,input] of Object.entries(fields)){
+      input.value=input.defaultValue=target?display(target[key]):"";
+      input.setCustomValidity("");
+    }
+    update();
+  }
+  function reset(next){
+    geometry=next;
+    collecting=false;
+    picker.replaceChildren(new Option(choose,""),...(next?.objects || []).map(o=>new Option(o.id+" · "+o.name,o.id)));
+    select("");
+  }
+  picker.onchange=()=>select(picker.value,collecting && !!picker.value);
+  function restore(rects){
+    if(!geometry) return;
+    picked.clear();
+    for(const rect of rects) picked.add(String(rect.id));
+    collecting=true;
+    const last=String(rects.at(-1).id);
+    picked.delete(last);
+    select(last,true);
+  }
+  function selection(){
+    const byId=new Map(geometry.objects.map(o=>[String(o.id),o]));
+    return [...picked].map(id=>byId.get(id)).filter(Boolean)
+      .map(({id,x,y,w,h})=>({part:view.part,id,x,y,w,h}));
+  }
+  function arrange(axis,index){
+    if(busy || picked.size<2) return;
+    const size=axis==="x"?"w":"h";
+    const before=selection();
+    if(before.length!==picked.size) return;
+    const low=Math.min(...before.map(r=>r[axis]));
+    const high=Math.max(...before.map(r=>r[axis]+r[size]));
+    let after;
+    if(index===3 || index===4){
+      const whole=index===4;
+      if(!whole && before.length<3) return;
+      const extent=whole?(axis==="x"?geometry.width:geometry.height):high-low;
+      const available=extent-before.reduce((sum,r)=>sum+r[size],0);
+      if(available<0){status(whole?gridError:noSpace);return;}
+      const sorted=[...before].sort((a,b)=>a[axis]-b[axis]);
+      let start=whole?0:low;
+      const intervals=whole?before.length+1:before.length-1;
+      const positions=new Map();
+      sorted.forEach((r,i)=>{
+        const pos=start+Math.round(available*(whole?i+1:i)/intervals);
+        start+=r[size];
+        positions.set(r.id,pos);
+      });
+      after=before.map(r=>({...r,[axis]:positions.get(r.id)}));
+    }else{
+      after=before.map(r=>({...r,[axis]:low+Math.round((high-low-r[size])*index/2)}));
+    }
+    return positionObject(before,after);
+  }
+  async function move(patch){
+    if(!target || busy) return;
+    const {id,x,y,w,h}=target;
+    const before={part:view.part,id,x,y,w,h};
+    const next={...before,...patch};
+    if(next.x+next.w>geometry.width || next.y+next.h>geometry.height ||
+       next.w<1 || next.h<1 || next.x<0 || next.y<0){
+      status(invalid);
+      return;
+    }
+    if(samePosition(before,next) || await positionObject(before,next)) select(String(id));
+  }
+  for(const [i,name] of ["left","center","right","top","middle","bottom"].entries()){
+    const button=makeElement("button");
+    button.id="object-"+name;
+    button.title=labels[i];
+    aria(button,"label",button.title);
+    const icon=makeElement("span");
+    icon.style.setProperty("--axis",["0%","50%","100%"][i%3]);
+    if(i>=3) icon.style.transform="rotate(90deg)";
+    button.append(icon);
+    button.onclick=()=>{
+      if(!target) return;
+      if(picked.size>1) return arrange(i<3?"x":"y",i%3);
+      const limit=i<3?geometry.width-target.w:geometry.height-target.h;
+      move({[i<3?"x":"y"]:Math.round(limit*(i%3)/2)});
+    };
+    commands.append(button);
+    actions.push(button);
+  }
+  const submit=makeElement("button");
+  submit.textContent=apply;
+  for(const [axis,label] of [["x",horizontal],["y",vertical]]){
+    const button=makeElement("button");
+    button.id="object-distribute-"+axis;
+    button.title=label;
+    aria(button,"label",label);
+    button.textContent=axis==="x"?"↔":"↕";
+    button.onclick=()=>arrange(axis,3);
+    commands.append(button);
+    distribution.push(button);
+  }
+  submit.id="object-apply";
+  submit.className="primary";
+  for(const [i,key] of ["x","y","w","h"].entries()){
+    const label=makeElement("label"),input=makeElement("input");
+    label.textContent=["X","Y",labels[8],labels[9]][i];
+    input.id="object-"+key;
+    input.type="number";
+    input.min=i<2?0:0.000001;
+    input.step="any";
+    input.required=true;
+    input.title=labels[6+i]+" (cm)";
+    aria(input,"label",input.title);
+    input.onkeydown=e=>{
+      if(e.key==="Enter"){e.preventDefault();submit.click();}
+      if(e.key==="Escape") select(picker.value);
+    };
+    input.oninput=()=>{
+      if(!target?.lockAspect || i<2 || !input.validity.valid) return;
+      const other=i===2?"h":"w";
+      resized=input.value===input.defaultValue?null:key;
+      fields[other].value=resized?display(Math.round(Math.round(input.valueAsNumber*unit)*target[other]/target[key])):fields[other].defaultValue;
+    };
+    fields[key]=input;
+    actions.push(input);
+    label.append(input);
+    dimensions.append(label);
+  }
+  submit.onclick=()=>{
+    const patch={};
+    for(const [key,input] of Object.entries(fields)){
+      if(!input.reportValidity()) return;
+      if(input.value!==input.defaultValue) patch[key]=Math.round(input.valueAsNumber*unit);
+    }
+    if(resized){
+      const other=resized==="w"?"h":"w";
+      patch[other]=Math.round(patch[resized]*target[other]/target[resized]);
+    }
+    move(patch);
+  };
+  actions.push(submit);
+  dimensions.append(submit);
+  reset(null);
+  return {reset,select,update,restore,selection,
+    get collecting(){return collecting;},
+    get grouped(){return picked.size>1;}
+  };
+}
+const objectFormat=installObjectFormat();
+
+function drawObjects(preview){
+  const placement=$("box-placement");
+  if(placement){placement.onblur=null;placement.remove();}
+  $("slide-objects")?.remove();
+  objectFormat.reset(preview && preview.page===view?.part ? view.slide_geometry : null);
+  const geometry=view?.slide_geometry;
+  if(!geometry?.objects.length || preview?.page!==view.part) return;
+  const layer=makeElement("div");
+  layer.id="slide-objects";
+  const nodes=new Map();
+  function groupMove(){
+    const start=objectFormat.selection();
+    let left=0,top=0,right=0,bottom=0;
+    for(const [i,r] of start.entries()){
+      left=i?Math.min(left,r.x):r.x;
+      top=i?Math.min(top,r.y):r.y;
+      right=Math.max(right,r.x+r.w);
+      bottom=Math.max(bottom,r.y+r.h);
+    }
+    let dx=0,dy=0;
+    function preview(x,y){
+      dx=Math.max(-left,Math.min(geometry.width-right,x));
+      dy=Math.max(-top,Math.min(geometry.height-bottom,y));
+      for(const r of start){
+        const style=nodes.get(r.id).style;
+        style.left=100*(r.x+dx)/geometry.width+"%";
+        style.top=100*(r.y+dy)/geometry.height+"%";
+      }
+    }
+    async function finish(id){
+      const next=start.map(r=>({...r,x:r.x+dx,y:r.y+dy}));
+      if(!await positionObject(start,next)) preview(0,0);
+      else $("slide-objects")?.querySelector('[data-object="'+id+'"]')?.focus({preventScroll:true});
+    }
+    return {preview,finish};
+  }
+  $("paper").append(layer);
+  for(const {id,name,x,y,w,h,lockAspect} of geometry.objects){
+    const before={part:view.part,id,x,y,w,h};
+    const control=makeElement("button");
+    control.type="button";
+    control.dataset.object=id;
+    nodes.set(id,control);
+    let pointerFocus=false;
+    control.onfocus=()=>{if(!pointerFocus && !objectFormat.collecting) objectFormat.select(String(id));};
+    control.ondblclick=e=>{e.stopPropagation();selectObjectText(id,true);};
+    aria(control,"label",name || "#"+id);
+    const grip=makeElement("span");
+    control.append(grip);
+    function place(rect){
+      const style=control.style;
+      style.left=100*rect.x/geometry.width+"%";
+      style.top=100*rect.y/geometry.height+"%";
+      style.width=100*rect.w/geometry.width+"%";
+      style.height=100*rect.h/geometry.height+"%";
+    }
+    place(before);
+    layer.append(control);
+    let drag;
+    const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
+    function change(dx,dy,resize,lock){
+      const next={...before};
+      if(resize){
+        const maxWidth=geometry.width-x,maxHeight=geometry.height-y;
+        if(lock || lockAspect){
+          const ratio=Math.abs(dx/w)>=Math.abs(dy/h)?(w+dx)/w:(h+dy)/h;
+          const factor=clamp(ratio,Math.max(1/w,1/h),Math.min(maxWidth/w,maxHeight/h));
+          next.w=Math.round(w*factor);
+          next.h=Math.round(h*factor);
+        }else{
+          next.w=clamp(w+dx,Math.min(36000,w),maxWidth);
+          next.h=clamp(h+dy,Math.min(36000,h),maxHeight);
+        }
+      }else{
+        next.x=clamp(x+dx,0,geometry.width-w);
+        next.y=clamp(y+dy,0,geometry.height-h);
+      }
+      return next;
+    }
+    async function apply(next){
+      if(!await positionObject(before,next)) place(before);
+      else $("slide-objects")?.querySelector('[data-object="'+id+'"]')?.focus({preventScroll:true});
+    }
+    control.onpointerdown=e=>{
+      if(e.button!==0 || !e.isPrimary || busy) return;
+      e.preventDefault();
+      const toggle=e.ctrlKey || e.metaKey || objectFormat.collecting;
+      pointerFocus=true;
+      control.focus({preventScroll:true});
+      pointerFocus=false;
+      if(objectFormat.grouped && control.classList.contains("object-selected") && !e.ctrlKey && !e.metaKey){
+        control.setPointerCapture(e.pointerId);
+        drag={id:e.pointerId,x:e.clientX,y:e.clientY,bounds:layer.getBoundingClientRect(),group:groupMove(),toggle};
+        return;
+      }
+      objectFormat.select(String(id),toggle);
+      if(toggle) return;
+      control.setPointerCapture(e.pointerId);
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,resize:e.target===grip,bounds:layer.getBoundingClientRect(),next:before};
+    };
+    control.onpointermove=e=>{
+      if(!drag || drag.id!==e.pointerId) return;
+      const dx=Math.round((e.clientX-drag.x)*geometry.width/drag.bounds.width);
+      const dy=Math.round((e.clientY-drag.y)*geometry.height/drag.bounds.height);
+      if(drag.group){
+        if(!drag.moved && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<3) return;
+        drag.moved=true;
+        drag.group.preview(dx,dy);
+        return;
+      }
+      drag.next=change(dx,dy,drag.resize,e.shiftKey);
+      place(drag.next);
+    };
+    control.onpointerup=e=>{
+      if(!drag || drag.id!==e.pointerId) return;
+      const {next,group,moved,toggle}=drag;
+      drag=null;
+      if(!group) apply(next);
+      else if(moved) group.finish(id);
+      else objectFormat.select(String(id),toggle);
+    };
+    function cancelDrag(){
+      if(drag?.group) drag.group.preview(0,0);
+      else if(drag) place(before);
+      drag=null;
+    }
+    control.onlostpointercapture=cancelDrag;
+    control.onkeydown=e=>{
+      if(e.key==="Escape"){
+        cancelDrag();
+        objectFormat.select("");
+        control.blur();
+        return;
+      }
+      if(drag || busy) return;
+      if(e.key===" " && (objectFormat.collecting || e.ctrlKey || e.metaKey)){
+        e.preventDefault();
+        objectFormat.select(String(id),true);
+        return;
+      }
+      if(e.ctrlKey || e.metaKey || !control.classList.contains("object-selected")) return;
+      const delta={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]}[e.key];
+      if(!delta) return;
+      e.preventDefault();
+      const step=e.shiftKey?360000:36000;
+      if(objectFormat.grouped){
+        if(e.altKey) return;
+        const group=groupMove();
+        group.preview(delta[0]*step,delta[1]*step);
+        group.finish(id);
+      }else apply(change(delta[0]*step,delta[1]*step,e.altKey,false));
+    };
+  }
+}
+
+// 標題側欄按需讀取。定位沿用文件引擎回傳的段落位移，表格也佔用編輯區的列數。
+function installWordOutline(){
+  const [name,filter,all,level,empty,none,more,reload,close]=({
+    zh:"導覽窗格|搜尋標題|所有層級|顯示至第 # 層|文件中尚無大綱標題。|已載入的標題中沒有符合項目。|載入更多標題|重新整理|關閉",
+    ja:"ナビゲーション|見出しの検索|すべてのレベル|レベル # まで|見出しがありません。|一致する見出しがありません。|さらに読み込む|更新|閉じる",
+    ko:"탐색 창|제목 검색|모든 수준|수준 #까지|제목이 없습니다.|일치하는 제목이 없습니다.|더 보기|새로 고침|닫기"
+  }[locale] || "Navigation Pane|Search headings|All levels|Through level #|No headings in this document.|No matching headings loaded.|Load more headings|Refresh|Close").split("|");
+  function element(tag,id,label){
+    const el=makeElement(tag);
+    if(id) el.id=id;
+    if(label) aria(el,"label",label);
+    return el;
+  }
+  const main=document.querySelector("main");
+  const toggle=element("button","word-navigation"),pane=element("nav","word-outline",name);
+  const header=element("div"),heading=element("strong"),refresh=element("button","outline-refresh",reload);
+  const dismiss=element("button","outline-close",close),input=element("input","outline-filter",filter);
+  const depth=element("select","outline-depth",all),list=element("div","outline-list");
+  const next=element("button","outline-more"),message=element("small","outline-status");
+  toggle.textContent=heading.textContent=name;
+  aria(toggle,"controls",pane.id);
+  input.type="search";
+  input.placeholder=filter;
+  depth.add(new Option(all,9));
+  for(let i=1;i<=8;i++) depth.add(new Option(level.replace("#",i),i));
+  next.textContent=more;
+  refresh.textContent="↻";
+  refresh.title=reload;
+  dismiss.textContent="×";
+  dismiss.title=close;
+  header.append(heading,refresh,dismiss);
+  pane.append(header,input,depth,list,message,next);
+  $("edit-panel").before(pane);
+  $("view-tools").prepend(toggle);
+  let rows=[],cursor=null,stale=false;
+  function reset(){
+    rows=[];
+    cursor=null;
+    list.replaceChildren();
+    next.hidden=true;
+    message.textContent="";
+  }
+  function display(open){
+    pane.hidden=!open;
+    main.classList.toggle("with-outline",open);
+    aria(toggle,"pressed",open);
+  }
+  function sync(){
+    toggle.hidden=(view?.format || editorFormat)!=="docx";
+    toggle.disabled=busy || view?.format!=="docx";
+    refresh.disabled=next.disabled=busy;
+    list.inert=busy;
+    if(stale && !busy){
+      stale=false;
+      queueMicrotask(()=>{if(!pane.hidden) load(false);});
+    }
+  }
+  function clear(){
+    reset();
+    display(false);
+    input.value="";
+    depth.value="9";
+  }
+  function highlight(){
+    if(pane.hidden || !view) return;
+    const offset=view.offset+block.selectedIndex;
+    const active=rows.findLast(row=>row.offset<=offset);
+    const previous=list.querySelector("[aria-current]");
+    if(previous) previous.removeAttribute("aria-current");
+    if(active) aria(active.button,"current","location");
+  }
+  function render(){
+    const query=input.value.trim().normalize("NFKC").toLocaleLowerCase();
+    let matches=0;
+    for(const row of rows){
+      const title=changes.get("1:"+row.id)?.text ?? row.text;
+      row.button.textContent=title.slice(0,256)+(title.length>256 || (row.truncated && title===row.text)?"…":"");
+      row.button.hidden=row.level>Number(depth.value) || !title.normalize("NFKC").toLocaleLowerCase().includes(query);
+      if(!row.button.hidden) matches++;
+    }
+    message.textContent=matches?"":rows.length?none:empty;
+    next.hidden=cursor==null;
+    highlight();
+  }
+  async function jump(row){
+    if(busy || !commit()) return;
+    const index=view.blocks.findIndex(b=>b.id===row.id);
+    if(index<0){
+      if(!await operation("page",{part:1,offset:row.offset},row.id)) return;
+    }else{
+      block.selectedIndex=index;
+      showBlock();
+      showPreview(null);
+    }
+    if(view.blocks[block.selectedIndex]?.id!==row.id) return;
+    $("slide-draft").querySelector("[aria-current]")?.scrollIntoView({block:"nearest"});
+    editor.focus({preventScroll:true});
+    editor.setSelectionRange(0,0);
+  }
+  async function load(append){
+    if(busy || view?.format!=="docx" || !commit()) return;
+    busy=true;
+    enable();
+    message.textContent=t[24];
+    try{
+      const data=parse(await host.postMessage("page\n"+payload({outline:true,offset:append?cursor:0})));
+      if(!Array.isArray(data?.outline)) throw Error(t[26]);
+      if(!append) reset();
+      cursor=data.next_offset;
+      for(const row of data.outline){
+        const button=element("button");
+        button.dataset.level=row.level;
+        button.style.paddingInlineStart=8+Math.min(7,row.level-1)*12+"px";
+        button.onclick=()=>jump(row);
+        row.button=button;
+        rows.push(row);
+        list.append(button);
+      }
+      render();
+    }catch(error){message.textContent=error.message;}
+    finally{busy=false;enable();}
+  }
+  toggle.onclick=()=>{display(pane.hidden);if(!pane.hidden) load(false);};
+  dismiss.onclick=()=>display(false);
+  next.onclick=()=>load(true);
+  refresh.onclick=()=>load(false);
+  input.oninput=depth.onchange=render;
+  input.onkeydown=e=>{
+    if(e.key==="Enter" && !e.isComposing) list.querySelector("button:not([hidden])")?.click();
+  };
+  clear();
+  return {clear,sync,highlight,edited(item,outlineChanged){
+    if(pane.hidden) return;
+    if(outlineChanged){
+      // 交由文件引擎重算繼承層級，讓復原及移除直接格式都能回到原本的標題。
+      stale=true;
+      sync();
+      return;
+    }
+    const row=rows.find(row=>row.id===item.id);
+    if(row){row.text=item.text;row.truncated=false;render();}
+  },changed(){
+    if(pane.hidden) return;
+    reset();
+    stale=true;
+  }};
+}
+const wordOutline=installWordOutline();
+listen(editor,"keydown",event=>{
+  const select=$("outline-level");
+  if(select.disabled || event.isComposing || event.shiftKey || !event.altKey ||
+      event.ctrlKey===event.metaKey || !/^Digit[1-9]$/.test(event.code)) return;
+  event.preventDefault();
+  select.value=event.code.slice(-1);
+  select.onchange();
+});
+
+const deck=installDeck();
 enable();
 const runtimeReady = checkRuntime();
+
+// 插入當下的固定值，沿用貼上的文字樣式與復原紀錄。
+function officeInsert(name){
+  if(busy || !view || editor.readOnly) return;
+  const now=new Date();
+  insertSelection(name==="number"?String(view.part):name==="date"?
+    now.toLocaleDateString(document.documentElement.lang):now.toLocaleTimeString(document.documentElement.lang));
+}

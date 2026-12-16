@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"yourdesk/internal/deviceid"
 	"yourdesk/internal/eventqueue"
@@ -42,7 +44,8 @@ func (desktop desktopHost) write(kind, flags byte, x, y uint16) error {
 }
 
 type hostStream struct {
-	caps uint32
+	caps              uint32
+	clip, desktopClip bool
 
 	encoder       videoEncoder
 	lastEncoder   byte
@@ -54,6 +57,8 @@ type hostStream struct {
 }
 
 var keyScans = map[string]uint16{
+	"esc": 1, "return": 28, "ctrl": 29, "command": 125, "super": 125, "win": 125, " ": 57,
+	"up": 103, "left": 105, "right": 106, "down": 108, "numlock": 69, "scrolllock": 70, "printscreen": 99,
 	"escape": 1, "backspace": 14, "tab": 15, "enter": 28, "control": 29, "shift": 42,
 	"alt": 56, "space": 57, "home": 102, "arrowup": 103, "pageup": 104,
 	"arrowleft": 105, "arrowright": 106, "end": 107, "arrowdown": 108, "pagedown": 109,
@@ -63,6 +68,7 @@ var keyScans = map[string]uint16{
 }
 
 func localScan(key string) uint16 {
+	key = strings.ToLower(key)
 	if scan := keyScans[key]; scan != 0 {
 		return scan
 	}
@@ -100,8 +106,25 @@ func rawScan(event rawkey.Event) uint16 {
 	case code >= 1 && code <= 83 && code != 69, code == 86, code == 87, code == 88:
 		return uint16(code)
 	}
-	return map[int]uint16{284: 96, 285: 97, 309: 98, 311: 99, 312: 100, 325: 69, 327: 102, 328: 103, 329: 104, 331: 105, 333: 106, 335: 107, 336: 108, 337: 109, 338: 110, 339: 111, 347: 125, 348: 126, 349: 127}[code]
+	return extendedScans[code]
 }
+
+var extendedScans = map[int]uint16{
+	69: 119, 89: 117,
+	100: 183, 101: 184, 102: 185, 103: 186, 104: 187, 105: 188,
+	106: 189, 107: 190, 108: 191, 109: 192, 110: 193, 118: 194,
+	284: 96, 285: 97, 309: 98, 311: 99, 312: 100, 325: 69, 327: 102, 328: 103, 329: 104, 331: 105, 333: 106, 335: 107, 336: 108, 337: 109, 338: 110, 339: 111, 347: 125, 348: 126, 349: 127}
+
+// 反向查表共用相同對應，避免兩端掃描碼漂移。
+var pcScans = func() [256]int {
+	var table [256]int
+	for code := 1; code <= 511; code++ {
+		if scan := rawScan(rawkey.Event{Platform: "windows", Code: code}); scan != 0 {
+			table[scan] = code
+		}
+	}
+	return table
+}()
 
 func (input *hostInput) rawKey(desktop desktopHost, event rawkey.Event) error {
 	scan := rawScan(event)
@@ -139,7 +162,7 @@ func (input *hostInput) rawKey(desktop desktopHost, event rawkey.Event) error {
 }
 
 type hostInput struct {
-	held     [128]bool
+	held     [195]bool
 	x, y     uint16
 	buttons  byte
 	position bool
@@ -153,7 +176,19 @@ func (input *hostInput) forward(desktop desktopHost, stream *hostStream, event p
 	case "raw-key-reset":
 		*input = hostInput{}
 		return desktop.write('R', 0, 0, 0)
+	case "clipboard-text":
+		if validClipboard(event.Clipboard) {
+			if err := desktop.write('C', 0, uint16(len(event.Clipboard)), 0); err != nil {
+				return err
+			}
+			_, err := desktop.output.Write(event.Clipboard)
+			return err
+		}
 	case "raw-key":
+		if event.RawKey != nil && event.RawKey.Reset {
+			*input = hostInput{}
+			return desktop.write('R', 0, 0, 0)
+		}
 		if event.RawKey != nil && !event.RawKey.Reset {
 			return input.rawKey(desktop, *event.RawKey)
 		}
@@ -212,6 +247,39 @@ func frameWord(data []byte, offset int) uint16 {
 	return binary.LittleEndian.Uint16(data[offset:])
 }
 
+// 視訊編碼器需要完整影格。桌面只送變動區域時，依序覆寫上次的 RGB 底圖。
+// 桌面座標已套用旋轉，列距仍是整張畫面的寬度。
+func (stream *hostStream) updateVideo(input io.Reader, count byte) error {
+	stride := int(stream.width) * 3
+	if len(stream.rgb) != stride*int(stream.height) || count == 0 || count > 16 {
+		return errors.New("視訊底圖或區塊數無效")
+	}
+	var rect [sharePacketBytes]byte
+	for i := byte(0); i < count; i++ {
+		if _, err := io.ReadFull(input, rect[:]); err != nil {
+			return err
+		}
+		x, y := int(frameWord(rect[:], 0)), int(frameWord(rect[:], 2))
+		w, h := int(frameWord(rect[:], 4)), int(frameWord(rect[:], 6))
+		if w == 0 || h == 0 || x+w > int(stream.width) || y+h > int(stream.height) {
+			return errors.New("視訊更新區塊超出範圍")
+		}
+		offset := y*stride + x*3
+		size := w * 3
+		if size == stride {
+			size *= h
+			h = 1
+		}
+		for row := 0; row < h; row++ {
+			if _, err := io.ReadFull(input, stream.rgb[offset:offset+size]); err != nil {
+				return err
+			}
+			offset += stride
+		}
+	}
+	return nil
+}
+
 func (stream *hostStream) sendRect(desktop desktopHost, peer *p2p.Peer, x, y, w, h uint16, full bool) error {
 	if w == 0 || h == 0 || uint32(x)+uint32(w) > uint32(stream.width) || uint32(y)+uint32(h) > uint32(stream.height) {
 		return errors.New("桌面擷取區塊超出範圍")
@@ -225,6 +293,11 @@ func (stream *hostStream) sendRect(desktop desktopHost, peer *p2p.Peer, x, y, w,
 	if _, err := io.ReadFull(desktop.input, stream.rgb); err != nil {
 		return err
 	}
+	return stream.sendRGB(peer, x, y, w, h, full)
+}
+
+func (stream *hostStream) sendRGB(peer *p2p.Peer, x, y, w, h uint16, full bool) error {
+	count := int(w) * int(h)
 	if full && stream.encoder.gop != 0 && !stream.encoder.disabled && (w|h)&1 == 0 {
 		triedHEVC := stream.encoder.hevc
 		payload, idr, backend := stream.encoder.encode(stream.rgb, w, h)
@@ -293,14 +366,34 @@ func (stream *hostStream) sendRect(desktop desktopHost, peer *p2p.Peer, x, y, w,
 	return nil
 }
 
+func (stream *hostStream) sendVideoFrame(peer *p2p.Peer) (bool, error) {
+	err := stream.sendRGB(peer, 0, 0, stream.width, stream.height, true)
+	if errors.Is(err, p2p.ErrFrameDropped) {
+		return true, nil
+	}
+	return false, err
+}
+
 func (stream *hostStream) capture(desktop desktopHost, peer *p2p.Peer, full bool) (bool, error) {
 	var request [sharePacketBytes]byte
 	request[0], request[1], request[3] = 'F', 1, stream.lastEncoder
-	if stream.encoder.gop != 0 && !stream.encoder.disabled {
-		request[1] = 0
+	// 先透過擷取標頭探測本機桌面，舊版會忽略保留欄位。
+	if !stream.desktopClip {
+		request[6] = 2
+	} else if stream.clip {
+		request[6] = 1
+	}
+	video := stream.encoder.gop != 0 && !stream.encoder.disabled
+	if video {
+		if stream.lastEncoder < 2 {
+			request[1] = 0
+		}
 		stream.encoder.force = full
 	}
-	if full {
+	// 關鍵幀重建的是遠端解碼器的參考畫面。只要本地仍有完整底圖，
+	// 先套用最新變動即可，不必同步讀回整張掃描緩衝區。
+	reuse := video && request[1] == 1
+	if full && !reuse {
 		request[2] = 1
 	}
 	if _, err := desktop.output.Write(request[:]); err != nil {
@@ -310,15 +403,35 @@ func (stream *hostStream) capture(desktop desktopHost, peer *p2p.Peer, full bool
 	if _, err := io.ReadFull(desktop.input, header[:]); err != nil {
 		return false, err
 	}
+	if request[6] == 2 {
+		stream.desktopClip = header[7] == 128
+	}
+	if n := frameWord(header[:], 6); request[6] == 1 && n > 0 {
+		data, err := readClipboard(desktop.input, uint32(n))
+		if err != nil {
+			return false, err
+		}
+		if validClipboard(data) {
+			if err := peer.SendControl(p2p.Control{Type: "clipboard-text", Clipboard: data}); err != nil {
+				return false, err
+			}
+		}
+	}
 	width, height := frameWord(header[:], 2), frameWord(header[:], 4)
 	if width == 0 || height == 0 || width > maxWidth || height > maxHeight {
 		return false, errors.New("分享畫面的解析度不受支援")
+	}
+	if (header[0] == 'D' || (header[0] == 'N' && reuse)) && video && (!reuse || width != stream.width || height != stream.height || len(stream.rgb) != int(width)*int(height)*3) {
+		return false, errors.New("缺少相同尺寸的視訊底圖")
 	}
 	stream.width, stream.height = width, height
 	var rect [sharePacketBytes]byte
 	switch header[0] {
 	case 'N':
-		return false, nil
+		if !full || !reuse {
+			return false, nil
+		}
+		return stream.sendVideoFrame(peer)
 	case 'F':
 		err := stream.sendRect(desktop, peer, 0, 0, width, height, true)
 		if errors.Is(err, p2p.ErrFrameDropped) {
@@ -326,6 +439,12 @@ func (stream *hostStream) capture(desktop desktopHost, peer *p2p.Peer, full bool
 		}
 		return false, err
 	case 'D':
+		if video {
+			if err := stream.updateVideo(desktop.input, header[1]); err != nil {
+				return false, err
+			}
+			return stream.sendVideoFrame(peer)
+		}
 		if header[1] == 0 || header[1] > 16 {
 			return false, errors.New("分享畫面區塊數無效")
 		}
@@ -356,19 +475,20 @@ type capturePacer struct {
 const fastInterval = time.Second / 30
 const normalInterval = time.Second / 15
 
-func (p *capturePacer) next(start, end time.Time, changed, h264, dropped bool) time.Duration {
+func (p *capturePacer) next(start, end time.Time, changed, video, dropped bool) time.Duration {
 	p.last = start
 	if changed {
 		p.activeUntil = end.Add(500 * time.Millisecond)
 	}
-	if dropped || end.Sub(start) > normalInterval {
+	// 啟動硬體編碼器或一次較慢的擷取已由本幀耗時扣抵，只有傳輸壅塞才延長節流。
+	if dropped {
 		p.limitedUntil = end.Add(time.Second)
 	}
 	p.idle = !end.Before(p.activeUntil)
 	interval := normalInterval
 	if p.idle {
 		interval = time.Second / 8
-	} else if h264 && !end.Before(p.limitedUntil) {
+	} else if video && !end.Before(p.limitedUntil) {
 		interval = fastInterval
 	}
 	return max(time.Millisecond, interval-end.Sub(start))
@@ -412,8 +532,11 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 	}
 	defer stopSetup()
 	var negotiated atomic.Uint32
+	var clipRemote atomic.Bool
 	peer, err := p2p.NewHost(setup, client, func(event p2p.Control) {
 		switch event.Type {
+		case "clipboard-capabilities":
+			clipRemote.Store(true)
 		case "video-capabilities":
 			var gop uint32
 			if bytes.IndexByte(event.Codecs, 1) >= 0 || bytes.IndexByte(event.Codecs, 2) >= 0 {
@@ -431,7 +554,10 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 			negotiated.Store(gop)
 		case "raw-key-reset":
 			queue.Reset(event)
-		case "move", "button", "wheel", "key", "raw-key":
+		case "move", "button", "wheel", "key", "raw-key", "clipboard-text":
+			if event.Type == "clipboard-text" && (!clipRemote.Load() || !validClipboard(event.Clipboard)) {
+				return
+			}
 			limit := 0
 			if event.Type == "move" {
 				limit = 64
@@ -457,6 +583,7 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 		return map[string]bool{"requested": true}, nil
 	})
 	var announce, keyboardReady bool
+	var hello time.Time
 	defer func() {
 		if announce {
 			_ = desktop.write('E', 0, 0, 0)
@@ -465,6 +592,8 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 	var stream hostStream
 	defer stream.encoder.close()
 	var input hostInput
+	// 小區塊逐列更新，避免每一列都進行一次系統呼叫。
+	desktop.input = bufio.NewReaderSize(desktop.input, 64*1024)
 	var pace capturePacer
 	tick := time.NewTimer(normalInterval)
 	defer tick.Stop()
@@ -482,6 +611,9 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 			}
 		case command := <-commands:
 			if announce {
+				if command.Type == "clipboard-text" && !stream.desktopClip {
+					continue
+				}
 				if delay, ok := pace.wake(time.Now()); ok {
 					tick.Reset(delay)
 				}
@@ -501,6 +633,12 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 				announce = true
 				connectLimit.Stop()
 			}
+			if stream.desktopClip && time.Since(hello) >= time.Second {
+				if peer.SendControl(p2p.Control{Type: "clipboard-capabilities"}) == nil {
+					hello = time.Now()
+				}
+			}
+			stream.clip = clipRemote.Load() && !hello.IsZero()
 			if !keyboardReady {
 				keyboardReady = peer.SendControl(p2p.Control{Type: "keyboard-capabilities", Platform: "linux"}) == nil
 			}
@@ -694,4 +832,19 @@ func directHost(ctx context.Context, input io.Reader, output io.Writer, secret [
 			cancel()
 		}
 	})
+}
+
+// 沿用 YourDesk 有序控制通道的文字協定，上限取兩端較小的桌面容量。
+const clipboardLimit = 16384
+
+func validClipboard(b []byte) bool {
+	return len(b) > 0 && len(b) <= clipboardLimit && utf8.Valid(b) && bytes.IndexByte(b, 0) < 0
+}
+func readClipboard(r io.Reader, n uint32) ([]byte, error) {
+	if n == 0 || n > clipboardLimit {
+		return nil, errors.New("剪貼簿長度無效")
+	}
+	b := make([]byte, n)
+	_, err := io.ReadFull(r, b)
+	return b, err
 }

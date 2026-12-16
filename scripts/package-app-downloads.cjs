@@ -45,7 +45,13 @@ function applicationAssets(applications) {
 }
 
 function releaseAssets(release) {
-    return [...release.installers,...Object.values(release.packages).flat(),
+    const packages = Object.entries(release.packages).flatMap(([arch, files]) => {
+        const index = release.repositories[arch];
+        const base = index?.path && index.url?.endsWith(index.path)
+            ? index.url.slice(0, -index.path.length) : '';
+        return files.map(file => !file.url && file.path && base ? {...file, url:base+file.path} : file);
+    });
+    return [...release.installers,...packages,
         ...Object.values(release.repositories),...(release.repository_assets??[]),
         ...(release.apple_userland ? [release.apple_userland] : []),...applicationAssets(release.applications)];
 }

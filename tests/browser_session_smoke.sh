@@ -7,7 +7,7 @@ trap 'rm -rf "$TEST_DIR"' EXIT
 REAL_SOCAT=$(command -v socat)
 export TEST_DIR REAL_SOCAT HOME="$TEST_DIR/home" PATH="$TEST_DIR/bin:$PATH"
 mkdir -p "$TEST_DIR/bin" "$TEST_DIR/drm" "$HOME"
-sed "s|/dev/dri/|$TEST_DIR/drm/|g" "$session" > "$TEST_DIR/session"
+sed -e '/^export PATH=/d' -e "s|/dev/dri/|$TEST_DIR/drm/|g" "$session" > "$TEST_DIR/session"
 
 cat > "$TEST_DIR/bin/Xtigervnc" <<'DISPLAY'
 #!/bin/sh
@@ -68,11 +68,23 @@ run_session() {
 # 只將測試程序的裝置路徑指向測試目錄，並用現有字元裝置模擬可讀寫的節點。
 ln -s /dev/null "$TEST_DIR/drm/renderD128"
 ln -s /dev/null "$TEST_DIR/drm/renderD129"
+prefs="$HOME/.config/agenticos-chrome/Default/Preferences"
+mkdir -p "$(dirname "$prefs")"
+echo '{"intl":{"selected_languages":"en-US,en"},"custom":42}' > "$prefs"
 TEST_DRI3_NODE=renderD129 run_session
+grep -Fxq 'https://www.google.com/' "$TEST_DIR/chrome-args"
+perl -MJSON::PP -0777 -e '
+    my $p=decode_json(<>);
+    die unless $p->{custom} == 42 && $p->{homepage} eq "https://www.google.com/" && !$p->{homepage_is_newtabpage};
+    die unless $p->{intl}->{selected_languages} eq $p->{intl}->{accept_languages} &&
+        split(/,/, $p->{intl}->{selected_languages}) >= 12;
+' "$prefs"
+echo '{"intl":{"selected_languages":"en-US,en"}}' > "$prefs"
 printf '%s\n' renderD128 renderD129 | cmp - "$TEST_DIR/display-nodes"
 if grep -Fqx -- --disable-gpu "$TEST_DIR/chrome-args"; then exit 1; fi
 
 run_session
+grep -Fqx '{"intl":{"selected_languages":"en-US,en"}}' "$prefs"
 printf '%s\n' renderD128 renderD129 '' | cmp - "$TEST_DIR/display-nodes"
 grep -Fqx -- --disable-gpu "$TEST_DIR/chrome-args"
 

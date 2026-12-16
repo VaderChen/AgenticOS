@@ -1,0 +1,46 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgenticOS</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.45 system-ui,sans-serif;color:var(--aos-text,#1e2935);--line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,#fff)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--aos-canvas,#f6f9fc)}
+main{padding:16px;max-width:900px;margin:auto}
+header,nav,.row{display:flex;align-items:center;gap:8px}
+header,nav{flex-wrap:wrap}
+h1{font-size:1.3rem;margin:0 auto 0 0}
+h2{font-size:1rem;margin:0 auto 0 0}
+input,button,article,select{font:inherit;color:inherit;border:1px solid var(--line);background:var(--paper);border-radius:8px}
+article{padding:14px}
+button,input,select{padding:7px 10px}
+button,select{cursor:pointer}
+:focus-visible,button:hover{outline:2px solid var(--accent);outline-offset:1px}
+input{width:100%;font-variant-numeric:tabular-nums}
+section{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0}
+.row+.row{margin-top:10px}
+label{flex:1}
+label span{display:block;font-size:.85rem;margin-bottom:4px}
+nav label{flex:none}
+select{max-width:100%}
+output{font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums}
+.stage{height:clamp(112px,calc(100vh - 451px),192px);margin:10px 0;display:grid;place-items:center;background:var(--aos-canvas,#f6f9fc);border-radius:6px}
+.frame{position:relative;background:repeating-linear-gradient(135deg,#94a6ba35 0 4px,transparent 4px 9px);outline:1px solid #8598ac}
+.box{position:absolute;background:linear-gradient(155deg,#2d86be,#244178);outline:1px solid #206acc;overflow:hidden}
+.box:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent 33%,#ffffff70 33% 33.6%,transparent 33.6% 66%,#ffffff70 66% 66.6%,transparent 66.6%),linear-gradient(transparent 33%,#ffffff70 33% 33.6%,transparent 33.6% 66%,#ffffff70 66% 66.6%,transparent 66.6%)}
+b,small{display:block;user-select:all;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+b{font-size:1.16rem}
+small{font-size:.9rem;margin-top:4px}
+#results{margin-bottom:0}
+#error:empty{display:none}
+#error{color:#bc4135}
+[aria-invalid=true]{border-color:#bc4135}
+[hidden]{display:none}
+@media(max-width:550px){section{grid-template-columns:1fr}.stage{height:128px}main{padding:10px}}
+</style></head>
+<body><main>
+<header><h1></h1><button id="swap"></button><button id="reset"></button></header>
+<section id="inputs"></section>
+<nav><label for="preset"></label><select id="preset"></select><label for="anchor"></label><select id="anchor"></select></nav>
+<p id="error" role="alert"></p>
+<section id="results" aria-live="polite"></section>
+</main></body></html>

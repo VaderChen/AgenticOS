@@ -11,6 +11,11 @@ def check(path):
     original = path.read_bytes()
     revision = command("read", path)["revision"]
     for direction, dr, dc, unit, days in [
+        ("up",-1,0,"month_start",["2023-12-31","2024-01-01","2024-02-01","2024-03-01"]),
+        ("left",0,-1,"first_weekday",["2025-01-31","2025-02-03","2025-03-03","2025-04-01"]),
+        ("down",1,0,"first_weekday",["2024-08-17","2024-09-02","2024-10-01","2024-11-01"]),
+        ("right",0,1,"quarter_start",["2024-11-17","2025-01-01","2025-04-01","2025-07-01"]),
+        ("down",1,0,"quarter_end",["2024-09-14","2024-12-31","2025-03-31","2025-06-30"]),
         ("down",1,0,"quarter",["2023-08-31","2023-11-30","2024-02-29","2024-05-31"]),
         ("up",-1,0,"year",["2024-02-29","2025-02-28","2026-02-28","2027-02-28"]),
         ("left",0,-1,"month_end",["2023-12-10","2024-01-31","2024-02-29","2024-03-31"]),
@@ -68,7 +73,7 @@ def check(path):
     edits=[dict(sheet=0,row=1,column=5,input="2024-02-29")]
     req=dict(revision=revision,fill=fill,edits=edits)
     saved=path.read_bytes()
-    for unit in ("quarter","year","month_end","last_weekday"):
+    for unit in ("quarter","year","month_start","first_weekday","quarter_start","quarter_end","month_end","last_weekday"):
         command("update",path,revision=revision,fill=dict(fill,date_step=unit),
                 edits=[dict(edits[0],input="'9999-11-30")],fail=True)
     preview=mcp("spreadsheet_read",path,req)
@@ -83,6 +88,11 @@ def check(path):
     result=command("read",path)
     assert result["cells"][1][5]["display"]=="2024-03-29"
     assert result["cells"][4][5]["display"]=="2024-06-28"
+    fill.update(date_step="quarter_end",column=7,right=7)
+    req=dict(revision=result["revision"],fill=fill,edits=[dict(edits[0],column=7,input="2024-02-12")])
+    assert mcp("spreadsheet_read",path,req)["cells"][1][6]["display"]=="2024-06-30"
+    assert mcp("spreadsheet_update",path,req)["saved"]
+    assert command("read",path)["cells"][4][6]["display"]=="2025-03-31"
     print("季度短月、閏年復原、月底與週末調整、溢位保護和 MCP 寫入通過")
     print("四向日期填滿、閏日、工作日、文字、日期計算、MCP 存檔與重開通過")
 

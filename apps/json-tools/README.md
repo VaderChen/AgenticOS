@@ -2,9 +2,39 @@
 
 在「應用程式庫」的「開發工具」開啟 JSON 工具。將一份 JSON 貼到原文區，按「驗證」檢查語法，按「縮排」或「壓縮」產生可複製的結果。Ctrl + Enter 或 ⌘ + Enter 可快速縮排。原文保留在目前視窗，關閉前請自行儲存需要的內容。
 
+## 陣列排序
+
+在「陣列操作」選擇「升冪排序」或「降冪排序」。升冪先列 `null`、`false`、`true`，再依數值排列數字，最後按 Unicode 碼點排列字串。降冪使用相反順序。兩種模式都會保留等值項目的原始順序和寫法，例如 `1.0`、`1e0` 和 `1`。帶引號的數字仍是字串。若陣列內含物件或子陣列，請先取欄或展平陣列。
+
+```sh
+printf '%s' '[10,1.0,2,1e0]' | agenticos --json-tools sort-asc
+agenticos --local-tool json_tools '{"mode":"sort-desc","text":"[10,1.0,2,1e0]"}'
+```
+
+第一筆輸出 `[1.0,1e0,2,10]`，第二筆結果為 `[10,2,1.0,1e0]`。本機 MCP 的 `json_tools` 與 `--transform` 的 `json` 步驟都接受這兩個模式。
+
+## 展平陣列
+
+貼上多頁 API 回應後，從「陣列操作」下拉選單選擇深度。兩種操作都要求最外層是陣列，並保留原文供再次操作。
+
+| 操作 | 模式 | 輸入 `[[1,2],[],[3,[4]],{"ids":[5,6]}]` 的結果 |
+| --- | --- | --- |
+| 展平一層 | `flat` | `[1,2,3,[4],{"ids":[5,6]}]` |
+| 展平全部 | `flat-deep` | `[1,2,3,4,{"ids":[5,6]}]` |
+
+程式會依原順序移除指定層數的陣列外框，遇到物件就保留完整內容。展平範圍內的空陣列不產生項目。數字字面值、字串跳脫、重複鍵及重複資料都會保留。若需要每個值的 JSON Pointer，請使用「展開路徑」或 `flatten`。
+
+```sh
+agenticos --json-tools flat 回應.json
+printf '%s' '[[{"id":1}],[{"id":2}]]' | agenticos --transform '[{"op":"json","mode":"flat"},{"op":"select","pointer":"/1/id"}]'
+agenticos --local-tool json_tools '{"mode":"flat-deep","text":"[[1],[[2]],3]"}'
+```
+
+第二個範例會先合併兩頁資料，再取出第二筆的 `id`，結果為 `2`。本機 MCP 的 `json_tools` 使用相同的 `mode` 和 `text` 參數。
+
 ## 批次轉換鍵名
 
-將 API 回傳資料貼到原文區，按「鍵名 → camelCase」或「鍵名 → snake_case」。JSONL 面板也提供相同操作。轉換會深入陣列和物件，保留原欄位順序、數字精度、字串內容和 null 值。
+將 API 回傳資料貼到原文區，從「鍵名」選單選擇命名格式。JSONL 面板也提供相同操作。轉換會深入陣列和物件，保留原欄位順序、數字精度、字串內容和 null 值。
 
 ```sh
 printf '%s' '{"HTTPServer2ID":9007199254740993,"users":[{"full_name":"Lin"}]}' | agenticos --json-tools camel-keys
@@ -13,7 +43,15 @@ agenticos --local-tool json_tools '{"mode":"snake-keys","text":"{\"userID\":12}"
 printf '%s' '{"users":[{"first_name":"Lin"}]}' | agenticos --transform '[{"op":"json","mode":"camel-keys"},{"op":"select","pointer":"/users/0/firstName"}]'
 ```
 
-第一個指令輸出 `{"httpServer2Id":9007199254740993,"users":[{"fullName":"Lin"}]}`。MCP 的 `json_tools` 支援 `camel-keys`、`snake-keys`、`camel-keys-jsonl` 和 `snake-keys-jsonl`，參數為 `mode` 和 `text`。
+第一個指令輸出 `{"httpServer2Id":9007199254740993,"users":[{"fullName":"Lin"}]}`。MCP 的 `json_tools` 參數為 `mode` 和 `text`。CLI、MCP 與轉換流程使用相同的模式名稱。逐行處理時加上 `-jsonl`，例如 `kebab-keys-jsonl`。
+
+| 鍵名格式 | 模式 | 原始鍵名 `HTTPServer2ID` 的轉換結果 |
+|---|---|---|
+| camelCase | `camel-keys` | `httpServer2Id` |
+| snake_case | `snake-keys` | `http_server2_id` |
+| PascalCase | `pascal-keys` | `HttpServer2Id` |
+| kebab-case | `kebab-keys` | `http-server2-id` |
+| SCREAMING_SNAKE_CASE | `constant-keys` | `HTTP_SERVER2_ID` |
 
 鍵名可帶前後底線，中間須以英文字母開頭、英數結尾，允許空格、連字號和底線分隔。其他名稱如 `中文名稱`、`db.host` 和 `/a/B` 保留原樣。大小寫、縮寫和分隔符號經正規化後，反向轉換可能無法還原原名。
 
@@ -65,6 +103,17 @@ agenticos --transform '[{"op":"json","mode":"to-columns"}]' < rows.json
 
 本機 MCP 可呼叫 `json_tools`，在 `text` 傳入 JSON 字串，`mode` 選用 `to-columns` 或 `from-columns`。
 
+## 逐項配對
+
+在「比對 / 合併」選擇「逐項配對」，分別貼上 `["名稱","數量"]` 和 `["鉛筆",12]`，按 Ctrl 或 ⌘ + Enter 即可得到 `[["名稱","鉛筆"],["數量",12]]`。若第一份陣列全是字串，還可以使用「鍵值對 → 物件」。
+
+兩份陣列必須等長，空陣列配對得到 `[]`。配對保留重複項目、原始數字和巢狀內容，結果最多 128 層。命令列每份輸入上限 1 MiB，本機工具與 MCP 的 `json_zip` 接受 `text`、`right` 兩個字串，各最多 32 KiB。
+
+```sh
+agenticos --json-tools zip names.json values.json
+printf '%s' '{"names":["名稱","數量"],"values":["鉛筆",12]}' | agenticos --transform '[{"op":"json_zip","pointer":"/names","right":{"pointer":"/values"}},{"op":"json","mode":"from-entries"}]'
+```
+
 ## 物件與鍵值對互轉
 
 按「物件 → 鍵值對」把最外層物件轉成陣列，每一項依序放入鍵名和值。按「鍵值對 → 物件」可反向轉換。這適合核對同名欄位或將物件交給陣列工具處理。例如 `{"a":1,"a":2}` 會得到 `[["a",1],["a",2]]`。
@@ -79,6 +128,37 @@ agenticos --local-tool json_tools '{"mode":"from-entries","text":"[[\"a\",1],[\"
 ```
 
 第三個範例會將欄位順序反轉，得到 `{"b":2,"a":1}`。本機 MCP 工具 `json_tools` 使用相同的 `mode` 與 `text` 參數。
+
+## 依鍵值比對紀錄
+
+在「比對 / 合併」選擇「依鍵值比對」，依序貼上舊資料與新資料。若最外層是陣列，「陣列路徑」留白即可。若資料放在物件的 `items` 欄位，填入 `/items`。
+
+「識別欄位」可填 `/id`，也能用 `["/pid","/start_ticks"]` 組合兩到四個欄位。直接比對字串或整數陣列時，將識別欄位留白。字串 `"1"` 和整數 `1` 視為不同的鍵。整數範圍為 −2⁶³ 至 2⁶⁴−1。每份輸入上限 32 KiB，識別值缺漏、重複或格式不符時會停止比對。
+
+例如將 `[{"id":1,"qty":3},{"id":2,"qty":5}]` 和 `[{"id":2,"qty":5},{"id":1,"qty":7}]` 依 `/id` 比對，結果只有一筆變更。第一筆紀錄移到第二個位置，`pointer` 是 `/qty`，整數差額 `integer_delta` 用字串 `"4"` 表示。單純調換順序不列為變更。
+
+桌面以 JSON 陣列列出差異，Agent 可用 `json_compare_records` 分頁讀取。預覽值超過 128 位元組時只顯示型別，可按 `row` 的新舊索引與相對路徑回查原文。
+
+## 比對兩份陣列
+
+在「比對 / 合併」選擇集合運算，貼上兩份 JSON 陣列後按「預覽結果」。切換集合運算或「串接陣列」會沿用同一份第二陣列。例如原文是 `[3,1,1,2]`，第二份是 `[2,4,3]`。
+
+| 選項 | CLI 與 MCP 的模式 | 結果 |
+| --- | --- | --- |
+| 聯集 | `union` | `[3,1,2,4]` |
+| 交集 | `intersection` | `[3,2]` |
+| 原文獨有 | `difference` | `[1]` |
+| 僅單邊出現 | `symmetric-difference` | `[1,4]` |
+
+四種運算都依出現順序保留首筆，先看原文，再看第二份。比對方式與「資料去重」相同，忽略物件鍵序與字串外空白，保留陣列順序。數字 `1`、`1.0` 和字串 `"1"` 視為不同項目。
+
+```sh
+agenticos --json-tools intersection first.json second.json
+agenticos --local-tool json_set '{"mode":"difference","text":"[3,1,1,2]","right":"[2,4,3]"}'
+echo '{"a":[3,1,1,2],"b":[2,4,3]}' | agenticos --transform '[{"op":"json_set","mode":"symmetric-difference","pointer":"/a","right":{"pointer":"/b"}}]'
+```
+
+桌面與 `--json-tools` 每份陣列最多 1 MiB，其中一份檔名可用 `-` 讀取標準輸入。本機 MCP 的 `json_set` 與 `--local-tool` 參數相同，`text`、`right` 各接受最多 32 KiB 的 JSON 字串。資料流程每步輸入與結果各限 256 KiB。
 
 ## 串接陣列
 
@@ -515,3 +595,16 @@ printf '%s' '[1,true]' | agenticos --transform '[{"op":"json","mode":"summary"}]
 ```
 
 MCP 使用同一個 `json_tools` 工具和參數。`values` 包含根值，等於 `objects`、`arrays`、`strings`、`numbers`、`booleans`、`nulls` 的總和。鍵名只計入 `keys`，同名欄位逐次計算。`max_depth` 計算最深的容器層數。第一個範例有 2 個鍵、3 個值，最深為 2 層。
+
+## 每組總筆數與不重複人數
+
+在批次處理中選「分組計數」或「分組保留明細」，再勾選「統計不重複值」。例如以 `/team` 分組，統計路徑填 `/user/id`，同一人重複出現時，每筆都計入 `count`，但該人在同組的 `distinct_count` 只計一次。
+
+```sh
+printf '%s' '[{"team":"A","user":{"id":1}},{"team":"A","user":{"id":1}},{"team":"A","user":{"id":2}}]' |
+  agenticos --transform '[{"op":"group_count","fields":[{"name":"team","pointer":"/team"}],"distinct_pointer":"/user/id"}]'
+```
+
+結果為 `[{"team":"A","count":3,"distinct_count":2}]`。Agent 的 `transform_tool_result` 和 MCP 的 `data_pipeline` 可沿用同一組步驟。
+
+路徑相對於每筆資料，留空代表整筆純量。缺欄、物件或陣列會報錯。`null` 算一種值，與字串 `"null"` 分開計算。數字沿用原始寫法，`1`、`1.0` 和 `"1"` 分別計數。啟用時不可將分組欄命名為 `distinct_count`。

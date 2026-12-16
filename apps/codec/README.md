@@ -5,7 +5,12 @@
 ## 格式
 
 - `utf8` 使用嚴格的 UTF-8 驗證。若原始資料包含無效位元組，請選擇十六進位查看。
+- `utf16le-hex` 和 `utf16be-hex` 將文字轉成小端或大端 UTF-16 十六進位，也能反向解碼。例如「A中」分別得到 `41002D4E` 和 `00414E2D`。可輸入空格、定位字元或換行。缺少半個字元或代理對不完整時會顯示錯誤。
 - `base64` 使用標準字母表及必要的等號填補。`base64url` 使用網址安全字母表，省略等號。
+- `base58` 使用 Bitcoin 字母表，區分大小寫，保留前置零。每筆上限為 4096 個原始位元組，請勿輸入空白、0、O、I 或 l。格式不含 Multibase 前綴或 Base58Check 校驗碼。
+- `ascii85` 採用 Adobe 字母表，四個零位元組縮寫成 `z`。可讀取帶有 `<~` 和 `~>` 的資料及分行文字，輸出省略外框。展開後上限為 1 MiB。
+- `base85` 使用 Git 的 Base85 字母表，保留大小寫，輸入不可含空白。兩種格式都不填補尾組。透過 CLI 可執行 `agenticos --codec ascii85 base85` 轉換，MCP 的 `data_codec` 和 `data_checksums` 也接受相同格式名稱。
+- `z85` 使用 [ZeroMQ Z85](https://rfc.zeromq.org/spec/32/) 字母表。每 4 個位元組轉為 5 個字元，不自動補齊，解碼時不接受空白。選擇十六進位輸入 `864FD26FB559F75B`，轉成 Z85 會得到 `HelloWorld`。命令列可用 `printf %s HelloWorld | agenticos --codec z85 hex`。校驗碼工具和 MCP 的 `data_checksums` 可選 `z85`，計算解碼後位元組的 SHA-256 與 CRC-32。
 - `base32` 使用 A 到 Z 和 2 到 7。`base32hex` 使用 0 到 9 和 A 到 V。兩者都接受大小寫、空格、定位字元及換行，輸出使用大寫。輸入須保留結尾的 `=`，長度、填補位置或尾端未使用的位元有誤時會拒絕轉換。
 - `hex` 每兩個十六進位數字表示一個位元組。十六進位及兩種 Base64 輸入都可含空格、定位字元和換行。
 - `url` 轉換單一網址元件，空格編為 `%20`，加號編為 `%2B`。解碼時保留原有加號。
@@ -135,3 +140,22 @@ printf '%s' 'foobar' | agenticos --codec utf8 base32 | agenticos --checksums --f
 MCP 的 `data_codec` 和 `data_checksums` 也支援兩種 Base32 格式。將 `{"text":"MZXW6YTBOI======","from":"base32","to":"base32hex"}` 傳給 `data_codec`，會得到 `{"text":"CPNMUOJ1E8======","bytes":16}`。若要校驗解碼後的資料，呼叫 `data_checksums` 並傳入 `{"text":"CPNMUOJ1E8======","from":"base32hex","expected":""}`。
 
 桌面和命令列每次輸入最多 1 MiB，Agent 文字參數最多 32 KiB。需要逐位元組保留換行的檔案請走命令列。編碼結果可逆，請勿用來保護密碼或其他機密。
+
+## 轉換和核對 Base58
+
+在編解碼工具選擇十六進位輸入和 Base58 輸出。輸入 `000001` 會得到 `112`，按「交換」可還原。校驗碼工具選擇 Base58 時，會對解碼後的位元組計算 SHA-256 及 CRC-32。
+
+```sh
+printf %s 000001 | agenticos --codec hex base58
+printf %s 112 | agenticos --checksums --from base58 --json
+agenticos --local-tool data_codec '{"text":"112","from":"base58","to":"hex"}'
+```
+
+MCP 使用 `data_codec` 轉換、`data_checksums` 校驗。管線的 `codec` 步驟也接受 `base58`。
+
+
+## 轉換 UTF-16 檔案
+
+使用 `agenticos --codec utf16le utf8 報表.txt > 報表-UTF8.txt` 讀取小端檔案。反向可用 `agenticos --codec utf8 utf16le 報表-UTF8.txt > 副本.txt`。處理大端檔案時將 `utf16le` 改為 `utf16be`。請先確認位元組順序，輸出另存新檔。轉換會保留原有的 BOM 字元和換行，不自動猜測順序或加入 BOM。
+
+桌面、MCP 的 `data_codec` 和 `--transform` 管線使用可貼上的十六進位格式。例如 `agenticos --local-tool data_codec '{"from":"utf16le-hex","to":"utf8","text":"4100 2D4E"}'` 可還原「A中」。原始二進位格式 `utf16le` 和 `utf16be` 限命令列 `--codec` 使用。

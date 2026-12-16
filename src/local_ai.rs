@@ -11,6 +11,18 @@ pub(crate) mod benchmark;
 pub(crate) mod status;
 pub mod performance;
 
+/// 桌面及遠端共用的功能開關，不停止兩者共用的推論服務。
+pub(crate) enum Feature { Chat, Images }
+impl Feature {
+    pub(crate) fn enabled(self) -> bool {
+        let marker = match self {
+            Self::Chat => "/etc/agenticos-local-chat.disabled",
+            Self::Images => "/etc/agenticos-local-images.disabled",
+        };
+        matches!(std::fs::symlink_metadata(marker), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
+}
+
 /// 長上下文站台可以放寬本地生成時限，與遠端供應商的連線設定分開。
 pub(crate) fn generation_timeout(default: std::time::Duration) -> std::time::Duration {
     #[cfg(target_os = "linux")]
@@ -132,12 +144,15 @@ impl LocalModel {
             .unwrap_or_else(|| self.profile())
     }
 
-    pub(crate) fn installed(&self, root: &std::path::Path) -> bool {
+    pub(crate) fn files_at(&self, root: &std::path::Path) -> impl Iterator<Item = (std::path::PathBuf, u64)> {
         let dir = if self.id == DEFAULT_ID { root.to_owned() } else { root.join(&self.id) };
-        !self.files.is_empty() && self.files.iter().all(|f| {
-            let path = dir.join(f.path.rsplit('/').next().unwrap_or_default());
+        self.files.iter().map(move |f| (dir.join(f.path.rsplit('/').next().unwrap()), f.bytes))
+    }
+
+    pub(crate) fn installed(&self, root: &std::path::Path) -> bool {
+        !self.files.is_empty() && self.files_at(root).all(|(path, bytes)| {
             path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0 &&
-                (m.len() == f.bytes || path.is_symlink()))
+                (m.len() == bytes || path.is_symlink()))
         })
     }
 

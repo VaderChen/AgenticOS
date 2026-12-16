@@ -48,7 +48,28 @@ async function check(engine){
         if(locale==="zh-TW")assert.equal(invoke(["--transform",steps],text),expected);
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       }
+      await page.check("#distinct-enabled");
+      await page.fill("#distinct-pointer","/u");
+      const values=['"甲"','"\\u7532"','1','1.0','null','null','"null"','9007199254740992','9007199254740993'];
+      const inputs=values.map(v=>rows[0].slice(0,-1)+',"u":'+v+'}');
+      await page.selectOption("#format","array");
+      await page.fill("#rows-pointer","");
+      await page.fill("#source","["+inputs.join(",")+"]");
+      await page.click("#project");
+      const summary='[{"key":"乙","id":9007199254740993,"count":9,"distinct_count":7}]';
+      assert.equal(await page.inputValue("#result"),summary);
+      await page.click("#steps");
+      const distinctSteps=await page.inputValue("#result");
+      assert.equal(JSON.parse(distinctSteps)[0].distinct_pointer,"/u");
+      assert.equal(invoke(["--transform",distinctSteps],await page.inputValue("#source")),summary);
+      await page.selectOption("#shape","group-rows");
+      await page.click("#project");
+      assert.equal(await page.inputValue("#result"),summary.slice(0,-2)+',"rows":['+inputs.join(",")+']}]');
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.uncheck("#distinct-enabled");
+      await page.selectOption("#shape",{index:0});
       await page.uncheck("#group-count");
+      assert.ok(await page.isHidden("#distinct"));
       await page.selectOption("#shape","group-rows");
       assert.ok(await page.isHidden("#group-count"));
       const event=rows[0].slice(0,-1)+',"unselected":1e999,"dup":1,"dup":2}';

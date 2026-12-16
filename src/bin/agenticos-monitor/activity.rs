@@ -412,10 +412,10 @@ fn process_io(directory: &File) -> ProcessIo {
 }
 
 #[derive(serde::Serialize)]
-struct PageFaults {
-    minor: Option<u64>,
+pub(super) struct PageFaults {
+    pub(super) minor: Option<u64>,
     children_minor: Option<u64>,
-    major: Option<u64>,
+    pub(super) major: Option<u64>,
     children_major: Option<u64>,
 }
 
@@ -430,7 +430,7 @@ impl PageFaults {
     }
 }
 
-fn page_faults(stat_after_name: &str) -> PageFaults {
+pub(super) fn page_faults(stat_after_name: &str) -> PageFaults {
     // 第 3 欄起算；第 10 至 13 欄依序為 minflt、cminflt、majflt、cmajflt。
     let mut fields = stat_after_name.split_ascii_whitespace().skip(7);
     let mut next = || fields.next().and_then(|value| value.parse().ok());

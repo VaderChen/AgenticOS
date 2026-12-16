@@ -240,6 +240,8 @@ pub struct Session {
     #[cfg(any(target_os = "linux", test))]
     followups_enabled: bool,
     provider_model: String,
+    provider_kind: Option<crate::provider::Kind>,
+    provider_revision: Option<[u8;32]>,
     pub observer: Option<Sender<Frame>>,
     device: Value,
     kernel: Vec<Tool>,
@@ -298,6 +300,8 @@ impl Session {
             #[cfg(any(target_os = "linux", test))]
             followups_enabled: false,
             provider_model: String::new(),
+            provider_kind: None,
+            provider_revision: None,
             observer: None,
             device: Value::Null,
             kernel: vec![],
@@ -317,17 +321,29 @@ impl Session {
     }
     pub fn load_linux_provider(&mut self) -> Result<()> {
         self.native_provider = true;
-        let path = crate::provider::path();
-        if let Some(p) = crate::provider::Provider::load(&path)? {
-            let base = url::Url::parse(&p.base)?;
-            self.provider_model = p.model.clone();
-            self.provider = Some((
-                base.host_str().unwrap_or("API").into(),
-                p.into_model(self.api.client.clone())?,
-            ));
+        self.apply_provider(crate::provider::ProviderManager::current()?)
+    }
+    fn apply_provider(&mut self, manager: crate::provider::ProviderManager) -> Result<()> {
+        let revision = manager.revision();
+        if let Some(active) = manager.connect(self.api.client.clone())? {
+            self.provider = Some((active.host, active.backend));
+            self.provider_model = active.model;
+            self.provider_kind = Some(active.kind);
         } else {
             self.provider = None;
+            self.provider_kind = None;
             self.provider_model.clear();
+        }
+        self.provider_revision = Some(revision);
+        Ok(())
+    }
+    // 桌面、App 和遠端都在新回合開始時核對。同一回合的工具結果不跨供應商傳遞。
+    fn refresh_provider(&mut self) -> Result<()> {
+        let Some(revision) = self.provider_revision else {return Ok(())};
+        let manager = crate::provider::ProviderManager::current()?;
+        if manager.revision() != revision {
+            self.apply_provider(manager)?;
+            self.publish_chat_model()?;
         }
         Ok(())
     }
@@ -787,6 +803,10 @@ impl Session {
             }
         }
         self.wire.send(CONVERSATION_EDIT, &levels)?;
+        if self.native_provider {
+            let kind = self.provider_kind.map(|k| k.id()).unwrap_or("");
+            self.wire.send(CONVERSATION_EDIT, &format!("desktop-provider\t{kind}"))?;
+        }
         self.publish_installed_models()
     }
 
@@ -836,6 +856,7 @@ impl Session {
         self.notifications_view()?;
         self.wire.send(CONVERSATION_EDIT, "ready")?;
         self.wire.send(CONVERSATION_EDIT, "resume-search")?;
+        self.wire.send(CONVERSATION_EDIT, "parked-search")?;
         self.wire.send(CONVERSATION_EDIT, "reply-queue")?;
         self.wire.send(CONVERSATION_EDIT, "archive-search")?;
         self.wire.send(CONVERSATION_EDIT, "context-compaction")?;
@@ -1041,7 +1062,7 @@ impl Session {
             && p.installed && p.native.is_none() && p.rendered_view.is_none()
             && crate::agent::local_tools::manifest(id)? == p.manifest
         {
-            let role = if id == crate::regex_lab::ID { "regex" } else { "copy-only" };
+            let role = match id { crate::regex_lab::ID => "regex", crate::rea::ID => "rea", _ => "copy-only" };
             self.wire.send(crate::wire::APP_DOCUMENT, role)?;
         }
         if crate::table_tools::trusted(p) {
@@ -2303,6 +2324,7 @@ impl Session {
         if q.trim().is_empty() {
             return Ok(());
         }
+        self.refresh_provider()?;
         self.require_prompt_provider(q)?;
         for (prefix, run) in [("/plan ", false), ("/task ", true)] {
             if let Some(goal) = q.strip_prefix(prefix) {
@@ -2330,6 +2352,7 @@ impl Session {
         &mut self, thread: &str, prompt: &str, new: bool, fork: Option<(&str, usize)>,
     ) -> Result<PendingReply> {
         ensure!(self.record_until.is_none(), fault("reply_busy"));
+        self.refresh_provider()?;
         if new {
             ensure!(thread.len() == 22 && thread.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')),
                 fault("reply_thread_changed"));
@@ -2688,6 +2711,7 @@ impl Session {
         Ok(())
     }
     fn temporary_query(&mut self, q: String) -> Result<()> {
+        self.refresh_provider()?;
         if q.trim().is_empty() {
             return Err(fault("no_speech"));
         }
@@ -2870,6 +2894,7 @@ impl Session {
                     request
                 } else { &v["desktop-ask\t".len()..] };
                 let (level, prompt) = request.split_once('\t').context("invalid_request")?;
+                self.refresh_provider()?;
                 // 送出與點選之間模型可能已切換。失效選項回到自動，保留原提問。
                 let effort = self.provider.as_ref()
                     .filter(|(_, model)| model.supports_effort(level)).map(|_| level);
@@ -2890,7 +2915,7 @@ impl Session {
             TOOL_LOG if v == "z\tprobe" => self.wire.send(TOOL_LOG, "z\tcapability")?,
             TOOL_LOG if v.starts_with("z\t") => self.export_tool_result(&v[2..], 'z')?,
             TOOL_LOG => {
-                let page = if matches!(v.as_bytes(), [b'c' | b'p' | b'k', b'\t', ..]) {
+                let page = if matches!(v.as_bytes(), [b'c' | b'm' | b'p' | b'k', b'\t', ..]) {
                     crate::agent::tool_catalog_frame(
                         v, &self.kernel, self.device["kernel"].as_str() == Some("Linux"),
                     )

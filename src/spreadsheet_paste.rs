@@ -122,6 +122,10 @@ enum DateStep {
     Month,
     Quarter,
     Year,
+    MonthStart,
+    FirstWeekday,
+    QuarterStart,
+    QuarterEnd,
     MonthEnd,
     LastWeekday,
 }
@@ -159,18 +163,32 @@ impl DateSeries {
             DateStep::Month => self.start.checked_add_months(Months::new(period)),
             DateStep::Quarter => self.start.checked_add_months(Months::new(3 * period)),
             DateStep::Year => self.start.checked_add_months(Months::new(12 * period)),
-            DateStep::MonthEnd | DateStep::LastWeekday => {
-                // 下一期之後的月初往前一天，必要時再退至週五。
-                let end = self.start.with_day(1)
-                    .and_then(|first| first.checked_add_months(Months::new(period + 1)))
-                    .and_then(|first| first.pred_opt())
+            DateStep::MonthStart | DateStep::FirstWeekday | DateStep::MonthEnd
+            | DateStep::LastWeekday | DateStep::QuarterStart | DateStep::QuarterEnd => {
+                // 先定位目標期間的首日。季以曆年為準，從來源所在季度起算。
+                let quarterly = matches!(self.step, DateStep::QuarterStart | DateStep::QuarterEnd);
+                let months = if quarterly { 3 * period - self.start.month0() % 3 } else { period };
+                let first = self.start.with_day(1)
+                    .and_then(|date| date.checked_add_months(Months::new(months)))
                     .context("填滿日期超出範圍")?;
-                let back = if matches!(self.step, DateStep::LastWeekday) {
-                    end.weekday().number_from_monday().saturating_sub(5)
-                } else {
-                    0
-                };
-                end.checked_sub_days(Days::new(u64::from(back)))
+                match self.step {
+                    DateStep::MonthStart | DateStep::QuarterStart => Some(first),
+                    DateStep::FirstWeekday => {
+                        let weekday = first.weekday().number_from_monday();
+                        first.checked_add_days(Days::new(if weekday > 5 { u64::from(8 - weekday) } else { 0 }))
+                    }
+                    _ => {
+                        let end = first.checked_add_months(Months::new(if quarterly { 3 } else { 1 }))
+                            .and_then(|date| date.pred_opt())
+                            .context("填滿日期超出範圍")?;
+                        let back = if matches!(self.step, DateStep::LastWeekday) {
+                            end.weekday().number_from_monday().saturating_sub(5)
+                        } else {
+                            0
+                        };
+                        end.checked_sub_days(Days::new(u64::from(back)))
+                    }
+                }
             }
             DateStep::Week => self.current.checked_add_days(Days::new(7)),
             DateStep::Day => self.current.succ_opt(),
@@ -203,6 +221,8 @@ pub(super) struct Fill {
     trend: bool,
     #[serde(default)]
     blanks_only: bool,
+    #[serde(default)]
+    nearest: bool,
     cycle: Option<i32>,
     #[serde(default)]
     serial: bool,
@@ -216,6 +236,27 @@ enum TextMode {
     Compact,
     Upper,
     Lower,
+    Halfwidth,
+    Fullwidth,
+    Number,
+}
+
+// 僅接受無分隔符號的十進位文字，避免誤轉料號與超過試算表精度的識別碼。
+pub(super) fn decimal_input(text: &str) -> Option<String> {
+    let text = text.trim();
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (whole, fraction) = match digits.split_once('.') {
+        Some((_, "")) => return None,
+        Some(parts) => parts,
+        None => (digits, ""),
+    };
+    if whole.is_empty() || (whole.len() > 1 && whole.starts_with('0'))
+        || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit())
+        || whole.trim_start_matches('0').len() + fraction.len() > 15
+    {
+        return None;
+    }
+    Some(text.parse::<f64>().ok()?.to_string())
 }
 
 #[derive(Deserialize)]
@@ -244,7 +285,7 @@ impl TextTransform {
         let mut edits = Vec::new();
         for r in row..=bottom {
             for c in column..=right {
-                // 只處理文字常數，保留引號，避免把料號或等號開頭的文字解讀為數字或公式。
+                // 只處理文字常數，明確選擇轉為數值時才移除文字引號。
                 let (raw, formula) = transfer_input(workbook, sheet, r, c)?;
                 if formula { continue; }
                 let Some(text) = raw.strip_prefix('\'') else { continue };
@@ -253,9 +294,22 @@ impl TextTransform {
                     TextMode::Compact => text.split_whitespace().collect::<Vec<_>>().join(" "),
                     TextMode::Upper => text.to_uppercase(),
                     TextMode::Lower => text.to_lowercase(),
+                    TextMode::Halfwidth | TextMode::Fullwidth =>
+                        crate::table_tools::alphanumeric_width(text, matches!(mode, TextMode::Halfwidth)),
+                    TextMode::Number => match decimal_input(text) {
+                        Some(value) => value,
+                        None => continue,
+                    },
                 };
-                if result == text { continue; }
-                let input = if result.is_empty() { result } else { format!("'{result}") };
+                let input = if matches!(mode, TextMode::Number) {
+                    result
+                } else if result == text {
+                    continue;
+                } else if result.is_empty() {
+                    result
+                } else {
+                    format!("'{result}")
+                };
                 bytes += input.len();
                 ensure!(input.len() <= CELL_LIMIT && bytes <= REQUEST_LIMIT, "整理後文字超出大小限制");
                 edits.push(Edit { sheet, row: r, column: c, input, rich_runs: None });
@@ -533,13 +587,14 @@ impl Fill {
             interpolate,
             trend,
             blanks_only,
+            nearest,
             cycle,
             serial,
             date_step,
         } = self;
         ensure!(
-            [series, growth, interpolate, trend, blanks_only, cycle.is_some(), serial, date_step.is_some()].into_iter().filter(|v| *v).count() <= 1,
-            "等差數列、等比數列、線性內插、線性趨勢、只填空白、循環填滿、日期及編號遞增只能選用一種"
+            [series, growth, interpolate, trend, blanks_only, nearest, cycle.is_some(), serial, date_step.is_some()].into_iter().filter(|v| *v).count() <= 1,
+            "等差數列、等比數列、線性內插、線性趨勢、只填空白、就近填滿、循環填滿、日期及編號遞增只能選用一種"
         );
         ensure!(
             coordinate(row, column)
@@ -571,6 +626,7 @@ impl Fill {
         if let Some(period) = cycle {
             ensure!((2..=span).contains(&period), "循環至少兩格，並需保留一格以上的填滿目標");
         }
+        ensure!(!nearest || span > 0, "就近填滿至少需選取兩格");
         let outside = i32::from(span == 0);
         let source_row = if dr < 0 { bottom } else { row } - dr * outside;
         let source_column = if dc < 0 { right } else { column } - dc * outside;
@@ -636,6 +692,20 @@ impl Fill {
                 }
                 continue;
             }
+            // 只記錄原始非空格的位置，按方向推進，避免每個空格都重新掃描整段。
+            let mut anchors = Vec::new();
+            if nearest {
+                for step in 0..=span {
+                    let (value, _) = transfer_input(workbook, sheet, r + dr * step, c + dc * step)?;
+                    if !value.is_empty() {
+                        anchors.push(step);
+                    }
+                }
+                if anchors.is_empty() || anchors.len() == (span + 1) as usize {
+                    continue;
+                }
+            }
+            let mut next = 0;
             let (mut source, mut formula) = transfer_input(workbook, sheet, r, c)?;
             let mut origin = (r, c);
             ensure!(source.len() <= CELL_LIMIT, "來源儲存格過長");
@@ -660,7 +730,7 @@ impl Fill {
             };
             let mut dates = date_step.map(|step| DateSeries::new(workbook, sheet, r, c, &source, step)).transpose()?;
             let mut numbering = serial.then(|| Serial::new(&source)).transpose()?;
-            let first_target = cycle.unwrap_or(if series || growth { 2 } else { 1 });
+            let first_target = cycle.unwrap_or(if nearest { 0 } else if series || growth { 2 } else { 1 });
             for step in first_target..=span.max(1) {
                 let (row, column) = (r + dr * step, c + dc * step);
                 if let Some(period) = cycle {
@@ -669,6 +739,24 @@ impl Fill {
                     origin = (r + dr * phase, c + dc * phase);
                     (source, formula) = transfer_input(workbook, sheet, origin.0, origin.1)?;
                     ensure!(source.len() <= CELL_LIMIT, "來源儲存格過長");
+                } else if nearest {
+                    if anchors.get(next) == Some(&step) {
+                        next += 1;
+                        continue;
+                    }
+                    // 同距離時，選擇從填滿起點先遇到的來源。
+                    let anchor = match (next.checked_sub(1).map(|i| anchors[i]), anchors.get(next)) {
+                        (Some(a), Some(&b)) if b - step < step - a => b,
+                        (Some(a), _) => a,
+                        (None, Some(&b)) => b,
+                        (None, None) => continue,
+                    };
+                    let position = (r + dr * anchor, c + dc * anchor);
+                    if origin != position {
+                        origin = position;
+                        (source, formula) = transfer_input(workbook, sheet, origin.0, origin.1)?;
+                        ensure!(source.len() <= CELL_LIMIT, "來源儲存格過長");
+                    }
                 } else if blanks_only {
                     // 使用原始輸入辨識空格，保留顯示為空字串的公式與文字。
                     let current = transfer_input(workbook, sheet, row, column)?;

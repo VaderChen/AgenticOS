@@ -176,8 +176,8 @@ def _previous_acceleration(path, _revision, digest):
     return json.loads(path.read_text()).get("previous", {}).get(digest, {})
 
 
-def accelerated_executable(stream):
-    """只有可能符合原生加速索引的程式才保留一份完整映像，讓校驗與載入使用相同內容。"""
+def accelerated_executable(stream, *, desktop=False):
+    """完整索引優先。僅主桌面可在更新後，對同一份待載入映像逐項核對原生指令。"""
     path = Path(__file__).with_name("OrbBlitter.json")
     executable = None
     try:
@@ -186,7 +186,8 @@ def accelerated_executable(stream):
         current, previous, lengths, legacy = _acceleration_index(path, revision)
         size = os.fstat(stream.fileno()).st_size
         # 未記錄檔案大小的舊版來自僅支援 128 MiB 以下 ELF 的載入器。
-        if size not in lengths and not (legacy and size <= 128 * 1024 * 1024):
+        reference = current.get("desktopReference") if desktop and size <= 128 * 1024 * 1024 else None
+        if not reference and size not in lengths and not (legacy and size <= 128 * 1024 * 1024):
             return None, {}
         executable = stream.read(size)
         digest = hashlib.sha256(executable).hexdigest()
@@ -196,7 +197,10 @@ def accelerated_executable(stream):
             metadata = _previous_acceleration(path, revision, digest)
             if digest == metadata.get("desktopSHA256"):
                 return executable, metadata
-    except (OSError, ValueError):
+        if reference:
+            from desktop_acceleration import match_desktop
+            return executable, match_desktop(executable, reference)
+    except (OSError, ValueError, KeyError, TypeError, struct.error):
         pass
     return executable, {}
 

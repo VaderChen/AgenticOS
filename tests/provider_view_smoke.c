@@ -1,11 +1,26 @@
 #define _POSIX_C_SOURCE 200809L
 #define AGENTICOS_LINUX
 #define CATALOG_DATA
+#include <stdarg.h>
+#include <string.h>
+#include <sys/stat.h>
+static int image_fixture;
+static int model_stat(const char *path,struct stat *st) {
+  if (!image_fixture) return stat(path,st);
+  if (!strcmp(path,"/opt/agenticos/local-ai/image/qwen-edit/ready") ||
+      !strcmp(path,"/opt/agenticos/local-ai/image/edit/ready")) {
+    *st=(struct stat){.st_ino=6,.st_dev=7};
+    return 0;
+  }
+  return -1;
+}
+#define stat(...) model_stat(__VA_ARGS__)
 #define unlink mock_unlink
 #define access mock_access
 #define fopen mock_fopen
 #define execl mock_execl
 #include "../linux/installer/provider-view.c"
+#undef stat
 #undef unlink
 #undef access
 #undef fopen
@@ -23,8 +38,13 @@ static int bar_width, bar_fill, spinner;
 static const char *phase_text;
 static unsigned copied;
 static bool strata_available, strata_preference;
+static bool chat_installed, chat_disabled, switch_ok;
+static const char *expected_source;
 int mock_access(const char *path, int mode) {
   (void)mode;
+  errno=ENOENT;
+  if (!strcmp(path,"/var/lib/agenticos-local-ai/model-id")) return chat_installed ? 0 : -1;
+  if (!strcmp(path,feature_paths[0])) return chat_disabled ? 0 : -1;
   if (!strata_available) return -1;
   if (!strcmp(path, "/usr/local/sbin/agenticos-install-image") || !strcmp(path, "/usr/local/sbin/agenticos-strata-community") || !strcmp(path, "/usr/local/sbin/agenticos-strata") || !strcmp(path, "/dev/kfd")) return 0;
   return strata_preference && !strcmp(path, "/etc/agenticos-local-ai/engines/inkling-2-mini") ? 0 : -1;
@@ -37,9 +57,48 @@ FILE *mock_fopen(const char *path, const char *mode) {
   rewind(file);
   return file;
 }
+static int model_task;
+static void expect_arg(va_list *list,const char *expected) {
+  const char *actual=va_arg(*list,const char *);
+  if (!actual || strcmp(actual,expected)) _exit(98);
+}
 int mock_execl(const char *path, const char *arg, ...) {
+  if (model_task) {
+    va_list args;
+    va_start(args,arg);
+    if (model_task==1) {
+      if (strcmp(path,"/usr/local/libexec/agenticos-local-ai")) _exit(97);
+      expect_arg(&args,"installed"); expect_arg(&args,"--existing");
+      expect_arg(&args,"qwen3-1.7b"); expect_arg(&args,"local"); expect_arg(&args,"keep");
+    } else {
+      if (strcmp(path,"/opt/agenticos/agenticos")) _exit(96);
+      expect_arg(&args,"--provider-setup"); expect_arg(&args,"remove-model");
+      expect_arg(&args,"installed"); expect_arg(&args,model_task==3 ? "image" : "chat");
+      expect_arg(&args,model_task==3 ? "qwen-edit" : "qwen3-1.7b");
+    }
+    if (va_arg(args,char *)) _exit(95);
+    va_end(args);
+    if (model_task==4) { dprintf(STDOUT_FILENO,"busy\n"); _exit(1); }
+    _exit(0);
+  }
   (void)path;
   (void)arg;
+  /* 模擬供應商程序先讀取完整請求，避免子程序提前離開造成 EPIPE。 */
+  char input[256];
+  if (expected_source) {
+    size_t size=0;
+    ssize_t n;
+    while ((n=read(STDIN_FILENO,input+size,sizeof input-1-size))>0) size+=(size_t)n;
+    input[size]=0;
+    if (*input) {
+      char expected[128];
+      snprintf(expected,sizeof expected,"local\n%s\nkeep\n",expected_source);
+      _exit(!switch_ok || strcmp(input,expected));
+    }
+    dprintf(STDOUT_FILENO,"active\tlocal\tLocal AI · Qwen4-35B-A3B\nretained\t%s\n",expected_source);
+    _exit(0);
+  }
+  while (read(STDIN_FILENO,input,sizeof input)>0) {}
   errno = ENOENT;
   return -1;
 }
@@ -89,6 +148,9 @@ bool monitor_open_process_gpu(unsigned pid, uint64_t start) {
   return pid && start;
 }
 void desktop_invalidate(void) {}
+void desktop_set_mode(enum HomeMode mode) { assert(mode==HOME_AGENT); }
+void windows_reveal_conversation(void) {}
+void terminal_agent_login(const char *id) { assert(!strcmp(id,kinds[kind])); }
 void linux_open_panel(enum WinId id) { assert(id==WIN_LANGUAGE); ++language_opened; }
 void control_hint(struct ControlRect box,unsigned title) { (void)box; (void)title; }
 void window_close(enum WinId id) {
@@ -112,8 +174,95 @@ static void inventory(const char *value) {
 }
 static void tap_navigation(int w,int h) {
   struct ControlRect back=provider_navigation(w,h);
-  assert(back.w==(live?(page==CHOOSE?164:115):(page==CHOOSE?140:40)));
+  assert(back.w==(live?(page==CHOOSE?164:115):(page==CHOOSE?76:40)));
   provider_tap(back.x+back.w/2,back.y+back.h/2,w,h);
+}
+static void finish_model_task(void) {
+  siginfo_t done;
+  assert(worker>0 && waitid(P_PID,(id_t)worker,&done,WEXITED|WNOWAIT)==0);
+  assert(done.si_status==(model_task==4 ? 1 : 0));
+  provider_poll();
+  assert(!worker && op==IDLE);
+  model_task=0;
+}
+static void check_model_table(void) {
+  reset();
+  live=false;
+  strata_available=true;
+  kind=active_kind=LOCAL_LLM;
+  page=LOCAL_AI;
+  op=STATUS;
+  inventory("local-selected\tqwen4-35b-a3b");
+  inventory("local-model\tqwen3-0.6b\tQwen3-0.6B\t428970080\t2048");
+  inventory("local-model\tqwen3-1.7b\tQwen3-1.7B\t1282439264\t4096");
+  inventory("local-model\tqwen4-35b-a3b\tQwen4-35B-A3B\t35184587040\t40960");
+  inventory("local-installed\tqwen3-1.7b");
+  inventory("local-installed\tqwen4-35b-a3b");
+  op=IDLE;
+  const int w=556,h=360;
+  assert(model_state(0)==T_gen_download && model_state(1)==T_gen_select && model_state(2)==T_gen_active);
+  for (int width=526;width<=960;width+=13) {
+    struct ControlRect btn=model_cell(1,MODEL_USE,width,h);
+    struct ControlRect del=model_cell(1,MODEL_REMOVE,width,h);
+    assert(btn.w==del.w && btn.h==del.h && btn.x+btn.w<del.x && del.x+del.w<=width-20);
+    assert(model_cell(1,MODEL_NAME,width,h).w>=130);
+  }
+  struct ControlRect del=model_cell(2,MODEL_REMOVE,w,h);
+  provider_tap(del.x+4,del.y+4,w,h);
+  assert(!model_confirm && error==T_local_model_in_use && !worker);
+  del=model_cell(1,MODEL_REMOVE,w,h);
+  provider_tap(del.x+4,del.y+4,w,h);
+  assert(model_confirm && !error && !primary() && local_index==1);
+  provider_tap(w-40,h-24,w,h);
+  assert(model_confirm && !worker);
+  provider_key(KEY_ENTER,true);
+  assert(!model_confirm && !worker);
+  provider_key(KEY_DELETE,true);
+  provider_key(KEY_ESCAPE,true);
+  assert(!model_confirm && page==LOCAL_AI);
+  for(int pass=0;pass<2;pass++) {
+    unsigned prev=reloaded;
+    model_task=pass==0 ? 4 : 2;
+    provider_key(KEY_DELETE,true);
+    provider_key(KEY_TAB,true);
+    provider_key(KEY_ENTER,true);
+    assert(op==REMOVE_MODEL && !provider_close() && !navigation_visible());
+    provider_key(KEY_ESCAPE,true);
+    assert(op==REMOVE_MODEL && page==LOCAL_AI);
+    finish_model_task();
+    if (!pass) assert(error==T_local_model_busy && model_state(1)==T_gen_select && reloaded==prev);
+    else assert(!error && phase==T_local_model_removed && model_state(1)==T_gen_download && reloaded==prev+1);
+  }
+  local_models[1].installed=true;
+  struct ControlRect use=model_cell(1,MODEL_USE,w,h);
+  model_task=1;
+  provider_tap(use.x+4,use.y+4,w,h);
+  assert(op==INSTALL_LOCAL && phase==T_local_ai_reuse);
+  finish_model_task();
+  assert(model_state(1)==T_gen_active && phase==T_local_ai_ready);
+  op=STATUS;
+  inventory("local-model\tfixture-4\tFourth\t1200\t1024");
+  inventory("local-model\tfixture-5\tFifth\t1200\t1024");
+  op=IDLE;
+  provider_key(KEY_PAGEDOWN,true);
+  assert(local_index==4 && local_offset==4);
+  struct ControlRect back=model_turn_box(w,false);
+  provider_tap(back.x+3,back.y+3,w,h);
+  assert(local_offset==0 && local_index==0);
+  image_fixture=1;
+  choose(IMAGE_CHOICE);
+  assert(image_index==2 && model_state(2)==T_gen_active);
+  del=model_cell(2,MODEL_REMOVE,w,h);
+  provider_tap(del.x+3,del.y+3,w,h);
+  assert(model_confirm);
+  struct ControlRect ok=model_answer_box(w,h,true);
+  model_task=3;
+  provider_tap(ok.x+3,ok.y+3,w,h);
+  assert(op==REMOVE_MODEL && !model_confirm);
+  image_fixture=0;
+  finish_model_task();
+  assert(!error && phase==T_local_model_removed && model_state(2)==T_gen_download);
+  puts("本地模型欄位、共用按鈕、沿用已安裝模型、忙碌與使用中保護、取消與確認移除通過");
 }
 int main(void) {
   const int w = 556, h = 360;
@@ -129,16 +278,59 @@ int main(void) {
     assert(!strcmp(kind_label(IMAGE_CHOICE),tr(T_provider_local_images)));
     assert(strcmp(kind_label(IMAGE_CHOICE),kind_label(LOCAL_LLM)));
     for (int height=300;height<=400;height+=10)
-      assert(choice_y(IMAGE_CHOICE,height)+choice_height(height)<=height-46);
+      assert(choice_y(IMAGE_CHOICE,height)+local_row(height)<=height-46);
+  }
+  for (int k=CODEX;k<=ANTIGRAVITY;k++) {
+    struct ControlRect box=choice_box(k,w,h);
+    provider_tap(box.x+6,box.y+8,w,h);
+    assert(page==ACCOUNT_AGENT && op==ACCOUNT_STATUS && kind==k && !primary());
+    char row[90];
+    snprintf(row,sizeof row,"client\t%s\tmissing\t0",kinds[k]);
+    inventory(row);
+    stop_worker();
+    assert(!primary());
+    struct ControlRect install=agent_box(k,AGENT_PACKAGE,w,h), select=agent_box(k,AGENT_SWITCH,w,h);
+    provider_tap(select.x+10,select.y+10,w,h);
+    assert(op==IDLE && !primary());
+    provider_tap(install.x+10,install.y+10,w,h);
+    assert(op==ACCOUNT_INSTALL && !provider_close());
+    inventory("download\t43");
+    assert(percent==43);
+    stop_worker();
+    op=ACCOUNT_STATUS;
+    snprintf(row,sizeof row,"client\t%s\tsigned-out\t1",kinds[k]);
+    inventory(row);
+    stop_worker();
+    assert(primary());
+    struct ControlRect remove=agent_box(k,AGENT_PACKAGE,w,h);
+    assert(install.x==remove.x && install.y==remove.y && install.w==remove.w && install.h==remove.h);
+    provider_tap(remove.x+4,remove.y+5,w,h);
+    assert(agent_confirm && !primary());
+    provider_key(KEY_ESCAPE,true);
+    assert(!agent_confirm && primary());
+    provider_tap(select.x+10,select.y+10,w,h);
+    assert(op==ACTIVATE && !remove_current);
+    stop_worker();
+    op=ACCOUNT_STATUS;
+    snprintf(row,sizeof row,"client\t%s\tsigned-in\t1",kinds[k]);
+    inventory(row);
+    stop_worker();
+    assert(primary());
+    op=ACCOUNT_STATUS;
+    snprintf(row,sizeof row,"client\t%s\tkey\t1",kinds[k]);
+    inventory(row);
+    stop_worker();
+    assert(!primary() && agent_state[k]==T_agent_key_active);
+    navigate_back();
   }
   locale = 0;
   assert(provider_close());
   web_available = true;
-  for (int height=360; height<=500; height+=2) {
+  for (int height=360; height<=700; height+=2) {
     struct ControlRect http=web_box(0,w,height), https=web_box(1,w,height);
-    assert(http.x+http.w < https.x && https.x+https.w <= w-20);
-    assert(http.y > choice_y(IMAGE_CHOICE,height)+choice_height(height));
-    assert(http.y+43+18 <= height-46);
+    assert(http.x==https.x && http.y+http.h<=https.y && https.x+https.w <= w-20);
+    assert(http.x >= choice_box(LOCAL_LLM,w,height).x+choice_box(LOCAL_LLM,w,height).w);
+    assert(https.y+https.h <= height-46);
   }
   op = WEB_STATUS;
   inventory("https://192.0.2.1:8443 enabled=false running=false");
@@ -151,6 +343,20 @@ int main(void) {
   assert(web_state(0)==T_web_start_only && web_state(1)==T_web_running_only);
   web_running[0]=true;
   web_running[1]=false;
+  for (int i=0;i<2;i++) {
+    struct ControlRect gear=settings_box(web_box(i,w,h),!i);
+    provider_tap(gear.x+15,gear.y+15,w,h);
+    assert(page==WEB_SETTINGS && web_target==i && op==IDLE && *web_url[i]);
+    provider_key(KEY_TAB,true);
+    provider_key(KEY_SPACE,true);
+    assert(op==WEB_CHANGE && !strcmp(web_action,i ? "enable" : "disable"));
+    stop_worker();
+    navigate_back();
+    gear=settings_box(choice_box(i ? IMAGE_CHOICE : LOCAL_LLM,w,h),false);
+    provider_tap(gear.x+15,gear.y+15,w,h);
+    assert(page==(i ? LOCAL_IMAGES : LOCAL_AI));
+    navigate_back();
+  }
   struct ControlRect http = web_box(0,w,h);
   provider_tap(http.x+http.w-14,http.y+15,w,h);
   assert(op == WEB_CHANGE && web_target == 0 && !provider_close());
@@ -166,11 +372,11 @@ int main(void) {
   assert(provider_close());
   assert(!web_available);
   active_kind=CUSTOM;
-  provider_tap(60,choice_y(IMAGE_CHOICE,h)+10,w,h);
+  provider_tap(choice_box(IMAGE_CHOICE,w,h).x+6,choice_y(IMAGE_CHOICE,h)+10,w,h);
   assert(page==LOCAL_IMAGES && active_kind==CUSTOM && !primary());
   strata_available=true;
   assert(primary() && image_index==0);
-  provider_tap(60,104+PITCH+9,w,h);
+  provider_tap(60,LOCAL_TOP+model_pitch(h)+9,w,h);
   assert(image_index==1 && !strcmp(image_choices[image_index].id,"z-image"));
   provider_key(KEY_DOWN,true);
   assert(image_index==2 && !strcmp(image_choices[image_index].id,"qwen-edit"));
@@ -188,7 +394,7 @@ int main(void) {
   op=IDLE;
   tap_navigation(w,h);
   assert(page==CHOOSE && active_kind==CUSTOM);
-  provider_key(KEY_5,true);
+  provider_key(9,true);
   assert(page==LOCAL_IMAGES && !phase);
   strata_available=false;
   for (int install = 0; install < 2; ++install) {
@@ -197,9 +403,9 @@ int main(void) {
     assert(navigation_label() ==
            (install ? T_provider_later : T_cancel_action));
     assert(choice_y(LOCAL_LLM,h) > choice_y(CUSTOM,h) + PITCH);
-    provider_tap(60, choice_y(LOCAL_LLM,h) - 6, w, h);
+    provider_tap(choice_box(LOCAL_LLM,w,h).x+6, choice_y(LOCAL_LLM,h) - 6, w, h);
     assert(page == CHOOSE);
-    provider_tap(60, choice_y(LOCAL_LLM,h) + 12, w, h);
+    provider_tap(choice_box(LOCAL_LLM,w,h).x+6, choice_y(LOCAL_LLM,h) + 12, w, h);
     if (install) {
       assert(page == CHOOSE && choice_count() == 3);
       provider_key(5, true);
@@ -222,6 +428,9 @@ int main(void) {
     inventory("local-model\tqwen3-1.7b\tQwen3-1.7B\t1282439264\t4096");
     inventory("local-model\tqwen4-35b-a3b\tQwen4-35B-A3B\t35184587040\t40960");
     inventory("local-model\tinkling-2-mini\tInkling-2-Mini\t17627940768\t24576");
+    inventory("local-installed\tqwen4-35b-a3b");
+    inventory("local-installed\tbogus");
+    assert(local_models[2].installed && !local_models[0].installed && !local_models[3].installed);
     inventory("local-model\tbogus/path\tBogus\t45\t100");
     op = IDLE;
     assert(primary() && local_count == 4 && local_index == 2);
@@ -244,7 +453,12 @@ int main(void) {
     local_ai_progress_draw(22, 188, 200, phase, percent);
     assert(!strcmp(phase_text, tr(T_local_ai_model)) && bar_width == 200 &&
            bar_fill == 122 && !spinner);
+    bar_width=bar_fill=0;
     local_ai_progress_draw(22, 188, 200, T_local_ai_verify, -1);
+    assert(!bar_width && !bar_fill);
+    unsigned stage=0;
+    int amount=0;
+    assert(local_ai_progress_parse("reuse -1",&stage,&amount) && stage==T_local_ai_reuse && amount==-1);
     assert(!strcmp(phase_text, tr(T_local_ai_verify)) && spinner == 1);
     checking_progress = false;
     strcpy(line, "model 161");
@@ -260,18 +474,18 @@ int main(void) {
     assert(page == LOCAL_AI);
     tap_navigation(w,h);
     assert(page == CHOOSE);
-    provider_key(5, true);
+    provider_key(8, true);
     assert(page == LOCAL_AI);
     provider_key(KEY_ESCAPE, true);
     assert(page == CHOOSE);
-    provider_tap(60, choice_y(CUSTOM,h) + 8, w, h);
+    provider_tap(choice_box(CUSTOM,w,h).x+6, choice_y(CUSTOM,h) + 8, w, h);
     assert(page == CREDENTIALS && kind == CUSTOM);
     assert(provider_key(KEY_TAB, true) && field == BASE);
     assert(provider_key(KEY_TAB, false) && field == BASE);
     assert(provider_key(KEY_TAB, true) && field == SECRET);
     assert(provider_key(KEY_TAB, true) && field == BASE);
     tap_navigation(w,h);
-    provider_tap(60, choice_y(LOCAL_LLM,h) + 8, w, h);
+    provider_tap(choice_box(LOCAL_LLM,w,h).x+6, choice_y(LOCAL_LLM,h) + 8, w, h);
     tap_navigation(w,h);
     assert(page == CHOOSE && !key[0] && !model[0] &&
            closed == (unsigned)install);
@@ -280,16 +494,19 @@ int main(void) {
     tap_navigation(w,h);
   }
   assert(closed == 2);
-  provider_offer_local();
-  assert(page == LOCAL_AI && !live && first_boot && !dismissed);
+  provider_first_use();
+  assert(page == CHOOSE && kind == -1 && !live && first_boot && !dismissed);
+  choose(LOCAL_LLM);
+  assert(page == LOCAL_AI);
   assert(op == STATUS);
   provider_key(KEY_ESCAPE, true);
-  assert(page == CHOOSE && choice_count() == 5 &&
+  assert(page == CHOOSE && choice_count() == 8 &&
          navigation_label() == T_provider_later);
   tap_navigation(w,h);
   assert(closed == 3 && !first_boot && dismissed == 1);
 
-  provider_offer_local();
+  provider_first_use();
+  choose(LOCAL_LLM);
   stop_worker();
   int pipe_fd[2];
   assert(pipe(pipe_fd) == 0);
@@ -322,18 +539,18 @@ int main(void) {
   op = IDLE;
   assert(active_kind == OPENAI && retained == (1u << CLAUDE));
   assert(!strcmp(current, "OpenAI · fixture-model"));
-  provider_tap(60, choice_y(CLAUDE,h) + 8, w, h);
+  provider_tap(choice_box(CLAUDE,w,h).x+6, choice_y(CLAUDE,h) + 8, w, h);
   assert(page == SWITCH_PROVIDER && kind == CLAUDE && !remove_current);
   provider_key(KEY_DOWN, true);
   assert(remove_current);
   provider_key(KEY_ESCAPE, true);
   assert(page == CHOOSE && active_kind == OPENAI);
-  provider_tap(60, choice_y(CUSTOM,h) + 8, w, h);
+  provider_tap(choice_box(CUSTOM,w,h).x+6, choice_y(CUSTOM,h) + 8, w, h);
   assert(page == SWITCH_PROVIDER && !remove_current);
   provider_tap(60, 209, w, h);
   assert(page == CREDENTIALS && remove_current && !*key);
   provider_key(KEY_ESCAPE, true);
-  provider_tap(60, choice_y(CUSTOM,h) + 8, w, h);
+  provider_tap(choice_box(CUSTOM,w,h).x+6, choice_y(CUSTOM,h) + 8, w, h);
   provider_tap(60, 156, w, h);
   assert(page == CREDENTIALS && !remove_current && !*key);
   provider_close();
@@ -365,7 +582,7 @@ int main(void) {
   provider_key(KEY_UP,true);
   assert(choice_focus == choice_count());
   provider_key(KEY_DOWN,true);
-  assert(choice_focus == 0);
+  assert(choice_focus == CODEX);
   provider_close();
   // 容器整合測試使用暫存的自訂供應商設定，經由實際 CLI 讀寫。
   if (getenv("AGENTICOS_CACHE_ROUTING_SMOKE")) {
@@ -497,5 +714,47 @@ int main(void) {
   stop_worker();
   tap_navigation(w,h);
   assert(page==LOCAL_AI);
-  puts("供應商分類、模型翻頁、本地 AI 安裝、Strata 開關、對外 API 與自訂快取路由測試通過");
+  for (int k=0;k<KIND_COUNT;k++) {
+    if (k==LOCAL_LLM) continue;
+    reset();
+    live=false;
+    active_kind=k;
+    unsigned before=reloaded;
+    struct ControlRect box=choice_box(k,w,h);
+    chat_installed=false;
+    chat_disabled=false;
+    provider_tap(box.x+10,box.y+10,w,h);
+    assert(op==IDLE && page==CHOOSE && active_kind==k && error==T_provider_need_local);
+    chat_installed=chat_disabled=true;
+    provider_tap(box.x+box.w-18,box.y+10,w,h);
+    assert(op==IDLE && active_kind==k && error==T_provider_need_local);
+    struct ControlRect gear=active_settings(h);
+    provider_tap(gear.x+15,gear.y+15,w,h);
+    assert(kind==k && page==(account_kind(k) ? ACCOUNT_AGENT : CREDENTIALS));
+    navigate_back();
+    chat_disabled=false;
+    expected_source=kinds[k];
+    switch_ok=false;
+    choice_focus=k;
+    provider_key(KEY_SPACE,true);
+    assert(op==ACTIVATE && !provider_close());
+    assert(waitid(P_PID,(id_t)worker,&child,WEXITED|WNOWAIT)==0);
+    provider_poll();
+    assert(op==IDLE && error && active_kind==k && reloaded==before);
+    switch_ok=true;
+    provider_tap(box.x+10,box.y+10,w,h);
+    assert(op==ACTIVATE && kind==LOCAL_LLM && !remove_current && !error);
+    assert(waitid(P_PID,(id_t)worker,&child,WEXITED|WNOWAIT)==0);
+    provider_poll();
+    assert(op==STATUS && reloaded==before+1);
+    assert(waitid(P_PID,(id_t)worker,&child,WEXITED|WNOWAIT)==0);
+    provider_poll();
+    assert(op==IDLE && page==CHOOSE && !error && active_kind==LOCAL_LLM && retained==(1u<<k));
+    char caption[128];
+    snprintf(caption,sizeof caption,"%s · Qwen4-35B-A3B",tr(T_provider_local_llm));
+    assert(!strcmp(current,caption));
+    expected_source=NULL;
+  }
+  puts("六種線上供應商取消勾選、停用與失敗保護、設定保留及重新載入通過");
+  check_model_table();
 }

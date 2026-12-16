@@ -76,7 +76,11 @@
       "src/checksums.rs",
       "src/codec.rs",
       "src/codec/hexdump.rs",
-      "src/codec/quoted_printable.rs"
+      "src/codec/quoted_printable.rs",
+      "apps/codec/base58.js",
+      "apps/codec/base85.js",
+      "src/codec/base58.rs",
+      "src/codec/base85.rs"
     ]
   },
   "development.codec": {
@@ -87,7 +91,11 @@
       "apps/codec/base32.js",
       "src/codec.rs",
       "src/codec/hexdump.rs",
-      "src/codec/quoted_printable.rs"
+      "src/codec/quoted_printable.rs",
+      "apps/codec/base58.js",
+      "apps/codec/base85.js",
+      "src/codec/base58.rs",
+      "src/codec/base85.rs"
     ]
   },
   "development.json": {
@@ -125,6 +133,15 @@
       "apps/games/chess-text.json",
       "apps/games/chess.js",
       "src/board_replay.rs",
+      "src/games.rs"
+    ]
+  },
+  "games.tide": {
+    "source_files": [
+      "apps/games/tide.html",
+      "apps/games/tide.js",
+      "apps/games/tide.json",
+      "src/tide.rs",
       "src/games.rs"
     ]
   },
@@ -249,10 +266,40 @@
     ]
   },
   "media.aquarium-freshwater": {
-    "source_files": ["apps/aquarium-freshwater.aosapp", "docs/aquarium.md", "linux/aquarium.inc", "linux/aquarium-clock.h", "linux/reef-layers.inc", "linux/reef.inc", "linux/reef-crabs.inc", "linux/reef-crab-textures.h", "linux/assets.S", "assets/reef.rgb.z", "assets/reef-fish.rgb", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
+    "source_files": [
+      "apps/aquarium-freshwater.aosapp",
+      "docs/aquarium.md",
+      "linux/aquarium.inc",
+      "linux/aquarium-clock.h",
+      "linux/reef-layers.inc",
+      "linux/reef.inc",
+      "linux/reef-crabs.inc",
+      "linux/reef-crab-textures.h",
+      "linux/assets.S",
+      "assets/reef.rgb.z",
+      "assets/reef-fish.rgb",
+      "linux/screen-saver.inc",
+      "linux/screen-idle.c",
+      "linux/wallpaper.c"
+    ]
   },
   "media.aquarium-marine": {
-    "source_files": ["apps/aquarium-marine.aosapp", "docs/aquarium.md", "linux/aquarium.inc", "linux/aquarium-clock.h", "linux/reef-layers.inc", "linux/reef.inc", "linux/reef-crabs.inc", "linux/reef-crab-textures.h", "linux/assets.S", "assets/reef.rgb.z", "assets/reef-fish.rgb", "linux/screen-saver.inc", "linux/screen-idle.c", "linux/wallpaper.c"]
+    "source_files": [
+      "apps/aquarium-marine.aosapp",
+      "docs/aquarium.md",
+      "linux/aquarium.inc",
+      "linux/aquarium-clock.h",
+      "linux/reef-layers.inc",
+      "linux/reef.inc",
+      "linux/reef-crabs.inc",
+      "linux/reef-crab-textures.h",
+      "linux/assets.S",
+      "assets/reef.rgb.z",
+      "assets/reef-fish.rgb",
+      "linux/screen-saver.inc",
+      "linux/screen-idle.c",
+      "linux/wallpaper.c"
+    ]
   },
   "media.player": {
     "source_files": [
@@ -350,7 +397,8 @@
       "linux/office/batch.py",
       "linux/office/engine.py",
       "linux/office/preserve.py",
-      "linux/office/slide_append.py"
+      "linux/office/slide_append.py",
+      "linux/office/install.inc"
     ]
   },
   "office.presentations": {
@@ -370,7 +418,8 @@
       "linux/office/batch.py",
       "linux/office/engine.py",
       "linux/office/preserve.py",
-      "linux/office/slide_append.py"
+      "linux/office/slide_append.py",
+      "linux/office/install.inc"
     ]
   },
   "office.spreadsheet": {
@@ -402,7 +451,9 @@
       "src/spreadsheet_sheet_refs.rs",
       "assets/IronCalc-MIT.txt",
       "assets/IronCalc-THIRD-PARTY-NOTICES.md",
-      "apps/spreadsheet/README.md"
+      "apps/spreadsheet/README.md",
+      "linux/office/install.inc",
+      "src/spreadsheet_filter.rs"
     ]
   },
   "office.suite": {
@@ -481,6 +532,15 @@
       "src/permission_mode.rs"
     ]
   },
+  "utilities.image-size": {
+    "source_files": [
+      "apps/image-size/README.md",
+      "apps/image-size/index.html",
+      "apps/image-size/app.js",
+      "src/local_tools.rs",
+      "src/image_size.rs"
+    ]
+  },
   "development.color-contrast": {
     "source_files": [
       "apps/color-contrast/README.md",
@@ -496,6 +556,77 @@
       "apps/uuid/app.js",
       "src/local_tools.rs",
       "src/uuid_tools.rs"
+    ]
+  },
+  "development.cron-preview": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/cron_preview.rs",
+      "apps/cron-preview/README.md",
+      "apps/cron-preview/app.js",
+      "apps/cron-preview/index.html"
+    ]
+  },
+  "development.rea": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/rea.rs",
+      "apps/rea/README.md",
+      "apps/rea/app.js",
+      "apps/rea/build-mac.sh",
+      "apps/rea/index.html",
+      "apps/rea/licenses/capstone-rs.txt",
+      "apps/rea/licenses/capstone-sys.txt",
+      "apps/rea/licenses/capstone.txt",
+      "apps/rea/licenses/llvm.txt",
+      "apps/rea/licenses/object.txt",
+      "apps/rea/main.swift"
+    ]
+  },
+  "office.list-compare": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/list_compare.rs",
+      "apps/list-compare/app.js",
+      "apps/list-compare/index.html"
+    ]
+  },
+  "office.weighted-average": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/weighted_average.rs",
+      "apps/weighted-average/README.md",
+      "apps/weighted-average/app.js",
+      "apps/weighted-average/index.html"
+    ]
+  },
+  "utilities.recipe": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/recipe.rs",
+      "apps/recipe/README.md",
+      "apps/recipe/app.js",
+      "apps/recipe/index.html"
+    ]
+  },
+  "utilities.trip-cost": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/trip_cost.rs",
+      "apps/trip-cost/README.md",
+      "apps/trip-cost/app.js",
+      "apps/trip-cost/index.html",
+      "src/fixed_decimal.rs"
+    ]
+  },
+  "utilities.unit-price": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/unit_price.rs",
+      "apps/unit-price/README.md",
+      "apps/unit-price/app.js",
+      "apps/unit-price/index.html",
+      "src/fixed_decimal.rs"
     ]
   }
 }

@@ -12,9 +12,9 @@ use std::{
 const BYTES: usize = 256 * 1024;
 const LINES: usize = 16384;
 const MAX_EDITS: usize = 1024;
-const HELP: &str = "agenticos --text-diff [--context 0..20] [--hunks 1,3] [--ignore-case] [--whitespace exact|trailing|edges|collapse|all] [--output patch|added|removed|merged] [--json] 舊檔 新檔
+const HELP: &str = "agenticos --text-diff [--context 0..20] [--hunks 1,3] [--ignore-case] [--whitespace exact|leading|trailing|edges|tabs2|tabs4|tabs8|collapse|all] [--output patch|added|removed|merged|ranges] [--json] 舊檔 新檔
 任一側可用 - 讀取標準輸入。每側限 UTF-8、256 KiB、16384 行。
---output 預設 patch，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文。預設輸出統一格式差異，保留前後各 3 行。--hunks 指定要輸出的區塊編號，從 1 開始，以逗號分隔。--ignore-case 以小寫比對，輸出保留原字形。--whitespace 預設 exact。trailing 忽略行尾空白，edges 忽略行首尾空白，collapse 將連續空格和 Tab 視為一個空格並忽略行尾空白，all 忽略所有半形空格與 Tab。
+--output 預設 patch，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文，ranges 以 JSONL 列出每段連續變更在兩份來源中的起始行與行數，不含內文。預設輸出統一格式差異，保留前後各 3 行。--hunks 指定要輸出的區塊編號，從 1 開始，可用 1-3,6 選取範圍，或用 !2-4 排除範圍。--hunks 也可用 changed:文字、added:文字、removed:文字 比對增刪行、新增行或刪除行，區分大小寫，命中時選取整個區塊，不搜尋前後文。前置 ! 可排除命中區塊。--ignore-case 以小寫比對，輸出保留原字形。--whitespace 預設 exact。leading 只忽略行首空白。tabs2、tabs4、tabs8 只比對行首縮排的欄數，Tab 前進到下一個 2、4 或 8 欄定位點，保留行內和行尾空白。trailing 忽略行尾空白，edges 忽略行首尾空白，collapse 將連續空格和 Tab 視為一個空格並忽略行尾空白，all 忽略所有半形空格與 Tab。
 忽略空白時也忽略 CRLF 與 LF 差異，保留原文的相同行。只比較，不修改檔案。";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,14 +105,25 @@ fn range(start: usize, size: usize) -> String {
         _ => format!("{},{size}", start + 1),
     }
 }
-pub(crate) const WHITESPACE: [&str; 5] = ["exact", "trailing", "edges", "collapse", "all"];
+pub(crate) const WHITESPACE: [&str; 9] = ["exact", "leading", "trailing", "edges", "tabs2", "tabs4", "tabs8", "collapse", "all"];
 
 // 比對鍵和輸出行分開。保留末尾有無換行的差別，避免接續新增行時黏到前一行。
-fn keys<'a>(lines: &[&'a str], mode: &str, ignore_case: bool) -> Vec<(bool, std::borrow::Cow<'a, str>)> {
+fn keys<'a>(lines: &[&'a str], mode: &str, ignore_case: bool) -> Vec<(bool, usize, std::borrow::Cow<'a, str>)> {
     use std::borrow::Cow;
     lines.iter().map(|&line| {
         let body = line.strip_suffix("\r\n").or_else(|| line.strip_suffix('\n')).unwrap_or(line);
+        let mut indent = 0;
         let mut text = match mode {
+            "leading" => Cow::Borrowed(body.trim_start_matches([' ', '\t'])),
+            "tabs2" | "tabs4" | "tabs8" => {
+                // 只計算縮排佔用的欄位，避免將整段 Tab 展開成多份空白字串。
+                let width = usize::from(mode.as_bytes()[4] - b'0');
+                let content = body.trim_start_matches([' ', '\t']);
+                for byte in body.as_bytes()[..body.len() - content.len()].iter().copied() {
+                    indent += if byte == b'\t' { width - indent % width } else { 1 };
+                }
+                Cow::Borrowed(content)
+            }
             "exact" => Cow::Borrowed(line),
             "trailing" => Cow::Borrowed(body.trim_end_matches([' ', '\t'])),
             "edges" => Cow::Borrowed(body.trim_matches([' ', '\t'])),
@@ -144,13 +155,85 @@ fn keys<'a>(lines: &[&'a str], mode: &str, ignore_case: bool) -> Vec<(bool, std:
                 text = Cow::Owned(text.to_lowercase());
             }
         }
-        (line.ends_with('\n'), text)
+        (line.ends_with('\n'), indent, text)
     }).collect()
 }
 
 #[cfg(test)]
 pub(crate) fn compare(left: &str, right: &str, context: usize) -> Result<Value> {
     compare_selected(left, right, context, None, "exact", "patch", false)
+}
+
+// 先檢查範圍，再走訪已配置的區塊。排除模式也不能重複指定同一編號。
+fn select_hunks(count: usize, selection: Option<&str>) -> Result<Vec<bool>> {
+    let Some(list) = selection else { return Ok(vec![true; count]) };
+    let list = list.trim();
+    let (exclude, fields) = list.strip_prefix('!').map_or((false, list), |rest| (true, rest));
+    let mut selected = vec![exclude; count];
+    let number = |text: &str| -> Result<usize> {
+        let n = text.trim().parse::<usize>().context("區塊須為正整數或連續範圍，例如 1-3,6")?;
+        ensure!((1..=count).contains(&n), "區塊 {n} 不存在，共 {count} 處變更");
+        Ok(n)
+    };
+    for field in fields.split(',') {
+        let (first, last) = match field.split_once('-') {
+            Some((a, b)) => (number(a)?, number(b)?),
+            None => {
+                let n = number(field)?;
+                (n, n)
+            }
+        };
+        ensure!(first <= last, "區塊範圍起點不可大於終點");
+        for n in first..=last {
+            ensure!(selected[n - 1] == exclude, "區塊編號 {n} 重複");
+            selected[n - 1] = !exclude;
+        }
+    }
+    Ok(selected)
+}
+
+// 只在原始增刪行上搜尋。編輯序列內的保留行仍會推進兩側游標。
+fn matching_hunks(
+    hunks: &[std::ops::Range<usize>], edits: &[Edit], left: &[&str], right: &[&str],
+    selection: Option<&str>,
+) -> Result<Vec<bool>> {
+    let Some((scope, needle)) = selection.and_then(|value| value.split_once(':')) else {
+        return select_hunks(hunks.len(), selection);
+    };
+    let exclude = scope.starts_with('!');
+    let scope = scope.strip_prefix('!').unwrap_or(scope);
+    ensure!(matches!(scope, "changed" | "added" | "removed"), "請使用 changed、added 或 removed 搜尋變更");
+    ensure!(!needle.is_empty() && !needle.contains(['\r', '\n', '\0']), "請提供非空的單行搜尋文字");
+    let mut flags = Vec::with_capacity(hunks.len());
+    let (mut old, mut new, mut pos) = (0, 0, 0);
+    for h in hunks {
+        old += h.start - pos;
+        new += h.start - pos;
+        let mut found = false;
+        for edit in &edits[h.clone()] {
+            if !found {
+                found = match edit {
+                    Edit::Add if scope != "removed" => right[new].contains(needle),
+                    Edit::Remove if scope != "added" => left[old].contains(needle),
+                    _ => false,
+                };
+            }
+            old += usize::from(*edit != Edit::Add);
+            new += usize::from(*edit != Edit::Remove);
+        }
+        flags.push(found != exclude);
+        pos = h.end;
+    }
+    Ok(flags)
+}
+
+#[derive(serde::Serialize)]
+struct ChangeRange {
+    hunk: usize,
+    old_start: usize,
+    old_count: usize,
+    new_start: usize,
+    new_count: usize,
 }
 
 pub(crate) fn compare_selected(
@@ -160,13 +243,13 @@ pub(crate) fn compare_selected(
     ensure!(context <= 20, "前後行數須介於 0 到 20");
     let merged = output == "merged";
     let side = match output {
-        "patch" | "merged" => None,
+        "patch" | "merged" | "ranges" => None,
         "added" => Some(Add),
         "removed" => Some(Remove),
-        _ => anyhow::bail!("輸出格式須為 patch、added、removed 或 merged"),
+        _ => anyhow::bail!("輸出格式須為 patch、added、removed、merged 或 ranges"),
     };
     let (a, b) = (lines(left)?, lines(right)?);
-    ensure!(WHITESPACE.contains(&whitespace), "空白模式須為 exact、trailing、edges、collapse 或 all");
+    ensure!(WHITESPACE.contains(&whitespace), "空白模式須為 exact、leading、trailing、edges、tabs2、tabs4、tabs8、collapse 或 all");
     let (edits, coarse) = if whitespace == "exact" && !ignore_case {
         changes(&a, &b)
     } else {
@@ -185,23 +268,15 @@ pub(crate) fn compare_selected(
             hunks.push(start..end);
         }
     }
-    let mut selected = vec![selection.is_none(); hunks.len()];
-    if let Some(list) = selection {
-        for part in list.split(',') {
-            let n = part.trim().parse::<usize>().context("區塊編號須為逗號分隔的正整數")?;
-            ensure!((1..=hunks.len()).contains(&n), "區塊 {n} 不存在，共 {} 處變更", hunks.len());
-            ensure!(!selected[n - 1], "區塊編號 {n} 重複");
-            selected[n - 1] = true;
-        }
-    }
+    let selected = matching_hunks(&hunks, &edits, &a, &b, selection)?;
     let (mut removed, mut added, mut count) = (0, 0, 0);
     let mut patch = String::new();
-    if output == "patch" && !hunks.is_empty() {
+    if output == "patch" && selected.iter().any(|&include| include) {
         patch.push_str("--- a/text\n+++ b/text\n");
     }
     let mut copied = 0;
     let (mut old, mut new, mut pos) = (0, 0, 0);
-    for (h, include) in hunks.iter().zip(selected) {
+    for (index, (h, include)) in hunks.iter().zip(selected).enumerate() {
         old += h.start - pos;
         new += h.start - pos;
         let chunk = &edits[h.clone()];
@@ -218,6 +293,34 @@ pub(crate) fn compare_selected(
         count += 1;
         added += chunk.len() - before;
         removed += chunk.len() - after;
+        if output == "ranges" {
+            // 直接使用兩份來源的游標，略過區塊不改變後續行號。
+            let mut i = 0;
+            while i < chunk.len() {
+                if chunk[i] == Keep {
+                    old += 1;
+                    new += 1;
+                    i += 1;
+                    continue;
+                }
+                let (x, y) = (old, new);
+                while i < chunk.len() && chunk[i] != Keep {
+                    old += usize::from(chunk[i] == Remove);
+                    new += usize::from(chunk[i] == Add);
+                    i += 1;
+                }
+                let range = ChangeRange {
+                    hunk: index + 1,
+                    old_start: x + 1,
+                    old_count: old - x,
+                    new_start: y + 1,
+                    new_count: new - y,
+                };
+                writeln!(patch, "{}", serde_json::to_string(&range)?)?;
+            }
+            pos = h.end;
+            continue;
+        }
         if merged {
             // 未選取的變更及區塊間的原文都從左側取回，不套用空白正規化。
             patch.extend(a[copied..old].iter().copied());

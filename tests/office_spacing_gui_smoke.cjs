@@ -23,7 +23,7 @@ const read=file=>fs.readFileSync(__dirname+"/../apps/"+file,"utf8");
             part_statistics:{words:3}});
         }
         return JSON.stringify({format,part:1,parts:1,offset:0,blocks:[
-          {id:"p1",editable:true,text:"",marks:[]}]});
+          {id:format==="docx"?"body/1":"slide/1/1/1",editable:true,text:"",marks:[]}]});
       });
       await page.setContent(read("office/index.html")
         .replace("/* AGENTIC_OFFICE_CHROME */",read("office-suite/ribbon.css"))
@@ -63,13 +63,41 @@ const read=file=>fs.readFileSync(__dirname+"/../apps/"+file,"utf8");
       await page.press("#text","Control+y");
       assert.equal(await right.inputValue(),"24");
       assert.equal(await page.$eval("#text",n=>getComputedStyle(n).paddingRight),"41px");
+      const first=page.locator("#indent-first");
+      await first.selectOption("24");
+      assert.equal(await page.$eval("#text",n=>getComputedStyle(n).textIndent),"32px");
+      await first.selectOption("-18");
+      assert.equal(await page.$eval("#text",n=>getComputedStyle(n).textIndent),"-24px");
+      await page.press("#text","Control+z");
+      assert.equal(await first.inputValue(),"24");
+      await page.press("#text","Control+y");
+      assert.equal(await first.inputValue(),"-18");
+      const pages=page.locator("#paragraph-pages");
+      assert.equal(await pages.isVisible(),format==="docx");
+      if(format==="docx"){
+        const checked=value=>pages.locator('option[value="'+value+'"]').evaluate(o=>o.textContent.startsWith("✓"));
+        assert.ok(await checked("keepNext:inherit"));
+        await pages.selectOption("keepNext:on");
+        await pages.selectOption("widowControl:off");
+        await page.press("#text","Control+z");
+        assert.ok(await checked("keepNext:on"));
+        assert.ok(await checked("widowControl:inherit"));
+        await page.press("#text","Control+y");
+        assert.ok(await checked("widowControl:off"));
+        await pages.selectOption("keepLines:on");
+        await pages.selectOption("keepLines:inherit");
+      }
       await page.click("#file-tab");
       await page.getByRole("button",{name:"字數統計"}).click();
       await page.waitForFunction(()=>document.getElementById("state").textContent.includes("字詞 3"));
+      assert.equal(requests[0].edits[0].keepNext,format==="docx"?"on":undefined);
+      assert.equal(requests[0].edits[0].widowControl,format==="docx"?"off":undefined);
+      assert.equal(requests[0].edits[0].keepLines,undefined);
       assert.equal(requests[0].edits[0].lineSpacing,"2");
       assert.equal(requests[0].edits[0].spaceBefore,"6");
       assert.equal(requests[0].edits[0].spaceAfter,"12");
       assert.equal(requests[0].edits[0].indentLeft,"18");
+      assert.equal(requests[0].edits[0].indentFirst,"-18");
       assert.equal(requests[0].edits[0].indentRight,"24");
       assert.equal(requests[0].edits[0].alignment,"center");
       assert.equal(requests[0].edits[0].text,"中文 It's");

@@ -4,6 +4,8 @@
 
 size_t yourdesk_view_request(const char *action,char *out,size_t capacity);
 
+size_t android_session_status(char *out,size_t capacity);
+bool android_open(const char *path);
 struct RemoteViewer;
 struct RemoteViewer *remote_viewer(enum WinId id);
 
@@ -21,6 +23,7 @@ unsigned remote_viewer_caption(struct RemoteViewer *viewer);
 bool remote_viewer_paste_name(struct RemoteViewer *viewer,const char *text);
 void remote_viewer_character(struct RemoteViewer *viewer, char c);
 bool remote_viewer_accept(struct RemoteViewer *viewer);
+bool yourdesk_keyboard_active(void);
 bool remote_viewer_key(struct RemoteViewer *viewer, unsigned key,bool down,bool shift,bool modified);
 bool remote_viewer_drag(struct RemoteViewer *viewer, int x,int y,int w,int h,bool down);
 void remote_viewer_hover(struct RemoteViewer *viewer, int x,int y,int w,int h);

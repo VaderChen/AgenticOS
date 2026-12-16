@@ -106,7 +106,22 @@ func main() {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	drain(call("GET", "metrics", "", "", 401))
+	drain(call("GET", "metrics", "", "", 200))
+	for _, host := range []string{"localhost:17866", "example.org:17866", "127.0.0.1:17866"} {
+		req, err := http.NewRequest("GET", "http://127.0.0.1:17866/v1/models", nil)
+		must(err)
+		req.Host = host
+		want := 401
+		if host == "localhost:17866" {
+			want = 200
+		} else if host == "127.0.0.1:17866" {
+			req.Header.Set("X-Forwarded-For", "127.0.0.1")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		must(err)
+		drain(resp)
+		check(resp.StatusCode == want, "本機來源與轉送驗證")
+	}
 	drain(call("GET", "metrics", "", engine, 401))
 	drain(call("GET", "models", "", token, 200))
 	check(metrics()["busy"] == false, "初始閒置")

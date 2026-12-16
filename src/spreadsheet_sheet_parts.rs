@@ -156,6 +156,55 @@ fn reference_part(kind: &str) -> bool {
     ) || kind == "application/vnd.ms-office.chartex+xml"
 }
 
+// 凍結屬於工作表檢視，不改動資料、公式快取或其他活頁簿視窗。
+fn freeze_view(xml: &str, rows: i32, columns: i32) -> Result<String> {
+    let root = parse(xml, MAIN)?;
+    ensure!(root.named("worksheet"), "工作表格式無效");
+    ensure!(root.child("sheetProtection").is_none(), "工作表受到保護");
+    let views = root.child("sheetViews");
+    let view = views.and_then(|v| v.child("sheetView"));
+    let prefix = view.or(views).unwrap_or(&root).prefix();
+    let pane = match (rows > 0, columns > 0) {
+        (true, true) => "bottomRight",
+        (true, false) => "bottomLeft",
+        (false, true) => "topRight",
+        _ => "",
+    };
+    let mut body = String::new();
+    if !pane.is_empty() {
+        let cell = super::cell_name(rows + 1, columns + 1);
+        let mut split = String::new();
+        if columns > 0 { split.push_str(&format!(r#" xSplit="{columns}""#)); }
+        if rows > 0 { split.push_str(&format!(r#" ySplit="{rows}""#)); }
+        body = format!(r#"<{prefix}pane{split} topLeftCell="{cell}" activePane="{pane}" state="frozen"/><{prefix}selection pane="{pane}" activeCell="{cell}" sqref="{cell}"/>"#);
+    }
+    if let Some(v) = view {
+        if let Some(old) = v.child("pane") {
+            ensure!(matches!(old.attr("state")?.as_deref(), Some("frozen" | "frozenSplit")), "請先取消分割視窗");
+        } else if pane.is_empty() {
+            return Ok(xml.to_owned());
+        }
+        for child in &v.children {
+            if !child.named("pane") && !child.named("selection") {
+                body.push_str(&xml[child.start..child.end]);
+            }
+        }
+        let updated = v.wrap(&[("topLeftCell", None)], &body)?;
+        return replace_ranges(xml, &mut [(v.start, v.end, updated)]);
+    }
+    if pane.is_empty() { return Ok(xml.to_owned()); }
+    let entry = format!(r#"<{prefix}sheetView workbookViewId="0">{body}</{prefix}sheetView>"#);
+    if let Some(parent) = views {
+        ensure!(parent.children.is_empty(), "工作表檢視結構不支援");
+        return updated_list(xml, parent, &entry);
+    }
+    let at = root.children.iter().find(|n| !n.named("sheetPr") && !n.named("dimension"))
+        .context("缺少工作表資料")?.start;
+    let mut out = xml.to_owned();
+    out.insert_str(at, &format!("<{prefix}sheetViews>{entry}</{prefix}sheetViews>"));
+    Ok(out)
+}
+
 pub(crate) fn restructure(source: &[u8], ops: &[SheetOp]) -> Result<Vec<u8>> {
     let mut archive = Package::new(Cursor::new(source))?;
     let mut occupied: HashSet<_> = archive.file_names().map(str::to_lowercase).collect();
@@ -198,7 +247,8 @@ pub(crate) fn restructure(source: &[u8], ops: &[SheetOp]) -> Result<Vec<u8>> {
         }
     }
     let editing_names = ops.iter().any(SheetOp::changes_names);
-    if names == original && !editing_names {
+    let freezing = ops.iter().any(SheetOp::changes_view);
+    if names == original && !editing_names && !freezing {
         return Ok(source.to_vec());
     }
     if let Some(protection) = root.child("workbookProtection") {
@@ -242,6 +292,23 @@ pub(crate) fn restructure(source: &[u8], ops: &[SheetOp]) -> Result<Vec<u8>> {
         } else if n.named("Default") {
             defaults.insert(n.required("Extension")?.to_lowercase(), kind);
         }
+    }
+    if freezing {
+        let paths = super::sheet_paths(&mut archive, &root)?;
+        let mut places = BTreeMap::new();
+        for op in ops {
+            let SheetOp::Freeze { sheet, rows, columns, .. } = op else {
+                anyhow::bail!("凍結窗格需分批處理");
+            };
+            let (_, path) = paths.get(*sheet as usize).context("找不到工作表")?;
+            places.insert(path, (*rows, *columns));
+        }
+        let mut replaced = BTreeMap::new();
+        for (path, (rows, columns)) in places {
+            let xml = load_xml(&mut archive, path)?;
+            replaced.insert(path.clone(), freeze_view(&xml, rows, columns)?);
+        }
+        return write_parts(archive, replaced, BTreeMap::new(), None);
     }
     let mut changes = Vec::new();
     if editing_names {
@@ -364,6 +431,15 @@ pub(crate) fn restructure(source: &[u8], ops: &[SheetOp]) -> Result<Vec<u8>> {
         None
     };
     replaced.insert(BOOK.to_owned(), workbook);
+    write_parts(archive, replaced, added, removed)
+}
+
+fn write_parts(
+    mut archive: Package,
+    mut replaced: BTreeMap<String, String>,
+    added: BTreeMap<String, String>,
+    removed: Option<String>,
+) -> Result<Vec<u8>> {
     ensure!(
         archive.len() + added.len() <= 2048 && replaced.values().all(|s| s.len() <= XML_LIMIT),
         "活頁簿超出大小限制"

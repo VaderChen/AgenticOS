@@ -23,7 +23,7 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/paint/paint.js"),
         ),
         CALENDAR => (
-            6, "productivity",
+            7, "productivity",
             json!({"en":"Calendar","zh-TW":"日曆","ja":"カレンダー","ko":"달력"}),
             include_str!("../apps/calendar/index.html"),
             include_str!("../apps/calendar/calendar.js"),
@@ -49,14 +49,14 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/spatial-audio/app.bundle.js"),
         ),
         SPREADSHEET => (
-            42,
+            45,
             "productivity",
             json!({"en":"Agentic Office Sheets","zh-TW":"Agentic Office 試算表","ja":"Agentic Office 表計算","ko":"Agentic Office 스프레드시트"}),
             include_str!("../apps/spreadsheet/index.html"),
             include_str!("../apps/spreadsheet/sheet.bundle.js"),
         ),
         OFFICE | PRESENTATIONS => (
-            39,
+            46,
             "productivity",
             if id == OFFICE {
                 json!({"en":"Agentic Office Documents","zh-TW":"Agentic Office 文件","ja":"Agentic Office 文書","ko":"Agentic Office 문서"})
@@ -67,7 +67,7 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/office/office.bundle.js"),
         ),
         OFFICE_SUITE => (
-            2,
+            3,
             "productivity",
             json!({"en":"Agentic Office","zh-TW":"Agentic Office","ja":"Agentic Office","ko":"Agentic Office"}),
             include_str!("../apps/office-suite/index.html"),
@@ -160,7 +160,7 @@ mod tests {
         let mut store = crate::store::Store::open(root.path())?;
         let source = std::path::Path::new(".");
         store.seed(source)?;
-        for (id, revision) in [(OFFICE, 34), (PRESENTATIONS, 34), (SPREADSHEET, 40)] {
+        for (id, revision) in [(OFFICE, 43), (PRESENTATIONS, 43), (SPREADSHEET, 40)] {
             let package = store.desktop.apps.get_mut(id).unwrap();
             package.manifest.revision = revision;
             let Some(crate::apps::AppView::Web { script, .. }) = &mut package.manifest.view else {

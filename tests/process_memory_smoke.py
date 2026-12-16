@@ -34,12 +34,17 @@ def check(binary, pid):
         kib = data["kib"]
         assert kib["private_rss"] == kib["private_clean"] + kib["private_dirty"]
         assert kib["private_rss"] >= 8192
-        for field, key in [("VmPTE", "page_tables"), ("VmSize", "virtual_size"), ("VmLck", "locked")]:
+        assert kib["shared_rss"] == kib["shared_clean"] + kib["shared_dirty"]
+        for field, key in [
+            ("VmPTE", "page_tables"), ("VmSize", "virtual_size"), ("VmLck", "locked"),
+            ("VmPin", "pinned"), ("VmData", "virtual_data"), ("VmStk", "virtual_stack"),
+            ("VmExe", "virtual_code"), ("VmLib", "virtual_library"),
+        ]:
             if field in status:
                 assert kib[key] == int(status[field].split()[0]), (field, kib, status[field])
             else:
                 assert key not in kib
-    assert "私有常駐記憶體" in text
+    assert "私有常駐記憶體" in text and "共享常駐記憶體" in text and "堆疊（虛擬）" in text
     print("核心、程序記憶體 CLI、直接和按需 MCP 核對通過")
 
 

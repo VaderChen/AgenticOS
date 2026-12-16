@@ -45,6 +45,8 @@ struct Search {
     point_minutes: Option<u16>,
     #[serde(default)]
     buffer_minutes: u16,
+    buffer_before_minutes: Option<u16>,
+    buffer_after_minutes: Option<u16>,
     align_minutes: Option<u16>,
     #[serde(default)]
     weekdays_only: bool,
@@ -55,6 +57,8 @@ struct Search {
     common_only: bool,
     #[serde(default)]
     fixed_slots: bool,
+    #[serde(default)]
+    all_starts: bool,
     meeting: Option<zones::Meeting>,
 }
 
@@ -172,10 +176,13 @@ pub(super) fn search(events: &[Event], request: Value) -> Result<(Slots, Option<
         (1..=1440).contains(&point),
         "未指定結束的行程須占用 1 至 1440 分鐘"
     );
+    ensure!(!q.all_starts || q.fixed_slots, "列出每個可用起點須先啟用 fixed_slots");
     let step = q.align_minutes.unwrap_or(1);
     ensure!(matches!(step, 1 | 5 | 10 | 15 | 20 | 30 | 60), "開始時間對齊間隔無效");
-    ensure!(q.buffer_minutes <= 1440, "緩衝須在 0 至 1440 分鐘內");
-    let buffer = i64::from(q.buffer_minutes);
+    let before = q.buffer_before_minutes.unwrap_or(q.buffer_minutes);
+    let after = q.buffer_after_minutes.unwrap_or(q.buffer_minutes);
+    ensure!(q.buffer_minutes <= 1440 && before <= 1440 && after <= 1440,
+        "行程前後緩衝各須在 0 至 1440 分鐘內");
     // 每日保留時段依查詢範圍裁切，與忙碌行程一起合併，不額外套用會議緩衝。
     ensure!(q.breaks.len() <= 8, "每日排除時段最多 8 段");
     let mut reserved = Vec::new();
@@ -220,8 +227,8 @@ pub(super) fn search(events: &[Event], request: Value) -> Result<(Slots, Option<
             i64::from(minute(&event.end)?)
         };
         ensure!(a < b, "行程結束時間無效");
-        let begin = day * 1440 + a - buffer;
-        let finish = day * 1440 + b + buffer;
+        let begin = day * 1440 + a - i64::from(before);
+        let finish = day * 1440 + b + i64::from(after);
         for index in begin.div_euclid(1440).max(0)..=(finish - 1).div_euclid(1440).min(days - 1) {
             let left = (begin - index * 1440).max(i64::from(start));
             let right = (finish - index * 1440).min(i64::from(end));
@@ -248,8 +255,8 @@ pub(super) fn search(events: &[Event], request: Value) -> Result<(Slots, Option<
     if q.common_only && schedules.len() > 1 {
         schedules = vec![schedules.into_iter().flatten().collect()];
     }
-    // 起點向上對齊，下一個起點必須落在上一段結束之後或剛好相接。
-    let stride = duration.div_ceil(step) * step;
+    // 各起點都是獨立的邀約選項。預設分段時仍須跳過前一段占用的時間。
+    let stride = if q.all_starts { step } else { duration.div_ceil(step) * step };
     let mut slots = Slots { windows: Vec::new(), stride, duration };
     for (date, mut intervals) in dates.iter().zip(schedules) {
         intervals.sort_unstable();

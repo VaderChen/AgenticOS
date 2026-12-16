@@ -23,7 +23,7 @@
 #include <unistd.h>
 
 enum { MAX_RESULTS = 24, ROW_Y = 139, ROW_HEIGHT = 49, QUERY_DELAY = 180, JOB_TIMEOUT = 4000 };
-enum Action { LIST_CLOCKS, FIND_CLOCKS, ADD_CLOCK, REMOVE_CLOCK, PREVIEW_CLOCKS };
+enum Action { LIST_CLOCKS, FIND_CLOCKS, ADD_CLOCK, REMOVE_CLOCK, PREVIEW_CLOCKS, MEETING };
 enum Focus { TOOLBAR, TIME_FIELD, SEARCH_FIELD, CLOCK_ROWS };
 
 struct ClockRow {
@@ -57,8 +57,11 @@ static struct {
 } job = {.fd = -1};
 
 /* 比較用的時間與城市快照獨立保存，桌面小工具只讀取即時資料。 */
+enum { MEETING_STEP=15, MEETING_DEFAULT=30, MEETING_MAX=540 };
+static int meeting_minutes=MEETING_DEFAULT;
 static struct {
   time_t minute;
+  bool meeting;
   struct ClockRows rows;
   bool dirty;
 } preview;
@@ -125,6 +128,7 @@ static void focus(enum Focus next) {
 
 static void mode(bool finding) {
   if (clock_world_editor()) desktop_discard_input();
+  preview.meeting=false;
   preview.minute=0;
   preview.dirty=false;
   view.finding = finding;
@@ -145,8 +149,8 @@ void clock_world_leave(void) {
 }
 
 static void start(enum Action action, char *value) {
-  static char *const verbs[] = {"list","search","add","remove","list"};
-  char locale[12];
+  static char *const verbs[] = {"list","search","add","remove","list","meeting"};
+  char locale[12], duration[12];
   unsigned language = desktop_locale();
   snprintf(locale,sizeof locale,"%u",language);
   char *args[] = {"agenticos","--world-clock","--ui",locale,verbs[action],value,NULL,NULL};
@@ -154,16 +158,23 @@ static void start(enum Action action, char *value) {
   job.action = action;
   job.locale = language;
   job.minute = action==PREVIEW_CLOCKS ? preview.minute : time(NULL)/60;
+  if (action==MEETING) {
+    job.minute=preview.minute ? preview.minute : time(NULL)/60+1;
+    // 在時間軸上前進，不沿用可能跨越夏令時間的當地偏移。
+    if (preview.meeting) job.minute+=meeting_minutes;
+    snprintf(duration,sizeof duration,"%d",meeting_minutes);
+    view.error=0;
+  }
   char stamp[32];
-  if (action==PREVIEW_CLOCKS || action==LIST_CLOCKS) {
+  if (action==PREVIEW_CLOCKS || action==LIST_CLOCKS || action==MEETING) {
     time_t sampled=job.minute*60;
     struct tm utc;
     if (!gmtime_r(&sampled,&utc) || !strftime(stamp,sizeof stamp,"%Y-%m-%dT%H:%M:00Z",&utc)) {
       view.error=T_world_clock_error;
       return;
     }
-    args[5]="--at";
-    args[6]=stamp;
+    args[5]=action==MEETING ? stamp : "--at";
+    args[6]=action==MEETING ? duration : stamp;
   }
   job.deadline = linux_retention_ms()+JOB_TIMEOUT;
   job.used = 0;
@@ -183,6 +194,20 @@ static void start(enum Action action, char *value) {
 }
 static void finish(bool succeeded) {
   if (job.generation != view.generation) return;
+  if (job.action==MEETING) {
+    job.data[job.used]=0;
+    char *end=NULL;
+    long long minute=succeeded && !strncmp(job.data,"M\t",2) ? strtoll(job.data+2,&end,10) : 0;
+    if (end && end==job.data+job.used-1 && *end=='\n' && minute>=job.minute && minute-job.minute<7*1440) {
+      preview.meeting=true;
+      preview.minute=minute;
+      preview.rows.count=0;
+      preview.dirty=true;
+      view.top=view.selected=0;
+    } else view.error=succeeded && !strcmp(job.data,"none\n") ? T_world_clock_no_meeting : T_world_clock_error;
+    desktop_invalidate();
+    return;
+  }
   struct ClockRows rows = {0};
   bool valid=succeeded && decode(&rows,job.action == FIND_CLOCKS);
   if (job.action==PREVIEW_CLOCKS) {
@@ -266,9 +291,33 @@ void clock_world_tick(bool visible) {
 }
 
 static bool entry_error(void) { return view.focus==TIME_FIELD && entry.invalid; }
+static bool meeting_enabled(void) {
+  return !view.finding && view.focus!=TIME_FIELD && display_rows()->count>=2;
+}
+static struct ControlRect duration_box(int h,int step) {
+  return (struct ControlRect){step<0 ? 12 : step>0 ? 118 : 48,h-42,step ? 34 : 68,34};
+}
+static struct ControlRect meeting_box(int w,int h) {
+  return (struct ControlRect){160,h-42,w-172,34};
+}
+static bool meeting_ready(void) {
+  return meeting_enabled() && (!view.error || view.error==T_world_clock_no_meeting);
+}
+static int adjusted_duration(int step) {
+  int value=step ? meeting_minutes+step*MEETING_STEP : MEETING_DEFAULT;
+  return value<MEETING_STEP ? MEETING_STEP : value>MEETING_MAX ? MEETING_MAX : value;
+}
+static void adjust_duration(int step) {
+  int next=adjusted_duration(step);
+  if (next==meeting_minutes || (job.pid && job.action==MEETING)) return;
+  meeting_minutes=next;
+  preview.meeting=false;
+  view.error=0;
+  desktop_invalidate();
+}
 static struct ListView list(int w,int h) {
   int y=ROW_Y;
-  int available=h-y-(view.error || entry_error() ? 30 : 10);
+  int available=h-y-(meeting_enabled() ? 48 : (view.error || entry_error() ? 30 : 10));
   int fit=available/54;
   int row_height=available/(fit>=4 ? 4 : fit>0 ? fit : 1);
   if (row_height<54) row_height=54;
@@ -294,7 +343,9 @@ static struct ControlRect row_button(struct ControlRect row) {
   return (struct ControlRect){row.x+row.w-48,row.y+(row.h-36)/2,34,36};
 }
 static void compare_time(int minutes) {
+  if (job.pid && job.action==MEETING) ++view.generation;
   if (view.finding || (job.pid && (job.action==ADD_CLOCK || job.action==REMOVE_CLOCK))) return;
+  preview.meeting=false;
   if (!minutes) {
     preview.minute=0;
     preview.dirty=false;
@@ -312,6 +363,7 @@ static struct ControlRect step_box(int w,int direction) {
 }
 static struct ControlRect stamp_box(int w) { return (struct ControlRect){72,98,w-144,32}; }
 static void begin_entry(void) {
+  if (job.pid && job.action==MEETING) ++view.generation;
   if (job.pid && (job.action==ADD_CLOCK || job.action==REMOVE_CLOCK)) return;
   time_t sample=preview.minute ? preview.minute*60 : time(NULL);
   struct tm local;
@@ -331,6 +383,7 @@ static void apply_entry(bool later) {
   int count=clock_local_candidates(entry.text,times);
   if (!count) { entry.invalid=true; return; }
   end_entry();
+  preview.meeting=false;
   preview.minute=times[later ? count-1 : 0];
   preview.rows.count=0;
   preview.dirty=true;
@@ -493,7 +546,30 @@ void clock_world_draw(int w,int h) {
     }
   }
   scroll_bar_draw(bar(w,rows),&view.scroll);
-  if (entry_error() || view.error)
+  if (meeting_ready()) {
+    bool searching=job.pid && job.action==MEETING;
+    char label[48];
+    snprintf(label,sizeof label,"%d %s",meeting_minutes,tr(T_world_clock_min));
+    for (int step=-1;step<=1;step++) {
+      struct ControlRect item=duration_box(h,step);
+      bool enabled=!searching && adjusted_duration(step)!=meeting_minutes;
+      if (step) control_face(item.x,item.y,item.w,item.h,false);
+      control_fit_caption(item,step<0 ? "−" : step>0 ? "+" : label,
+                          step ? (enabled ? ACCENT : DIM) : INK,step ? 19 : 14,true);
+      if (enabled) control_hint(item,step<0 ? T_world_clock_shorter : step>0 ? T_world_clock_longer : T_world_clock_duration_reset);
+    }
+    struct ControlRect box=meeting_box(w,h);
+    control_face(box.x,box.y,box.w,box.h,false);
+    if (searching) linux_activity(box.x+box.w/2-12,box.y+5,ACCENT);
+    else {
+      unsigned title=preview.meeting ? T_world_clock_next_meeting : T_world_clock_meeting;
+      unsigned caption=view.error ? view.error : title;
+      if (text_width_pixels(tr(caption),14)+12>box.w)
+        caption=view.error ? T_world_clock_no_slot : preview.meeting ? T_world_clock_next_short : T_world_clock_find_short;
+      control_fit_caption(box,tr(caption),busy() ? DIM : ACCENT,14,true);
+      if (!busy()) control_hint(box,title);
+    }
+  } else if (entry_error() || view.error)
     control_fit_caption((struct ControlRect){12,h-28,w-24,24},tr(entry_error() ? T_world_clock_invalid : view.error),INK,14,false);
 }
 
@@ -521,6 +597,11 @@ void clock_world_tap(int x,int y,int w,int h) {
       end_entry();
       if (control_contains(action_box(w),x,y)) use_toolbar();
     }
+  }
+  else if (meeting_ready() && y>=h-42 && y<h-8) {
+    for (int step=-1;step<=1;step++)
+      if (control_contains(duration_box(h,step),x,y)) adjust_duration(step);
+    if (control_contains(meeting_box(w,h),x,y) && !busy() && !job.pid) start(MEETING,NULL);
   }
   else if (!view.finding && control_contains(stamp_box(w),x,y)) begin_entry();
   else if (!view.finding && control_contains(step_box(w,-1),x,y)) compare_time(-30);
@@ -552,6 +633,14 @@ bool clock_world_key(unsigned key,bool down,bool reverse,int h) {
     return true;
   }
   switch (key) {
+  case KEY_MINUS: case KEY_KP_MINUS: case KEY_EQUAL: case KEY_KP_PLUS:
+    if (!meeting_ready()) return false;
+    if (down) adjust_duration(key==KEY_MINUS || key==KEY_KP_MINUS ? -1 : 1);
+    break;
+  case KEY_F3:
+    if (!meeting_ready()) return false;
+    if (down && !busy() && !job.pid) start(MEETING,NULL);
+    break;
   case KEY_F2:
     if (view.finding) return false;
     if (down) begin_entry();

@@ -142,6 +142,12 @@ async function test(browser, directory, locale) {
       await edit(2,0,"Straße");
       await cell(0,0).click();
       await cell(2,0).click({modifiers:["Shift"]});
+      await page.selectOption("#text-transform","fullwidth"); await ready();
+      assert.equal(await cell(0,0).textContent(),"ａｂ  Ｃｄ");
+      assert.equal(await cell(1,0).textContent(),"3");
+      assert.equal(await cell(2,0).textContent(),"Ｓｔｒａßｅ");
+      await page.selectOption("#text-transform","halfwidth"); await ready();
+      assert.equal(await cell(0,0).textContent(),"ab  Cd");
       await page.selectOption("#text-transform","upper"); await ready();
       assert.equal(await cell(0,0).textContent(),"AB  CD");
       assert.equal(await cell(1,0).textContent(),"3");
@@ -153,8 +159,39 @@ async function test(browser, directory, locale) {
       assert.equal(await cell(2,0).textContent(),"STRASSE");
       await page.selectOption("#text-transform","compact"); await ready();
       assert.equal(await cell(0,0).textContent(),"AB CD");
+      await edit(0,1,"'42");
+      await edit(1,1,"=SUM(B1:B1)");
+      assert.equal(await cell(1,1).textContent(),"0");
+      await cell(0,1).click();
+      await page.selectOption("#text-transform","number"); await ready();
+      assert.equal(await cell(1,1).textContent(),"42");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(1,1).textContent(),"0");
+      await page.keyboard.press("Control+y"); await ready();
+      assert.equal(await cell(1,1).textContent(),"42");
       assert.deepEqual(errors,[]);
       console.log(locale+" 文字整理、復原及重做通過");
+      return;
+    }
+    if (process.env.OFFICE_TEST_NEAREST) {
+      await page.click("#home-tab");
+      const label={"zh-TW":"就近填滿空白",en:"Fill blanks from nearest",ja:"最も近い値で空白を埋める",ko:"가장 가까운 값으로 빈 셀 채우기"}[locale];
+      await edit(1,0,"北");
+      await edit(3,0,"南");
+      await cell(0,0).click();
+      await cell(4,0).click({modifiers:["Shift"]});
+      await page.locator("#fill-mode").selectOption({label});
+      await page.click("#fill-down"); await ready();
+      assert.equal(last().fill.nearest,true);
+      assert.equal(await cell(0,0).textContent(),"北");
+      assert.equal(await cell(2,0).textContent(),"北");
+      assert.equal(await cell(4,0).textContent(),"南");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(2,0).textContent(),"");
+      await page.keyboard.press("Control+y"); await ready();
+      assert.equal(await cell(2,0).textContent(),"北");
+      assert.deepEqual(errors,[]);
+      console.log(locale+" 就近填滿、復原及重做通過");
       return;
     }
     if (process.env.OFFICE_TEST_TREND) {
@@ -235,6 +272,8 @@ async function test(browser, directory, locale) {
       await page.keyboard.press("Control+y"); await ready();
       assert.equal(await cell(3,0).textContent(),"2024-04-30");
       for(const [unit,expected] of [["quarter","2024-10-31"],["year","2027-01-31"],
+                                    ["month_start","2024-04-01"],["first_weekday","2024-04-01"],
+                                    ["quarter_start","2024-10-01"],["quarter_end","2024-12-31"],
                                     ["month_end","2024-04-30"],["last_weekday","2024-04-30"]]){
         await cell(0,0).click();
         await cell(3,0).click({modifiers:["Shift"]});
@@ -1068,7 +1107,7 @@ async function test(browser, directory, locale) {
 }
 
 (async () => {
-  const browser = await (process.env.OFFICE_TEST_BROWSER === "webkit" ? webkit : chromium).launch();
+  const browser = await (process.env.OFFICE_TEST_BROWSER === "webkit" ? webkit : chromium).launch(process.env.OFFICE_TEST_BROWSER === "webkit" ? {executablePath:process.env.OFFICE_WEBKIT_PATH} : {});
   const before = fixture ? await digest(fixture) : null;
   try {
     for (const locale of (process.env.OFFICE_TEST_LOCALES || "zh-TW").split(",")) {

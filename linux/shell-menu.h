@@ -20,7 +20,7 @@ bool shell_menu_tap(int x, int y, int height);
 bool shell_menu_motion(int x,int y,bool down,int height);
 bool shell_menu_hover(int x,int y,int height);
 bool shell_menu_scroll(int x,int y,int lines,int height);
-bool shell_menu_key(unsigned key, bool down);
+bool shell_menu_key(unsigned key, bool down, bool shift);
 void shell_menu_tick(uint64_t now);
 void shell_about_open(void);
 void shell_about_tap(int x,int y,int w,int h);
@@ -44,6 +44,7 @@ size_t shell_settings_find(const char *query,struct SettingsMatch *matches,size_
 bool shell_settings_open_page(const char *id);
 int shell_search_rank(const char *query,const char *title,const char *const *aliases,size_t count);
 size_t shell_settings_request(const char *request, char *reply, size_t capacity);
+extern bool linux_host_provider_settings;
 void linux_open_panel(enum WinId id);
 void shell_draw_desktop(int width,int height);
 void shell_desktop_tap(int x,int y,int width,int height,bool mouse);

@@ -2,10 +2,18 @@
 use super::{LIMIT, coalesce::Selector};
 use anyhow::{Result, ensure};
 use serde_json::value::RawValue;
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+struct Distinct<'a> {
+    path: Vec<String>,
+    seen: HashSet<(usize, Cow<'a, str>)>,
+    totals: Vec<usize>,
+}
+
 pub(super) struct Groups<'a> {
+    distinct: Option<Distinct<'a>>,
     // 只有要求明細時才借用各列，依群組首次出現的序號保存。
     rows: Option<Vec<Vec<&'a str>>>,
     columns: Vec<(String, Selector)>,
@@ -15,7 +23,11 @@ pub(super) struct Groups<'a> {
 }
 
 impl<'a> Groups<'a> {
-    pub(super) fn new(columns: Vec<(String, Selector)>, include_rows: bool) -> Result<Self> {
+    pub(super) fn new(
+        columns: Vec<(String, Selector)>,
+        include_rows: bool,
+        distinct_pointer: Option<&str>,
+    ) -> Result<Self> {
         ensure!(
             columns.iter().all(|(name, _)| name != "\"count\""),
             "分組欄名不可使用 count"
@@ -24,7 +36,23 @@ impl<'a> Groups<'a> {
             !include_rows || columns.iter().all(|(name, _)| name != r#""rows""#),
             "保留明細時分組欄名不可使用 rows"
         );
+        let distinct = if let Some(pointer) = distinct_pointer {
+            ensure!(
+                columns
+                    .iter()
+                    .all(|(name, _)| name != r#""distinct_count""#),
+                "統計不同值時分組欄名不可使用 distinct_count"
+            );
+            Some(Distinct {
+                path: super::pointer_path(pointer)?,
+                seen: HashSet::new(),
+                totals: Vec::new(),
+            })
+        } else {
+            None
+        };
         Ok(Self {
+            distinct,
             rows: include_rows.then(Vec::new),
             columns,
             counts: HashMap::new(),
@@ -45,6 +73,19 @@ impl<'a> Groups<'a> {
             self.counts.insert(self.key.clone(), (order, 1));
             order
         };
+        if let Some(values) = &mut self.distinct {
+            let raw = super::lookup(row, &values.path)
+                .map_err(|e| anyhow::anyhow!("第 {index} 列統計欄，{e}"))?;
+            ensure!(!raw.starts_with(['{', '[']), "第 {index} 列統計欄須為純量");
+            if order == values.totals.len() {
+                self.bytes += r#","distinct_count":1"#.len();
+                ensure!(self.bytes <= LIMIT, "分組結果超過 256 KiB");
+                values.totals.push(0);
+            }
+            if values.seen.insert((order, scalar_key(raw)?)) {
+                values.totals[order] += 1;
+            }
+        }
         if let Some(rows) = &mut self.rows {
             if order == rows.len() {
                 self.bytes += r#","rows":[]"#.len();
@@ -65,6 +106,9 @@ impl<'a> Groups<'a> {
                 output.push(',');
             }
             write!(output, "{key},\"count\":{count}")?;
+            if let Some(values) = &self.distinct {
+                write!(output, r#","distinct_count":{}"#, values.totals[order])?;
+            }
             if let Some(rows) = &self.rows {
                 output.push_str(r#","rows":["#);
                 for (i, raw) in rows[order].iter().enumerate() {
@@ -82,6 +126,16 @@ impl<'a> Groups<'a> {
     }
 }
 
+// 相同文字的不同跳脫寫法共用鍵值，數值沿用原始詞元。
+fn scalar_key(raw: &str) -> Result<Cow<'_, str>> {
+    if raw.starts_with('"') && raw.contains('\\') {
+        let decoded: String = serde_json::from_str(raw)?;
+        Ok(Cow::Owned(serde_json::to_string(&decoded)?))
+    } else {
+        Ok(Cow::Borrowed(raw))
+    }
+}
+
 fn build_key(
     columns: &[(String, Selector)],
     key: &mut String,
@@ -91,8 +145,9 @@ fn build_key(
     // 鍵直接採用輸出物件的前半段，避免欄位含分隔字元時誤合併。
     key.clear();
     for (i, (name, path)) in columns.iter().enumerate() {
-        let raw =
-            path.pick(row).map_err(|e| anyhow::anyhow!("第 {index} 列第 {} 欄，{e}", i + 1))?;
+        let raw = path
+            .pick(row)
+            .map_err(|e| anyhow::anyhow!("第 {index} 列第 {} 欄，{e}", i + 1))?;
         ensure!(
             !raw.starts_with(['{', '[']),
             "第 {index} 列第 {} 欄須為純量",
@@ -101,12 +156,7 @@ fn build_key(
         key.push(if i == 0 { '{' } else { ',' });
         key.push_str(name);
         key.push(':');
-        if raw.starts_with('"') && raw.contains('\\') {
-            let decoded: String = serde_json::from_str(raw)?;
-            key.push_str(&serde_json::to_string(&decoded)?);
-        } else {
-            key.push_str(raw);
-        }
+        key.push_str(&scalar_key(raw)?);
         ensure!(key.len() <= LIMIT, "分組結果超過 256 KiB");
     }
     Ok(())

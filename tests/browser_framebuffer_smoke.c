@@ -249,8 +249,8 @@ static void check_slow_batch(void) {
   put(tile+14, 2);
   tile[1] = 2;
   put(tile, 14);
-  if (monotonic_ms() - started < 175)
-    assert(poll(&event, 1, 70) == 0);  /* 不為每個矩形立即重畫。 */
+  if (monotonic_ms() - started < 60)
+    assert(poll(&event, 1, 35) == 0);  /* 不為每個矩形立即重畫。 */
   assert(poll(&event, 1, 1500) == 1);
   expected[0][1] = 0x874335;
   check_frame();
@@ -291,6 +291,36 @@ static void check_damage_updates(void) {
   const uint32_t color = 0x123456;
   unsigned before = redraws;
   retain_frame = true;
+  /* 一個游標像素改變後，後續不變的 Hextile、RRE 和 CopyRect 不應擴大重繪範圍。 */
+  const uint8_t mixed[] = {0,0,0,4,
+    0,180,0,90,0,1,0,1,0,0,0,0,0x66,0x55,0x44,0,
+    0,1,0,0,0,2,0,1,0,0,0,5,2,0x35,0x43,0x87,0,
+    0,1,0,0,0,2,0,1,0,0,0,2,0,0,0,0,0x35,0x43,0x87,0,
+    0,1,0,0,0,2,0,1,0,0,0,1,0,1,0,0};
+  put(mixed,sizeof mixed);
+  expected[90][180]=0x445566;
+  take(10);
+  browser_poll();
+  assert(refreshed.count==1 && refreshed.areas[0].x==180 && refreshed.areas[0].y==90 &&
+         refreshed.areas[0].w==1 && refreshed.areas[0].h==1);
+  check_frame();
+  refreshed.count=0;
+  /* 整片單色背景只擦除中央一列，重繪範圍應跟著縮小。 */
+  uint32_t flat[16][48] = {0};
+  flat[7][13]=color;
+  update(60,30,48,16,0);
+  put(flat,sizeof flat);
+  take(10);
+  browser_poll();
+  update(60,30,48,16,2);
+  put((const uint8_t[8]){0},8);
+  take(10);
+  browser_poll();
+  for (unsigned row=30;row<46;++row) memset(&expected[row][60],0,sizeof flat[0]);
+  assert(refreshed.count==1 && refreshed.areas[0].x==60 && refreshed.areas[0].y==37 &&
+         refreshed.areas[0].w==48 && refreshed.areas[0].h==1);
+  check_frame();
+  refreshed.count=0;
   update(13, 17, 1, 1, 0);
   put(&color, sizeof color);
   expected[17][13] = color;

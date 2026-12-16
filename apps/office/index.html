@@ -67,7 +67,7 @@ code{display:block;overflow-wrap:anywhere;font-size:12px;margin:5px 0}#setup{gri
 <section id="setup" hidden>
 <h2 id="setup-heading"></h2>
 <code id="install"></code>
-<div class="actions"><button id="copy-install"></button><button id="refresh-runtime"></button></div>
+<div class="actions"><button type="button" class="primary" id="install-office"></button><button id="copy-install"></button><button id="refresh-runtime"></button></div>
 </section>
 <section id="edit-panel" aria-labelledby="edit-heading">
 <h2 id="edit-heading"></h2>
@@ -78,8 +78,10 @@ code{display:block;overflow-wrap:anywhere;font-size:12px;margin:5px 0}#setup{gri
 </div>
 <div class="pagination" id="paragraph-sort" hidden>
 <label for="paragraph-count" id="paragraph-range"></label>
-<input id="paragraph-count" type="number" min="2" max="10000" value="2" required style="width:6.5em">
+<input id="paragraph-count" type="number" min="1" max="10000" value="2" required style="width:6.5em">
+<button id="paragraph-up" type="button"></button><button id="paragraph-down" type="button"></button>
 <button id="paragraph-asc" type="button"></button><button id="paragraph-desc" type="button"></button>
+<button id="paragraph-reverse" type="button"></button>
 <button id="paragraph-reset" type="button"></button>
 </div>
 <form id="edit-form" method="post">

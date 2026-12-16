@@ -14,8 +14,8 @@ AgenticOS는 홈 화면에서 AI 비서와 대화할 수 있는 Linux 운영 체
 
 | 기기 | 설치 방법 | 크기 |
 | --- | --- | ---: |
-| Intel 또는 AMD x64 UEFI PC, x64 가상 머신 | [x64 표준 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-X64-standard.iso) | 781.3 MiB |
-| ARM64 UEFI 가상 머신 | [ARM64 표준 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1212-build.0612/AgenticOS-ARM64-standard.iso) | 788.4 MiB |
+| Intel 또는 AMD x64 UEFI PC, x64 가상 머신 | [x64 표준 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1216-build.1741/AgenticOS-X64-standard.iso) | 846.3 MiB |
+| ARM64 UEFI 가상 머신 | [ARM64 표준 ISO](https://github.com/VaderChen/AgenticOS/releases/download/v0.26.1216-build.1741/AgenticOS-ARM64-standard.iso) | 851.7 MiB |
 | Lenovo Tab P10(루트 권한 필요, 참고용) | [태블릿 설치, USB 복구 및 OTA](ota/README.md) | 보드 패키지에 따라 다름 |
 | Apple Silicon Mac(macOS 14 이상) | [Apple 앱 프로토타입(Xcode로 빌드)](#apple-app) | 빌드에 따라 다름 |
 | iPad(iPadOS 17 이상) | [Apple 앱 프로토타입(Xcode로 서명 및 실기기 설치)](#apple-app) | 빌드에 따라 다름 |
@@ -46,6 +46,12 @@ Linux는 하드웨어와 프로세스를 관리합니다. C로 작성한 네이�
 ## 온라인 업데이트
 
 왼쪽 위 시스템 메뉴에서 소프트웨어 업데이트를 열어 업데이트를 확인할 수 있습니다. 서명된 목록에는 최근 OTA 버전 5개와 각 버전의 설치 미디어 및 패키지가 표시됩니다. [서명된 버전 목록](https://backup.mars-cloud.com/apps/agenticos/versions.json)
+
+**0.26.1216 build 1741 · ISO / OTA · 데스크톱 Agent, 터미널 및 Office**
+
+계정, API 키, 로컬 모델을 전환할 수 있습니다. Office에서 터미널을 통해 변환 도구를 설치할 수 있습니다. SVG는 이미지 뷰어에서, PDF는 전용 리더에서 열립니다. 여행 경비 계산기도 추가했습니다.
+
+내장 터미널에서 공유 계정 `agenticos`로 일반 `sudo` 명령을 실행하면 기본 실행 대상은 root입니다. 기존 암호 인증과 권한 규칙은 유지됩니다. `sudo id -u` 결과가 `0`인지 확인하세요.
 
 **0.26.1215 build 1740 · OTA · Agent 대화 및 이미지 편집**
 
@@ -108,7 +114,7 @@ Agentic Office에서 페이지 범위를 지정해 PDF로 내보낼 수 있습�
 Linux 데스크톱용 OTA 업데이트입니다. 설치 ISO는 빌드 0612를 유지합니다. 설치 후 소프트웨어 업데이트를 실행하고 다시 시작하세요. 문서 엔진이나 Calc가 없으면 인터넷에 연결한 뒤 터미널에서 다음 명령을 실행하세요.
 
 ```sh
-sudo apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community add libreoffice-writer libreoffice-impress libreoffice-calc python3 poppler-utils
+sudo -u root /sbin/apk --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/main --repository https://dl-cdn.alpinelinux.org/alpine/v3.24/community --wait 30 add python3 libreoffice-writer libreoffice-impress libreoffice-calc poppler-utils
 ```
 
 **0.26.1211 build 1846** · Linux 데스크톱은 Vulkan에서 MP4 프레임을 직접 사용해 배경 화면 미리 보기와 흐림 효과를 그립니다. RTX 디코딩은 저전력이 기본이며 자동 부스트도 선택할 수 있습니다.

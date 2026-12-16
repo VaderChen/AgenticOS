@@ -112,3 +112,29 @@ with TemporaryDirectory() as folder:
                 append=["D"], part=4)
     assert later["blocks"][0]["text"] == "D" and later["parts"] == 4
     print("CLI 與 MCP 反轉、重排、預覽、原檔更新、元件保留、追加、無效排列拒絕通過")
+
+with TemporaryDirectory() as folder:
+    path = Path(folder) / "step.pptx"
+    office(sys.argv[1], "save", "pptx", path, request=dict(append=list("BCDEF"),
+           edits=[dict(part=1, id="slide/1/1/1", before="", text="A")]))
+    original, others = path.read_bytes(), untouched(path)
+    revision = mcp("office_read", path)["revision"]
+    step = dict(pages=[5, 2, 1, 4], direction="up")
+    for bad in [dict(pages=[], direction="up"), dict(pages=[1, 1], direction="down"),
+                dict(pages=[7], direction="up"), dict(pages=[2], direction="left")]:
+        try:
+            office(sys.argv[1], "read", path, request=dict(revision=revision, slide_step=bad))
+        except RuntimeError:
+            continue
+        raise AssertionError(bad)
+    draft = mcp("office_read", path, revision=revision, slide_step=step, part=3, preview=True, page=3)
+    assert draft["slide_order"] == [1,2,4,5,3,6] and draft["blocks"][0]["text"] == "D"
+    assert draft["preview"]["page"] == 3 and path.read_bytes() == original
+    next_step = dict(pages=[1, 3, 4, 6], direction="down")
+    second = office(sys.argv[1], "read", path, request=dict(revision=revision,
+                    slide_order=draft["slide_order"], slide_step=next_step))
+    assert second["slide_order"] == [2,1,3,4,5,6]
+    assert mcp("office_update", path, revision=revision, slide_step=step)["saved"]
+    assert untouched(path) == others
+    assert mcp("office_read", path, part=3)["blocks"][0]["text"] == "D"
+    print("不連續投影片逐段移動、首尾邊界、套用草稿、預覽與重新開啟通過")

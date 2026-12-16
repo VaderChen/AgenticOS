@@ -1,5 +1,5 @@
 //! 將各地工作時間轉為日曆當地的排除區間，不讀取參與者的日曆。
-use super::minute;
+use super::{minute, super::calendar_zone as zone};
 use anyhow::{Result, ensure};
 use chrono::{Datelike, NaiveDate};
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
@@ -25,14 +25,6 @@ struct Participant {
 pub(super) struct Schedule {
     source: TimeZone,
     hours: Vec<(TimeZone, u16, u16, bool)>,
-}
-
-fn zone(name: &str) -> Result<TimeZone> {
-    ensure!(
-        name.len() <= 128 && !name.chars().any(char::is_control),
-        "時區名稱無效"
-    );
-    crate::world_time::resolve(name)
 }
 
 impl Meeting {

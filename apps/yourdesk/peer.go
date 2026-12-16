@@ -24,6 +24,7 @@ import (
 
 	"yourdesk/internal/deviceid"
 	"yourdesk/internal/p2p"
+	"yourdesk/internal/rawkey"
 	"yourdesk/internal/security"
 	"yourdesk/internal/signaling"
 )
@@ -50,20 +51,22 @@ const (
 	keyEvent     = 2
 	refreshEvent = 3
 	displayEvent = 4
+	clipEvent    = 9
 )
 
 var errVideo = errors.New("影片解碼失敗，重新協商格式")
 
 type screen struct {
-	decoder, h264, hevc videoWorker
-	video               byte
-	width, height       uint32
-	sequence            uint64
-	ready               bool
-	buttons             uint32
-	canRefresh          bool
-	display, count      int
-	acknowledge         bool
+	decoder, h264, hevc     videoWorker
+	video                   byte
+	width, height           uint32
+	sequence                uint64
+	ready                   bool
+	buttons                 uint32
+	raw                     bool
+	canRefresh, desktopClip bool
+	display, count          int
+	acknowledge             bool
 }
 
 func (s *screen) draw(output *bufio.Writer, frame p2p.Frame) error {
@@ -141,8 +144,11 @@ func (s *screen) draw(output *bufio.Writer, frame p2p.Frame) error {
 	}
 	// 沿用結束封包，舊版桌面會略過附帶的統計與能力欄位。
 	end := packet{Kind: endFrame, X: uint32(len(frame.JPEG))}
+	if s.desktopClip {
+		end.Y |= 64
+	} // 本機桌面可傳送含文字的剪貼簿事件。
 	if s.canRefresh {
-		end.Y = 1
+		end.Y |= 1
 	}
 	end.Y |= backend << 2
 	if s.video != 0 {
@@ -197,6 +203,12 @@ func (s *screen) input(command packet, send func(p2p.Control) error) error {
 	}
 	switch command.Kind {
 	case keyEvent:
+		// 桌面附帶 Linux 實體鍵碼。原生 SDK 使用 PC 掃描碼及 E0 旗標。
+		if s.raw && command.W != 0 && command.Y <= 1 {
+			if code := pcScans[command.W&255]; code != 0 {
+				return send(p2p.Control{Type: "raw-key", RawKey: &rawkey.Event{Platform: "windows", Code: code, Modifiers: uint64(command.W>>8) & 15, Down: command.Y == 1, Repeat: command.W&(1<<16) != 0}})
+			}
+		}
 		key := specialKeys[command.X]
 		if command.X >= 0xffbe && command.X <= 0xffc9 {
 			key = []string{"f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"}[command.X-0xffbe]
@@ -317,7 +329,8 @@ func viewer(ctx context.Context, input io.Reader, out io.Writer) error {
 	frames := make(chan p2p.Frame, 2)
 	desktopUnavailable := make(chan struct{}, 1)
 	reports := make(chan p2p.Control, 8)
-	var overflow atomic.Bool
+	var overflow, raw, clipRemote, desktopClip atomic.Bool
+	clips := make(chan []byte, 8)
 	peer, err := p2p.NewViewer(setup, signalingClient, func(frame p2p.Frame) {
 		select {
 		case frames <- frame:
@@ -325,6 +338,19 @@ func viewer(ctx context.Context, input io.Reader, out io.Writer) error {
 			overflow.Store(true)
 		}
 	}, func(event p2p.Control) {
+		switch event.Type {
+		case "keyboard-capabilities":
+			raw.Store(true)
+		case "clipboard-capabilities":
+			clipRemote.Store(true)
+		case "clipboard-text":
+			if clipRemote.Load() && validClipboard(event.Clipboard) {
+				select {
+				case clips <- event.Clipboard:
+				default:
+				}
+			}
+		}
 		if event.Type == "displays" && event.Display != nil && event.DisplayCount >= 0 && event.DisplayCount <= 65535 &&
 			*event.Display >= 0 && *event.Display < max(1, event.DisplayCount) {
 			select {
@@ -344,15 +370,30 @@ func viewer(ctx context.Context, input io.Reader, out io.Writer) error {
 	}
 	defer peer.Close()
 	stopSetup()
-	commands := make(chan packet, 8)
+	type localEvent struct {
+		packet
+		text []byte
+	}
+	commands := make(chan localEvent, 8)
 	listen, stop := context.WithCancel(ctx)
 	defer stop()
 	go func() {
 		defer close(commands)
 		for {
-			var command packet
-			if binary.Read(input, binary.LittleEndian, &command) != nil {
+			var command localEvent
+			if binary.Read(input, binary.LittleEndian, &command.packet) != nil {
 				return
+			}
+			if command.Kind == clipEvent {
+				if command.X == 0 {
+					desktopClip.Store(true)
+					continue
+				}
+				var err error
+				command.text, err = readClipboard(input, command.X)
+				if err != nil {
+					return
+				}
 			}
 			select {
 			case commands <- command:
@@ -372,6 +413,9 @@ func viewer(ctx context.Context, input io.Reader, out io.Writer) error {
 	hevcAllowed := current.hevc.supportsVideo(ctx, true)
 	videoAllowed := current.h264.supportsVideo(ctx, false)
 	advertise := func() {
+		if desktopClip.Load() {
+			_ = peer.SendControl(p2p.Control{Type: "clipboard-capabilities"})
+		}
 		caps := p2p.Control{Type: "video-capabilities", KeyframeInterval: 10}
 		if hevcAllowed {
 			caps.Codecs = append(caps.Codecs, 2)
@@ -411,6 +455,18 @@ func viewer(ctx context.Context, input io.Reader, out io.Writer) error {
 			if !current.ready {
 				return errors.New("YourDesk 沒有送出畫面")
 			}
+		case data := <-clips:
+			if desktopClip.Load() && current.ready {
+				if err := binary.Write(output, binary.LittleEndian, packet{Kind: clipEvent, X: uint32(len(data))}); err != nil {
+					return err
+				}
+				if _, err := output.Write(data); err != nil {
+					return err
+				}
+				if err := output.Flush(); err != nil {
+					return err
+				}
+			}
 		case report := <-reports:
 			if report.DisplayRequest < request {
 				continue
@@ -432,6 +488,7 @@ func viewer(ctx context.Context, input io.Reader, out io.Writer) error {
 			if overflow.Swap(false) {
 				current.ready = false
 			}
+			current.desktopClip = desktopClip.Load()
 			current.canRefresh = peer.SupportsCommand("video.keyframe")
 			if !advertised {
 				advertise()
@@ -465,6 +522,14 @@ func viewer(ctx context.Context, input io.Reader, out io.Writer) error {
 			if !ok {
 				return nil
 			}
+			if command.Kind == clipEvent {
+				if current.ready && clipRemote.Load() && validClipboard(command.text) {
+					if err := peer.SendControl(p2p.Control{Type: "clipboard-text", Clipboard: command.text}); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			if command.Kind == refreshEvent {
 				requestFrame()
 				continue
@@ -493,7 +558,8 @@ func viewer(ctx context.Context, input io.Reader, out io.Writer) error {
 			if known && !legacySingle && command.H != uint32(current.display+1) {
 				continue
 			}
-			if err := current.input(command, func(event p2p.Control) error {
+			current.raw = raw.Load()
+			if err := current.input(command.packet, func(event p2p.Control) error {
 				if known {
 					display := current.display
 					event.Display = &display

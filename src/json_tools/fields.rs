@@ -9,6 +9,9 @@ pub(super) enum Operation {
     StripNulls,
     Camel,
     Snake,
+    Pascal,
+    Kebab,
+    Constant,
 }
 
 pub(super) fn operation(mode: &str) -> Option<Operation> {
@@ -16,6 +19,9 @@ pub(super) fn operation(mode: &str) -> Option<Operation> {
         "strip-nulls" => Some(Operation::StripNulls),
         "camel-keys" => Some(Operation::Camel),
         "snake-keys" => Some(Operation::Snake),
+        "pascal-keys" => Some(Operation::Pascal),
+        "kebab-keys" => Some(Operation::Kebab),
+        "constant-keys" => Some(Operation::Constant),
         _ => None,
     }
 }
@@ -45,14 +51,20 @@ fn convert(key: &str, op: Operation) -> String {
                 || bytes[i - 1].is_ascii_digit()
                 || bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
         }
-        if boundary && op == Operation::Snake {
-            out.push('_');
+        if boundary {
+            match op {
+                Operation::Snake | Operation::Constant => out.push('_'),
+                Operation::Kebab => out.push('-'),
+                _ => {}
+            }
         }
-        out.push(if boundary && op == Operation::Camel {
-            c.to_ascii_uppercase()
-        } else {
-            c.to_ascii_lowercase()
-        } as char);
+        let upper = match op {
+            Operation::Camel => boundary,
+            Operation::Pascal => i == 0 || boundary,
+            Operation::Constant => true,
+            _ => false,
+        };
+        out.push(if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() } as char);
         boundary = false;
     }
     out.push_str(&key[key.trim_end_matches('_').len()..]);

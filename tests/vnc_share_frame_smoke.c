@@ -11,6 +11,20 @@ static bool frame_ready=true, fail_read;
 static uint8_t received[PACKET_BYTES+FULL_BYTES];
 static struct ScreenShare session={.channel=-1};
 
+struct ClipboardFiles clipboard_files;
+static char text[CLIPBOARD_CAPACITY];
+static bool locked;
+bool screen_guard_active(void) { return locked; }
+bool clipboard_copy(const char *value) {
+  strcpy(text,value);
+  ++clipboard_files.revision;
+  return true;
+}
+bool clipboard_paste_versioned(char *dst,uint64_t *revision) {
+  *revision=clipboard_files.revision;
+  strcpy(dst,text);
+  return *dst!=0;
+}
 int windows_width(void) { return WIDTH; }
 int windows_height(void) { return HEIGHT-LINUX_STATUS_HEIGHT; }
 void desktop_invalidate(void) {}
@@ -112,8 +126,27 @@ int main(void) {
   assert(request_frame(channel[1],true,true)==full && received[0]=='F' && full_captures==5);
   assert(process_packet(&session,(unsigned char[PACKET_BYTES]){'K',1,KEY_A},true));
   assert(screen_share_key_held(KEY_A));
+  const unsigned char clip_request[8]={'F',1,0,0,0,0,1};
+  assert(process_packet(&session,(unsigned char[8]){'C',0,3},true));
+  assert(write(channel[1],"abc",1)==1);
+  receive_events(&session,true);
+  assert(!*text);
+  assert(write(channel[1],"bc",2)==2);
+  receive_events(&session,true);
+  assert(!strcmp(text,"abc"));
+  assert(process_packet(&session,clip_request,true) && take_frame(channel[1])==8);
+  assert(clipboard_copy("桌面"));
+  assert(process_packet(&session,clip_request,true) && take_frame(channel[1])==14);
+  assert(word(received+6)==6 && !memcmp(received+8,"桌面",6));
+  locked=true;
+  assert(clipboard_copy("lock"));
+  assert(process_packet(&session,clip_request,true) && take_frame(channel[1])==8);
+  locked=false;
+  assert(!apply_input(&session,(unsigned char[PACKET_BYTES]){'K',1,150}));
+  assert(apply_input(&session,(unsigned char[PACKET_BYTES]){'K',1,194}));
+  assert(screen_share_key_held(194));
   assert(process_packet(&session,(unsigned char[PACKET_BYTES]){'E'},true));
-  assert(!screen_share_key_held(KEY_A) && !session.connected && session.channel==channel[0]);
+  assert(!screen_share_key_held(KEY_A) && !screen_share_key_held(194) && !session.connected && session.channel==channel[0]);
   assert(request(channel[1],true)==full && received[0]=='F');
   // 串流全幀沿用緩衝區，但閒置後釋放記憶體。
   assert(process_packet(&session,(unsigned char[PACKET_BYTES]){'A'},true));

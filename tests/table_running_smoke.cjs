@@ -29,7 +29,16 @@ const paged={...extremes,columns:[3,4],window:2,offset:1};
 const states="店,序,狀態\n甲,5,送達\n甲,1,001\n乙,2,取消\n甲,3,\n乙,4,重開\n甲,6,結案";
 const neighbors={header:true,partition_by:[1],sort:{column:2,numeric:true},lag:[3],lead:[3],shift:2,offset:1,limit:4};
 const shifted="店,序,狀態,lag_3,lead_3\n乙,2,取消,,\n甲,3,,,結案\n乙,4,重開,,\n甲,5,送達,001,";
+const coverage={header:true,partition_by:[1],moving_nonblank:[2],moving_blank:[2],window:2};
+const records="組,狀態\n甲,\n乙,0\n甲,正常\n甲, \n乙,異常\n甲,\n甲,0";
+const covered="組,狀態,moving_nonblank_2,moving_blank_2\n甲,,0,1\n乙,0,1,0\n甲,正常,1,1\n甲, ,1,1\n乙,異常,2,0\n甲,,0,2\n甲,0,1,1";
 function cli(){
+  assert.equal(run(args(coverage),records),covered);
+  assert.equal(run(args({...coverage,offset:5,limit:1,columns:[3,4]}),records),"moving_nonblank_2,moving_blank_2\n0,2");
+  assert.equal(run(args({moving_blank:[1],moving_nonblank:[2],moving_max:[2],rank:[2],window:1})," ,2\na,0")," ,2,2,1,1,1\na,0,0,1,0,2");
+  assert.equal(run(["--transform",JSON.stringify([{op:"table_query",from:"csv",to:"csv",query:coverage}])],records),covered);
+  run(args({moving_blank:[1],header:true}),"moving_blank_1\nabc",false);
+  for(const spec of [{moving_blank:[1,1]},{moving_nonblank:[2]},{moving_blank:[1],window:0}])run(args(spec),"a",false);
   assert.equal(run(args(neighbors),states),shifted);
   assert.equal(run(["--transform",JSON.stringify([{op:"table_query",from:"csv",to:"csv",query:neighbors}])],states),shifted);
   assert.equal(run(args({lag:[2],lead:[2],rank:[1]}),"1,a\n2,\n3,b"),"1,a,3,,\n2,,2,a,b\n3,b,1,,");
@@ -46,6 +55,15 @@ function cli(){
     expected.push([key,value,recent.length?recent.reduce((a,b)=>a<b?a:b):"",recent.length?recent.reduce((a,b)=>a>b?a:b):""].join(","));
   }
   assert.equal(run(args({...extremes,window:23}),lines.join("\n")),expected.join("\n"));
+  const histories=[[],[],[]];
+  const counts=lines.map(line=>{
+    const [key,value]=line.split(","), recent=histories[key];
+    recent.push(value);
+    if(recent.length>23)recent.shift();
+    const filled=recent.filter(Boolean).length;
+    return [line,filled,recent.length-filled].join(",");
+  });
+  assert.equal(run(args({...coverage,header:false,window:23}),lines.join("\n")),counts.join("\n"));
   assert.equal(run(args(extremes),series),extremaText);
   assert.equal(run(args(paged),exact),exactResult);
   assert.equal(run(["--transform",JSON.stringify([{op:"table_query",from:"csv",to:"csv",query:paged}])],exact),exactResult);
@@ -91,16 +109,17 @@ function cli(){
   messages.push({...messages[2],id:3,params:{name:"table_query",arguments:{text:scores,from:"csv",to:"csv",query:JSON.stringify(ranking)}}});
   messages.push({...messages[2],id:4,params:{name:"table_query",arguments:{text:exact,from:"csv",to:"csv",query:JSON.stringify(paged)}}});
   messages.push({...messages[2],id:5,params:{name:"table_query",arguments:{text:states,from:"csv",to:"csv",query:JSON.stringify(neighbors)}}});
+  messages.push({...messages[2],id:6,params:{name:"table_query",arguments:{text:records,from:"csv",to:"csv",query:JSON.stringify(coverage)}}});
   const reply=run(["--mcp","--allow","table_query"],messages.map(m=>JSON.stringify({jsonrpc:"2.0",...m})).join("\n")+"\n");
   const replies=reply.trim().split("\n").map(line=>JSON.parse(line));
-  for(const [id,result] of [[2,want],[3,ranked],[4,exactResult],[5,shifted]])assert.equal(replies.find(r=>r.id===id).result.structuredContent.text,result);
+  for(const [id,result] of [[2,want],[3,ranked],[4,exactResult],[5,shifted],[6,covered]])assert.equal(replies.find(r=>r.id===id).result.structuredContent.text,result);
   console.log("CLI、轉換管線、MCP、欄名衝突與容量限制通過");
 }
 async function gui(){
   const {chromium,webkit}=require("playwright");
   const app=JSON.parse(JSON.parse(run(["--bundled-apps-json"])).find(a=>a.id==="development.table").package);
   for(const engine of [chromium,webkit]){
-    const browser=await engine.launch();
+    const browser=await engine.launch(engine===webkit&&process.env.WEBKIT_BIN?{executablePath:process.env.WEBKIT_BIN}:{});
     try{
       for(const [locale,width] of [["zh-TW",820],["en",360],["ja",620],["ko",360]]){
         const page=await browser.newPage({locale,viewport:{width,height:580}});
@@ -200,9 +219,24 @@ async function gui(){
         assert.equal(await page.inputValue("#result"),"");
         await page.click("#clear");
         for(const key of ["lag","lead","shift"])assert.equal(await page.inputValue("#"+key),"");
+        await page.fill("#source",records);
+        await page.selectOption("#action","query");
+        await page.click("#editQuery");
+        await page.fill("#queryText",JSON.stringify(coverage));
+        await page.click("#applyQuery");
+        assert.equal(await page.inputValue("#result"),covered);
+        for(const key of ["moving_blank","moving_nonblank"]){
+          assert.equal(await page.inputValue("#"+key),"2");
+          assert((await page.locator("#"+key).locator("..").textContent()).trim().length>0);
+        }
+        await page.fill("#windowRows","1");
+        await page.click("#convert");
+        assert.equal(await page.inputValue("#result"),run(args({...coverage,window:1}),records));
+        await page.click("#clear");
+        for(const key of ["moving_blank","moving_nonblank"])assert.equal(await page.inputValue("#"+key),"");
         assert.deepEqual(errors,[]);
         await page.close();
-        console.log(engine.name(),locale,width,"累計加總、前筆差額、移動平均、移動加總、移動極值、分區排名與前後列取值通過");
+        console.log(engine.name(),locale,width,"累計加總、前筆差額、移動平均、移動加總、移動極值、移動空白與非空白數、分區排名與前後列取值通過");
       }
     }finally{await browser.close();}
   }

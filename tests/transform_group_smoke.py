@@ -99,3 +99,21 @@ assert mcp(False,dict(name="data_pipeline",arguments=dict(text=json.dumps(events
 call["steps"] = [dict(call["steps"][0],op="dedup",keep="last")]
 assert mcp(True,dict(name="agenticos.call",arguments=call)) == [{"key":"A"},{"key":"B"}]
 print("多欄去重、保留原列、JSONL 順序及兩種 MCP 調用通過")
+
+distinct = dict(group, fields=[dict(name="team", pointer="/team")], distinct_pointer="/user")
+users = ['"甲"',r'"\u7532"', 'null','null','"null"','1','1.0','"1"','9007199254740992','9007199254740993']
+records = ['{"team":"A","user":'+u+'}' for u in users]+['{"team":"B","user":"甲"}']
+payload = '['+','.join(records)+']'
+totals = [dict(team="A",count=10,distinct_count=8),dict(team="B",count=1,distinct_count=1)]
+assert run(payload,distinct)==totals
+assert run('\n'.join(records),dict(distinct,**{"from":"jsonl"}))==totals
+assert run(payload,dict(distinct,include_rows=True))[0]==dict(totals[0],rows=json.loads(payload)[:-1])
+assert run('[1,1,2]',dict(scalar,distinct_pointer=""))[0]==dict(v=1,count=2,distinct_count=1)
+for bad in ['[{"team":0}]','[{"team":0,"user":[]}]','[{"team":0,"user":1,"user":1}]']:
+    run(bad,distinct,ok=False)
+run(payload,dict(distinct,fields=[dict(name="distinct_count",pointer="/team")]),ok=False)
+run('[]',dict(distinct,distinct_pointer="bad"),ok=False)
+assert mcp(False,dict(name="data_pipeline",arguments=dict(text=payload,steps=json.dumps([distinct]))))==totals
+call["steps"]=[dict(steps[1],rows_pointer="/records",distinct_pointer="/key"),rank]
+assert mcp(True,dict(name="agenticos.call",arguments=call))==[dict(row,distinct_count=1) for row in target]
+print("組內不重複值、明細、精度、空值與 MCP 回傳通過")

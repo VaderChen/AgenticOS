@@ -152,3 +152,21 @@ with tempfile.TemporaryDirectory() as home:
     assert (folder / "link.dat").read_text() == "筆記" and (folder / ".env").read_text() == ".env"
     print("新增、替換、移除副檔名及保留目錄、連結和檔案內容通過")
     print("批次更名預覽、套用、跨介面復原、衝突及過期紀錄檢查通過")
+    names = ["草稿-草稿-報告.raw.jpg", "報告-草稿.txt", "草稿-.txt"]
+    for name in names:
+        (folder / name).write_text(name)
+    assert preview("strip_prefix", "草稿-", names)["blocked"] == 1
+    assert preview("strip_suffix", ".txt", names)["unchanged"] == 3
+    assert preview("strip_suffix", "-草稿", names)["rows"][1]["new"] == "報告.txt"
+    assert preview("strip_suffix", ".v1", ["d.v1"])["rows"][0]["new"] == "d"
+    (folder / "報告.txt").touch()
+    assert preview("strip_suffix", "-草稿", [names[1]])["blocked"] == 1
+    strip = dict(path, request=json.dumps(dict(mode="strip_prefix", text="草稿-", names=names[:2])))
+    plan = mcp(op, strip)
+    assert [r["new"] for r in plan["rows"]] == ["草稿-報告.raw.jpg", names[1]]
+    result = mcp(apply, dict(strip, token=plan["token"]))
+    assert result["renamed"] == 1 and result["unchanged"] == 1
+    assert (folder / "草稿-報告.raw.jpg").read_text() == names[0]
+    assert mcp(undo, dict(path, undo_id=result["undo_id"]))["restored"] == 1
+    assert (folder / names[0]).read_text() == names[0]
+    print("移除前後綴、空名稱、衝突、MCP 套用與復原通過")

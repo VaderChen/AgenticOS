@@ -1,3 +1,5 @@
+mod meeting;
+pub use meeting::meeting;
 use anyhow::{Context, Result, ensure};
 use jiff::{
     Timestamp,
@@ -6,7 +8,7 @@ use jiff::{
 use serde::Serialize;
 pub const MAX_CLOCKS: usize = 12;
 const MAX_SEARCH: usize = 24;
-fn cities() -> impl Iterator<Item = (&'static str, [&'static str; 4])> {
+pub(crate) fn cities() -> impl Iterator<Item = (&'static str, [&'static str; 4])> {
     include_str!("../assets/world-clock.tsv")
         .lines()
         .map(|line| {

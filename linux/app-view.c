@@ -23,7 +23,7 @@
 #include <string.h>
 #include <strings.h>
 enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR,
-                 APP_EDITOR_WEATHER, APP_EDITOR_COPY, APP_EDITOR_REGEX, APP_EDITOR_SPATIAL, APP_EDITOR_TABLE, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
+                 APP_EDITOR_WEATHER, APP_EDITOR_COPY, APP_EDITOR_REGEX, APP_EDITOR_REA, APP_EDITOR_SPATIAL, APP_EDITOR_TABLE, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
                  APP_EDITOR_OFFICE_SUITE, APP_EDITOR_SLIDES };
 enum CloseChoice { CLOSE_CANCEL, CLOSE_RETRY, CLOSE_FORCE, CLOSE_CHOICES };
 static char next_title[180], next_layout_id[49], *script;
@@ -159,7 +159,7 @@ static void office_suite_request(unsigned id,const char *request) {
   if (screen_guard_active() || power_waiting() || av->pending_view || app_document_busy() ||
       av->document_open.editor || file_picker_belongs_to(app_view_owner())) {
     webview_editor_reply(id,"E\tunavailable");
-  } else if (!strcmp(request,"status") || !strncmp(request,"clip\n",5)) {
+  } else if (!strcmp(request,"status") || !strcmp(request,"install-office") || !strncmp(request,"clip\n",5)) {
     app_document_office_request(id,request);
   } else if (!strcmp(request,"open")) {
     file_picker_open(app_view_owner(),".","docx,xlsx,pptx",office_file_chosen,NULL);
@@ -288,6 +288,9 @@ void app_view_poll(void) {
         av->document_open = (struct DocumentOpen){0};
       if (mail_open.owner==app_view_owner() && mail_open.notified && !strcmp(request,"mail-draft")) clear_mail_open();
       webview_editor_reply(editor_id,"E\tunavailable");
+    } else if (av->active_editor == APP_EDITOR_REA) {
+      if (!locked && !av->pending_view) app_document_rea_request(editor_id,request);
+      else webview_editor_reply(editor_id,"E\tunavailable");
     } else if (av->active_editor == APP_EDITOR_REGEX && !strncmp(request,"regex\n",6)) {
       if (!locked && !av->pending_view) app_document_regex_request(editor_id,request+6);
       else webview_editor_reply(editor_id,"E\tunavailable");
@@ -421,7 +424,7 @@ void app_view_close(void) {
 }
 bool app_view_can_close(void) {
   app_view_release_pointer();
-  if (!av->active_editor || av->active_editor == APP_EDITOR_WEATHER || av->active_editor == APP_EDITOR_COPY || av->active_editor == APP_EDITOR_REGEX || av->active_editor == APP_EDITOR_OFFICE_SUITE || av->document_closing || !webview_editor_supported()) return true;
+  if (!av->active_editor || av->active_editor == APP_EDITOR_WEATHER || av->active_editor == APP_EDITOR_COPY || av->active_editor == APP_EDITOR_REGEX || av->active_editor == APP_EDITOR_REA || av->active_editor == APP_EDITOR_OFFICE_SUITE || av->document_closing || !webview_editor_supported()) return true;
   unsigned w, h;
   if (!webview_pixels(&w,&h) && !webview_dma_extent(&w,&h)) return true;
   av->close_requested = true;
@@ -501,6 +504,7 @@ void app_view_message(char kind, const char *text) {
                          !strcmp(text,"mail") ? APP_EDITOR_MAIL : !strcmp(text,"calendar") ? APP_EDITOR_CALENDAR :
                          !strcmp(text,"weather") ? APP_EDITOR_WEATHER :
                          !strcmp(text,"spatial-audio") ? APP_EDITOR_SPATIAL :
+                         !strcmp(text,"rea") ? APP_EDITOR_REA :
                          !strcmp(text,"regex") ? APP_EDITOR_REGEX :
                          !strcmp(text,"copy-only") ? APP_EDITOR_COPY :
                          !strcmp(text,"table") ? APP_EDITOR_TABLE :
@@ -545,7 +549,7 @@ void app_view_message(char kind, const char *text) {
     av->document_open.editor = next_editor;
     av->document_open.command = next_editor == APP_EDITOR_SLIDES ? "new-pptx" : "new-docx";
   }
-  if (av->active_editor && av->active_editor != APP_EDITOR_WEATHER && av->active_editor != APP_EDITOR_COPY && av->active_editor != APP_EDITOR_REGEX && av->active_editor != APP_EDITOR_OFFICE_SUITE && webview_editor_supported()) {
+  if (av->active_editor && av->active_editor != APP_EDITOR_WEATHER && av->active_editor != APP_EDITOR_COPY && av->active_editor != APP_EDITOR_REGEX && av->active_editor != APP_EDITOR_REA && av->active_editor != APP_EDITOR_OFFICE_SUITE && webview_editor_supported()) {
     char *pending = strdup(text);
     if (!pending) return;
     free(av->pending_view);

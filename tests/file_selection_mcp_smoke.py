@@ -1,5 +1,6 @@
 """僅在隔離的 Linux 容器內啟動桌面及測試檔案。"""
 import json
+from datetime import datetime
 import os
 import subprocess
 import sys
@@ -28,6 +29,30 @@ def mcp(action, deferred=False, error=False, *, cursor=None):
 
 assert name in subprocess.check_output([cli, "--find-tools", "選取相同副檔名"], text=True)
 assert name in subprocess.check_output([cli, "--find-tools", "選取相同大小"], text=True)
+assert name in subprocess.check_output([cli, "--find-tools", "選取同日修改的檔案", "--limit", "1"], text=True)
+for query in ("選取較新的檔案", "選取較舊的檔案"):
+    assert name in subprocess.check_output([cli, "--find-tools", query, "--limit", "1"], text=True)
+# 以當地午夜兩側做邊界測試，紐約春秋兩天分別為 23 與 25 小時。
+for zone, midnight, hours in [("Asia/Taipei","2024-02-29T00:00:00+08:00",24),
+                              ("America/New_York","2024-03-10T00:00:00-05:00",23),
+                              ("America/New_York","2024-11-03T00:00:00-04:00",25)]:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        start = int(datetime.fromisoformat(midnight).timestamp())
+        for filename, delta in [("README",0),("last.csv",hours*3600-1),("after",hours*3600),
+                                ("before",-1),(".hidden",0)]:
+            path = root / filename
+            path.touch()
+            os.utime(path, (start,start+delta))
+        (root / "alias").symlink_to("README")
+        (root / "folder").mkdir()
+        os.utime(root / "folder", (start,start))
+        cmd = [cli, "--files", "--ui", "--hide-dotfiles", "--sort", "modified:desc", "select-day", directory]
+        rows = subprocess.check_output([*cmd,"README"], env=dict(os.environ,TZ=zone), text=True).splitlines()
+        assert rows == ["N\t2", "last.csv".encode().hex(), "README".encode().hex()], (zone, rows)
+        for invalid in ("folder","alias",".hidden"):
+            assert subprocess.check_output([*cmd,invalid], text=True).startswith("E\t")
+
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     for filename in ("report.2.csv", "report.10.CSV", "other.txt", ".hidden.csv", "README"):
@@ -68,12 +93,41 @@ with tempfile.TemporaryDirectory() as directory:
     for filename in ("README", "other.txt", ".hidden.csv"):
         (root / filename).write_bytes(b"x" * len(anchor))
     assert matches("size", "README") == {"README", "other.txt"}
+    assert matches("larger", anchor) == {"README", "other.txt"}
+    assert matches("smaller", "README") == matches("files") - {"README", "other.txt"}
+    assert not matches("smaller", anchor) and not matches("larger", "other.txt")
+    stamp = 1700000000500000000
+    for filename in matches("files") | {".hidden.csv"}:
+        delta = {"README": -1, "other.txt": 1, ".hidden.csv": 2}.get(filename, 0)
+        os.utime(root / filename, ns=(stamp, stamp + delta))
+    assert matches("newer", anchor) == {"other.txt"}
+    assert matches("older", anchor) == {"README"}
+    assert not matches("older", "README") and not matches("newer", "other.txt")
+    for action in ("select-larger", "select-smaller", "select-newer", "select-older"):
+        for invalid in ("report.2.dir", "report.2.srt", ".hidden.csv", "missing"):
+            assert subprocess.check_output([cli, "--files", "--ui", "--hide-dotfiles",
+                                            action, directory, invalid], text=True).startswith("E\t")
+    for filename in matches("files") | {".hidden.csv"}:
+        os.utime(root / filename, (1700864000, 1700864000))
+    fixed = (1700000000, 1700000000)
+    os.utime(root / anchor, fixed)
     for i in range(1023):
-        (root / f"{i}.csv").touch()
+        path = root / f"{i}.csv"
+        path.touch()
+        os.utime(path, fixed)
+    os.utime(root / "README", (1699913600, 1699913600))
+    assert subprocess.check_output([cli, "--files", "--ui", "select-newer", directory, "README"],
+                                   text=True).splitlines() == ["E\tselection_limit"]
+    assert len(matches("day", anchor)) == 1024
+    assert subprocess.check_output([cli, "--files", "--ui", "select-smaller", directory, "README"],
+                                   text=True).splitlines() == ["E\tselection_limit"]
+    os.utime(root / "report.10.CSV", fixed)
     assert matches("size", "README") == {"README", "other.txt"}
     assert subprocess.check_output([cli, "--files", "--ui", "select-size", directory, anchor],
                                    text=True).splitlines() == ["E\tselection_limit"]
     assert select() == ["E\tselection_limit"]
+    assert subprocess.check_output([cli,"--files","--ui","select-day",directory,anchor],
+                                   text=True).splitlines() == ["E\tselection_limit"]
     assert subprocess.check_output([cli, "--files", "--ui", "select-category", directory, anchor],
                                    text=True).splitlines() == ["E\tselection_limit"]
 
@@ -152,4 +206,37 @@ with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as another:
             mcp("same-size", error=True)
         finally:
             proc.terminate()
-print("相同大小、同類檔案、主檔名、檔案與資料夾、檔案排序、隱藏檔、上限、選取狀態及 MCP 兩種模式通過")
+for deferred in (True, False, None):
+    with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as another:
+        with subprocess.Popen([desktop, another], stdout=subprocess.PIPE, text=True,
+                              env=dict(os.environ, AOS_SELECTION_MCP="1")) as proc:
+            try:
+                ready = proc.stdout.readline().split()
+                assert ready[0] == "ready"
+                if deferred is None:
+                    assert json.loads(subprocess.check_output([cli,"--file-selection","same-day","--json"]))["pending"]
+                else:
+                    assert mcp("same-day", deferred)["pending"]
+                assert mcp("info")["selected_count"] == int(ready[1])
+                assert all(item["name"].lower().endswith(".csv") for item in mcp(None, cursor="")["items"])
+                mcp("same-day", error=True)
+            finally:
+                proc.terminate()
+for action, expected in [("smaller", 2), ("larger", 0), ("newer", 2), ("older", 0)]:
+    for deferred in (True, False, None):
+        with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as home:
+            with subprocess.Popen([desktop, home], stdout=subprocess.PIPE, text=True,
+                                  env=dict(os.environ,AOS_SELECTION_MCP="1")) as proc:
+                try:
+                    assert proc.stdout.readline().split()[0] == "ready"
+                    if deferred is None:
+                        assert json.loads(subprocess.check_output([cli,"--file-selection",action,"--json"]))["pending"]
+                    else:
+                        assert mcp(action, deferred)["pending"]
+                    assert mcp("info")["selected_count"] == expected
+                    if expected:
+                        assert {r["name"] for r in mcp(None,cursor="")["items"]} == {"b","DATA-00.txt"}
+                    mcp(action,error=True)
+                finally:
+                    proc.terminate()
+print("修改時間先後、較大與較小檔案、本地修改日期、相同大小、同類檔案、主檔名、檔案與資料夾、檔案排序、隱藏檔、上限、選取狀態及 MCP 兩種模式通過")

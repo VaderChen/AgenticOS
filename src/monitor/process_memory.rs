@@ -28,6 +28,7 @@ const FIELDS: &[(&str, &str, &str)] = &[
 
 const DERIVED: &[(&str, &str, &str)] = &[
     ("", "private_rss", "私有常駐記憶體"),
+    ("", "shared_rss", "共享常駐記憶體"),
 ];
 
 // status 是整個程序的計數，不能隨 smaps 中的每筆映射加總。
@@ -37,6 +38,11 @@ const STATUS_FIELDS: &[(&str, &str, &str)] = &[
     ("VmSize", "virtual_size", "虛擬記憶體"),
     ("VmLck", "locked", "鎖定記憶體"),
     ("VmPTE", "page_tables", "頁表用量"),
+    ("VmPin", "pinned", "固定記憶體"),
+    ("VmData", "virtual_data", "私有資料區（虛擬）"),
+    ("VmStk", "virtual_stack", "堆疊（虛擬）"),
+    ("VmExe", "virtual_code", "程式碼（虛擬）"),
+    ("VmLib", "virtual_library", "共享函式庫程式碼（虛擬）"),
 ];
 
 #[derive(Serialize)]
@@ -104,10 +110,15 @@ fn totals(mut reader: impl BufRead) -> Result<BTreeMap<&'static str, u64>> {
         values.contains_key("mem"),
         "程序沒有可讀取的使用者空間記憶體映射"
     );
-    // 僅計入 RSS 的私有頁，不另外加上 HugeTLB、交換空間或匿名記憶體。
-    if let (Some(clean), Some(dirty)) = (values.get("private_clean"), values.get("private_dirty")) {
-        let private = clean.checked_add(*dirty).context("私有常駐記憶體超出範圍")?;
-        values.insert("private_rss", private);
+    // 常駐頁只合計同類的乾淨頁和髒頁，缺項不當成零。
+    for (key, clean, dirty) in [
+        ("private_rss", "private_clean", "private_dirty"),
+        ("shared_rss", "shared_clean", "shared_dirty"),
+    ] {
+        if let (Some(clean), Some(dirty)) = (values.get(clean), values.get(dirty)) {
+            let resident = clean.checked_add(*dirty).context("常駐記憶體超出範圍")?;
+            values.insert(key, resident);
+        }
     }
     Ok(values)
 }
@@ -219,11 +230,14 @@ mod tests {
     }
 
     #[test]
-    fn private_resident_requires_both_counts_and_preserves_zero() -> Result<()> {
+    fn resident_requires_both_counts_and_preserves_zero() -> Result<()> {
         let missing = totals(&b"Rss: 9 kB\nPrivate_Clean: 3 kB\n"[..])?;
         assert!(!missing.contains_key("private_rss"));
         let zero = totals(&b"Rss: 9 kB\nPrivate_Clean: 0 kB\nPrivate_Dirty: 0 kB\nPrivate_Hugetlb: 20 kB\n"[..])?;
         assert_eq!(zero["private_rss"], 0);
+        assert!(!zero.contains_key("shared_rss"));
+        let shared = totals(&b"Rss: 9 kB\nShared_Clean: 4 kB\nShared_Dirty: 2 kB\nShared_Hugetlb: 8 kB\n"[..])?;
+        assert_eq!(shared["shared_rss"], 6);
         let large = format!("Rss: 1 kB\nPrivate_Clean: {} kB\nPrivate_Dirty: 1 kB\n", u64::MAX);
         assert!(totals(large.as_bytes()).is_err());
         Ok(())

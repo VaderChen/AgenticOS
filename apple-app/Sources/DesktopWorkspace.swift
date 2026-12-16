@@ -590,6 +590,60 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
     private var endToken: NSObjectProtocol?
     private var failureToken: NSObjectProtocol?
     var timelineReport: ((String) -> Void)?
+    // 音量序號獨立於時間軸，拖曳進度時仍能調整音量。
+    struct PlaybackVolume {
+        private var serial: UInt32 = 0
+        private var level = 100
+        private var restore = 100
+        private var lastReport = ""
+        mutating func retryReport() { lastReport = "" }
+
+        mutating func start(_ player: AVPlayer) {
+            serial = 0
+            lastReport = ""
+            apply(player)
+        }
+
+        private func apply(_ player: AVPlayer) {
+            if level == 0 { player.isMuted = true }
+            player.volume = Float(level == 0 ? restore : level) / 100
+            if level != 0 { player.isMuted = false }
+        }
+
+        mutating func receive(_ text: String, ticket: UInt32, player: AVPlayer) -> Bool {
+            let fields = text.split(separator:" ",omittingEmptySubsequences:false)
+            guard fields.count == 4, fields[0] == "volume", UInt32(fields[1]) == ticket,
+                  let next = UInt32(fields[2]), next > serial,
+                  let value = UInt8(fields[3]), value <= 100 else { return false }
+            serial = next
+            level = Int(value)
+            if level > 0 { restore = level }
+            apply(player)
+            return true
+        }
+
+        mutating func report(_ player: AVPlayer, ticket: UInt32) -> String? {
+            guard player.volume.isFinite else { return nil }
+            let value = Int((min(1,max(0,player.volume)) * 100).rounded())
+            if value > 0 { restore = value }
+            level = player.isMuted ? 0 : value
+            let message = "volume \(ticket) \(serial) \(level) \(restore)"
+            guard message != lastReport else { return nil }
+            lastReport = message
+            return message
+        }
+    }
+
+    var volumeReport: ((String) -> Bool)?
+    private var volumeState = PlaybackVolume()
+    private var volumeObservers = [NSKeyValueObservation]()
+
+    private func reportVolume(_ player: AVPlayer) {
+        guard let ticket = currentTicket, (surface as? AVPlayerView)?.player === player,
+              let message = volumeState.report(player, ticket:ticket) else { return }
+        if volumeReport?(message) != true { volumeState.retryReport() }
+    }
+
     private var currentTicket: UInt32?
     private var serial: UInt32 = 0
     private var mediaKind = 0
@@ -684,6 +738,7 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         failureToken = nil
         recovery?.cancel()
         recovery = nil
+        volumeObservers.removeAll()
         currentTicket = nil
         serial = 0
         pendingSeek = nil
@@ -742,6 +797,12 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
 
     func receive(_ text: String, installation: DesktopInstallation, volumes: DesktopVolumes) {
         if text == "close" { closeAll(); return }
+        if text.hasPrefix("volume ") {
+            guard let ticket = currentTicket, let player = (surface as? AVPlayerView)?.player,
+                  volumeState.receive(text,ticket:ticket,player:player) else { return }
+            reportVolume(player)
+            return
+        }
         if text.hasPrefix("control ") {
             let fields = text.split(separator:" ")
             guard fields.count == 4 || fields.count == 5, let ticket = UInt32(fields[1]), ticket == currentTicket,
@@ -885,6 +946,7 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         // 本機預解碼檔交由 AVFoundation 依實際取樣率和裝置延遲安排緩衝。
         item.preferredForwardBufferDuration = 0
         let player = AVPlayer(playerItem:item)
+        volumeState.start(player)
         player.allowsExternalPlayback = false
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         player.automaticallyWaitsToMinimizeStalling = true
@@ -893,6 +955,18 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
         surface?.removeFromSuperview()
         surface = view
         layout()
+        if ticket != nil {
+            let changed: @Sendable (AVPlayer) -> Void = { [weak self] source in
+                Task { @MainActor [weak source] in
+                    if let source { self?.reportVolume(source) }
+                }
+            }
+            volumeObservers = [
+                player.observe(\.volume,options:[.new]) { source,_ in changed(source) },
+                player.observe(\.isMuted,options:[.new]) { source,_ in changed(source) }
+            ]
+            reportVolume(player)
+        }
         if let spectrum, let overlay = view.contentOverlayView {
             spectrum.frame = overlay.bounds
             spectrum.autoresizingMask = [.width,.height]
@@ -913,6 +987,7 @@ final class DesktopMediaSurface: NSObject, WKNavigationDelegate {
                 let rate = player.rate
                 let active = self?.pendingSeek == nil && item.status == .readyToPlay && player.timeControlStatus != .paused && rate > 0
                 let action = progress.sample(position:position.seconds, duration:item.duration.seconds, active:active)
+                self?.reportVolume(player)
                 self?.reportTimeline(player,stalled:progress.stalled)
                 switch action {
                 case .none: break
@@ -1538,11 +1613,15 @@ final class DesktopWorkspaceState {
             _ = post(UInt8(HOST_MEDIA_FRAME), "ready")
             _ = post(UInt8(HOST_MEDIA_FRAME), "clips")
             _ = post(UInt8(HOST_MEDIA_FRAME), "queue-v1")
+            _ = post(UInt8(HOST_MEDIA_FRAME), "volume-v1")
             _ = post(UInt8(HOST_MEDIA_FRAME), "seek-v1")
             mediaWindows.audioReport = { [weak self] value in
                 _ = self?.post(UInt8(HOST_MEDIA_FRAME), value)
             }
             mediaWindows.timelineReport = mediaWindows.audioReport
+            mediaWindows.volumeReport = { [weak self] value in
+                self?.post(UInt8(HOST_MEDIA_FRAME), value) ?? false
+            }
         case 76 where linuxDesktop != nil && ["media.netflix","media.spotify","media.player"].contains(text):
             _ = post(UInt8(HOST_MEDIA_FRAME), String(text.dropFirst("media.".count)))
             return
@@ -1680,6 +1759,20 @@ private struct DesktopFrameCounter: View {
             .allowsHitTesting(false)
         }
     }
+}
+
+// Apple 版由主機執行推論。桌面標籤和送出對話須使用相同的路由，金鑰留在主機。
+private struct DesktopProviderManager {
+    let local: LocalModel?
+    let settings: ProviderSettings
+
+    var kind: String {
+        if local != nil { return "local" }
+        guard let endpoint = try? settings.endpoint() else { return "" }
+        return endpoint.host?.lowercased() == "api.openai.com" ? "openai" : "custom"
+    }
+
+    var model: String { local?.alias ?? (kind.isEmpty ? "" : settings.model) }
 }
 
 struct DesktopWorkspace: View {
@@ -1971,7 +2064,7 @@ struct DesktopWorkspace: View {
             Text("「\(environment.name)」的安裝、資料卷和對話紀錄將一併刪除。")
             #endif
         }
-        .onChange(of: localModelID) { _, _ in
+        .onChange(of: localModel?.id) { _, _ in
             if state.ready { publishModel() }
         }
         .sheet(isPresented: $showSettings, onDismiss: {
@@ -2303,6 +2396,8 @@ struct DesktopWorkspace: View {
                 pendingVoicePrompt = nil
                 audio.stopSpeech()
                 state.post(59)
+            case 72 where text == "provider-settings":
+                showSettings = true
             case 81: // Q
                 answer(text)
             case 79: // O
@@ -2452,17 +2547,24 @@ struct DesktopWorkspace: View {
         audio.stopSpeech()
     }
 
+    private var providerManager: DesktopProviderManager {
+        DesktopProviderManager(local: localModel, settings: connection)
+    }
+
     private func publishModel() {
-        let connected = (try? connection.endpoint()) != nil
-        state.post(66, localModel?.alias ?? (connected ? providerModel : "")) // B
+        let route = providerManager
+        let model = route.model
+        state.postFrames([(42, "desktop-provider-host"), (66, model), (109, model),
+                          (42, "desktop-provider\t" + route.kind)])
     }
 
     private func answer(_ text: String, onHome: Bool = false) {
-        let settings = connection
+        let route = providerManager
+        let settings = route.settings
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let conversation = state.conversation, let environment = state.current,
               replyTask == nil, !conversation.sending, !prompt.isEmpty else { return }
-        let local = localModel
+        let local = route.local
         let guest = state.linuxDesktop?.agentTools
         let now = ContinuousClock.now
         var opening: [DesktopWorkspaceState.Frame] = []
@@ -2475,7 +2577,7 @@ struct DesktopWorkspace: View {
             opening += DesktopWorkspaceState.textFrames(first: 40, prompt)
         }
         let expiry = homeExpiry
-        guard local != nil || (try? settings.endpoint()) != nil else {
+        guard !route.kind.isEmpty else {
             opening.append((80, "0"))
             if !onHome { opening += DesktopWorkspaceState.textFrames(first: 86, prompt) }
             state.postFrames(opening)

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 binary = sys.argv[1]
 assert os.getuid() != 0 and os.environ.get("AOS_SHOW_SMOKE") == "1"
-actions = "start current next previous first last pause resume black reveal loop once manual 3s 5s 10s 15s 30s 60s end white laser pointer pen undoink clearink pen-red pen-blue pen-green pen-yellow pen-white pen-black".split()
+actions = "start current next previous first last pause resume black reveal loop once manual 3s 5s 10s 15s 30s 60s end white laser pointer pen undoink clearink pen-red pen-blue pen-green pen-yellow pen-white pen-black highlighter back forward shuffle ordered redoink bookmark unbookmark nextmark prevmark".split()
 
 
 def run(*args, data="", ok=True):
@@ -69,6 +69,11 @@ with socket.socket(socket.AF_UNIX) as server, ThreadPoolExecutor(1) as pool:
         result = json.loads(run("--slide-show", action)) if i % 3 == 0 else mcp(action, i % 3 == 2)
         assert result == dict(action=action, dispatched=True, execution_state="dispatched"), result
         assert request.result() == b"hslides\t"+action.encode()
+    for mode in ("cli", "direct"):
+        request = pool.submit(accept, 0)
+        result = json.loads(run("--slide-show", "highlighter")) if mode == "cli" else mcp("highlighter", False)
+        assert result == dict(action="highlighter", dispatched=True, execution_state="dispatched"), result
+        assert request.result() == b"hslides\thighlighter"
     request = pool.submit(accept, 4)
     mcp("start", error=True)
     assert request.result() == b"hslides\tstart"

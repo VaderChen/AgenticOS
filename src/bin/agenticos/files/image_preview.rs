@@ -129,6 +129,58 @@ pub(crate) fn white_background(image: DynamicImage) -> DynamicImage {
     }
 }
 
+/// 只繪製向量與文字，禁止載入外部檔案、網址及巢狀圖片。
+#[cfg(target_os = "linux")]
+fn render_svg(input: impl Read, (width, height): (u32, u32)) -> io::Result<RgbImage> {
+    use resvg::{tiny_skia, usvg};
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let invalid = || io::Error::from(ErrorKind::InvalidData);
+    let mut bytes = Vec::new();
+    input.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(invalid());
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+    let mut options = usvg::Options::default();
+    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    options.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
+    if text.contains("<text") {
+        options.fontdb_mut().load_system_fonts();
+    }
+    let tree = usvg::Tree::from_str(text, &options).map_err(|_| invalid())?;
+    let size = tree.size();
+    let scale = (width as f32 / size.width()).min(height as f32 / size.height());
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(invalid());
+    }
+    let w = ((size.width() * scale).round() as u32).clamp(1, width);
+    let h = ((size.height() * scale).round() as u32).clamp(1, height);
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or_else(invalid)?;
+    pixmap.fill(tiny_skia::Color::WHITE);
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let rgb = RgbImage::from_fn(w, h, |x, y| {
+        let p = pixmap.pixels()[(y * w + x) as usize];
+        image::Rgb([p.red(), p.green(), p.blue()])
+    });
+    Ok(rgb)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn write_svg(
+    input: impl Read,
+    fit: Option<(u32, u32)>,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let rgb = render_svg(input, fit.unwrap_or(MAX_PREVIEW))?;
+    let (w, h) = rgb.dimensions();
+    writeln!(out, "I\t{w}\t{h}\t{w}\t{h}")?;
+    write_pixels(&rgb, out)
+}
+
 pub(super) fn write(
     input: impl Read,
     format: ImageFormat,
@@ -179,9 +231,14 @@ pub(super) fn thumbnail(directory: impl AsFd, name: &OsStr, edge: u32) -> io::Re
         return Err(ErrorKind::WouldBlock.into());
     }
     let mut file = BufReader::new(File::from(fd));
-    let format = format(file.fill_buf()?).ok_or(ErrorKind::Unsupported)?;
-    let image = decode(read(&mut file)?, format)?;
-    let result = fit_rgb(image, (edge, edge));
+    let result = match format(file.fill_buf()?) {
+        Some(format) => fit_rgb(decode(read(&mut file)?, format)?, (edge, edge)),
+        #[cfg(target_os = "linux")]
+        None if std::path::Path::new(name).extension().is_some_and(|s| s.eq_ignore_ascii_case("svg")) => {
+            render_svg(file, (edge, edge))?
+        }
+        None => return Err(ErrorKind::Unsupported.into()),
+    };
     if !same_file_version(&before, &statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?) {
         return Err(ErrorKind::WouldBlock.into());
     }

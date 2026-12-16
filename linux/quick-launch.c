@@ -52,6 +52,8 @@ static const struct {
   {WIN_INPUT, IC_KEYBOARD, "keyboard ime input 輸入法 注音"},
   {WIN_CLIPBOARD_HISTORY, IC_PASTE, "clipboard copy paste history 剪貼簿 複製 貼上 クリップボード 클립보드"},
   {WIN_CHARACTERS, IC_CHARACTERS, "unicode character map symbols math 碼位 特殊符號 數學符號 文字ビューア 문자 뷰어"},
+  {WIN_PDF_READER, IC_FILE, "pdf reader PDF 閱讀器 文件 リーダー 뷰어"},
+  {WIN_IMAGE_VIEWER, IC_IMAGE, "image viewer SVG 看圖軟體 圖片 画像 이미지"},
   {WIN_CALCULATOR, IC_CALCULATOR, "calculator arithmetic math 計算機 計算器 四則運算 電卓 계산기"},
   {WIN_TIME, IC_TIME, "date time clock timezone timer countdown 日期 時間 時區 計時器 倒數 タイマー 타이머"},
   {WIN_DOCK, IC_SETTINGS, "dock position icon size 工具列 圖示大小 位置 アイコンサイズ 아이콘 크기"},
@@ -99,6 +101,7 @@ static const struct Shortcut {
   {SYSTEM_KEYS,"system-menu",T_hint_system_menu,"F10"},
   {SYSTEM_KEYS,"quick-launch",T_quick_launch_title,"Alt+Space, Super+Space"},
   {SYSTEM_KEYS,"quick-launch-group",T_quick_launch_group_toggle,"F6"},
+  {SYSTEM_KEYS,"quick-launch-group-first",T_quick_launch_group_first,"Shift+F6"},
   {SYSTEM_KEYS,"quick-launch-rows",T_window_group_rows,"F6 × 3, Shift+F7"},
   {SYSTEM_KEYS,"quick-launch-thirds",T_window_group_thirds,"F6 × 3, F7"},
   {SYSTEM_KEYS,"quick-launch-right-stack",T_window_group_right_stack,"F6 × 3, Shift+F8"},
@@ -122,8 +125,14 @@ static const struct Shortcut {
   {WINDOW_KEYS,"window-list",T_shortcuts_window_list,"Ctrl+Alt+Tab"},
   {WINDOW_KEYS,"switcher-page",T_shortcuts_switcher_page,"PgUp / PgDn"},
   {WINDOW_KEYS,"switcher-row",T_shortcuts_switcher_row,"1–8"},
+  {WINDOW_KEYS,"minimize-others",T_minimize_others,"Ctrl+Super+Home"},
   {WINDOW_KEYS,"show-desktop",T_show_desktop,"Ctrl+Super+D"},
   {WINDOW_KEYS,"virtual-desktops",T_virtual_desktops,"Super+Tab"},
+  {WINDOW_KEYS,"desktop-number",T_virtual_desktop_switch,"Super+Tab, 1–8"},
+  {WINDOW_KEYS,"move-desktop-number",T_virtual_desktop_move,"Super+Tab, Shift+1–8"},
+  {WINDOW_KEYS,"desktop-new",T_virtual_desktop_new,"Ctrl+Super+N"},
+  {WINDOW_KEYS,"move-desktop-new",T_virtual_desktop_move_new,"Ctrl+Super+Shift+N"},
+  {WINDOW_KEYS,"desktop-close",T_virtual_desktop_close,"Ctrl+Super+W"},
   {WINDOW_KEYS,"switch-desktop",T_virtual_desktop_switch,"Ctrl+Super+PgUp/PgDn"},
   {WINDOW_KEYS,"move-to-desktop",T_virtual_desktop_move,"Ctrl+Super+Shift+PgUp/PgDn"},
   {WINDOW_KEYS,"close-window",T_window_close,"Alt+F4"},
@@ -158,6 +167,11 @@ static const struct Shortcut {
   {FILE_KEYS,"file-info",T_files_info,"Ctrl+I, Alt+Enter"},
   {FILE_KEYS,"file-acl",T_files_acl_show,"F8"},
   {FILE_KEYS,"file-print",T_print_send,"Ctrl+P"},
+  {FILE_KEYS,"file-tab-number",T_shortcuts_tab_number,"Ctrl+Shift+1–8"},
+  {FILE_KEYS,"file-tab-previous",T_shortcuts_tab_previous,"Ctrl+Page Up, Ctrl+Shift+Tab"},
+  {FILE_KEYS,"file-tab-next",T_shortcuts_tab_next,"Ctrl+Page Down, Ctrl+Tab"},
+  {FILE_KEYS,"file-tab-left",T_terminal_move_tab_left,"Ctrl+Shift+Page Up"},
+  {FILE_KEYS,"file-tab-right",T_terminal_move_tab_right,"Ctrl+Shift+Page Down"},
   {FILE_KEYS,"file-tab-new",T_files_new_tab,"Ctrl+T"},
   {FILE_KEYS,"file-tab-menu",T_files_tab_menu,"Ctrl+Shift+F10"},
   {FILE_KEYS,"file-tab-restore",T_files_reopen_tab,"Ctrl+Shift+T"},
@@ -166,6 +180,11 @@ static const struct Shortcut {
   {FILE_KEYS,"file-select-invert",T_files_select_invert,"Ctrl+Shift+I"},
   {FILE_KEYS,"file-select-none",T_files_select_none,"Ctrl+Shift+A"},
   {TERMINAL_KEYS,"terminal-find",T_terminal_find,"Ctrl+Shift+F"},
+  {TERMINAL_KEYS,"terminal-tab-number",T_shortcuts_tab_number,"Ctrl+Shift+1–8"},
+  {TERMINAL_KEYS,"terminal-tab-previous",T_shortcuts_tab_previous,"Ctrl+Page Up"},
+  {TERMINAL_KEYS,"terminal-tab-next",T_shortcuts_tab_next,"Ctrl+Page Down"},
+  {TERMINAL_KEYS,"terminal-tab-left",T_terminal_move_tab_left,"Ctrl+Shift+Page Up"},
+  {TERMINAL_KEYS,"terminal-tab-right",T_terminal_move_tab_right,"Ctrl+Shift+Page Down"},
   {TERMINAL_KEYS,"terminal-new-tab",T_files_new_tab,"Ctrl+Shift+T"},
   {TERMINAL_KEYS,"terminal-close-tab",T_hint_close_tab,"Ctrl+Shift+W"},
   {TERMINAL_KEYS,"terminal-rename-tab",T_terminal_rename_tab,"Ctrl+Shift+R"},
@@ -178,6 +197,14 @@ static const struct Shortcut {
   {DOCUMENT_KEYS,"document-print",T_print_send,"Ctrl+P"},
   {DOCUMENT_KEYS,"document-insert-above",T_shortcuts_insert_above,"Ctrl+Shift+Enter"},
   {DOCUMENT_KEYS,"document-insert-below",T_shortcuts_insert_below,"Ctrl+Enter"},
+  {DOCUMENT_KEYS,"document-comment",T_shortcuts_line_comment,"Ctrl+/"},
+  {DOCUMENT_KEYS,"document-natural-asc",T_shortcuts_natural_asc,"Ctrl+Shift+1"},
+  {DOCUMENT_KEYS,"document-natural-desc",T_shortcuts_natural_desc,"Ctrl+Shift+2"},
+  {DOCUMENT_KEYS,"document-sort-asc",T_shortcuts_sort_asc,"Ctrl+Shift+U"},
+  {DOCUMENT_KEYS,"document-sort-desc",T_shortcuts_sort_desc,"Ctrl+Shift+D"},
+  {DOCUMENT_KEYS,"document-reverse",T_shortcuts_reverse_lines,"Ctrl+Shift+R"},
+  {DOCUMENT_KEYS,"document-unique",T_shortcuts_unique_lines,"Ctrl+Shift+B"},
+  {DOCUMENT_KEYS,"document-trim-end",T_shortcuts_trim_end,"Ctrl+Shift+J"},
   {DOCUMENT_KEYS,"document-indent",T_shortcuts_indent,"Ctrl+]"},
   {DOCUMENT_KEYS,"document-outdent",T_shortcuts_outdent,"Ctrl+["},
   {DOCUMENT_KEYS,"document-join-lines",T_shortcuts_join_lines,"Ctrl+J"},
@@ -269,7 +296,7 @@ struct AppHit { char id[49], title[161]; };
 struct FileHit { char *path; char title[769], folder[512]; bool directory; };
 struct ChatHit { char id[24], title[161], snippet[241]; size_t message; };
 enum LaunchScope { LAUNCH_ALL, LAUNCH_CHATS, LAUNCH_SETTINGS, LAUNCH_RECENTS };
-enum ChatScope { CHAT_ACTIVE, CHAT_PENDING, CHAT_ARCHIVED };
+enum ChatScope { CHAT_ACTIVE, CHAT_PENDING, CHAT_PARKED, CHAT_ARCHIVED };
 static struct {
   char query[DESKTOP_EDIT_BYTES], saved_query[DESKTOP_EDIT_BYTES];
   struct AppHit apps[APP_RESULTS];
@@ -352,6 +379,7 @@ static void clear_chats(void) {
 static bool update_query(uint64_t now) {
   unsigned locale = desktop_locale();
   if ((search.chat_scope == CHAT_PENDING && !desktop_pending_reply_search()) ||
+      (search.chat_scope == CHAT_PARKED && !desktop_parked_reply_search()) ||
       (search.chat_scope == CHAT_ARCHIVED && !desktop_archived_conversation_search()))
     search.chat_scope = CHAT_ACTIVE;
   if (search.locale == locale && search.saved_chat_scope == search.chat_scope &&
@@ -390,7 +418,7 @@ static void request(uint64_t now) {
   search.deadline = now+REPLY_MS;
   char message[sizeof search.saved_query+64];
   if (search.scope == LAUNCH_CHATS) {
-    static const char *const modes[] = {"chats","pending-chats","archived-chats"};
+    static const char *const modes[] = {"chats","pending-chats","parked-chats","archived-chats"};
     search.requested_chat = search.next_chat;
     snprintf(message,sizeof message,"%s\t%u\t%zu\t%s",
              modes[search.chat_scope],serial,search.requested_chat,search.saved_query);
@@ -645,7 +673,7 @@ bool quick_launch_conversations(void) { return search.scope == LAUNCH_CHATS; }
 unsigned quick_launch_title(void) {
   if (search.scope == LAUNCH_RECENTS) return T_files_recent;
   if (search.scope == LAUNCH_CHATS) {
-    static const unsigned titles[] = {T_chat_search_title,T_chat_pending_title,T_chat_archived_title};
+    static const unsigned titles[] = {T_chat_search_title,T_chat_pending_title,T_chat_parked_title,T_chat_archived_title};
     return titles[search.chat_scope];
   }
   return search.scope == LAUNCH_SETTINGS ? T_settings_search :
@@ -656,15 +684,20 @@ char *quick_launch_editor(void) { return search.query; }
 static bool pending_filter_available(void) {
   return search.scope == LAUNCH_CHATS && desktop_pending_reply_search();
 }
+static bool parked_filter_available(void) {
+  return search.scope == LAUNCH_CHATS && desktop_parked_reply_search();
+}
 static bool archive_filter_available(void) {
   return search.scope == LAUNCH_CHATS && desktop_archived_conversation_search();
 }
 static struct ControlRect chat_filter_box(int w,enum ChatScope scope) {
-  int gap = scope == CHAT_PENDING && archive_filter_available() ? CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP : 0;
+  int after = (scope < CHAT_ARCHIVED && archive_filter_available()) +
+              (scope < CHAT_PARKED && parked_filter_available());
+  int gap = after*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP);
   return (struct ControlRect){w-12-CONTROL_QUICK_WIDTH-gap,9,CONTROL_QUICK_WIDTH,CONTROL_QUICK_HEIGHT};
 }
 static struct ControlRect input_box(int w) {
-  int reserved = (pending_filter_available()+archive_filter_available())*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP);
+  int reserved = (pending_filter_available()+parked_filter_available()+archive_filter_available())*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP);
   return (struct ControlRect){12,8,w-24-reserved,38};
 }
 static void toggle_chat_filter(enum ChatScope scope) {
@@ -743,6 +776,16 @@ static void toggle_group(size_t index) {
   }
   desktop_invalidate();
 }
+// 群組順序與搜尋結果的排序分開，切換關鍵字後仍以視窗 ID 定位。
+static void group_first(size_t index) {
+  if (!background_action(index)) return;
+  enum WinId id = tools[search.systems[index]].window;
+  size_t pos = group_position(id);
+  if (!pos || pos >= search.group_count) return;
+  memmove(search.group+1,search.group,pos*sizeof *search.group);
+  search.group[0] = id;
+  desktop_invalidate();
+}
 static void launch_group(void) {
   bool done = search.move_group ? windows_move_new_background(search.group,search.group_count)
                                 : windows_open_new_background(search.group,search.group_count);
@@ -754,6 +797,11 @@ static struct ControlRect background_button(struct ControlRect row) {
 }
 static struct ControlRect group_button(struct ControlRect row) {
   struct ControlRect box = background_button(row);
+  box.x -= 40;
+  return box;
+}
+static struct ControlRect group_first_button(struct ControlRect row) {
+  struct ControlRect box = group_button(row);
   box.x -= 40;
   return box;
 }
@@ -969,7 +1017,13 @@ static struct ControlRect group_clear_box(int w,int h) {
   return box;
 }
 static int group_layout_count(void) {
+  if (search.group_count==2) return 6;
   return search.group_count==3 ? GROUP_GRID : search.group_count==4 ? 1 : 2;
+}
+static enum WindowGroupLayout group_mode(int index) {
+  if (search.group_count==4) return GROUP_GRID;
+  if (search.group_count==2) return (enum WindowGroupLayout)(GROUP_LEFT_MAIN+index-2);
+  return (enum WindowGroupLayout)index;
 }
 static struct ControlRect group_layout_box(int w,int h,int index) {
   struct ControlRect box = group_clear_box(w,h);
@@ -990,10 +1044,10 @@ static bool group_layout(int index,bool commit) {
   if (!search.move_group || !windows_desktop_switch_available()) return false;
   if (search.group_count == 1) {
     if (!windows_background_place(search.group[0],single_placement(second),commit)) return false;
-  } else if (search.group_count == 2) {
+  } else if (search.group_count == 2 && index < 2) {
     if (!windows_background_pair(search.group[0],search.group[1],second,commit)) return false;
   } else {
-    enum WindowGroupLayout mode = search.group_count == 4 ? GROUP_GRID : (enum WindowGroupLayout)index;
+    enum WindowGroupLayout mode = group_mode(index);
     if (!windows_background_layout(search.group,search.group_count,mode,commit)) return false;
   }
   if (commit) window_close(WIN_QUICK_LAUNCH);
@@ -1009,6 +1063,8 @@ static void draw_group(int w,int h) {
   }
   int limit = clear.x;
   static const unsigned hints[GROUP_LAYOUT_COUNT]={
+    [GROUP_LEFT_MAIN]=T_window_group_left_main, [GROUP_RIGHT_MAIN]=T_window_group_right_main,
+    [GROUP_TOP_MAIN]=T_window_group_top_main, [GROUP_BOTTOM_MAIN]=T_window_group_bottom_main,
     [GROUP_ROWS]=T_window_group_rows, [GROUP_THIRDS]=T_window_group_thirds, [GROUP_LEFT_STACK]=T_window_group_left_stack,
     [GROUP_RIGHT_STACK]=T_window_group_right_stack, [GROUP_TOP_STACK]=T_window_group_top_stack,
     [GROUP_BOTTOM_STACK]=T_window_group_bottom_stack, [GROUP_GRID]=T_window_group_grid
@@ -1030,13 +1086,21 @@ static void draw_group(int w,int h) {
       hint = restore ? (second ? T_quick_background_restore_max : T_quick_background_restore_center)
                      : (second ? T_quick_background_maximize : T_quick_background_center);
     }
-    if (search.group_count>=3) {
-      int mode=search.group_count==4 ? GROUP_GRID : index;
+    if (search.group_count>=3 || (search.group_count==2 && index>=2)) {
+      enum WindowGroupLayout mode=group_mode(index);
       hint=hints[mode];
       int x=box.x+(box.w-18)/2,y=box.y+(box.h-16)/2;
       unsigned ink=actions[index] ? INK : DIM;
       control_face(box.x,box.y,box.w,box.h,false);
-      if (mode==GROUP_THIRDS) {
+      if (mode==GROUP_LEFT_MAIN || mode==GROUP_RIGHT_MAIN) {
+        int first=mode==GROUP_LEFT_MAIN ? 11 : 5;
+        rect(x,y,first,16,ink);
+        rect(x+first+2,y,16-first,16,ink);
+      } else if (mode==GROUP_TOP_MAIN || mode==GROUP_BOTTOM_MAIN) {
+        int first=mode==GROUP_TOP_MAIN ? 9 : 5;
+        rect(x,y,18,first,ink);
+        rect(x,y+first+2,18,14-first,ink);
+      } else if (mode==GROUP_THIRDS) {
         for (int i=0;i<3;i++) rect(x+7*i,y,4,16,ink);
       } else if (mode==GROUP_ROWS) {
         for (int i=0;i<3;i++) rect(x,y+6*i,18,4,ink);
@@ -1060,10 +1124,11 @@ static void draw_group(int w,int h) {
   char title[128];
   snprintf(title,sizeof title,"%s %zu",tr(search.move_group ? T_quick_launch_group_moving : T_quick_launch_group_opening),search.group_count);
   static const char *keys[]={"F7","F8","Shift+F8","F9","Shift+F9","Shift+F7"};
+  static const char *pair_keys[]={"F7","F8","Shift+F7","Shift+F8","F9","Shift+F9"};
   char shortcuts[64]={0};
   for (int i=0;i<group_layout_count();i++) if (actions[i]) {
     size_t len=strlen(shortcuts);
-    snprintf(shortcuts+len,sizeof shortcuts-len,"%s%s",len?" / ":"",keys[i]);
+    snprintf(shortcuts+len,sizeof shortcuts-len,"%s%s",len?" / ":"",search.group_count==2 ? pair_keys[i] : keys[i]);
   }
   const char *caption = enabled ? title : layout ? shortcuts : tr(status);
   if (limit>24) row_label(18,open.y,limit-24,34,caption,enabled || layout ? ACCENT : DIM,1,false);
@@ -1096,11 +1161,13 @@ void quick_launch_draw(int w,int h) {
   linux_icon(IC_SEARCH,22,17,20,ACCENT,0);
   unsigned placeholder = search.scope == LAUNCH_RECENTS ? T_recent_search :
                          search.scope == LAUNCH_SETTINGS ? T_settings_search :
-                         search.chat_scope == CHAT_PENDING ? T_chat_pending_placeholder :
+                         (search.chat_scope == CHAT_PENDING || search.chat_scope == CHAT_PARKED) ? T_chat_pending_placeholder :
                          search.scope == LAUNCH_CHATS ? T_chat_search_placeholder : T_quick_launch_placeholder;
   input_draw_line(49,19,input.x+input.w-10,search.query,tr(placeholder),focused);
   if (pending_filter_available())
     control_icon_action(chat_filter_box(w,CHAT_PENDING),IC_RESTORE,T_chat_pending_filter,search.chat_scope == CHAT_PENDING);
+  if (parked_filter_available())
+    control_icon_action(chat_filter_box(w,CHAT_PARKED),IC_PAUSE,T_chat_parked_filter,search.chat_scope == CHAT_PARKED);
   if (archive_filter_available())
     control_icon_action(chat_filter_box(w,CHAT_ARCHIVED),IC_ARCHIVE,T_chat_archived_filter,search.chat_scope == CHAT_ARCHIVED);
   if (focused) {
@@ -1125,7 +1192,7 @@ void quick_launch_draw(int w,int h) {
     }
     if (search.scope == LAUNCH_CHATS) {
       const struct ChatHit *chat = &search.chats[n];
-      linux_icon(search.chat_scope == CHAT_ARCHIVED ? IC_ARCHIVE : search.chat_scope == CHAT_PENDING ? IC_RESTORE : IC_CHAT,
+      linux_icon(search.chat_scope == CHAT_ARCHIVED ? IC_ARCHIVE : search.chat_scope == CHAT_PARKED ? IC_PAUSE : search.chat_scope == CHAT_PENDING ? IC_RESTORE : IC_CHAT,
                  row.x+8,row.y+10,19,ACCENT,0);
       const char *title = *chat->title ? chat->title : tr(T_newchat);
       struct ControlRect action = search.chat_scope == CHAT_ARCHIVED ? file_reveal_button(row) : chat_quote_button(row);
@@ -1167,10 +1234,19 @@ void quick_launch_draw(int w,int h) {
     if (action) {
       struct ControlRect button = background_button(row);
       struct ControlRect pick = group_button(row);
-      bool marked = group_position(tools[index].window) < search.group_count;
-      row_label(row.x+37,row.y,pick.x-row.x-44,row.h,title,INK,1,false);
+      size_t position = group_position(tools[index].window);
+      bool marked = position < search.group_count;
+      struct ControlRect first = group_first_button(row);
+      bool promote = marked && position && first.x >= row.x+64;
+      row_label(row.x+37,row.y,(promote ? first.x : pick.x)-row.x-44,row.h,title,INK,1,false);
       unsigned choice = marked ? T_quick_launch_group_remove : group_status(tools[index].window);
-      control_draw_icon(pick,marked ? IC_CHECK : IC_SELECT_FILES,marked,marked || choice == T_quick_launch_group_toggle);
+      if (promote) control_icon_action(first,IC_UP,T_quick_launch_group_first,false);
+      if (marked && search.group_count>1) {
+        char number[24];
+        snprintf(number,sizeof number,"%zu",position+1);
+        control_face(pick.x,pick.y,pick.w,pick.h,true);
+        control_fit_caption(pick,number,ON_ACCENT,linux_font_pixels(15),true);
+      } else control_draw_icon(pick,marked ? IC_CHECK : IC_SELECT_FILES,marked,marked || choice == T_quick_launch_group_toggle);
       if (marked || choice == T_quick_launch_group_toggle || choice == T_quick_launch_group_mixed)
         control_hint(pick,choice);
       control_draw_icon(button,IC_ADD,false,action == T_quick_launch_background);
@@ -1207,6 +1283,7 @@ void quick_launch_draw(int w,int h) {
     row_label(18,y,w-32,34,tr(T_chat_search_limited),DIM,1,false);
   } else if (!count_results() && list.rows) {
     unsigned empty = search.chat_scope == CHAT_PENDING && !*search.query ? T_chat_pending_empty :
+      search.chat_scope == CHAT_PARKED && !*search.query ? T_chat_parked_empty :
       search.chat_scope == CHAT_ARCHIVED && !*search.query ? T_chat_archived_empty :
       search.scope == LAUNCH_RECENTS && !*search.query ? T_files_recent_empty : T_quick_launch_empty;
     row_label(18,SEARCH_TOP,w-32,36,tr(empty),DIM,1,false);
@@ -1220,6 +1297,10 @@ void quick_launch_tap(int x,int y,int w,int h) {
   update_query(hal.millis());
   if (archive_filter_available() && control_contains(chat_filter_box(w,CHAT_ARCHIVED),x,y)) {
     toggle_chat_filter(CHAT_ARCHIVED);
+    return;
+  }
+  if (parked_filter_available() && control_contains(chat_filter_box(w,CHAT_PARKED),x,y)) {
+    toggle_chat_filter(CHAT_PARKED);
     return;
   }
   if (pending_filter_available() && control_contains(chat_filter_box(w,CHAT_PENDING),x,y)) {
@@ -1263,6 +1344,15 @@ void quick_launch_tap(int x,int y,int w,int h) {
       activate(index,control_contains(chat_quote_button(list_view_row(list,row)),x,y));
       return;
     }
+    if (background_action(index)) {
+      struct ControlRect item = list_view_row(list,row), first = group_first_button(item);
+      size_t pos = group_position(tools[search.systems[index]].window);
+      if (pos && pos < search.group_count && first.x >= item.x+64 && control_contains(first,x,y)) {
+        select_item(index,h);
+        group_first(index);
+        return;
+      }
+    }
     if (background_action(index) && control_contains(group_button(list_view_row(list,row)),x,y)) {
       select_item(index,h);
       toggle_group(index);
@@ -1282,14 +1372,24 @@ bool quick_launch_key(unsigned key,bool down,bool shift,int h) {
   size_t last = count_results() ? count_results()-1 : 0;
   switch (key) {
   case KEY_F3:
-    if (!pending_filter_available()) return false;
-    toggle_chat_filter(CHAT_PENDING);
+    if (shift ? !parked_filter_available() : !pending_filter_available()) return false;
+    toggle_chat_filter(shift ? CHAT_PARKED : CHAT_PENDING);
     break;
-  case KEY_F7: return group_layout(search.group_count==3 && shift ? GROUP_ROWS : 0,true);
-  case KEY_F8: return group_layout(search.group_count==3 && shift ? GROUP_RIGHT_STACK : 1,true);
-  case KEY_F9: return search.group_count==3 && group_layout(shift ? GROUP_BOTTOM_STACK : GROUP_TOP_STACK,true);
+  case KEY_F7:
+    if (search.group_count==2 && shift) return group_layout(2,true);
+    return group_layout(search.group_count==3 && shift ? GROUP_ROWS : 0,true);
+  case KEY_F8:
+    if (search.group_count==2 && shift) return group_layout(3,true);
+    return group_layout(search.group_count==3 && shift ? GROUP_RIGHT_STACK : 1,true);
+  case KEY_F9:
+    if (search.group_count==2) return group_layout(shift ? 5 : 4,true);
+    return search.group_count==3 && group_layout(shift ? GROUP_BOTTOM_STACK : GROUP_TOP_STACK,true);
   case KEY_F6:
-    if (search.scope == LAUNCH_ALL) { toggle_group(search.selected); break; }
+    if (search.scope == LAUNCH_ALL) {
+      if (shift) group_first(search.selected);
+      else toggle_group(search.selected);
+      break;
+    }
     if (!archive_filter_available()) return false;
     toggle_chat_filter(CHAT_ARCHIVED);
     break;

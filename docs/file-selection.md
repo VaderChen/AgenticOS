@@ -4,8 +4,11 @@
 
 例如選取 `報表.csv` 後，`資料.CSV` 和 `銷售.12.csv` 也會納入。比對最後一個句點後的副檔名，忽略英文字母大小寫。單獨的前導句點不算副檔名。資料夾及符號連結不會被納入。
 
-在「更多操作」中還能依檔案大小、類別、主檔名或項目類型選取。
+在「更多操作」中還能依修改日期、檔案大小、類別、主檔名或項目類型選取。
 
+- **選取同日修改的檔案**（Ctrl+Shift+D）以選取檔案的最後修改時間為準，按裝置時區比對年、月、日。即使兩份檔案只相差一秒，只要跨過午夜就會分開。沒有副檔名也能使用。
+- **選取較新的檔案** 和 **選取較舊的檔案** 依最後修改時間比較，精度取決於檔案系統。若要找出備份後更新的檔案，可先選取備份檔，再選「選取較新的檔案」。基準檔案和修改時間相同的檔案都會略過。沒有符合項目時會清空選取。
+- **選取較大的檔案** 和 **選取較小的檔案** 依位元組數比較，略過基準檔案和其他等大檔案。若沒有符合的檔案，選取會清空。可用 `agenticos --file-selection larger --json` 或 `agenticos --file-selection smaller --json` 操作，MCP 的 `desktop_file_selection` 也接受 `larger`、`smaller`。
 - **選取相同大小** 可選取位元組數完全相同的一般檔案，包含無副檔名的檔案。以空檔案為基準，就能找出同一資料夾中的其他空檔案。比對時只讀取中繼資料，大小相同不代表內容相同。
 - **選取同類檔案**（Ctrl+Shift+J）依副檔名分類，例如選取 JPG 後也會納入 PNG。未識別的格式只選取相同副檔名。
 - **選取相同主檔名**（Ctrl+Shift+B）可將影片、字幕與封面一起選取。例如選取 `旅行.01.mp4` 後會納入 `旅行.01.srt`，但會略過 `旅行.02.srt`。只去掉最後一段副檔名，忽略英文字母大小寫。無副檔名的 `README` 也能與 `README.md` 配對。
@@ -22,12 +25,14 @@ agenticos --file-selection same-extension --json
 agenticos --file-selection info --json
 ```
 
-本機工具 `desktop_file_selection` 接受一個字串參數 `action`。
+本機工具 `desktop_file_selection` 接受一個字串參數 `action`。例如使用 `{"action":"same-day"}` 與執行 `agenticos --file-selection same-day --json` 相同。
 
 | action | 操作 |
 |---|---|
 | `info` | 查詢目前分頁的勾選模式、已選數量和選取進度 |
 | `same-extension` | 選取相同副檔名 |
+| `newer`、`older` | 選取修改時間晚於或早於基準檔案的檔案 |
+| `same-day` | 選取當地修改日期相同的檔案 |
 | `same-size` | 選取位元組數相同的檔案 |
 | `same-category` | 選取同類檔案 |
 | `same-stem` | 選取相同主檔名 |

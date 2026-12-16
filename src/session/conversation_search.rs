@@ -536,6 +536,8 @@ struct Hit<'a> {
     read_cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resume_run_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parked_run_id: Option<&'a str>,
     snippet: String,
 }
 
@@ -684,8 +686,12 @@ pub(crate) fn literal_pattern(query: &str) -> Result<Option<Regex>> {
         .transpose()?)
 }
 
-fn pending_hit<'a>(thread: &'a Thread, pattern: Option<&Regex>) -> Option<Hit<'a>> {
-    let run = thread.resumable_run()?;
+fn pending_hit<'a>(thread: &'a Thread, pattern: Option<&Regex>, scope: Scope) -> Option<Hit<'a>> {
+    let run = match scope {
+        Scope::Parked => thread.parked_reply_run()?,
+        Scope::Resumable => thread.resumable_run()?,
+        _ => return None,
+    };
     let question = &thread.messages.last()?.content;
     let matched = pattern.and_then(|pattern| pattern.find(question));
     if matched.is_none() && pattern.is_some_and(|pattern| !pattern.is_match(&thread.title)) {
@@ -701,7 +707,8 @@ fn pending_hit<'a>(thread: &'a Thread, pattern: Option<&Regex>) -> Option<Hit<'a
         pinned: thread.pinned,
         message: None,
         read_cursor: Some(format!("at:{}:{offset}", thread.messages.len())),
-        resume_run_id: Some(run),
+        resume_run_id: (scope == Scope::Resumable).then_some(run),
+        parked_run_id: (scope == Scope::Parked).then_some(run),
         snippet,
     })
 }
@@ -726,6 +733,7 @@ fn history_hit<'a>(thread: &'a Thread, pattern: Option<&Regex>) -> Option<Hit<'a
         message,
         read_cursor,
         resume_run_id: None,
+        parked_run_id: None,
         snippet,
     })
 }
@@ -734,6 +742,7 @@ fn history_hit<'a>(thread: &'a Thread, pattern: Option<&Regex>) -> Option<Hit<'a
 pub(super) enum Scope {
     Active,
     Resumable,
+    Parked,
     Archived,
 }
 
@@ -741,6 +750,7 @@ impl Scope {
     pub(super) fn from_frame(mode: &str) -> Option<Self> {
         match mode {
             "chats" => Some(Self::Active),
+            "parked-chats" => Some(Self::Parked),
             "pending-chats" => Some(Self::Resumable),
             "archived-chats" => Some(Self::Archived),
             _ => None,
@@ -753,7 +763,8 @@ fn search<'a>(threads: &'a [Thread], query: &str, cursor: usize, scope: Scope) -
         hits: Vec::with_capacity(PAGE_SIZE),
         next_cursor: None,
     };
-    if scope != Scope::Resumable && let Some((id, index)) = message_reference(query) {
+    let queue = matches!(scope, Scope::Resumable | Scope::Parked);
+    if !queue && let Some((id, index)) = message_reference(query) {
         if cursor == 0
             && let Some(thread) = threads.iter().find(|thread| thread.id == id && thread.archived == (scope == Scope::Archived))
             && let Some(message) = thread.messages.get(index-1).filter(|message| message.visible())
@@ -765,6 +776,7 @@ fn search<'a>(threads: &'a [Thread], query: &str, cursor: usize, scope: Scope) -
                 message: Some(index),
                 read_cursor: Some(format!("at:{index}:0")),
                 resume_run_id: None,
+                parked_run_id: None,
                 snippet: excerpt_at(&message.content, 0),
             });
         }
@@ -775,7 +787,7 @@ fn search<'a>(threads: &'a [Thread], query: &str, cursor: usize, scope: Scope) -
         if thread.archived != (scope == Scope::Archived) || !valid_id(&thread.id) {
             continue;
         }
-        let Some(hit) = (if scope == Scope::Resumable { pending_hit(thread, pattern.as_ref()) }
+        let Some(hit) = (if queue { pending_hit(thread, pattern.as_ref(), scope) }
                         else { history_hit(thread, pattern.as_ref()) }) else { continue; };
         if page.hits.len() == PAGE_SIZE {
             page.next_cursor = Some(offset);
@@ -818,13 +830,14 @@ pub(super) fn frame(threads: &[Thread], request: &str, scope: Scope) -> Result<O
 
 pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     const USAGE: &str =
-        "用法  agenticos --conversation-search 關鍵字 [--resumable | --archived] [--json] [--cursor 索引] [--data-dir 目錄]\n      agenticos --conversation-search --resumable|--archived [--json] [--cursor 索引] [--data-dir 目錄]";
+        "用法  agenticos --conversation-search 關鍵字 [--resumable | --parked | --archived] [--json] [--cursor 索引] [--data-dir 目錄]\n      agenticos --conversation-search --resumable|--parked|--archived [--json] [--cursor 索引] [--data-dir 目錄]";
     let first = args.next().context(USAGE)?;
     if matches!(first.as_str(), "--help" | "-h") {
         println!("{USAGE}");
         return Ok(());
     }
     let mut scope = match first.as_str() {
+        "--parked" => Scope::Parked,
         "--resumable" => Scope::Resumable,
         "--archived" => Scope::Archived,
         _ => Scope::Active,
@@ -833,6 +846,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     let (mut json, mut cursor, mut directory) = (false, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--parked" if scope == Scope::Active => scope = Scope::Parked,
             "--resumable" if scope == Scope::Active => scope = Scope::Resumable,
             "--archived" if scope == Scope::Active => scope = Scope::Archived,
             "--json" if !json => json = true,
@@ -889,6 +903,32 @@ mod tests {
         for query in ["第三項", "第一項和第二項", "是 Agent", "第 2 版"] {
             assert!(numbered_excerpt(&messages, 0..2, query).is_none());
         }
+    }
+
+    #[test]
+    fn parked_search_separates_restore_from_resume() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = crate::store::Store::open(dir.path())?;
+        let id = store.desktop.current.clone();
+        let reply = store.begin_reply(id.clone(), Message {
+            role: "user".into(), content: "整理 GPU 紀錄".into(),
+        })?;
+        store.recover_reply()?;
+        assert!(store.set_reply_parked(&id, &reply.run, true)?);
+        let mut thread = store.desktop.active()?.clone();
+        let threads = std::slice::from_ref(&thread);
+        let page = search(threads, "gpu", 0, Scope::Parked)?;
+        assert_eq!(page.hits.len(), 1);
+        let hit = serde_json::to_value(&page.hits[0])?;
+        assert_eq!(hit["parked_run_id"], reply.run);
+        assert!(hit.get("resume_run_id").is_none());
+        assert!(search(threads, "", 0, Scope::Resumable)?.hits.is_empty());
+        assert!(search(threads, "CPU", 0, Scope::Parked)?.hits.is_empty());
+        thread.archived = true;
+        assert!(search(&[thread], "", 0, Scope::Parked)?.hits.is_empty());
+        assert!(store.set_reply_parked(&id, &reply.run, false)?);
+        assert!(search(&store.desktop.threads, "", 0, Scope::Parked)?.hits.is_empty());
+        Ok(())
     }
 
     #[test]

@@ -137,6 +137,8 @@ with tempfile.TemporaryDirectory() as tmp:
     searches = {
         "media_seek_percent": ["跳到一半","seek by percentage","再生位置を割合で指定","재생 위치 백분율"],
         "media_seek": ["跳轉播放位置", "seek playback", "再生位置を変更", "재생 위치 이동"],
+        "media_set_volume": ["調整播放器音量", "mute playback", "プレーヤーの音量を変更", "플레이어 음량 조절"],
+        "desktop_media_volume": ["查詢播放器音量", "player volume", "プレーヤーの音量", "플레이어 음량"],
         "media_set_fullscreen": ["進入全螢幕播放", "exit fullscreen playback", "全画面再生を開始", "전체 화면 재생 종료"],
         "media_set_playback": ["暫停播放", "resume playback", "再生を一時停止", "재생 재개"],
         "media_set_speed": ["設定播放倍速", "set playback speed", "再生速度を変更", "재생 속도 변경"],
@@ -165,6 +167,8 @@ with tempfile.TemporaryDirectory() as tmp:
             elif name == "media_set_playback":
                 assert tool["parameters"]["required"] == ["action"]
                 assert set(tool["parameters"]["properties"]["action"]["enum"]) == {"pause","resume"}
+            elif name == "media_set_volume":
+                assert tool["parameters"]["required"] == ["volume"]
             elif name == "media_set_fullscreen":
                 assert tool["parameters"]["required"] == ["fullscreen"]
                 assert set(tool["parameters"]["properties"]["fullscreen"]["enum"]) == {"on", "off"}
@@ -196,6 +200,25 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert process.stdout.readline().strip() == b"ready"
                 def set_modes(shuffle, repeat):
                     return json.loads(invoke("modes", "set", shuffle, repeat, "--json"))
+                if mode == "audio":
+                    assert json.loads(invoke("volume", "--json")) == dict(volume=100, muted=False)
+                    assert json.loads(invoke("volume", "37", "--json")) == dict(volume=37, muted=False)
+                    for value, expected in [("mute",0),("mute",0),("unmute",37),("unmute",37),("0",0),("100",100)]:
+                        result = mcp("media_set_volume", volume=value)
+                        assert result.get("structuredContent") == dict(desktop_acknowledged=True,volume=expected,muted=expected==0), result
+                        assert mcp("desktop_media_volume")["structuredContent"] == dict(volume=expected,muted=expected==0)
+                    for invalid in ("101", "-1", "01", "toggle"):
+                        invoke("volume", invalid, ok=False)
+                        assert mcp("media_set_volume", volume=invalid)["isError"]
+                    assert raw(b"m@U\x00") == raw(b"m@U\xff") == b"\x04"
+                elif mode == "mac":
+                    assert mcp("desktop_media_volume")["structuredContent"] == dict(volume=62,muted=False)
+                    for value, expected in [("mute",0),("unmute",62),("25",25)]:
+                        assert mcp("media_set_volume",volume=value)["structuredContent"]["volume"] == expected
+                        assert json.loads(invoke("volume","--json")) == dict(volume=expected,muted=expected==0)
+                else:
+                    invoke("volume", "--json", ok=False)
+                    assert mcp("media_set_volume", volume="mute")["isError"]
                 if mode == "failed":
                     expected=dict(state="failed",media="audio",seekable=False,position_ms=43000,duration_ms=216000)
                     assert json.loads(invoke("status","--json")) == expected

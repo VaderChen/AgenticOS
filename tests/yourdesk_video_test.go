@@ -147,7 +147,7 @@ func TestVideoPacing(t *testing.T) {
 		t.Fatal("重複喚醒")
 	}
 	check(2100*ms, 100*ms, true, true, false, ms)
-	check(2210*ms, 0, true, true, false, time.Second/15)
+	check(2210*ms, 0, true, true, false, time.Second/30)
 }
 
 func TestVideoHEVCWire(t *testing.T) {
@@ -174,6 +174,64 @@ func TestVideoHEVCWire(t *testing.T) {
 		}
 		if bad, _ := videoAnnexB(wire, false); bad != nil {
 			t.Fatal("HEVC 被誤判為 H.264")
+		}
+	}
+}
+
+func TestVideoDamage(t *testing.T) {
+	s := hostStream{width: 4, height: 3, rgb: bytes.Repeat([]byte{7}, 36)}
+	var data bytes.Buffer
+	rect := func(x, y, w, h uint16, c byte) {
+		binary.Write(&data, binary.LittleEndian, [4]uint16{x, y, w, h})
+		data.Write(bytes.Repeat([]byte{c}, int(w)*int(h)*3))
+	}
+	rect(1, 0, 2, 2, 8)
+	rect(0, 1, 4, 2, 9)
+	if err := s.updateVideo(&data, 2); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(s.rgb[:12], []byte{7, 7, 7, 8, 8, 8, 8, 8, 8, 7, 7, 7}) || !bytes.Equal(s.rgb[12:], bytes.Repeat([]byte{9}, 24)) {
+		t.Fatal("區塊覆寫或跨列錯誤")
+	}
+	rect(3, 0, 2, 2, 5)
+	if s.updateVideo(&data, 1) == nil {
+		t.Fatal("超出畫面")
+	}
+	data.Reset()
+	rect(1, 1, 2, 1, 4)
+	data.Truncate(data.Len() - 1)
+	if s.updateVideo(&data, 1) == nil {
+		t.Fatal("未拒絕截斷區塊")
+	}
+	for _, f := range []struct {
+		force bool
+		w     uint16
+		want  byte
+	}{{true, 5, 1}, {false, 5, 1}} {
+		s.lastEncoder = 3
+		s.encoder.gop = 10
+		var in, out bytes.Buffer
+		in.Write([]byte{'D', 1, byte(f.w), 0, 3, 0, 0, 0})
+		if _, err := s.capture(desktopHost{input: &in, output: &out}, nil, f.force); err == nil || out.Bytes()[1] != f.want {
+			t.Fatal("重建或變更尺寸時不可使用舊底圖")
+		}
+	}
+}
+
+func TestVideoReferenceRefresh(t *testing.T) {
+	s := hostStream{width: 4, height: 4, rgb: make([]byte, 48)}
+	s.encoder.gop = 10
+	for _, step := range []struct {
+		encoder byte
+		want    byte
+		force   byte
+	}{{0, 0, 1}, {1, 0, 1}, {3, 1, 0}, {6, 1, 0}} {
+		s.lastEncoder = step.encoder
+		var out bytes.Buffer
+		// 送出要求後模擬來源中斷，只檢查要求與強制 IDR 旗標。
+		_, err := s.capture(desktopHost{input: bytes.NewReader(nil), output: &out}, nil, true)
+		if err == nil || !s.encoder.force || out.Bytes()[1] != step.want || out.Bytes()[2] != step.force {
+			t.Fatal("本機底圖與編碼器參考幀狀態不符", out.Bytes())
 		}
 	}
 }

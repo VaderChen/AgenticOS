@@ -254,10 +254,23 @@ int main(int argc,char **argv) {
   assert(git_view_key(KEY_TAB,true,false));
   wait_for_git();
   assert(git.history_filter==FIRST_PARENT && git.history && *git.history_anchor);
-  struct ControlRect merges=control_segment(history_filters(w),MERGES_ONLY,HISTORY_FILTERS);
+  struct ControlRect merges=history_filter_button(w,MERGES_ONLY);
   git_view_tap(merges.x+8,merges.y+8,w,h,false);
   wait_for_git();
   assert(git.history_filter==MERGES_ONLY && git.history && !git.history->count && *git.history_anchor);
+  for (int width=640;width<=1280;width+=640) {
+    for (int i=0;i<HISTORY_FILTERS;i++) {
+      struct ControlRect r=history_filter_button(width,i);
+      assert(r.x>=0 && r.x+r.w<=width && r.y+r.h<=rows(width,h).area.y);
+    }
+  }
+  assert(git_view_key(KEY_TAB,true,false));
+  wait_for_git();
+  assert(git.history_filter==NON_MERGES && git.history && git.history->count>=2);
+  struct ControlRect roots=history_filter_button(w,HISTORY_ROOTS);
+  git_view_tap(roots.x+8,roots.y+8,w,h,false);
+  wait_for_git();
+  assert(git.history_filter==HISTORY_ROOTS && git.history && git.history->count==1);
   occlusion_draw_scene();
   assert(git_view_key(KEY_TAB,true,false));
   wait_for_git();
@@ -268,7 +281,7 @@ int main(int argc,char **argv) {
   wait_for_git();
   assert(git.state==READY && git.detail && git.detail->count==1);
   assert(git_view_key(KEY_ESCAPE,true,false) && git.page==HISTORY && git.history_filter==LOCAL_BRANCHES);
-  struct ControlRect remotes=control_segment(history_filters(w),REMOTE_BRANCHES,HISTORY_FILTERS);
+  struct ControlRect remotes=history_filter_button(w,REMOTE_BRANCHES);
   git_view_tap(remotes.x+8,remotes.y+8,w,h,false);
   wait_for_git();
   assert(git.history_filter==REMOTE_BRANCHES && git.history && git.history->count==1);
@@ -312,6 +325,12 @@ int main(int argc,char **argv) {
   assert(git.page==DIFF && git.diff && git.diff->additions==1);
   assert(git_view_key(KEY_ESCAPE,true,false) && git.page==COMMIT && git.stash_part==2);
   assert(git_view_key(KEY_ESCAPE,true,false) && git.page==HISTORY && git.history_filter==STASHES);
+  assert(git_view_key(KEY_TAB,true,false));
+  wait_for_git();
+  assert(git.history_filter==COMMITS_AHEAD && git.history && !git.history->count && !*git.history_anchor);
+  assert(git_view_key(KEY_TAB,true,false));
+  wait_for_git();
+  assert(git.history_filter==COMMITS_BEHIND && git.history && !git.history->count && !*git.history_anchor);
   assert(git_view_key(KEY_TAB,true,false));
   wait_for_git();
   assert(git.history_filter==ALL_COMMITS && git.history && git.history->count>=2);

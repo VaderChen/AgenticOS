@@ -190,8 +190,8 @@ static void verify_plan_search(void) {
   }
   tap(status.x+12,status.y+12);
   assert(plan_filter.menu);
-  const char *extra[]={"failures","retrying"};
-  for (unsigned n=0;n<2;++n) {
+  const char *extra[]={"failures","unresolved","repeated","regressed","recovered","retrying"};
+  for (unsigned n=0;n<sizeof extra/sizeof *extra;++n) {
     unsigned i=0;
     while (i<FILTER_COUNT && strcmp(plan_filters[i].wire,extra[n])) ++i;
     assert(i<FILTER_COUNT);

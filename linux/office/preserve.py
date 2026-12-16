@@ -186,9 +186,13 @@ def word_paragraphs(parent, path):
                 yield from word_paragraphs(cell, f"{label}/{column_letters(col)}{row}")
 
 
-def slide_paragraphs(parent, path):
+def indexed_shapes(parent):
     shapes = {tag(P, name) for name in ("sp", "pic", "graphicFrame", "cxnSp", "grpSp", "contentPart")}
-    for index, item in enumerate((child for child in parent if child.tag in shapes), 1):
+    return enumerate((child for child in parent if child.tag in shapes), 1)
+
+
+def slide_paragraphs(parent, path):
+    for index, item in indexed_shapes(parent):
         label = f"{path}/{index}"
         if item.tag == tag(P, "grpSp"):
             yield from slide_paragraphs(item, label)
@@ -398,6 +402,99 @@ def patch_drawing_attribute(part, paragraph, props, key, code):
     return
 
 
+PAGE_FLAGS = ("keepNext", "keepLines", "pageBreakBefore", "widowControl")
+# pPr 的前幾個元素須依照 WordprocessingML 順序排列。
+PAGE_PREFIX = tuple(tag(W, name) for name in ("pStyle", "keepNext", "keepLines", "pageBreakBefore", "framePr", "widowControl"))
+
+
+def paragraph_flag(paragraph, key):
+    props = paragraph.findall(tag(W, "pPr"))
+    if len(props) > 1:
+        return "unsupported"
+    nodes = props[0].findall(tag(W, key)) if props else []
+    if not nodes:
+        return "inherit"
+    node = nodes[0]
+    attr = tag(W, "val")
+    if len(nodes) != 1 or len(node) or node.text or set(node.attrib) - {attr}:
+        return "unsupported"
+    value = node.get(attr, "1")
+    if value in ("1", "true", "on"):
+        return "on"
+    return "off" if value in ("0", "false", "off") else "unsupported"
+
+
+def patch_page_flag(part, ns, paragraph, edit, fields):
+    key, = fields
+    value = edit[key]
+    old = paragraph_flag(paragraph, key)
+    layout = paragraph_data(paragraph, ns)
+    if (ns != W or not re.fullmatch(r"body/[1-9][0-9]*", edit["id"])
+            or not layout or layout[0] != edit["text"] or old == "unsupported"
+            or value not in ("inherit", "on", "off")):
+        boundary()
+    if value == old:
+        return
+    markup = b"" if value == "inherit" else f'<w:{key} xmlns:w="{W}" w:val="{int(value == "on")}"/>'.encode()
+    props = paragraph.find(tag(W, "pPr"))
+    if props is None:
+        insert_child(part, paragraph, f'<w:pPr xmlns:w="{W}">'.encode()+markup+b'</w:pPr>', True)
+    elif old != "inherit":
+        part.patches.append((*part.extent(props.find(tag(W, key))), markup))
+    else:
+        earlier = PAGE_PREFIX[:PAGE_PREFIX.index(tag(W, key))]
+        for child in reversed(props):
+            if child.tag in earlier:
+                pos = part.extent(child)[1]
+                part.patches.append((pos, pos, markup))
+                return
+        insert_child(part, props, markup, True)
+
+
+def outline_level(paragraph):
+    props = paragraph.findall(tag(W, "pPr"))
+    if len(props) > 1:
+        return "unsupported"
+    nodes = props[0].findall(tag(W, "outlineLvl")) if props else []
+    if not nodes:
+        return "inherit"
+    value = nodes[0].get(tag(W, "val"), "")
+    if len(nodes) != 1 or len(nodes[0]) or len(nodes[0].attrib) != 1 or not re.fullmatch("[0-9]", value):
+        return "unsupported"
+    return "body" if value == "9" else str(int(value) + 1)
+
+
+def patch_outline(part, ns, paragraph, edit, fields):
+    """只改正文直接大綱層級，不改原段落樣式、字型或編號。"""
+    value = edit["outlineLevel"]
+    layout = paragraph_data(paragraph, ns)
+    if ns != W or not layout or layout[0] != edit["text"] or outline_level(paragraph) == "unsupported":
+        boundary()
+    if value == outline_level(paragraph):
+        return
+    if value not in ("body", "inherit") and not re.fullmatch("[1-9]", value):
+        boundary()
+    code = 9 if value == "body" else None if value == "inherit" else int(value)-1
+    markup = b"" if code is None else f'<w:outlineLvl xmlns:w="{W}" w:val="{code}"/>'.encode()
+    props = paragraph.find(tag(W, "pPr"))
+    if props is None:
+        insert_child(part, paragraph, f'<w:pPr xmlns:w="{W}">'.encode()+markup+b'</w:pPr>', True)
+        return
+    old = props.find(tag(W, "outlineLvl"))
+    if old is not None:
+        part.patches.append((*part.extent(old), markup))
+        return
+    for child in props:
+        if child.tag in AFTER_OUTLINE:
+            pos = part.spans[child][0]
+            part.patches.append((pos, pos, markup))
+            return
+    insert_child(part, props, markup, False)
+
+
+AFTER_OUTLINE = {tag(W, key) for key in ("divId", "cnfStyle", "rPr", "sectPr", "pPrChange")}
+
+
 def patch_alignment(part, ns, paragraph, edit):
     layout = paragraph_data(paragraph, ns)
     value = edit["alignment"]
@@ -451,7 +548,8 @@ SPACING_FIELDS = {
 }
 
 
-INDENT_FIELDS = {"indentLeft": ("left", "marL"), "indentRight": ("right", "marR")}
+INDENT_FIELDS = {"indentLeft": ("left", "marL"), "indentRight": ("right", "marR"),
+                 "indentFirst": ("firstLine", "indent")}
 AFTER_INDENT = AFTER_SPACING - {tag(W, "ind")}
 
 
@@ -464,10 +562,26 @@ def paragraph_indent(paragraph, ns, field):
     side, margin = INDENT_FIELDS[field]
     if ns == A:
         value = props[0].get(margin)
+        if field == "indentFirst" and value and value.startswith("-"):
+            amount = gap_points(value[1:], 12700)
+            return amount if amount in ("unsupported", "0") else "-" + amount
     else:
         nodes = props[0].findall(tag(W, "ind"))
         if not nodes:
             return "inherit"
+        if field == "indentFirst":
+            if len(nodes) != 1 or len(nodes[0]) or any(not k.startswith("{"+W+"}") for k in nodes[0].attrib):
+                return "unsupported"
+            attrs = nodes[0].attrib
+            if any(tag(W, k) in attrs for k in ("firstLineChars", "hangingChars")):
+                return "unsupported"
+            if tag(W, "hanging") in attrs:
+                if tag(W, "firstLine") in attrs:
+                    return "unsupported"
+                amount = gap_points(attrs[tag(W, "hanging")], 20)
+                return amount if amount in ("unsupported", "0") else "-" + amount
+            value = nodes[0].get(tag(W, "firstLine"))
+            return "inherit" if value is None else gap_points(value, 20)
         logical = "start" if side == "left" else "end"
         if (len(nodes) != 1 or len(nodes[0]) or
                 any(not key.startswith("{"+W+"}") for key in nodes[0].attrib) or
@@ -495,14 +609,22 @@ def patch_indent(part, ns, paragraph, edit, fields):
             continue
         changed = True
         side, margin = INDENT_FIELDS[field]
+        if field == "indentFirst" and ns == W:
+            # 首行與懸掛共用同一個位移，切換方向時移除相反的屬性。
+            attrs.pop("firstLine", None)
+            attrs.pop("hanging", None)
+            if value.startswith("-"):
+                side, value = "hanging", value[1:]
         if value == "inherit":
             code = None
+        elif field == "indentFirst" and ns == A and re.fullmatch(r"-[1-9][0-9]?", value) and int(value) >= -72:
+            code = str(int(value) * 12700)
         elif re.fullmatch(r"0|[1-9][0-9]?", value) and int(value) <= 72:
             code = str(int(value) * (20 if ns == W else 12700))
         else:
             boundary()
         if ns == A:
-            # 簡報的兩個屬性分次套用，避免重複建立 pPr。
+            # 簡報的縮排屬性分次套用，避免重複建立 pPr。
             patch_drawing_attribute(part, paragraph, props, margin, code)
             return
         if code is None:
@@ -673,6 +795,9 @@ def paragraph_data(paragraph, ns):
         return None
     spacing = {key: paragraph_spacing(paragraph, ns, key) for key in SPACING_FIELDS}
     spacing.update({key: paragraph_indent(paragraph, ns, key) for key in INDENT_FIELDS})
+    if ns == W:
+        spacing["outlineLevel"] = outline_level(paragraph)
+        spacing.update((key, paragraph_flag(paragraph, key)) for key in PAGE_FLAGS)
     return "".join(texts), list(map(len, texts)) if len(styles) > 1 else None, marks, paragraph_alignment(paragraph, ns), spacing
 
 
@@ -1133,7 +1258,22 @@ def paragraph_key(text):
     return parts
 
 
-def sort_paragraphs(archive, start, count, descending=False):
+def move_paragraphs(archive, start, count, to):
+    # to 為搬完後第一段的位置。只旋轉受影響的 XML，兩端以外的段落保持原樣。
+    if min(start, to, count) < 1 or start == to:
+        raise ValueError("invalid_part")
+    distance = abs(start - to)
+    return _reorder_paragraphs(archive, min(start, to), distance + count,
+                               pivot=count if start < to else distance)
+
+
+def sort_paragraphs(archive, start, count, descending=False, reverse=False):
+    if reverse and descending:
+        raise ValueError("invalid_part")
+    return _reorder_paragraphs(archive, start, count, descending=descending, reverse=reverse)
+
+
+def _reorder_paragraphs(archive, start, count, descending=False, pivot=None, reverse=False):
     name = "word/document.xml"
     part = xml_part(archive, name)
     bodies = part.root.findall(tag(W, "body"))
@@ -1154,8 +1294,13 @@ def sort_paragraphs(archive, start, count, descending=False):
         text = "".join(node.text or "" for node in text_nodes(paragraph, W))
         left, right = part.extent(paragraph)
         spans.append((left, right))
-        rows.append((paragraph_key(text), part.data[left:right]))
-    rows.sort(key=lambda row: row[0], reverse=descending)
+        rows.append((paragraph_key(text) if pivot is None and not reverse else None, part.data[left:right]))
+    if reverse:
+        rows.reverse()
+    elif pivot is None:
+        rows.sort(key=lambda row: row[0], reverse=descending)
+    else:
+        rows = rows[pivot:] + rows[:pivot]
     for (left, right), (_, raw) in zip(spans, rows):
         part.patches.append((left, right, raw))
     return {name: part.bytes()}
@@ -1196,6 +1341,12 @@ def save(source, result, kind, grouped, native_count=None):
                 track += (tag(ns, "pPr"), tag(W, "jc"), *AFTER_JC_TAGS)
             spacing = [key for key in SPACING_FIELDS if any(key in edit for edit in edits.values())]
             indents = [key for key in INDENT_FIELDS if any(key in edit for edit in edits.values())]
+            pagination = [key for key in PAGE_FLAGS if any(key in edit for edit in edits.values())]
+            if pagination:
+                track += (tag(W, "pPr"), *PAGE_PREFIX)
+            outline = any("outlineLevel" in edit for edit in edits.values())
+            if outline:
+                track += (tag(W, "pPr"), tag(W, "outlineLvl"), *AFTER_OUTLINE)
             if spacing or indents:
                 track += (tag(ns, "pPr"), tag(W, "spacing"), *(tag(A, item) for _, item in SPACING_FIELDS.values()), *AFTER_SPACING)
             part = xml_part(archive, name, track)
@@ -1217,7 +1368,13 @@ def save(source, result, kind, grouped, native_count=None):
                 if paragraph is None:
                     boundary()
                 if edit["before"] != edit["text"] or edit.get("runLengths") is not None:
-                    patch_paragraph(part, ns, paragraph, edit["before"], edit["text"], edit.get("runLengths"), edit.get("replacement_span"))
+                    lengths = edit.get("runLengths")
+                    if edit.get("preserve_width_runs"):
+                        # 英數寬度轉換不改碼點數，沿用各文字節點的原始邊界。
+                        nodes = text_nodes(paragraph, ns)
+                        if len(nodes) > 1:
+                            lengths = [len(node.text or "") for node in nodes]
+                    patch_paragraph(part, ns, paragraph, edit["before"], edit["text"], lengths, edit.get("replacement_span"))
                 if edit.get("marks") or edit.get("alignment"):
                     formatted[target] = edit
             had_text_changes = bool(part.patches)
@@ -1234,8 +1391,11 @@ def save(source, result, kind, grouped, native_count=None):
             # 每一類操作完成後重新定位，避免覆寫同一個空白 pPr。
             groups = [spacing] if ns == W and spacing else [[field] for field in spacing]
             groups += [indents] if ns == W and indents else [[field] for field in indents]
+            if outline:
+                groups.append(["outlineLevel"])
+            groups.extend([key] for key in pagination)
             for fields in groups:
-                patch = patch_indent if fields[0] in INDENT_FIELDS else patch_spacing
+                patch = patch_page_flag if fields[0] in PAGE_FLAGS else patch_outline if fields[0] == "outlineLevel" else patch_indent if fields[0] in INDENT_FIELDS else patch_spacing
                 if part.patches:
                     part = XmlPart(part.bytes(), track)
                     items = paragraphs(part)

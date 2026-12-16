@@ -81,7 +81,41 @@ def check_virtual(binary):
     print("虛擬記憶體四語探索、核心快照、CLI、直接與按需 MCP 通過")
 
 
+def check_faults(binary):
+    cases = [
+        ("major", "majflt", 9, ["主要缺頁排行", "top processes by major page faults",
+                               "メジャーページフォルトランキング", "주요 페이지 폴트 순위"]),
+        ("minor", "minflt", 7, ["次要缺頁排行", "top processes by minor page faults",
+                               "マイナーページフォルトランキング", "경미한 페이지 폴트 순위"]),
+    ]
+    program = "import signal; data=bytearray(8<<20); print('ready',flush=True); signal.pause()"
+    with subprocess.Popen([sys.executable, "-c", program], stdout=subprocess.PIPE, text=True) as child:
+        try:
+            assert child.stdout.readline().strip() == "ready"
+            stat = Path(f"/proc/{child.pid}/stat").read_text().rsplit(")", 1)[1].split()
+            for kind, field, index, queries in cases:
+                name = f"top_{kind}_fault_processes"
+                for query in queries:
+                    found = subprocess.check_output([binary, "--find-tools", query, "--json", "--limit", "1"])
+                    assert json.loads(found)["matches"][0]["tool"]["name"] == name, (query, found)
+                command = ["agenticos-monitor", "processes", f"--{kind}-faults"]
+                count = int(stat[index])
+                assert f"\n{child.pid}\t{count}\t" in subprocess.check_output(command, text=True)
+                for rows in [json.loads(subprocess.check_output(command + ["--json"])),
+                             mcp(binary, False, name), mcp(binary, True, name)]:
+                    assert 1 <= len(rows) <= 10
+                    assert rows == sorted(rows, key=lambda r: (-r[field], r["pid"]))
+                    own = next(r for r in rows if r["pid"] == child.pid)
+                    assert (own[field], own["start_ticks"]) == (count, int(stat[19])), own
+                for extra in ["--virtual", "--major-faults", "--minor-faults", "--threads"]:
+                    assert subprocess.run(command + [extra], capture_output=True).returncode
+        finally:
+            child.terminate()
+    print("兩種缺頁排行、四語探索、CLI、直接與按需 MCP 核對通過")
+
+
 if __name__ == "__main__":
+    check_faults(sys.argv[1])
     check_virtual(sys.argv[1])
     discovery(sys.argv[1])
     stop = threading.Event()

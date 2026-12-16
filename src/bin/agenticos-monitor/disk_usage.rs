@@ -30,7 +30,7 @@ struct Usage {
     mount: Option<u64>,
     kind: FileType,
     bytes: u64,
-    zero_length: bool,
+    logical: u64,
     links: u64,
     modified: Option<i64>,
 }
@@ -56,7 +56,7 @@ impl Usage {
                 mount: Some(stat.stx_mnt_id),
                 kind: FileType::from_raw_mode(stat.stx_mode.into()),
                 bytes: stat.stx_blocks.saturating_mul(512),
-                zero_length: stat.stx_size == 0,
+                logical: stat.stx_size,
                 links: stat.stx_nlink.into(),
                 modified: (ages && stat.stx_mask & StatxFlags::MTIME.bits() != 0).then_some(stat.stx_mtime.tv_sec),
             });
@@ -72,7 +72,7 @@ impl Usage {
             mount: None,
             kind: FileType::from_raw_mode(stat.st_mode),
             bytes: (stat.st_blocks.max(0) as u64).saturating_mul(512),
-            zero_length: stat.st_size == 0,
+            logical: stat.st_size.max(0) as u64,
             links: stat.st_nlink.into(),
             modified: ages.then_some(stat.st_mtime as i64),
         })
@@ -187,6 +187,8 @@ struct Row {
 
 #[derive(Serialize)]
 struct Report {
+    regular_logical_bytes: u64,
+    regular_allocated_bytes: u64,
     allocated_bytes: u64,
     entries: u64,
     read_errors: u64,
@@ -498,9 +500,14 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
         buckets: Default::default(),
     });
     let mut sizes: [FileBucket; SIZE_KEYS.len()] = Default::default();
+    let mut regular_logical_bytes = 0u64;
+    let mut regular_allocated_bytes = 0u64;
     let mut rank_file = |name: &[u8], basename: &[u8], info: Usage, categories: &mut Option<Categories>| {
+        // 在排除重複硬連結後計入，不受排行上限及路徑長度影響。
+        regular_logical_bytes = regular_logical_bytes.saturating_add(info.logical);
+        regular_allocated_bytes = regular_allocated_bytes.saturating_add(info.bytes);
         // 稀疏檔可能未配置任何區塊，只有邏輯長度為零才是空檔。
-        if empty_files && info.zero_length && file_paths.is_none_or(|max| name.len() <= max) {
+        if empty_files && info.logical == 0 && file_paths.is_none_or(|max| name.len() <= max) {
             zero_count += 1;
             if name.len() < libc::PATH_MAX as usize {
                 rank_item(&mut zero_rows, limit, name, info.bytes, FileType::RegularFile);
@@ -595,6 +602,8 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
     }
     progress.report()?;
     Ok(Report {
+        regular_logical_bytes,
+        regular_allocated_bytes,
         allocated_bytes: total,
         entries,
         read_errors: scan.read_errors,
@@ -616,8 +625,8 @@ fn children(path: &Path, options: ScanOptions, callback: Option<ProgressCallback
     })
 }
 
-fn write_ui(report: &Report, out: &mut impl Write) -> io::Result<()> {
-    writeln!(
+fn write_ui(report: &Report, out: &mut impl Write, storage: bool) -> io::Result<()> {
+    write!(
         out,
         "U\t{}\t{}\t{}\t{}\t{}",
         report.allocated_bytes,
@@ -626,7 +635,12 @@ fn write_ui(report: &Report, out: &mut impl Write) -> io::Result<()> {
         report.skipped_mounts,
         report.skipped_cycles
     )?;
-    // 保留摘要首行，舊桌面可繼續只讀取總計。
+    // 僅在新版桌面要求時擴充摘要，舊協定維持五欄。
+    if storage {
+        write!(out, "\t{}\t{}\t{}", report.regular_logical_bytes,
+               report.regular_allocated_bytes, report.duplicate_links)?;
+    }
+    writeln!(out)?;
     writeln!(out, "R")?;
     write_ui_rows(&report.largest, out)?;
     if let Some(empty) = &report.empty_files {
@@ -701,7 +715,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let path = PathBuf::from(args.next().context(USAGE)?);
     let mut option = args.next();
     if option.as_deref().is_some_and(|arg| arg == "--ui-summary" || arg == "--ui-progress" ||
-        arg == "--ui-rankings" || arg == "--ui-categories" || arg == "--ui-ages" || arg == "--ui-groups" || arg == "--ui-empty" || arg == "--ui-sizes" || arg == "--ui-zero") {
+        arg == "--ui-rankings" || arg == "--ui-categories" || arg == "--ui-ages" || arg == "--ui-groups" || arg == "--ui-empty" || arg == "--ui-sizes" || arg == "--ui-zero" || arg == "--ui-storage") {
         let identity = args.next().context(USAGE)?;
         let (device, inode) = identity
             .to_str()
@@ -714,7 +728,8 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             out.flush()
         };
         let mode = option.as_deref().and_then(std::ffi::OsStr::to_str);
-        let empty_files = mode == Some("--ui-zero");
+        let storage = mode == Some("--ui-storage");
+        let empty_files = storage || mode == Some("--ui-zero");
         let sizes = empty_files || mode == Some("--ui-sizes");
         let empty_dirs = sizes || mode == Some("--ui-empty");
         let mode = if empty_dirs { Some("--ui-groups") } else { mode };
@@ -732,7 +747,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             age_limit: matches!(mode, Some("--ui-ages" | "--ui-groups")).then_some(UI_AGE_RANKED),
         };
         match children(&path, options, callback) {
-            Ok(report) => write_ui(&report, &mut out)?,
+            Ok(report) => write_ui(&report, &mut out, storage)?,
             Err(error) => {
                 let code = match error.downcast_ref::<Errno>().copied() {
                     Some(Errno::STALE | Errno::NOTDIR | Errno::LOOP) => "changed",
@@ -796,6 +811,8 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             report.skipped_cycles,
             report.duplicate_links
         );
+        println!("一般檔案邏輯大小 {}，一般檔案已配置 {}",
+                 size(report.regular_logical_bytes), size(report.regular_allocated_bytes));
         if let Some(categories) = report.categories {
             println!("ALLOCATED\tITEMS\tCATEGORY");
             for row in categories {

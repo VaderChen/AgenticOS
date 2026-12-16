@@ -19,6 +19,7 @@ const COMMON: &[&str] = &["desktop.describe_app", "desktop.open_app"];
 
 fn bindings(id: &str) -> Option<&'static [&'static str]> {
     Some(match id {
+        crate::rea::ID => &["rea_disassemble"],
         crate::regex_lab::ID => &["regex_test"],
         "development.checksums" => &[
             "data_checksums",
@@ -37,7 +38,9 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "json_compare_records",
             "json_merge",
             "json_find_key",
+            "json_zip",
             "json_concat",
+            "json_set",
             "json_rank",
             "json_pointer_page",
         ],
@@ -50,6 +53,7 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
         "development.text-diff" => &[
             "text_diff",
             "text_diff_select",
+            "text_diff_ranges",
             "text_diff_whitespace",
             "text_patch",
             "text_patch_reverse",
@@ -59,9 +63,16 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
         crate::apps::FRESHWATER_ID | crate::apps::MARINE_ID => {
             &["screen_saver", "desktop_control_screen_saver"]
         }
+        crate::cron_preview::ID => &["cron_preview"],
+        crate::list_compare::ID => &["compare_lists"],
+        crate::recipe::ID => &["recipe_scale"],
+        crate::weighted_average::ID => &["weighted_average"],
+        crate::trip_cost::ID => &["trip_cost"],
+        crate::unit_price::ID => &["compare_unit_prices"],
         crate::bill_split::ID => &["split_bill"],
         crate::workdays::ID => &["workday_calc"],
         crate::timesheet::ID => &["timesheet_total"],
+        crate::image_size::ID => &["image_size_calc"],
         crate::subnet::ID => &["subnet_calc"],
         crate::permission_mode::ID => &["permission_mode", "permission_umask"],
         crate::color_contrast::ID => &["color_contrast"],
@@ -71,7 +82,7 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
         workbench::SPREADSHEET => SHEET,
         "studio.notebook" | "studio.counter" => &[],
         "system.calculator" => &["calculate", "calculate_integer"],
-        "utilities.units" => &["calculate"],
+        "utilities.units" => &["calculate", "convert_all_units", "estimate_transfer"],
         workbench::SPATIAL_AUDIO => &["spatial_elevation"],
         workbench::MAIL => &[
             "mail_draft_link",
@@ -98,6 +109,7 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "desktop_media_repeat",
             "desktop_media_shuffle",
             "desktop_media_visual",
+            "desktop_media_volume",
             "desktop_media_fullscreen",
             "media_set_playback",
             "media_seek",
@@ -105,10 +117,12 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "media_set_speed",
             "media_set_modes",
             "media_set_visual",
+            "media_set_volume",
             "media_set_fullscreen",
         ],
         "games.go" | "games.gomoku" => &["board_replay", "board_variation"],
         "games.minesweeper" => &["mines_hint"],
+        "games.tide" => &["tide_drop", "tide_hint"],
         "games.starlight" => &["starlight_hint", "starlight_play"],
         // 沒有專用工具的套件仍有套件描述與開啟入口。
         "media.h3-video"

@@ -31,7 +31,10 @@ th:first-child{text-align:left}
 td{border-top:1px solid var(--line)}
 [data-pass=true]{color:var(--aos-success,#11764e)}
 [data-pass=false],[aria-invalid=true]{color:var(--aos-danger,#bc3737)}
-.tools{margin-top:12px}
+.tools,#fixes:not(:empty){margin-top:12px}
+#fixes{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:.9em}
+#fixes button{display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
+#fixes i{width:1em;height:1em;border-radius:4px;border:1px solid var(--line)}
 #css{flex:1 1 18em;font-size:.88em}
 #status{margin:6px 0;min-height:1.5em}
 @media(max-width:510px){.report,.colors{grid-template-columns:1fr}main{padding:10px}h1{width:100%}#preview{min-height:112px}}
@@ -45,6 +48,7 @@ td{border-top:1px solid var(--line)}
 <table><thead><tr><th>WCAG 2.2</th><th>AA</th><th>AAA</th></tr></thead>
 <tbody><tr><th id="normal"></th><td></td><td></td></tr><tr><th id="large"></th><td></td><td></td></tr></tbody></table></section>
 </div>
+<div id="fixes"></div>
 <div class="tools"><input id="css" readonly aria-label="CSS"><button id="copy"></button></div>
 <p id="status" role="status"></p>
 </main></body></html>

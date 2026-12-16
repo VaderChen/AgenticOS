@@ -75,7 +75,7 @@ static void render(const char *path) {
 }
 static void tap(struct ControlRect box) {
     assert(box.w > 0 && box.h > 0);
-    struct DockWorkspace area = shell_dock_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
+    struct DockWorkspace area = desktop_chat_workspace(WIDTH,HEIGHT-LINUX_STATUS_HEIGHT);
     int x = area.x+box.x+box.w/2, y = area.y+box.y+box.h/2+LINUX_STATUS_HEIGHT;
     linux_pointer(x,y,false,true);
     linux_pointer(x,y,true,true);
@@ -403,6 +403,33 @@ static void pending_reply_search_smoke(void) {
     render(getenv("AOS_PENDING_REPLY_SEARCH_SCREENSHOT"));
     press(KEY_ENTER);
     assert(!window_get(WIN_QUICK_LAUNCH)->open && same(launcher_request,"open-chat\tinterrupted\t0"));
+    linux_open_conversation_search();
+    render(NULL);
+    assert(!occlusion_hint_box(WIN_QUICK_LAUNCH,T_chat_parked_filter).w);
+    on_frame(CONVERSATION_EDIT_FRAME,"parked-search");
+    on_frame(CONVERSATION_EDIT_FRAME,"archive-search");
+    render(NULL);
+    struct ControlRect parked = occlusion_hint_box(WIN_QUICK_LAUNCH,T_chat_parked_filter);
+    assert(parked.w && parked.x >= occlusion_hint_box(WIN_QUICK_LAUNCH,T_chat_pending_filter).x+parked.w);
+    assert(parked.x+parked.w <= occlusion_hint_box(WIN_QUICK_LAUNCH,T_chat_archived_filter).x);
+    tap(parked);
+    assert(quick_launch_title()==T_chat_parked_title);
+    on_key(KEY_LEFT_SHIFT,true);
+    press(KEY_F3);
+    on_key(KEY_LEFT_SHIFT,false);
+    assert(quick_launch_title()==T_chat_search_title);
+    on_key(KEY_LEFT_SHIFT,true);
+    press(KEY_F3);
+    on_key(KEY_LEFT_SHIFT,false);
+    quick_launch_tick(hal.millis()+500);
+    unsigned removed;
+    assert(sscanf(launcher_request,"parked-chats\t%u\t0\t",&removed)==1);
+    snprintf(frame,sizeof frame,"chat-results\t%u\t0\nsaved\t0\t已移出\t整理磁碟狀態\n",removed);
+    on_frame(APP_LAUNCHER_FRAME,frame);
+    render(NULL);
+    press(KEY_ENTER);
+    assert(!window_get(WIN_QUICK_LAUNCH)->open && same(launcher_request,"open-chat\tsaved\t0"));
+    puts("已移出待接續篩選、Shift+F3 及原對話定位通過。");
     puts("待接續回覆的入口、F3 篩選、舊回覆丟棄和開啟最新對話通過。");
 }
 static void memory_tap(int x,int y) {
@@ -828,6 +855,49 @@ static void chat_wire_roundtrip(void) {
         if (!turn) append(draft,DRAFT,"雨後的森林");
     }
 }
+static void chat_drag_test(int x,int y,int dx,int dy) {
+    y+=LINUX_STATUS_HEIGHT;
+    linux_pointer(x,y,false,true);
+    linux_pointer(x,y,true,true);
+    linux_pointer(x+dx,y+dy,true,true);
+    linux_pointer(x+dx,y+dy,false,true);
+    render(NULL);
+}
+static void chat_frame_test(const char *path) {
+    int h=HEIGHT-LINUX_STATUS_HEIGHT;
+    struct DockWorkspace work=shell_dock_workspace(WIDTH,h);
+    render(NULL);
+    struct DockWorkspace a=desktop_chat_workspace(WIDTH,h);
+    chat_drag_test(a.x+100,a.y-16,30,30);
+    assert(desktop_chat_workspace(WIDTH,h).x==a.x);
+    chat_drag_test(a.x+a.w-20,a.y-16,0,0);
+    chat_drag_test(a.x+a.w,a.y+a.h,-184,-72);
+    struct DockWorkspace smaller=desktop_chat_workspace(WIDTH,h);
+    assert(smaller.w==a.w-184 && smaller.h==a.h-72);
+    chat_drag_test(smaller.x+100,smaller.y-16,120,42);
+    a=desktop_chat_workspace(WIDTH,h);
+    assert(a.x==smaller.x+120 && a.y==smaller.y+42);
+    chat_drag_test(a.x+a.w-20,a.y-16,0,0);
+    struct DockWorkspace full=desktop_chat_workspace(WIDTH,h);
+    assert(full.w==work.w-4 && full.h==work.h-CHAT_CAPTION_HEIGHT-4);
+    chat_drag_test(full.x+full.w-20,full.y-16,0,0);
+    assert(desktop_chat_workspace(WIDTH,h).x==a.x && desktop_chat_workspace(WIDTH,h).w==a.w);
+    window_open(WIN_CALCULATOR);
+    render(NULL);
+    const struct Window *tool=window_get(WIN_CALCULATOR);
+    int x=tool->x+tool->w/2,y=tool->y+tool->h/2;
+    assert(window_at(x,y)==WIN_CALCULATOR);
+    chat_drag_test(a.x+22,a.y-16,0,0);
+    assert(window_focus()==WIN_NONE && window_at(x,y)==WIN_NONE && tool->open && !tool->minimized);
+    render(path);
+    chat_drag_test(a.x+a.w-60,a.y-16,0,0);
+    assert(window_at(x,y)==WIN_CALCULATOR);
+    window_close(WIN_CALCULATOR);
+    chat_drag_test(a.x+100,a.y-16,-40,-10);
+    assert(desktop_chat_workspace(WIDTH,h).x==a.x);
+    puts("對話固定、拖曳、縮放、最大化還原與圖層命中通過。");
+}
+
 int main(int argc,char **argv) {
     assert(argc >= 2 && argc <= 5 && linux_font_load(argv[1]) >= 2);
     render(NULL);
@@ -846,6 +916,7 @@ int main(int argc,char **argv) {
         assert(desktop_mode() == modes[i]);
     }
     if (getenv("AOS_ARCHIVED_CONVERSATION_SMOKE") || getenv("AOS_CONTEXT_COMPACTION_SMOKE")) render(NULL);
+    if (getenv("AOS_CHAT_FRAME_SMOKE")) { chat_frame_test(argc>2 ? argv[2] : NULL); return 0; }
     if (getenv("AOS_CHAT_MENU_SMOKE")) {
         on_frame(CONVERSATION_EDIT_FRAME,"ready");
         on_frame('T',"");
@@ -869,6 +940,58 @@ int main(int argc,char **argv) {
         press(KEY_ENTER);
         assert(same(deleting_id,"side") && same(active,"source") && !delete_selected);
         puts("對話列選單、重新命名、取消和刪除確認目標通過。");
+        return 0;
+    }
+    if (getenv("AOS_PROVIDER_SWITCH_SMOKE")) {
+        const char *ids[]={"local","codex","claudecode","antigravity","openai","claude","custom",""};
+        const char *labels[]={tr(T_provider_local_llm),"OpenAI Codex","Claude Code","Google Antigravity",
+                              "OpenAI","Claude",tr(T_provider_custom),tr(T_assistant_name)};
+        on_frame('C',"source");
+        on_frame(CONVERSATION_EDIT_FRAME,"desktop-provider-host");
+        assert(linux_host_provider_settings);
+        for (unsigned i=0;i<sizeof ids/sizeof *ids;i++) {
+            char frame[64];
+            if (i==1) copy(draft,sizeof draft,"/generate blue cup");
+            copy(dialogue_target,sizeof dialogue_target,"previous-model");
+            on_frame('m',i==0 ? "Qwen4-35B-A3B" : labels[i]);
+            on_frame(CONVERSATION_EDIT_FRAME,"desktop-efforts\tlow\thigh");
+            snprintf(frame,sizeof frame,"desktop-provider\t%s",ids[i]);
+            on_frame(CONVERSATION_EDIT_FRAME,frame);
+            assert(!*dialogue_target && same(chat_agent_caption(),labels[i]));
+            if (i==1) {
+                assert(same(draft,"blue cup") && *parked_image_prefix);
+                draft[0]=0;
+            }
+            assert(chat_effort_count()==3 && chat_effort_caption(2)==T_chat_effort_high);
+            bool app=i>=1 && i<=3;
+            assert(desktop_official_agent()==app);
+            render(NULL);
+            if (getenv("AOS_AGENT_PTY_TEST") && app) {
+                struct pollfd fds[TERMINAL_POLL_FDS];
+                size_t nfds=terminal_waiters(fds);
+                assert(nfds==1 && poll(fds,nfds,5000)>0);
+                terminal_poll(fds,nfds,hal.millis());
+                assert(agent_focused() && !desktop_conversation_search_allowed());
+                press(KEY_A);
+                desktop_clipboard_paste("測試");
+                press(KEY_ENTER);
+                for(int j=0;j<30;j++) {
+                    nfds=terminal_waiters(fds);
+                    assert(nfds==1);
+                    if (poll(fds,nfds,30)>0) terminal_poll(fds,nfds,hal.millis());
+                    if (!access("/tmp/agent-input-ok",F_OK)) break;
+                }
+                assert(!unlink("/tmp/agent-input-ok"));
+                assert(!*draft && !submitted);
+            }
+            render(i+2<(unsigned)argc ? argv[i+2] : NULL);
+            copy(dialogue_target,sizeof dialogue_target,"manual-model");
+            on_frame(CONVERSATION_EDIT_FRAME,frame);
+            assert(same(dialogue_target,"manual-model"));
+        }
+        on_frame('H',"");
+        assert(!linux_host_provider_settings);
+        puts("供應商切換、名稱、模型及思維強度同步通過。");
         return 0;
     }
     if (getenv("AOS_CHAT_MODELS_SMOKE")) {

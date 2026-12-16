@@ -1,4 +1,4 @@
-//! 直接讀取各程序 stat 的執行緒數或虛擬記憶體，無須遍歷每個 task 目錄。
+//! 直接讀取各程序 stat 的排行欄位，無須遍歷每個 task 目錄。
 use super::{activity, clean};
 use anyhow::Result;
 use std::{cmp::Reverse, fs::File, path::Path};
@@ -7,6 +7,8 @@ use std::{cmp::Reverse, fs::File, path::Path};
 pub(super) enum Metric {
     Threads,
     Virtual,
+    MajorFaults,
+    MinorFaults,
 }
 
 struct Row {
@@ -31,8 +33,9 @@ fn leaders(root: &Path, metric: Metric) -> Result<Vec<Row>> {
         let Some((name, fields)) = activity::split_stat(&line) else {
             return;
         };
-        // 名稱後從第 3 欄開始，第 20 欄為執行緒數或虛擬記憶體，第 22 欄為啟動時間。
-        let mut fields = fields.split_ascii_whitespace();
+        // 名稱後從第 3 欄開始，第 20 欄為執行緒數，第 22 欄為啟動時間。
+        let stat = fields;
+        let mut fields = stat.split_ascii_whitespace();
         let Some(threads) = fields.nth(17).and_then(|v| v.parse::<u32>().ok()) else {
             return;
         };
@@ -41,6 +44,16 @@ fn leaders(root: &Path, metric: Metric) -> Result<Vec<Row>> {
         };
         let value = match metric {
             Metric::Threads => u64::from(threads),
+            Metric::MajorFaults | Metric::MinorFaults => {
+                let faults = activity::page_faults(stat);
+                let count = if matches!(metric, Metric::MajorFaults) {
+                    faults.major
+                } else {
+                    faults.minor
+                };
+                let Some(count) = count else { return };
+                count
+            }
             Metric::Virtual => {
                 // 第 23 欄為虛擬位址空間大小，與桌面相同以 KiB 表示。
                 let Some(bytes) = fields.next().and_then(|v| v.parse::<u64>().ok()) else {
@@ -73,6 +86,8 @@ pub(super) fn print(metric: Metric, json: bool) -> Result<()> {
     let (field, title) = match metric {
         Metric::Threads => ("threads", "THREADS"),
         Metric::Virtual => ("virtual_kib", "VIRTUAL_KiB"),
+        Metric::MajorFaults => ("majflt", "MAJFLT"),
+        Metric::MinorFaults => ("minflt", "MINFLT"),
     };
     if json {
         let records: Vec<_> = top.into_iter().map(|row| {
@@ -116,6 +131,40 @@ fn thread_ranking() -> Result<()> {
     assert_eq!(
         (rows[0].value, rows[0].start_ticks, rows[0].name.as_str()),
         (8, 1600, "a) b c")
+    );
+    Ok(())
+}
+
+#[test]
+fn fault_ranking() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for (pid, minor, major) in [
+        (1, "123", "9"),
+        (2, "4", "4294967297"),
+        (3, "bad", "9"),
+        (4, "8", "-1"),
+    ] {
+        let path = root.path().join(pid.to_string());
+        std::fs::create_dir(&path)?;
+        // 子程序計數刻意不同，不能混入本人的缺頁次數。
+        let line = format!(
+            "{pid} (a)b) S 1 2 3 4 5 6 {minor} 44 {major} 99 0 0 0 0 0 0 2 0 {pid}00 0 0\n"
+        );
+        std::fs::write(path.join("stat"), line)?;
+    }
+    let read = |metric| -> Result<Vec<_>> {
+        Ok(leaders(root.path(), metric)?
+            .into_iter()
+            .map(|r| (r.pid, r.value, r.start_ticks))
+            .collect())
+    };
+    assert_eq!(
+        read(Metric::MajorFaults)?,
+        [(2, 4294967297, 200), (1, 9, 100), (3, 9, 300)]
+    );
+    assert_eq!(
+        read(Metric::MinorFaults)?,
+        [(1, 123, 100), (4, 8, 400), (2, 4, 200)]
     );
     Ok(())
 }

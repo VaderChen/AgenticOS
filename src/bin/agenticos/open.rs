@@ -1029,7 +1029,7 @@ pub(super) fn selected_files(args: &[String]) -> anyhow::Result<()> {
 
 pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | same-stem | files | folders] [--json]";
+    const USAGE: &str = "用法  agenticos --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders] [--json]";
     let (action, json) = match args {
         [] => ("status", false),
         [option] if option=="--help" || option=="-h" => {
@@ -1046,6 +1046,11 @@ pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
         "same-extension" => "same",
         "same-category" => "kind",
         "same-size" => "size",
+        "larger" => "gt",
+        "smaller" => "lt",
+        "newer" => "new",
+        "older" => "old",
+        "same-day" => "day",
         "same-stem" => "stem",
         "files" => "files",
         "folders" => "dirs",
@@ -2745,7 +2750,7 @@ pub(super) fn sticky_keys(args: &[String]) -> anyhow::Result<()> {
 pub(super) fn language_settings(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
     let usage = format!(
-        "用法  agenticos --language-settings [--json | set {} | set-input {}]",
+        "用法  agenticos --language-settings [--json | set {} | set-input {} [--json]]",
         agenticos::LANGUAGES.join("|"), agenticos::INPUT_METHODS.join("|")
     );
     let json = match args {
@@ -2763,12 +2768,16 @@ pub(super) fn language_settings(args: &[String]) -> anyhow::Result<()> {
             println!("系統語言\t{language}");
             return Ok(());
         }
-        [action, method] if action == "set-input" => {
+        [action, method, tail @ ..] if action == "set-input"
+            && (tail.is_empty() || matches!(tail, [flag] if flag == "--json")) => {
             ensure!(agenticos::INPUT_METHODS.contains(&method.as_str()), "不支援的輸入法 {method}");
             desktop_request(b'L', format!("\tinput\t{method}").as_bytes())
                 .map_err(|(_, error)| anyhow::Error::msg(error))?;
-            println!("輸入法\t{method}");
-            return Ok(());
+            if tail.is_empty() {
+                println!("輸入法\t{method}");
+                return Ok(());
+            }
+            true
         }
         _ => bail!("{usage}"),
     };
@@ -2800,6 +2809,9 @@ pub(super) fn language_settings(args: &[String]) -> anyhow::Result<()> {
             !name.is_empty() && !name.chars().any(char::is_control) && (50..=150).contains(&rate),
         "語言、輸入法或朗讀語速回覆格式不符"
     );
+    if let [action, method, _] = args && action == "set-input" {
+        ensure!(*input == method.as_str(), "桌面回報的輸入法與指定項目不同");
+    }
     if json {
         println!("{}", serde_json::json!({
             "system_language": language,
@@ -2966,7 +2978,7 @@ fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
 
 pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows list [--all|--details] [--json]\n      agenticos --windows pin|unpin 視窗ID\n      agenticos --windows focus|minimize|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows arrange thirds|rows|left-stack|right-stack|top-stack|bottom-stack|grid 視窗ID清單 [--json]\n      ID 用逗號分隔。thirds 左中右、rows 上中下、各 stack 格局第一窗在指定方向，另兩窗由上到下或由左到右、grid 由上而下每列從左到右。\n      agenticos --windows pair columns|rows 第一個視窗ID 第二個視窗ID [比例百分比] [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n      agenticos --windows desktop --help\n  加上 --all 可列出設定與對話框。--details 另顯示桌面編號、WebView 應用程式 ID 和視窗標題。\n  位置可用 left、right、top、bottom、top-left、top-right、bottom-left、bottom-right、left-third、center-third、right-third、left-two-thirds、right-two-thirds、top-third、middle-third、bottom-third、top-two-thirds、bottom-two-thirds、center、maximized、floating。三欄貼齊使用 left-third、center-third、right-third。跨兩欄可用 left-two-thirds 或 right-two-thirds。center 以浮動尺寸置中，floating 還原原位置。tile 可依視窗 ID 排列其他桌面的視窗，保留目前桌面、焦點及最小化狀態。\n  同一桌面的兩個視窗可並排，第一個位於左側或上方。背景並排不會切換桌面。";
+    const USAGE: &str = "用法  agenticos --windows list [--all|--details] [--json]\n      agenticos --windows pin|unpin 視窗ID [--json]\n      agenticos --windows focus|minimize|minimize-others|restore-others|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows arrange left-main|right-main|top-main|bottom-main|thirds|rows|left-stack|right-stack|top-stack|bottom-stack|grid 視窗ID清單 [--json]\n      ID 用逗號分隔。雙窗 main 格局第一窗在指定方向占三分之二，第二窗占其餘三分之一。thirds 左中右、rows 上中下、各 stack 格局第一窗在指定方向，另兩窗由上到下或由左到右、grid 由上而下每列從左到右。\n      agenticos --windows pair columns|rows 第一個視窗ID 第二個視窗ID [比例百分比] [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n      agenticos --windows desktop --help\n  加上 --all 可列出設定與對話框。--details 另顯示桌面編號、WebView 應用程式 ID 和視窗標題。\n  位置可用 left、right、top、bottom、top-left、top-right、bottom-left、bottom-right、left-third、center-third、right-third、left-two-thirds、right-two-thirds、top-third、middle-third、bottom-third、top-two-thirds、bottom-two-thirds、center、maximized、floating。三欄貼齊使用 left-third、center-third、right-third。跨兩欄可用 left-two-thirds 或 right-two-thirds。center 以浮動尺寸置中，floating 還原原位置。tile 可依視窗 ID 排列其他桌面的視窗，保留目前桌面、焦點及最小化狀態。\n  同一桌面的兩個視窗可並排，第一個位於左側或上方。背景並排不會切換桌面。";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -2982,13 +2994,12 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
         [op] if op == "list" => "list".into(),
         [op, flag] if op == "list" && flag == "--all" => "list-all".into(),
         [op, flag] if op == "list" && flag == "--details" => "list-details".into(),
-        [op, id] if matches!(op.as_str(), "geometry" | "focus" | "minimize")
-            || (!json && matches!(op.as_str(), "pin" | "unpin")) => {
+        [op, id] if matches!(op.as_str(), "geometry" | "focus" | "minimize" | "minimize-others" | "restore-others" | "pin" | "unpin") => {
             ensure!(valid(id), "視窗 ID 格式不符");
             format!("{op}\t{id}")
         }
         [op, layout, ids] if op == "arrange" => {
-            ensure!(agenticos::window_layout::placements(layout,ids).is_some(), "請依格局指定三或四個不同的視窗 ID");
+            ensure!(agenticos::window_layout::placements(layout,ids).is_some(), "請依格局指定兩至四個不同的視窗 ID");
             format!("arrange\t{layout}\t{ids}")
         }
         [op, id, placement] if op == "tile" => {
@@ -3016,6 +3027,23 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     let body = window_response(&request)?;
     let mut lines = body.lines();
     match lines.next() {
+        Some(line) if line.starts_with("others\t") => {
+            let [action, id] = command else { bail!("未要求管理其他視窗") };
+            ensure!(matches!(action.as_str(), "minimize-others" | "restore-others")
+                && line[7..] == request, "視窗回覆與要求不符");
+            let changed: Vec<_> = lines.collect();
+            let mut unique = std::collections::BTreeSet::new();
+            ensure!(changed.iter().all(|&key| valid(key) && key != id && unique.insert(key)),
+                    "其他視窗清單無效");
+            if json {
+                println!("{}", serde_json::json!({"action":action,"window":{"id":id,"active":true},
+                                                   "changed":changed}));
+            } else {
+                println!("{action}\t{id}\t{}", changed.len());
+                for key in changed { println!("{key}"); }
+            }
+            return Ok(());
+        }
         Some(line) if line.starts_with("layout\t") => {
             let [_, layout, ids] = command else { bail!("未要求群組排列") };
             let slots = agenticos::window_layout::placements(layout,ids).context(USAGE)?;
@@ -3040,7 +3068,7 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
             }
             return Ok(());
         }
-        Some("E\tlayout") => bail!("請依格局指定三或四個不同的視窗 ID"),
+        Some("E\tlayout") => bail!("請依格局指定兩至四個不同的視窗 ID"),
         Some(line) if line.starts_with("g\t") => {
             let fields: Vec<_> = line[2..].split('\t').collect();
             let [id, placement, x, y, width, height] = fields.as_slice() else {
@@ -3158,7 +3186,7 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
         println!("{}", serde_json::to_string(&result)?);
         Ok(())
     };
-    const USAGE: &str = "用法  agenticos --timer list|pause-all|resume-all|clear-finished [--json]\n      agenticos --timer start 秒數 [名稱] [--json]\n      agenticos --timer rename ID 名稱 [--json]\n      agenticos --timer pause|resume|restart|add-minute|subtract-minute|duplicate|cancel ID [--json]";
+    const USAGE: &str = "用法  agenticos --timer list|pause-all|resume-all|reset-paused|restart-finished|clear-finished [--json]\n      agenticos --timer start 秒數 [名稱] [--json]\n      agenticos --timer rename ID 名稱 [--json]\n      agenticos --timer pause|resume|reset|restart|add-minute|subtract-minute|duplicate|cancel ID [--json]";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -4844,5 +4872,52 @@ pub(super) fn conversation_compact(args: &[String]) -> anyhow::Result<()> {
         "\x04" => bail!("請從已解鎖且可操作的桌面帳號執行"),
         _ => bail!("{unconfirmed}"),
     }
+    Ok(())
+}
+
+pub(super) fn android(path: &Path) -> anyhow::Result<()> {
+    desktop_request(0x1d, path.as_os_str().as_bytes()).map_err(|(_, error)| anyhow::Error::msg(error))
+}
+
+pub(super) fn android_request(path: &Path) -> serde_json::Value {
+    match request_with_ack(0x1d, path.as_os_str().as_bytes()) {
+        Ok(()) => serde_json::json!({"accepted":true,"dispatched":true,"window":"android","ready":null}),
+        Err(RequestFailure::Unconfirmed(_)) => serde_json::json!({
+            "error":"android_request_unconfirmed","execution_state":"outcome_unknown",
+            "hint":"請先用 desktop_windows 核對 Android 視窗，勿重複送出。"
+        }),
+        Err(error) => serde_json::json!({"error":error.legacy().1,"execution_state":"not_dispatched","dispatched":false}),
+    }
+}
+
+// 從標準輸入讀取草稿，避免命令內容出現在程序參數及桌面回執。
+pub(super) fn terminal_open(args: &[String]) -> anyhow::Result<()> {
+    let mut data = vec![b'n'];
+    match args {
+        [] => {}
+        [arg] if arg == "-" => {
+            io::stdin().take(1025).read_to_end(&mut data)?;
+        }
+        _ => anyhow::bail!("用法  agenticos --terminal-open [-]"),
+    }
+    anyhow::ensure!(agenticos::terminal_draft::valid(&data[1..]), "請使用單行指令，最多 1024 位元組");
+    let outcome = match start_desktop_request(b'T', &data) {
+        Err(RequestFailure::Before(..)) => "not_dispatched",
+        Err(_) => "outcome_unknown",
+        Ok(mut channel) => {
+            let mut reply = [0; 1];
+            match channel.read_exact(&mut reply) {
+                Ok(()) => match reply[0] {
+                    0 => "opened",
+                    5 => "tab_limit",
+                    6 => "shell_unavailable",
+                    _ => "rejected",
+                },
+                Err(_) => "outcome_unknown",
+            }
+        }
+    };
+    println!("{}", serde_json::json!({"outcome":outcome,"executed":false,
+        "draft_queued":outcome=="opened" && data.len()>1}));
     Ok(())
 }

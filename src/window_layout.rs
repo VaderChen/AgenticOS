@@ -1,5 +1,9 @@
 //! 桌面群組排列的 CLI、MCP 參數與回覆契約。視窗狀態與可用尺寸由桌面核對。
-pub const LAYOUTS: [&str; 7] = [
+pub const LAYOUTS: [&str; 11] = [
+    "left-main",
+    "right-main",
+    "top-main",
+    "bottom-main",
     "thirds",
     "rows",
     "left-stack",
@@ -17,6 +21,10 @@ pub fn valid_id(id: &str) -> bool {
 
 pub fn placements(layout: &str, ids: &str) -> Option<&'static [&'static str]> {
     let slots: &[&str] = match layout {
+        "left-main" => &["left-two-thirds", "right-third"],
+        "right-main" => &["right-two-thirds", "left-third"],
+        "top-main" => &["top-two-thirds", "bottom-third"],
+        "bottom-main" => &["bottom-two-thirds", "top-third"],
         "rows" => &["top-third", "middle-third", "bottom-third"],
         "thirds" => &["left-third", "center-third", "right-third"],
         "left-stack" => &["left", "top-right", "bottom-right"],

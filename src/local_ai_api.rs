@@ -69,6 +69,10 @@ fn read_key(path: &str) -> Result<Zeroizing<String>> {
     Ok(key)
 }
 
+pub(crate) fn engine_key() -> Result<Zeroizing<String>> {
+    read_key(ENGINE_KEY)
+}
+
 fn create_key() -> Result<()> {
     let path = Path::new(EXTERNAL_KEY);
     if path.exists() {
@@ -106,7 +110,7 @@ fn openrc(command: &str, args: &[&str]) -> Result<()> {
 
 fn engine_ready() -> bool {
     Path::new(SERVICE_FILE).is_file()
-        && read_key(ENGINE_KEY).is_ok()
+        && engine_key().is_ok()
         && openrc("/sbin/rc-service", &[ENGINE, "status"]).is_ok()
 }
 
@@ -304,7 +308,23 @@ fn json_response(status: StatusCode, value: Value) -> Response<Body> {
     response
 }
 
-fn authorized(request: &Request<Incoming>, key: &str) -> bool {
+// 只信任 TCP 對端。反向代理、跨站網頁與非本機 Host 仍須憑證。
+fn authorized<B>(request: &Request<B>, peer: SocketAddr, key: &str) -> bool {
+    let headers = request.headers();
+    let local = peer.ip().to_canonical().is_loopback()
+        && matches!(peer.ip().to_canonical(), std::net::IpAddr::V6(_) | std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
+    if local && !headers.contains_key(AUTHORIZATION)
+        && !headers.keys().any(|k| k == "forwarded" || k.as_str().starts_with("x-forwarded-") || k == "x-real-ip")
+        && let Some(host) = headers.get("host").and_then(|h| h.to_str().ok())
+        && let Ok(authority) = host.parse::<hyper::http::uri::Authority>()
+        && matches!(authority.host().to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "[::1]")
+        && !host.contains('@')
+        && headers.get("origin").is_none_or(|origin| {
+            origin == format!("http://{host}").as_str() || origin == format!("https://{host}").as_str()
+        })
+    {
+        return true;
+    }
     let Some((scheme, token)) = request
         .headers()
         .get(AUTHORIZATION)
@@ -346,7 +366,7 @@ fn inline_media(value: &Value) -> bool {
     }
 }
 
-async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Body> {
+async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>, peer: SocketAddr) -> Response<Body> {
     if !enabled() {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -354,7 +374,7 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
             "server_error",
         );
     }
-    if !authorized(&request, &gateway.key) {
+    if !authorized(&request, peer, &gateway.key) {
         return error(
             StatusCode::UNAUTHORIZED,
             "A valid API key is required.",
@@ -377,6 +397,9 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
             );
         }
     };
+    if generate && !crate::local_ai::Feature::Chat.enabled() {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Local chat is disabled.", "server_error");
+    }
     let mut upstream = gateway.client.request(
         request.method().clone(),
         format!("{}{path}", gateway.upstream),
@@ -491,7 +514,7 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>) -> Response<Bo
 async fn listen(listener: TcpListener, gateway: Arc<Gateway>) -> Result<()> {
     let connections = Arc::new(Semaphore::new(16));
     loop {
-        let (socket, _) = listener.accept().await?;
+        let (socket, peer) = listener.accept().await?;
         let Ok(connection) = connections.clone().try_acquire_owned() else {
             continue;
         };
@@ -500,7 +523,7 @@ async fn listen(listener: TcpListener, gateway: Arc<Gateway>) -> Result<()> {
             let _connection = connection;
             let handler = service_fn(move |request| {
                 let gateway = gateway.clone();
-                async move { Ok::<_, Infallible>(proxy(request, gateway).await) }
+                async move { Ok::<_, Infallible>(proxy(request, gateway, peer).await) }
             });
             let request = http1::Builder::new()
                 .keep_alive(false)

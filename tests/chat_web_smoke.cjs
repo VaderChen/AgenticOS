@@ -18,7 +18,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
       if(remembered){assert.equal(req.headers().authorization,undefined);if(q.op==="logout")remembered=false}
       else
       assert.equal(req.headers().authorization,"Bearer test");
-      if(q.op==="send"){sent.push(q);waiting=q.mode==="chat"}
+      if(q.op==="send"){sent.push(q);waiting=q.mode==="chat"&&!process.env.PLAN_CHAT_ONLY}
       if(q.op==="live"&&waiting&&!polls++)return route.fulfill({json:{state:"running",thread_id:"abc",phase:"thinking",elapsed_ms:2100,reasoned:true}});
       if(q.op==="live"&&waiting)return route.fulfill({json:{state:"running",thread_id:"abc",tools:[{name:"system_pressure"}],summary:"公開摘要",run_id:"run-1",question:{id:"52",prompt:"選擇",options:["A","B"]}}});
       if(q.op==="answer"){
@@ -55,7 +55,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     if(process.env.PLAN_CHAT_ONLY){
      await p.selectOption("#effort","low");
      await p.fill("#prompt","/");
-     assert.equal(await p.locator("#planCommands button").count(),2);
+     assert.equal(await p.locator("#planCommands button").count(),3);
      await p.press("#prompt","Escape");
      assert(!await p.isVisible("#planCommands"));
      await p.fill("#prompt","/han");
@@ -73,11 +73,34 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
      assert.equal(sent[0].text.trim(),"/plans");
      assert(!("model" in sent[0]||"effort" in sent[0]));
      assert.equal(await p.inputValue("#model"),"Qwen4");
+     await p.waitForSelector("#send:enabled");
+     await p.fill("#prompt","/comp");
+     await p.click("#planCommands button");
+     assert.equal(await p.inputValue("#prompt"),"/compare ");
+     await p.press("#prompt","Enter");
+     await p.waitForFunction(()=>!document.getElementById("prompt").value);
+     assert.equal(sent[1].text.trim(),"/compare");
+     assert(!("model" in sent[1]||"effort" in sent[1]));
      await p.close();
      console.log(engine.name(),width,"計畫指令通過");
      continue;
     }
     assert.deepEqual(await p.locator("#effort option:enabled").evaluateAll(os=>os.map(o=>o.value)),["auto","none","low","high","xhigh"]);
+    profile.group="local";profile.local_chat_enabled=false;profile.local_images_enabled=true;
+    await p.click("#sync");await p.waitForSelector("#send:disabled");
+    await p.fill("#prompt","保留草稿");assert(await p.isDisabled("#send"));
+    await p.fill("#prompt","/plans");assert(await p.isEnabled("#send"));
+    await p.fill("#prompt","保留草稿");await p.selectOption("#modes","generate");
+    assert(await p.isEnabled("#send"));
+    profile.local_images_installed=false;
+    await p.click("#sync");await p.waitForSelector("#send:disabled");
+    assert.equal(await p.textContent("#status"),"尚未設定生圖模型");
+    profile.local_images_installed=true;
+    profile.group="account";profile.local_images_enabled=false;
+    await p.click("#sync");await p.waitForSelector("#send:disabled");
+    await p.waitForFunction(()=>document.querySelector("#status").textContent.includes("本地圖片生成已關閉"));
+    await p.selectOption("#modes","chat");assert(await p.isEnabled("#send"));
+    assert.equal(await p.inputValue("#prompt"),"保留草稿");await p.fill("#prompt","");
     profile={model:"Inkling",efforts:["none","low","medium","high","xhigh"]};
     await p.click("#sync");await p.waitForFunction(()=>document.querySelector("#effort").title==="Inkling");
     assert.equal(await p.inputValue("#model"),"Inkling");

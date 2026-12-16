@@ -15,7 +15,7 @@ fi
 shift
 existing=no
 if [ "${1:-}" = --existing ]; then
-    [ "$#" = 2 ] || exit 2
+    case "$#" in 2|4) ;; *) exit 2 ;; esac
     existing=yes
     shift
 fi
@@ -27,7 +27,7 @@ case "$#" in
 esac
 switch_provider=no
 if [ "$#" = 2 ]; then
-    case "$1" in ""|openai|claude|custom|local) ;; *) exit 2;; esac
+    case "$1" in ""|openai|claude|custom|local|codex|claudecode|antigravity) ;; *) exit 2;; esac
     case "$2" in keep|remove) ;; *) exit 2;; esac
     switch_provider=yes
     provider_from=$1
@@ -75,7 +75,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-printf 'prepare -1\n'
+if [ "$existing" = yes ]; then
+    printf 'reuse -1\n'
+else
+    printf 'prepare -1\n'
+fi
 "$agent" --provider-setup local-model installed "$model_id" > "$work/manifest"
 exec 8< "$work/manifest"
 read -r alias runtime directory context batch ubatch lazy_tensors host_ops_cpu <&8
@@ -87,7 +91,6 @@ if [ "$existing" = yes ]; then
         [ -L "$models/$file" ] || [ "$(stat -c %s "$models/$file")" = "$bytes" ] || exit 1
     done
     exec 8<&-
-    [ "$(cat "$data/model-id")" != "$model_id" ] || exit 0
 else
 verified() {
     [ -f "$1" ] && [ "$(stat -c %s "$1")" = "$2" ] &&
@@ -95,9 +98,10 @@ verified() {
 }
 total=0
 missing=0
-printf 'verify -1\n'
+printf 'inspect -1\n'
 while read -r bytes digest file url <&8; do
     total=$((total + bytes))
+    if [ -f "$models/$file" ]; then printf 'verify -1\n'; fi
     if verified "$models/$file" "$bytes" "$digest"; then
         touch "$work/$file.valid"
         continue
@@ -220,6 +224,22 @@ chmod 0644 "$work/profile"
 mv -f "$work/profile" "$data/profiles/$model_id.json"
 fi
 "$agent" --provider-setup prepare-local installed "$model_id"
+activate_provider() {
+    if [ "$switch_provider" = yes ]; then
+        "$agent" --provider-setup activate-local installed "$provider_from" "$provider_choice"
+    else
+        "$agent" --provider-setup activate-local installed
+    fi
+    recover=no
+    rm -f /etc/agenticos/local-ai.pending.json
+    printf 'ready 100\n'
+}
+# 對應模型已由原服務提供時只更新供應商，不中斷現有對談或重載權重。
+if [ "$existing" = yes ] && [ "$(cat "$data/model-id" 2>/dev/null || :)" = "$model_id" ] &&
+   "$agent" --provider-setup check-local installed >> "$log" 2>&1; then
+    activate_provider
+    exit 0
+fi
 "$agent" --provider-setup write-local-key installed > "$work/new-key"
 chown root:llama-server "$work/new-key"
 chmod 0640 "$work/new-key"
@@ -250,11 +270,4 @@ until wget -q -T 2 -O /dev/null http://127.0.0.1:17865/health 2>> "$log"; do
 done
 "$agent" --provider-setup check-local installed >> "$log" 2>&1
 rc-update add agenticos-local-ai default >> "$log" 2>&1
-if [ "$switch_provider" = yes ]; then
-    "$agent" --provider-setup activate-local installed "$provider_from" "$provider_choice"
-else
-    "$agent" --provider-setup activate-local installed
-fi
-recover=no
-rm -f /etc/agenticos/local-ai.pending.json
-printf 'ready 100\n'
+activate_provider

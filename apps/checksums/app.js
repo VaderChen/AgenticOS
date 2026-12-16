@@ -66,6 +66,12 @@
     const raw=new TextEncoder().encode(text);
     if(raw.length>1048576)throw Error(t[12]);
     if(format==="utf8")return raw;
+    if(format==="base58"){
+      try{return base58.decode(text);}catch{throw Error(t[10]);}
+    }
+    if(format==="ascii85" || format==="base85" || format==="z85"){
+      try{return base85.decode(text,format,1048576);}catch{throw Error(t[10]);}
+    }
     let s=text.replace(/[ \t\r\n]/g,"");
     if(format==="base32" || format==="base32hex"){
       try{return base32.decode(s,format);}catch{throw Error(t[10]);}

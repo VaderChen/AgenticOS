@@ -15,6 +15,10 @@ const pkg=JSON.parse(bundled.package);
 assert.equal(pkg.category,"development");
 assert.equal(pkg.view.script,fs.readFileSync("apps/text-diff/app.js","utf8"));
 assert.equal(pkg.view.html,fs.readFileSync("apps/text-diff/index.html","utf8"));
+const digest=require("node:crypto").createHash("sha256").update(JSON.stringify(pkg.view)).digest("hex");
+const routes=fs.readFileSync("apps/bundled-view-updates.tsv","utf8").split("\n").filter(l=>l.startsWith(bundled.id+"\t"));
+assert(routes.length && routes.every(l=>l.endsWith("\t"+digest)));
+assert.equal(new Set(routes.map(l=>l.split("\t")[1])).size,routes.length);
 const tool=JSON.parse(invoke(["--find-tools","文字比對","--limit","1","--json"])).matches[0].tool;
 assert.equal(tool.name,"text_diff");
 assert.deepEqual(tool.parameters.properties.context.enum,Array.from({length:21},(_,i)=>String(i)));
@@ -36,6 +40,13 @@ const samples=[
   ["不變","不變",3],["a\r\n","a\n",3]
 ];
 const original="a\nb\nc\nold",modified="insert\na\nc\nnew",partial="insert\na\nb\nc\nnew";
+const changes=[
+  {hunk:1,old_start:1,old_count:0,new_start:1,new_count:1},
+  {hunk:2,old_start:2,old_count:1,new_start:3,new_count:0},
+  {hunk:3,old_start:4,old_count:1,new_start:4,new_count:1}
+];
+const jsonl=items=>items.map(item=>JSON.stringify(item)+"\n").join("");
+const pickedRanges=jsonl([changes[0],changes[2]]);
 const beforeCase="Äpfel\t 1\n舊版\nKeep",afterCase="äPFEL 1\n新版\nkeep",mergedCase="Äpfel\t 1\n新版\nKeep";
 const spaced="  a \nb\nc d\n",reformatted="a\nB\ncd\n";
 let selectedPatch,spacePatch;
@@ -65,6 +76,28 @@ try{
     ["a　b","a b","collapse",false],["a　b","ab","all",false],["a\r\n","a\n","exact",false]
   ])assert.equal(diff(left,right,mode).structuredContent.equal,equal);
   assert.ok(diff("a","b","invalid").isError);
+  assert.ok(diff("a","b","tabs0").isError);
+  assert.equal(diff(" \ta \n","a \n","leading").structuredContent.equal,true);
+  assert.equal(diff(" a \n","a\n","leading").structuredContent.equal,false);
+  for(const width of [2,4,8]){
+    const mode="tabs"+width,pad=" ".repeat(width);
+    const old=" \t標題\r\n"+pad+"\tx\n\ty\n";
+    const revised=pad+"標題\n"+pad+pad+"x\n"+pad+" y\n";
+    const merged=" \t標題\r\n"+pad+"\tx\n"+pad+" y\n";
+    const patch=diff(old,revised,mode).structuredContent;
+    assert.equal(patch.added,1);
+    assert.equal(patch.removed,1);
+    assert.equal(byCase(old,revised,mode),merged);
+    assert.equal(diff("\tx\t",""+pad+"x"+pad,mode).structuredContent.equal,false);
+    assert.equal(diff("\tx\ty",pad+"x y",mode).structuredContent.equal,false);
+    assert.equal(diff("\tx",pad+"x\n",mode).structuredContent.equal,false);
+    assert.equal(diff("\tx","　x",mode).structuredContent.equal,false);
+    fs.writeFileSync(file,old);
+    assert.equal(invoke(["--text-diff","--whitespace",mode,file,"-"],revised),patch.text);
+    assert.equal(invoke(["--text-patch",file,"-"],patch.text),merged);
+    fs.writeFileSync(file,merged);
+    assert.equal(invoke(["--text-patch","--reverse",file,"-"],patch.text),old);
+  }
   spacePatch=diff(spaced,reformatted,"all").structuredContent.text;
   fs.writeFileSync(file,spaced);
   assert.equal(invoke(["--text-diff","--whitespace","all",file,"-"],reformatted),spacePatch);
@@ -82,13 +115,48 @@ try{
   assert.equal(invoke(["--text-diff","--context","0","--whitespace","edges","--hunks","2",file,"-"],spec.right),second);
   assert.equal(invoke(["--text-patch",file,"-"],second),"a\n b\nC\n");
   fs.writeFileSync(file,original);
+  for(const context of ["0","3"]){
+    const expected=jsonl(context==="0"?changes:changes.map(r=>({...r,hunk:1})));
+    assert.equal(invoke(["--text-diff","--context",context,"--output","ranges",file,"-"],modified),expected);
+    const result=mcp({left:original,right:modified,context},"text_diff_ranges").structuredContent;
+    assert.equal(result.text,expected);
+    assert.equal(result.hunks,context==="0"?3:1);
+    assert(!JSON.stringify(result).includes("insert"));
+  }
+  assert.equal(invoke(["--text-diff","--context","0","--hunks","!1-3","--output","ranges",file,"-"],modified),"");
+  assert.equal(invoke(["--text-diff","--output","ranges",file,"-"],original),"");
+  const shift=JSON.stringify([{op:"text_diff",right:"header\na\nb\nc\nchanged",context:0,hunks:"2",output:"ranges"}]);
+  assert.equal(invoke(["--transform",shift],original),jsonl([{hunk:2,old_start:4,old_count:1,new_start:5,new_count:1}]));
   const select=(hunks)=>mcp({left:original,right:modified,context:"0",hunks},"text_diff_select");
   const picked=JSON.parse(invoke(["--text-diff","--context","0","--hunks","3,1","--json",file,"-"],modified));
   assert.deepEqual(select("1,3").structuredContent,picked);
+  assert.deepEqual(select("added:n").structuredContent,picked);
+  assert.deepEqual(select("!removed:b").structuredContent,picked);
+  assert.deepEqual(select("changed:old").structuredContent,select("3").structuredContent);
+  assert.equal(select("added:old").structuredContent.hunks,0);
+  assert.equal(select("added:NEW").structuredContent.hunks,0);
+  for(const invalid of ["added:","changed:a\nb","other:new"])
+    assert(select(invalid).isError);
+  const grouped=(hunks)=>mcp({left:"前文\n舊\n後文",right:"前文\n標題: 甲\n後文",context:"1",hunks},"text_diff_select");
+  assert.equal(grouped("changed:前文").structuredContent.hunks,0);
+  assert.equal(grouped("added:標題: 甲").structuredContent.hunks,1);
+  assert.equal(invoke(["--text-diff","--context","0","--hunks","added:n","--output","merged",file,"-"],modified),partial);
+  assert.equal(invoke(["--transform",JSON.stringify([{op:"text_diff",context:0,right:modified,hunks:"!removed:b",output:"merged"}])],original),partial);
+  assert.deepEqual(select("!2").structuredContent,picked);
+  assert.deepEqual(select(" 3 , 1 - 2 ").structuredContent,select("1,2,3").structuredContent);
+  assert.deepEqual(select("!1-2").structuredContent,select("3").structuredContent);
+  const empty=select("!1-3").structuredContent;
+  assert.equal(empty.hunks,0);
+  assert.equal(empty.equal,false);
+  assert.equal(empty.text,"");
+  assert.equal(invoke(["--text-diff","--context","0","--hunks","!1-3","--output","merged",file,"-"],modified),original);
+  const rangeSteps=JSON.stringify([{op:"text_diff",context:0,right:modified,hunks:"!2",output:"merged"}]);
+  assert.equal(mcp({text:original,steps:rangeSteps},"data_pipeline").structuredContent.text,partial);
+  assert.equal(invoke(["--transform",rangeSteps],original),partial);
   assert.equal(picked.hunks,2);
   assert.equal(picked.added,2);
   assert.equal(picked.removed,1);
-  for(const [output,expected] of [["added","insert\nnew"],["removed","old"],["merged",partial]]){
+  for(const [output,expected] of [["added","insert\nnew"],["removed","old"],["merged",partial],["ranges",pickedRanges]]){
     const steps=JSON.stringify([{op:"text_diff",right:modified,context:0,hunks:"3,1",output}]);
     assert.equal(invoke(["--text-diff","--context","0","--hunks","3,1","--output",output,file,"-"],modified),expected);
     assert.equal(invoke(["--transform",steps],original),expected);
@@ -103,7 +171,7 @@ try{
   assert.equal(invoke(["--text-patch",file,"-"],selectedPatch),partial);
   assert.equal(invoke(["--text-patch",file,"-"],select("3").structuredContent.text),"a\nb\nc\nnew");
   assert.equal(invoke(["--text-patch",file,"-"],select("2").structuredContent.text),"a\nc\nold");
-  for(const invalid of ["0","1,1","4","1,","bad"])assert.ok(select(invalid).isError);
+  for(const invalid of ["0","1,1","4","1,","bad","1-2,2-3","3-1","!","!0","1,!3","1--2","1-9999999999999999999999"])assert.ok(select(invalid).isError);
   const appliedPartial=spawnSync("git",["apply","--unidiff-zero","-"],{cwd:dir,input:selectedPatch,encoding:"utf8"});
   assert.equal(appliedPartial.status,0,appliedPartial.stderr);
   assert.equal(fs.readFileSync(file,"utf8"),partial);
@@ -165,6 +233,20 @@ try{
           Object.defineProperty(window,"webkit",{value:{messageHandlers:{documentEditor:{postMessage(text){window.copied=text;return "OK";}}}}});
         });
         await page.goto("https://diff.test/");
+        await page.fill("#left"," \t標題\n\tx\n");
+        await page.selectOption("#output","merged");
+        for(const width of [2,4,8]){
+          const pad=" ".repeat(width);
+          await page.fill("#right",pad+"標題\n"+pad+" x\n");
+          await page.selectOption("#whitespace","tabs"+width);
+          await page.click("#copy");
+          assert.equal(await page.evaluate(()=>window.copied),"clip\n \t標題\n"+pad+" x\n");
+          assert.equal(await page.$eval("#left",el=>getComputedStyle(el).tabSize),String(width));
+          assert.equal(await page.$eval("pre",el=>getComputedStyle(el).tabSize),String(width));
+        }
+        await page.selectOption("#whitespace","leading");
+        assert.equal(await page.$eval("#left",el=>getComputedStyle(el).tabSize),"4");
+        assert.ok(await page.isDisabled("#copy"));
         assert.equal(await page.title(),pkg.name[locale]);
         await page.fill("#left","name\t =  1  \n原文\nkeep\t text");
         await page.fill("#right","name = 1\n新版\nkeep text");
@@ -194,6 +276,45 @@ try{
         await page.fill("#right",modified);
         await page.selectOption("#context","0");
         await page.click("#compare");
+        assert.equal(await page.inputValue("#hunks"),"1-3");
+        await page.selectOption("#scope","added");
+        await page.fill("#hunks","n");
+        assert.match(await page.textContent("#selected"),/2 \/ 3/);
+        await page.click("#next");
+        assert.match(await page.textContent("#status"),/3 \/ 3/);
+        assert(await page.isDisabled("#next"));
+        await page.click("#prev");
+        assert.match(await page.textContent("#status"),/1 \/ 3/);
+        await page.click("#copy");
+        assert.equal(await page.evaluate(()=>window.copied),"clip\n"+selectedPatch);
+        await page.fill("#hunks","old");
+        assert(await page.isDisabled("#copy") && await page.isHidden("article"));
+        await page.selectOption("#scope","removed");
+        assert(await page.isVisible("article"));
+        assert.match(await page.textContent("#status"),/3 \/ 3/);
+        await page.press("#hunks","Escape");
+        assert.equal(await page.inputValue("#hunks"),"3");
+        assert.equal(await page.inputValue("#scope"),"ranges");
+        await page.click("#compare");
+        await page.fill("#hunks","1-2");
+        await page.click("#invert");
+        assert.equal(await page.inputValue("#hunks"),"3");
+        await page.fill("#hunks","!2");
+        await page.click("#copy");
+        assert.equal(await page.evaluate(()=>window.copied),"clip\n"+selectedPatch);
+        for(const bad of ["!2-4","1-2,2","2-1","!","1-"]){
+          await page.fill("#hunks",bad);
+          assert(await page.isDisabled("#copy"));
+          assert(await page.isVisible("#rangeError"));
+        }
+        await page.press("#hunks","Escape");
+        assert.equal(await page.inputValue("#hunks"),"1,3");
+        assert(await page.isEnabled("#copy"));
+        await page.fill("#hunks","!1-3");
+        assert(await page.isDisabled("#copy"));
+        await page.click("#invert");
+        assert.equal(await page.inputValue("#hunks"),"1-3");
+        assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
         await page.click("#toggle");
         assert.ok(await page.isDisabled("#copy"));
         await page.check("#include");
@@ -207,7 +328,7 @@ try{
         assert.match(await page.textContent("#selected"),/2 \/ 3/);
         await page.click("#copy");
         assert.equal(await page.evaluate(()=>window.copied),"clip\n"+selectedPatch);
-        for(const [output,expected] of [["added","insert\nnew"],["removed","old"],["merged",partial]]){
+        for(const [output,expected] of [["added","insert\nnew"],["removed","old"],["merged",partial],["ranges",pickedRanges]]){
           await page.selectOption("#output",output);
           await page.click("#copy");
           assert.equal(await page.evaluate(()=>window.copied),"clip\n"+expected);

@@ -8,15 +8,15 @@ use serde_json::{Value, json};
 pub(super) fn listing() -> Value {
     json!({"tools":[
         {"name":"agenticos.search",
-         "description":"搜尋此連線允許的工具。query 可用 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort）、用途、完整名稱或 cli:、desktop:、system:，空字串列出全部。用 is:transformable 篩選支援結果轉換的工具，is:core 篩選 Agent 核心工具。用 name:json_* 篩選工具短名稱，最多一個星號。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可在用途前加 param:參數、param:參數=選項 或 param:*=選項（任一參數），例如 cli:param:mode=sort。用 next_offset 續查。transformable 列出本頁支援 steps 的名稱。將 name 和依 inputSchema 填寫的 arguments 交給 agenticos.call。",
+         "description":"搜尋此連線允許的工具。query 可用 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort）、用途、完整名稱或 cli:、desktop:、system:，空字串列出全部。用 multi:文字統計 | 計算機 同查最多六個用途，結果交錯去重。task_offsets 依序列出每項首個候選從 0 起算的全域位置，無符合項為 null。用 is:transformable 篩選支援結果轉換的工具，is:core 篩選 Agent 核心工具。用 name:json_*,table_query 比對任一短名稱，逗號分隔最多 16 項，每項最多一個星號。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可在用途前加 param:參數、param:參數=選項 或 param:*=選項（任一參數），例如 cli:param:mode=sort。用 next_offset 續查。transformable 列出本頁支援 steps 的名稱。將 name 和依 inputSchema 填寫的 arguments 交給 agenticos.call。",
          "inputSchema":{"type":"object","required":["query"],"additionalProperties":false,
             "properties":{"query":{"type":"string","maxLength":4096},"offset":{"type":"integer","minimum":0}}}},
         {"name":"agenticos.call",
-         "description":"以目前帳號執行一個允許的工具，可能修改檔案或系統。先用 agenticos.search 確認用途和參數。執行前請核對 name 與 arguments。僅對搜尋結果 transformable 中的工具可選填 steps 陣列，在本機處理成功結果後回傳 text 和 bytes。例 [{\"op\":\"select\",\"pointer\":\"/stdout\"},{\"op\":\"lines\",\"contains\":\"WARN\"}]。",
+         "description":"以目前帳號執行一個允許的工具，可能修改檔案或系統。先用 agenticos.search 確認用途和參數。可先傳 check_only=true 預檢參數規格與 steps 結構，不執行工具或轉換。省略或設為 false 才執行。僅對搜尋結果 transformable 中的工具可選填 steps 陣列，在本機處理成功結果後回傳 text 和 bytes。例 [{\"op\":\"select\",\"pointer\":\"/stdout\"},{\"op\":\"lines\",\"contains\":\"WARN\"}]。",
          "inputSchema":{"type":"object","required":["name","arguments"],"additionalProperties":false,
-            "properties":{"name":{"type":"string"},"arguments":{"type":"object","additionalProperties":{"type":"string"}},
-                "steps":{"type":"array","minItems":1,"maxItems":8,"description":"同 --transform，合計最多 4096 UTF-8 位元組。每步的輸入及結果最多 256 KiB。text_diff 用 right 指定新版，ignore_case 為 true 時忽略大小寫，output 可選 patch、added、removed 或 merged（合併後全文），可用 hunks 選區塊、context 預設 3，可選 whitespace 為 exact、trailing、edges、collapse 或 all。text_patch 用 patch 指定差異，可設 reverse 為 true 從新版還原原文。table_join 用 lookup 指定對照表，另填 from、to、lookup_format、join 物件。coalesce 依 pointers（1 至 16 個 JSON Pointer）選首個存在且非 null 的值，保留 JSON 型別。skip_empty=true 也跳過空字串、空陣列和空物件。全缺時預設失敗，可用 default_json 字串指定 JSON 預設值。省略 from 處理整份輸入，指定 array 或 jsonl 則逐列選值，可用 rows_pointer。collect 的 items 指定 1 至 16 項，各用 pointer 取值，依序組成陣列。每項都加不同的 name 則組成物件。從 JSON 字串內再取值可加 json_pointer。collect 的 items 及 project、group_count、dedup 的 fields 每欄可改用 pointers 陣列依序取首個非 null 值，支援 skip_empty 和 default_json，不能與 pointer 混用。json_concat 用 right 串接兩份陣列，保留順序和重複值。json_patch 用 right 指定目標。json_apply 和 json_merge 用 patch 指定操作清單或部分設定。雙輸入步驟可用 pointer 指定原文，第二份資料可傳字串或含 pointer 的物件，皆取自本步輸入。regex_frequency 用 pattern、group 字串（0、群組編號或名稱）統計出現次數，回傳 value、count 陣列。regex_csv 依 pattern 群組順序輸出含欄名的 CSV，regex_records 用 pattern 擷取捕獲群組為物件陣列，regex_split 切分為字串陣列，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行）。四者都需 pattern，可選 flags（ims）。pluck 以 pointer 從每筆取出單一值為 JSON 陣列，可選 from（array 或 jsonl）與 rows_pointer。lines=true 改為每行一個純量，拒絕內含換行的字串。text_lines 用 mode 指定 asc、desc、unique、duplicates、reverse、trim 或 nonblank。dedup 用 fields（各含 name 與 pointer）依純量欄位組合去重，keep 選 first（預設）或 last，依保留列的原順序輸出完整紀錄，支援 from 與 rows_pointer。group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，include_rows 為 true 時另以 rows 陣列保留每組完整原列，支援 from 與 rows_pointer。rank 依 pointer 取數值最高的 limit 筆（1 至 4096），ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。",
-                    "items":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["select","lines","slice","filter","rank","group_count","dedup","pluck","text_lines","regex_records","regex_csv","regex_frequency","regex_split","regex_lines","regex_replace","json_find_key","project","text_diff","text_patch","coalesce","collect","json_concat","json_patch","json_apply","json_merge","table_join","table_query","table","codec","json","sha256"]}}}}}}}
+            "properties":{"check_only":{"type":"boolean","default":false},"name":{"type":"string"},"arguments":{"type":"object","additionalProperties":{"type":"string"}},
+                "steps":{"type":"array","minItems":1,"maxItems":8,"description":"同 --transform，合計最多 4096 UTF-8 位元組。每步的輸入及結果最多 256 KiB。text_diff 用 right 指定新版，ignore_case 為 true 時忽略大小寫，output 可選 patch、added、removed 或 merged（合併後全文），可用 hunks 選區塊、context 預設 3，可選 whitespace 為 exact、leading、trailing、edges、tabs2、tabs4、tabs8、collapse 或 all（leading 忽略行首空白，tabs2/4/8 以定位點欄數比較縮排）。text_patch 用 patch 指定差異，可設 reverse 為 true 從新版還原原文。table_join 用 lookup 指定對照表，另填 from、to、lookup_format、join 物件。coalesce 依 pointers（1 至 16 個 JSON Pointer）選首個存在且非 null 的值，保留 JSON 型別。skip_empty=true 也跳過空字串、空陣列和空物件。全缺時預設失敗，可用 default_json 字串指定 JSON 預設值。省略 from 處理整份輸入，指定 array 或 jsonl 則逐列選值，可用 rows_pointer。collect 的 items 指定 1 至 16 項，各用 pointer 取值，依序組成陣列。每項都加不同的 name 則組成物件。從 JSON 字串內再取值可加 json_pointer。collect 的 items 及 project、group_count、dedup 的 fields 每欄可改用 pointers 陣列依序取首個非 null 值，支援 skip_empty 和 default_json，不能與 pointer 混用。json_set 用 mode 選 union、intersection、difference 或 symmetric-difference，right 指定第二份陣列。json_zip 用 right 逐項配對等長陣列。json_concat 用 right 串接兩份陣列，保留順序和重複值。json_patch 用 right 指定目標。json_apply 和 json_merge 用 patch 指定操作清單或部分設定。雙輸入步驟可用 pointer 指定原文，第二份資料可傳字串或含 pointer 的物件，皆取自本步輸入。regex_values 和 regex_unique 以 pattern、group 字串擷取群組值陣列，後者依首次出現順序去重。regex_frequency 用 pattern、group 字串（0、群組編號或名稱）統計出現次數，回傳 value、count 陣列。regex_csv 依 pattern 群組順序輸出含欄名的 CSV，regex_records 用 pattern 擷取捕獲群組為物件陣列，regex_split 切分為字串陣列，regex_format 用 pattern 和 template 擷取符合內容並以換行串接，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行）。四者都需 pattern，可選 flags（ims）。pluck 以 pointer 從每筆取出單一值為 JSON 陣列，可選 from（array 或 jsonl）與 rows_pointer。lines=true 改為每行一個純量，拒絕內含換行的字串。text_lines 用 mode 指定 asc、desc、unique、duplicates、reverse、trim 或 nonblank。dedup 用 fields（各含 name 與 pointer）依純量欄位組合去重，keep 選 first（預設）或 last，依保留列的原順序輸出完整紀錄，支援 from 與 rows_pointer。group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，distinct_pointer 指定組內純量路徑，另回傳 distinct_count（null 算一種），include_rows 為 true 時另以 rows 陣列保留每組完整原列，支援 from 與 rows_pointer。rank 依 pointer 取數值最高的 limit 筆（1 至 4096），ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。",
+                    "items":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["select","lines","slice","filter","rank","group_count","dedup","pluck","text_lines","regex_records","regex_csv","regex_frequency","regex_values","regex_unique","regex_split","regex_lines","regex_format","regex_replace","json_find_key","project","text_diff","text_patch","coalesce","collect","json_concat","json_zip","json_set","json_patch","json_apply","json_merge","table_join","table_query","table","codec","json","sha256"]}}}}}}}
     ]})
 }
 
@@ -52,7 +52,7 @@ impl Service {
                         self.kernel()?
                     };
                 let catalog = local_catalog(&kernel);
-                let (page, next) =
+                let (page, next, tasks) =
                     self.page(&catalog, query, offset, self.policy.page_size.unwrap_or(3));
                 let transformable = page
                     .iter()
@@ -61,13 +61,18 @@ impl Service {
                     .collect::<Vec<_>>();
                 let tools = page.into_iter().map(mcp_schema).collect::<Vec<_>>();
                 run.report(1.0, "搜尋完成")?;
-                Ok(json!({"tools":tools,"next_offset":next,"transformable":transformable}))
+                Ok(tasks.attach(json!({"tools":tools,"next_offset":next,"transformable":transformable})))
             }
             "agenticos.call" => {
+                let check_only = match fields.remove("check_only") {
+                    None => false,
+                    Some(Value::Bool(flag)) => flag,
+                    Some(_) => bail!("check_only 須為布林值"),
+                };
                 let steps = fields.remove("steps");
                 ensure!(
                     fields.len() == 2,
-                    "調用只接受 name、arguments 和選填的 steps"
+                    "調用只接受 name、arguments 及選填的 check_only、steps"
                 );
                 let arguments = fields
                     .remove("arguments")
@@ -82,12 +87,23 @@ impl Service {
                     self.policy.allow.contains(id) && !self.policy.deny.contains(id),
                     "未知或無法使用的工具"
                 );
-                let Some(steps) = steps else {
+                // 預檢與正式調用共用資格和語法檢查，不以預檢結果取代派送時的驗證。
+                let pipeline = if let Some(steps) = steps {
+                    ensure!(catalog::plan_diagnostic(id), "此工具不支援 steps");
+                    Some(Pipeline::parse(&serde_json::to_string(&steps)?)?)
+                } else {
+                    None
+                };
+                if check_only {
+                    let mut result = self.resolve_tool(target, arguments, None)?;
+                    if let Some(steps) = pipeline {
+                        result["steps_checked"] = json!(steps.len());
+                    }
+                    return Ok(result);
+                }
+                let Some(pipeline) = pipeline else {
                     return self.dispatch_tool(target, arguments, run);
                 };
-                // 先檢查資格與轉換結構，拒絕時不接觸桌面或執行目標。
-                ensure!(catalog::plan_diagnostic(id), "此工具不支援 steps");
-                let pipeline = Pipeline::parse(&serde_json::to_string(&steps)?)?;
                 let run = super::Execution {
                     steps: pipeline.len(),
                     ..run

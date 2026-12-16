@@ -9,19 +9,23 @@ body{margin:0;padding:1em;background:var(--aos-canvas,#f6f9fc)}
 main{max-width:78em;margin:auto}
 header,nav,footer{display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
 h1{font-size:1.32em;margin:0 auto 0 0}
-textarea,button,select{font:inherit;border:1px solid var(--line);background:var(--paper);color:inherit;border-radius:.5em;padding:.42em .75em;max-width:100%}
+textarea,button,select,#hunks{font:inherit;border:1px solid var(--line);background:var(--paper);color:inherit;border-radius:.5em;padding:.42em .75em;max-width:100%}
 button,select{cursor:pointer}
 :focus-visible,button:enabled:hover{outline:2px solid var(--accent);outline-offset:1px}
 button:disabled{opacity:.5;cursor:default}
 #compare,#accept{background:var(--accent);color:white;border-color:transparent}
 section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1em;margin:1em 0}
-textarea,article{font:14px/1.55 ui-monospace,monospace;tab-size:4}
+textarea,article{font:14px/1.55 ui-monospace,monospace;tab-size:var(--diff-tab-size,4)}
 textarea{display:block;resize:vertical;width:100%;height:28vh;min-height:7em;margin-top:.35em;padding:.8em}
 section label{font-weight:600}
 #status{margin-right:auto;font-variant-numeric:tabular-nums}
 nav{margin-top:1em}
 #selection{display:flex;align-items:center;flex-wrap:wrap;gap:.65em;margin:.5em 0}
 #selection input{accent-color:var(--accent)}
+#hunks{width:10em;font-variant-numeric:tabular-nums}
+#hunks[aria-invalid=true]{border-color:var(--aos-danger,#bf4234)}
+#rangeError{color:var(--aos-danger,#bf4234);flex-basis:100%}
+#selection label{display:flex;gap:.35em;align-items:center;flex-wrap:wrap}
 article{border:1px solid var(--line);border-radius:.6em;background:var(--paper);overflow:auto;margin:.7em 0;max-height:45vh}
 pre{margin:0;display:table;width:100%;font:inherit}
 .line{display:table-row}
@@ -49,7 +53,9 @@ dialog footer{justify-content:flex-end;margin-top:.6em}
 <button id="compare" title="Ctrl / ⌘ + Enter"></button><select id="output"></select><button id="copy" disabled></button></header>
 <nav><output id="status"></output><button id="prev" disabled></button><button id="next" disabled></button></nav>
 <div id="selection" hidden><label><input type="checkbox" id="include"> <span id="includeLabel"></span></label>
-<output id="selected"></output><button id="toggle"></button></div>
+<output id="selected"></output><button id="toggle"></button><button id="invert"></button>
+<select id="scope"></select><label><input id="hunks" type="text" autocomplete="off" spellcheck="false" placeholder="1-3,6" aria-describedby="rangeHint rangeError"></label>
+<small id="rangeHint"></small><output id="rangeError" hidden></output></div>
 <article hidden><div id="range"></div><pre></pre></article>
 <footer><button id="more" hidden></button><output id="message"></output></footer>
 <textarea id="patch" aria-labelledby="copy" readonly hidden></textarea>

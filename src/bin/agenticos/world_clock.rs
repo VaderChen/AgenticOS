@@ -12,7 +12,7 @@ use std::{
 };
 
 const LIMIT: usize = 2048;
-const USAGE: &str = "用法  agenticos --world-clock open\n      agenticos --world-clock list [--at RFC3339] [--json]\n      agenticos --world-clock add|remove 時區 [--json]\n      agenticos --world-clock now 時區 [--at RFC3339] [--json]\n      agenticos --world-clock convert YYYY-MM-DDTHH:MM 來源城市 目標城市... [--json]\n      agenticos --world-clock search 城市或時區 [--json]";
+const USAGE: &str = "用法  agenticos --world-clock open\n      agenticos --world-clock list [--at RFC3339] [--json]\n      agenticos --world-clock add|remove 時區 [--json]\n      agenticos --world-clock now 時區 [--at RFC3339] [--json]\n      agenticos --world-clock meeting RFC3339 分鐘 [城市...] [--json]\n      agenticos --world-clock convert YYYY-MM-DDTHH:MM 來源城市 目標城市... [--json]\n      agenticos --world-clock search 城市或時區 [--json]";
 const FULL: &str = "請先移除一個時鐘";
 
 fn load(path: &Path) -> Result<Vec<String>> {
@@ -130,6 +130,55 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         _ => (args, false),
     };
     let mut stdout = std::io::stdout().lock();
+    if let [verb, at, minutes, cities @ ..] = args {
+        if verb == "meeting" {
+            let saved;
+            let cities = if cities.is_empty() {
+                saved = load(&layout_storage::location("world-clocks.json")?)?;
+                &saved[..]
+            } else {
+                cities
+            };
+            let report = agenticos::world_time::meeting(
+                at,
+                minutes,
+                cities.iter().map(String::as_str),
+                ui.unwrap_or(0),
+            )?;
+            if json {
+                serde_json::to_writer(&mut stdout, &report)?;
+                writeln!(stdout)?;
+            } else if let Some(slot) = report.slot {
+                if ui.is_some() {
+                    writeln!(stdout, "M\t{}", slot.start.as_second().div_euclid(60))?;
+                } else {
+                    writeln!(stdout, "{} 至 {}", slot.start, slot.end)?;
+                    for city in slot.cities {
+                        writeln!(
+                            stdout,
+                            "{}\t{}\t{}–{}\t{}",
+                            city.start.place.zone,
+                            city.start.date,
+                            city.start.time,
+                            city.end.time,
+                            city.start.offset
+                        )?;
+                    }
+                }
+            } else {
+                writeln!(
+                    stdout,
+                    "{}",
+                    if ui.is_some() {
+                        "none"
+                    } else {
+                        "七天內沒有共同上班時段"
+                    }
+                )?;
+            }
+            return Ok(());
+        }
+    }
     if let [verb, local, from, targets @ ..] = args {
         if verb == "convert" && ui.is_none() {
             let result = convert(local, from, targets.iter().map(String::as_str))?;

@@ -7,8 +7,8 @@ use std::{
     path::Path,
 };
 
-pub(crate) const FORMATS: [&str; 6] = ["utf8", "hex", "base64", "base64url", "base32", "base32hex"];
-const HELP: &str = "agenticos --checksums [--from raw|utf8|hex|base64|base64url|base32|base32hex] [--check 預期校驗碼] [--json] [檔案|-]
+pub(crate) const FORMATS: [&str; 10] = ["utf8", "hex", "base64", "base64url", "base32", "base32hex", "base58", "ascii85", "base85", "z85"];
+const HELP: &str = "agenticos --checksums [--from raw|utf8|hex|base64|base64url|base32|base32hex|base58|ascii85|base85|z85] [--check 預期校驗碼] [--json] [檔案|-]
 預設以原始位元組串流讀取檔案或標準輸入。指定編碼時輸入最多 1 MiB。
 以 64 位十六進位數字核對 SHA-256，或 8 位核對 CRC-32。不符時傳回非零狀態。";
 

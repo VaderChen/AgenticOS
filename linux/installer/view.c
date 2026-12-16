@@ -105,16 +105,9 @@ static bool save_account(void) {
 static void advance_from_account(void) {
   if (!save_account()) return;
   step=TOOLS;
-  linux_open_panel(WIN_PROVIDER);
 }
 static bool installer_busy(void) {
   return !strcmp(status,"working") || !strcmp(status,"running") || !strcmp(status,"checking-disk");
-}
-static bool show_provider_action(void) {
-  return step!=ACCOUNT && !installer_busy() && strcmp(status,"done");
-}
-static struct ControlRect header_shortcut(int w,bool language) {
-  return language?setup_language_button(w):(struct ControlRect){w-100,72,32,30};
 }
 static struct ControlRect network_shortcut(int w) {
   return (struct ControlRect){w-61,72,32,30};
@@ -450,7 +443,6 @@ static void draw_disk_method(int w) {
 void install_view_draw(int w,int h) {
   bool finished=!strcmp(status,"done") || !strcmp(status,"failed");
   bool disk_step=step==DISK || finished;
-  bool show_provider = show_provider_action();
   unsigned heading=disk_step?T_setup_pick_disk:step==TOOLS?T_dev_choice:T_setup_account_heading;
   unsigned subtitle=disk_step?(embedded_source?T_setup_offline_intro:T_setup_disk_intro):
                     step==TOOLS?T_dev_later:T_setup_account_intro;
@@ -462,8 +454,6 @@ void install_view_draw(int w,int h) {
   setup_header(w,disk_step?IC_DISK:step==TOOLS?IC_CONSOLE:IC_ACCOUNT,heading,subtitle);
   setup_steps(w,disk_step);
   setup_footer(w,h);
-  if (show_provider)
-    control_icon_action(header_shortcut(w,false),IC_CHAT,T_provider_title,false);
   control_icon_action(network_shortcut(w),IC_WIFI,T_setup_network,false);
   if (installer_busy()) {
     control_card(14,130,w-28,78);
@@ -578,11 +568,7 @@ void install_view_tap(int x,int y,int w,int h) {
     desktop_invalidate();
     return;
   }
-  if (show_provider_action() && control_contains(header_shortcut(w,false),x,y)) {
-    linux_open_panel(WIN_PROVIDER);
-    return;
-  }
-  if (control_contains(header_shortcut(w,true),x,y)) {
+  if (control_contains(setup_language_button(w),x,y)) {
     linux_open_panel(WIN_LANGUAGE);
     return;
   }

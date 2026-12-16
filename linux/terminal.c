@@ -1,5 +1,8 @@
 #define _GNU_SOURCE
 #include "terminal.h"
+#include <wchar.h>
+#include "third_party/terminal-symbols.h"
+#include "browser/client.h"
 #include "clipboard.h"
 #include "collection.h"
 #include "file-picker.h"
@@ -89,9 +92,13 @@ struct Terminal {
   int master, cols, rows, font_step;
   pid_t child, bracketed_group, paste_group;
   uid_t owner;
+  bool agent,admin,link_copied,osc_active;
+  uint64_t copy_deadline;
+  size_t osc_used;
+  char osc[6+4*((BROWSER_URL_LIMIT+2)/3)];
   uint64_t close_deadline;
   uint64_t revision, editor_session;
-  bool starting, ended, unread, cursor_hidden, application_cursor, application_keypad, no_wrap, bracketed_paste;
+  bool draft_pending, starting, ended, unread, cursor_hidden, application_cursor, application_keypad, no_wrap, bracketed_paste;
   bool graphic[2], private_csi, invalid_csi, editor_finished;
   enum Escape escape;
   uint8_t prompt_prefix, poll_slot;
@@ -99,6 +106,9 @@ struct Terminal {
 };
 
 /* 金庫有獨立的 PTY，保持一般終端機的工作階段與輸入不受影響。 */
+// 桌面內嵌的官方程式有獨立的 PTY，不佔用一般終端機分頁。
+static struct Terminal *agent_pane;
+static void send_input(struct Terminal *tty,const char *s,size_t bytes);
 static struct Terminal vault_terminal = {.master=-1,.cols=80,.rows=20};
 struct TerminalTab {
   struct Terminal *panes[TERMINAL_PANES];
@@ -372,7 +382,11 @@ static void newline(struct Terminal *tty) {
 }
 static void put_cell(struct Terminal *tty, unsigned c) {
   struct TerminalScreen *s = &tty->screen;
-  bool wide = c >= 0x2e80 && c <= 0xffef;
+  if (c>0x10ffff || (c>=0xd800 && c<=0xdfff)) c=0xfffd;
+  int columns=c<128 ? 1 : wcwidth((wchar_t)c);
+  // 變體選擇符與零寬連接符不能再佔一格，否則後續游標定位會錯行。
+  if (!columns || (c>=0x1f3fb && c<=0x1f3ff)) return;
+  bool wide=columns==2 || (c>=0x1f300 && c<=0x1faff);
   if (s->col >= tty->cols || (wide && s->col+1 == tty->cols)) {
     if (tty->no_wrap) {
       if (wide) return;
@@ -594,6 +608,13 @@ static void csi(struct Terminal *tty, unsigned c) {
   int col = bound(s->col,0,tty->cols-1);
   int n = tty->par[0] ? (int)tty->par[0] : 1;
   switch (c) {
+  case 'n':
+    if (tty==agent_pane && n==6) {
+      char response[40];
+      int len=snprintf(response,sizeof response,"\033[%d;%dR",s->line-top+1,col+1);
+      send_input(tty,response,len);
+    }
+    break;
   case 'A': case 'F':
     s->line = bound(s->line-n,top,bottom);
     s->col = c == 'F' ? 0 : col;
@@ -647,6 +668,8 @@ static void esc(struct Terminal *tty, unsigned c) {
     tty->private_csi = tty->invalid_csi = false;
     break;
   case ']': case 'P': case 'X': case '^': case '_':
+    tty->osc_active = c==']' && tty->copy_deadline && hal.millis()<=tty->copy_deadline;
+    tty->osc_used=0;
     tty->prompt_prefix = c == ']';
     tty->escape = STRING;
     break;
@@ -682,10 +705,13 @@ static unsigned dec_graphic(unsigned c) {
   };
   return c >= '`' && c <= '~' ? symbols[c-'`'] : c;
 }
+static void input_notice(struct Terminal *tty,unsigned notice);
+#include "terminal-links.h"
+
 static void feed(struct Terminal *tty, unsigned c) {
   if (c == 24 || c == 26) { tty->escape = TEXT; tty->left = 0; return; }
   if (tty->escape == STRING || tty->escape == STRING_ESC) {
-    /* 只辨識 OSC 133;A，其他控制字串不產生桌面動作。 */
+    if (tty->osc_active) agent_osc(tty,c,tty->escape==STRING_ESC);
     static const char prompt[] = "133;A";
     bool embedded_escape = tty->escape == STRING_ESC;
     if (c == 7 || (embedded_escape && c == '\\')) {
@@ -760,7 +786,7 @@ int terminal_fd(bool vault) {
   return tty ? tty->master : -1;
 }
 static short terminal_events(const struct Terminal *tty) {
-  return POLLIN | (tty->input ? POLLOUT : 0);
+  return POLLIN | (tty->input && !tty->draft_pending ? POLLOUT : 0);
 }
 static void watch_terminal(struct Terminal *tty, struct pollfd *waiters, size_t *count) {
   if (!tty || tty->master < 0) return;
@@ -774,6 +800,7 @@ size_t terminal_waiters(struct pollfd *waiters) {
     for (unsigned j = 0; j < TERMINAL_PANES; ++j)
       watch_terminal(tabs[i].panes[j],waiters,&count);
   watch_terminal(&vault_terminal,waiters,&count);
+  watch_terminal(agent_pane,waiters,&count);
   if (transcript.stream >= 0) {
     waiters[count] = (struct pollfd){transcript.stream,POLLIN | (transcript.text ? POLLOUT : 0),0};
     ++count;
@@ -793,6 +820,7 @@ static short received_events(const struct pollfd *waiters, size_t count, unsigne
 bool terminal_reap_pending(void) {
   if (layout_job.child > 0 && layout_job.stream < 0) return true;
   if (transcript.child > 0 && transcript.stream < 0) return true;
+  if (agent_pane && agent_pane->master<0 && agent_pane->child>0) return true;
   if (closed_tabs || (vault_terminal.master < 0 && vault_terminal.child > 0)) return true;
   for (int i = 0; i < tab_count; ++i)
     for (unsigned j = 0; j < TERMINAL_PANES; ++j) {
@@ -802,6 +830,7 @@ bool terminal_reap_pending(void) {
   return false;
 }
 static void clear_input(struct Terminal *tty) {
+  tty->draft_pending = false;
   if (tty->input) explicit_bzero(tty->input,tty->input_end);
   free(tty->input);
   tty->input = NULL;
@@ -811,7 +840,7 @@ static void clear_input(struct Terminal *tty) {
 static void input_notice(struct Terminal *tty,unsigned notice) {
   if (tty->input_notice == notice) return;
   tty->input_notice = notice;
-  if (tty == terminal_current(false)) desktop_invalidate();
+  if (tty == agent_pane || tty == terminal_current(false)) desktop_invalidate();
 }
 static void set_bracketed_paste(struct Terminal *tty,bool enabled) {
   tty->bracketed_paste = enabled;
@@ -836,7 +865,7 @@ static ssize_t write_input(int fd,const char *text,size_t bytes) {
   return written;
 }
 static bool flush_input(struct Terminal *tty) {
-  if (!tty->input) return true;
+  if (!tty->input || tty->draft_pending) return true;
   bool paste_active = !tty->paste_end || bracketed_input(tty);
   ssize_t written = !paste_active ? -1 :
      write_input(tty->master,tty->input+tty->input_offset,tty->input_end-tty->input_offset);
@@ -878,16 +907,37 @@ static bool queue_input(struct Terminal *tty,const char *text,size_t bytes,bool 
   }
   return flush_input(tty);
 }
+// 僅系統管理員可指定一個桌面互動程式。登入、一般終端及遠端要求不適用。
+static bool admin_agent(const char *id) {
+  if (geteuid()!=0 || !id || (strcmp(id,"codex") && strcmp(id,"claude") && strcmp(id,"agy"))) return false;
+  int dir=open("/etc/agenticos",O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW|O_RDONLY);
+  if (dir<0) return false;
+  struct stat st;
+  int fd=(!fstat(dir,&st) && st.st_uid==0 && !(st.st_mode&022)) ?
+    openat(dir,"desktop-agent-root",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK) : -1;
+  close(dir);
+  if (fd<0) return false;
+  char text[16];
+  ssize_t n=(!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==0 && !(st.st_mode&022)) ?
+    read(fd,text,sizeof text) : -1;
+  close(fd);
+  if (n>0 && text[n-1]=='\n') n--;
+  return n==(ssize_t)strlen(id) && !memcmp(text,id,(size_t)n);
+}
+bool terminal_agent_root(void) {
+  return agent_pane && agent_pane->admin && !agent_pane->ended;
+}
 static void start_pane(struct Terminal *tty,bool vault,const char *request,const char *directory,
                        const char *file,int working_fd,bool fallback) {
   if (!tty || tty->master >= 0 || tty->child > 0)
     return;
   tty->editor_session = 0;
   tty->editor_finished = false;
-  const struct passwd *user =
+  tty->admin=tty==agent_pane && !vault && !file && !directory && working_fd<0 && admin_agent(request);
+  const struct passwd *user = tty->admin ? getpwuid(0) :
       geteuid() ? getpwuid(geteuid()) : getpwnam("agenticos");
   tty->ended = true;
-  if (!user || !user->pw_uid)
+  if (!user || (!user->pw_uid && !tty->admin) || (tty->admin && user->pw_uid))
     return;
   tty->owner = user->pw_uid;
   int slave;
@@ -924,6 +974,9 @@ static void start_pane(struct Terminal *tty,bool vault,const char *request,const
   tty->bracketed_paste = false;
   tty->bracketed_group = 0;
   tty->input_notice = 0;
+  tty->agent = !vault && request;
+  tty->link_copied=tty->osc_active=false;
+  tty->copy_deadline=0;
   tty->child = fork();
   if (!tty->child) {
     close(tty->master);
@@ -955,6 +1008,8 @@ static void start_pane(struct Terminal *tty,bool vault,const char *request,const
         shell.st_dev == busybox.st_dev && shell.st_ino == busybox.st_ino;
     char *env[] = {home,
                    logname,
+                   !vault && !tty->admin && !strcmp(user->pw_name,"agenticos") ?
+                   "PATH=/opt/agenticos/terminal-bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" :
                    "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
                    "TERM=xterm-256color",
                    "COLORTERM=truecolor",
@@ -967,6 +1022,11 @@ static void start_pane(struct Terminal *tty,bool vault,const char *request,const
         execle(bin, bin, "--vault", request, (char *)NULL, env);
       else
         execle(bin, bin, "--vault", (char *)NULL, env);
+      _exit(126);
+    }
+    if (request) {
+      const char *bin="/opt/agenticos/agenticos";
+      execle(bin,bin,"--provider-setup",tty==agent_pane ? "account-run" : "account-login","installed",request,(char *)NULL,env);
       _exit(126);
     }
     if (file) {
@@ -999,6 +1059,44 @@ static void start_terminal(bool vault,const char *request,const char *directory,
 }
 void terminal_open(bool vault, const char *request) {
   start_terminal(vault,request,NULL,NULL,-1);
+}
+extern bool desktop_valid_terminal_draft(const char *data,size_t len);
+static unsigned char new_tab_with_input(const char *draft,size_t size) {
+  if (!terminal_can_open_tab()) return 5;
+  struct Terminal *tty = append_tab();
+  if (!tty) return 6;
+  start_pane(tty,false,NULL,NULL,NULL,-1,false);
+  if (tty->child <= 0 || tty->master < 0) {
+    window_open(WIN_TERMINAL);
+    return 6;
+  }
+  // 僅向新分頁送出初始輸入，等 Shell 就緒後再寫入。
+  if (size) {
+    tty->draft_pending = true;
+    if (!queue_input(tty,draft,size,false)) {
+      tty->draft_pending = false;
+      window_open(WIN_TERMINAL);
+      return 6;
+    }
+  }
+  window_open(WIN_TERMINAL);
+  return 0;
+}
+unsigned char terminal_open_draft(const char *draft,size_t size) {
+  if (!desktop_valid_terminal_draft(draft,size)) return 4;
+  return new_tab_with_input(draft,size);
+}
+bool terminal_install_office(void) {
+  // 僅此固定套件指令會自動送出。WebView 不可指定命令或參數。
+  static const char command[] =
+#include "office/install.inc"
+    "\r";
+  return new_tab_with_input(command,sizeof command-1)==0;
+}
+void terminal_agent_login(const char *id) {
+  if (!id || (strcmp(id,"codex") && strcmp(id,"claudecode") && strcmp(id,"antigravity")) || !append_tab()) return;
+  start_terminal(false,id,NULL,NULL,-1);
+  window_open(WIN_TERMINAL);
 }
 bool terminal_can_open_tab(void) { return tab_count < TERMINAL_TABS; }
 void terminal_open_directory(const char *directory) {
@@ -1108,6 +1206,13 @@ static void retire_pane(struct Terminal *tty) {
     tty->closed_next = closed_tabs;
     closed_tabs = tty;
   }
+}
+void terminal_agent_retry(void) {
+  if (agent_pane && agent_pane->ended) terminal_agent_close();
+}
+void terminal_agent_close(void) {
+  retire_pane(agent_pane);
+  agent_pane=NULL;
 }
 static size_t write_tab_layout(unsigned char *data,const struct TerminalTab *tab);
 static void remember_closed_tab(const struct TerminalTab *tab) {
@@ -1272,6 +1377,10 @@ static bool poll_terminal(struct Terminal *tty, int burst, short events, bool ch
       break;
     }
     tty->starting = false;
+    if (tty->draft_pending) {
+      tty->draft_pending = false;
+      if (!flush_input(tty)) input_notice(tty,T_terminal_paste_failed);
+    }
     for (ssize_t j = 0; j < got; j++)
       feed(tty, (unsigned char)buf[j]);
     changed = true;
@@ -1347,6 +1456,9 @@ void terminal_poll(const struct pollfd *waiters, size_t count, uint64_t now) {
       if (!active) tty->unread = true;
     }
   }
+  if (agent_pane && poll_terminal(agent_pane,8,
+      received_events(waiters,count,agent_pane->poll_slot,agent_pane->master),check_child))
+    redraw = true;
   short vault_events = received_events(waiters,count,vault_terminal.poll_slot,vault_terminal.master);
   if (poll_terminal(&vault_terminal,8,vault_events,check_child) && window_content_visible(WIN_VAULT))
     redraw = true;
@@ -1428,8 +1540,7 @@ static void send_input(struct Terminal *tty, const char *s, size_t bytes) {
 void terminal_bytes(bool vault, const char *s) { send_input(terminal_current(vault),s,strlen(s)); }
 void terminal_interrupt(bool vault) { terminal_bytes(vault, "\003"); }
 
-void terminal_paste(const char *text) {
-  struct Terminal *tty = terminal_current(false);
+static void paste_to(struct Terminal *tty,const char *text) {
   if (!tty || tty->master < 0) return;
   static const char begin[] = "\033[200~", end[] = "\033[201~";
   bool bracketed = bracketed_input(tty);
@@ -1476,6 +1587,12 @@ static void scroll_session(struct Terminal *tty, int delta) {
     changed |= scroll_bar_show(&tty->history_scroll,hal.millis());
   if (changed) desktop_invalidate();
 }
+void terminal_paste(const char *text) { paste_to(terminal_current(false),text); }
+void terminal_agent_text(const char *text,bool paste) {
+  if (paste) paste_to(agent_pane,text);
+  else send_input(agent_pane,text,strlen(text));
+}
+void terminal_agent_scroll(int delta) { if (agent_pane) scroll_session(agent_pane,delta); }
 void terminal_scroll(bool vault, int delta) { scroll_session(terminal_current(vault),delta); }
 
 static int pane_at(struct PaneLayout layout, int x, int y) {
@@ -1735,25 +1852,30 @@ bool terminal_application_keypad(void) {
   return tty && tty->application_keypad;
 }
 
-void terminal_key(unsigned key, bool shift, bool control, bool alt) {
-  struct Terminal *tty = terminal_current(false);
+static void pane_bytes(struct Terminal *tty,const char *bytes) { send_input(tty,bytes,strlen(bytes)); }
+static void pane_key(struct Terminal *tty,unsigned key, bool shift, bool control, bool alt) {
   if (!tty) return;
+  if (tty->agent) {
+    tty->link_copied=false;
+    tty->copy_deadline=(key==KEY_COPY && !shift && !control && !alt) ? hal.millis()+1500 : 0;
+    tty->osc_active=false;
+  }
   static const char lower[] = "\0\0331234567890-=\177\tqwertyuiop[]"
                               "\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
   static const char upper[] = "\0\033!@#$%^&*()_+\177\tQWERTYUIOP{}"
                               "\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
   if (shift && (key == KEY_PAGEUP || key == KEY_PAGEDOWN)) {
-    terminal_scroll(false, key == KEY_PAGEUP ? tty->rows : -tty->rows);
+    scroll_session(tty, key == KEY_PAGEUP ? tty->rows : -tty->rows);
     return;
   }
-  if (shift && key == KEY_TAB) { terminal_bytes(false,"\033[Z"); return; }
+  if (shift && key == KEY_TAB) { pane_bytes(tty,"\033[Z"); return; }
   char pad = keypad_character(key);
   if (tty->application_keypad && (pad || key == KEY_KP_ENTER)) {
     const char *keys = "0123456789.*+-/,=";
     const char *codes = "pqrstuvwxynjkmolX";
     char sequence[] = "\033OM";
     if (pad) sequence[2] = codes[strchr(keys,pad)-keys];
-    terminal_bytes(false,sequence);
+    pane_bytes(tty,sequence);
     return;
   }
   static const char *const cursor_keys[] = {
@@ -1762,7 +1884,7 @@ void terminal_key(unsigned key, bool shift, bool control, bool alt) {
   };
   if (tty->application_cursor && key >= KEY_HOME &&
       key-KEY_HOME < sizeof cursor_keys/sizeof *cursor_keys && cursor_keys[key-KEY_HOME]) {
-    terminal_bytes(false,cursor_keys[key-KEY_HOME]);
+    pane_bytes(tty,cursor_keys[key-KEY_HOME]);
     return;
   }
   static const char *const sequences[] = {
@@ -1777,7 +1899,7 @@ void terminal_key(unsigned key, bool shift, bool control, bool alt) {
     [KEY_F9] = "\033[20~", [KEY_F10] = "\033[21~", [KEY_F11] = "\033[23~", [KEY_F12] = "\033[24~"
   };
   if (key < sizeof sequences / sizeof sequences[0] && sequences[key]) {
-    terminal_bytes(false, sequences[key]);
+    pane_bytes(tty, sequences[key]);
     return;
   }
   if (pad || (key < sizeof lower - 1 && lower[key])) {
@@ -1790,6 +1912,12 @@ void terminal_key(unsigned key, bool shift, bool control, bool alt) {
     char bytes[] = {'\033', c};
     send_input(tty, bytes + !alt, alt ? 2 : 1);
   }
+}
+void terminal_key(unsigned key,bool shift,bool control,bool alt) {
+  pane_key(terminal_current(false),key,shift,control,alt);
+}
+void terminal_agent_key(unsigned key,bool shift,bool control,bool alt) {
+  pane_key(agent_pane,key,shift,control,alt);
 }
 static int64_t selection_point(const struct Terminal *tty, int x, int y) {
   const struct TerminalFont *font = terminal_font(tty);
@@ -1825,6 +1953,7 @@ bool terminal_body_tap(int x, int y, int w, int h) {
   }
   if (!terminal_pane_focus_at(x,y,w,h)) return false;
   struct ControlRect area = layout.area[tab->focus];
+  if (agent_link_at(terminal_current(false),x-area.x,y-area.y,true)) return true;
   if (!terminal_scroll_press(x,y,w,h))
     terminal_select(x-area.x,y-area.y,area.h+TERMINAL_FOOT);
   return true;
@@ -2461,11 +2590,19 @@ bool terminal_pane_key(unsigned key, bool shift) {
 }
 
 struct PaneTools { struct ControlRect columns, rows, focus, close, actions; };
+static void terminal_button(struct ControlRect r,enum Icon icon,unsigned title,bool enabled) {
+  control_draw_icon(r,icon,false,enabled);
+  control_hint(r,title);
+}
+bool terminal_settings_hit(int x,int y,int w) {
+  return w>=540 && control_contains((struct ControlRect){w-39,4,32,30},x,y);
+}
 static struct PaneTools pane_tools(int w) {
   struct PaneTools tools = {0};
   const struct Terminal *tty = terminal_current(false);
   if (!tty || tty->editor_session) return tools;
   bool pair = tabs[active_tab].panes[1] != NULL;
+  if (w>=540) w-=42;
   int x = w-PANE_TOOLS_WIDTH*(pair ? 2 : 1)-(pair ? 36 : 0)+2;
   tools.columns = (struct ControlRect){x,4,32,30};
   tools.rows = (struct ControlRect){x+36,4,32,30};
@@ -2481,7 +2618,7 @@ bool terminal_pane_menu_hit(int x,int y,int w) {
 }
 static int terminal_tab_right(int w) {
   struct PaneTools tools = pane_tools(w);
-  return tools.columns.w ? tools.columns.x-4 : w;
+  return tools.columns.w ? tools.columns.x-4 : w-(w>=540 ? 42 : 0);
 }
 enum { REOPEN_TAB_SPACE = 38 };
 static struct ControlRect reopen_tab_button(int right) {
@@ -2491,8 +2628,9 @@ static struct ControlRect reopen_tab_button(int right) {
 static struct TabStrip terminal_tabs_layout(int w) {
   int right = terminal_tab_right(w);
   int space = reopen_tab_button(right).w ? REOPEN_TAB_SPACE : 0;
-  struct TabStrip strip = tab_strip_layout(right-space,12,tab_count,active_tab,&tab_start);
+  struct TabStrip strip = tab_strip_layout(right-space,8,tab_count,active_tab,&tab_start);
   strip.add.x += space;
+  if (!space && !strip.forward.w) strip.add.x=strip.left+strip.shown*strip.width+4;
   return strip;
 }
 bool terminal_tab_tap(int x, int y, int w) {
@@ -2676,7 +2814,8 @@ static void draw_terminal_tabs(int w) {
     tab_icon(strip.forward,IC_FORWARD);
     control_hint(strip.forward,T_hint_next_tab);
   }
-  if (tab_count < TERMINAL_TABS) { tab_icon(strip.add,IC_ADD); control_hint(strip.add,T_files_new_tab); }
+  if (tab_count < TERMINAL_TABS) terminal_button(strip.add,IC_ADD,T_files_new_tab,true);
+  if (w>=540) control_icon_action((struct ControlRect){w-39,4,32,30},IC_SETTINGS,T_terminal_bar_settings,false);
   struct ControlRect reopen = reopen_tab_button(terminal_tab_right(w));
   if (reopen.w) { tab_icon(reopen,IC_RESTORE); control_hint(reopen,T_files_reopen_tab); }
   for (int i = 0; i < strip.shown; ++i) {
@@ -2684,7 +2823,10 @@ static void draw_terminal_tabs(int w) {
     const struct TerminalTab *tab = &tabs[index];
     const struct Terminal *primary = tab->panes[0], *paired = tab->panes[1];
     struct ControlRect r = tab_rect(strip,i);
-    control_row(r.x,r.y,r.w,r.h,index==active_tab);
+    if (index==active_tab) {
+      control_row(r.x,r.y,r.w,r.h,false);
+      rect(r.x+6,r.y,r.w-12,2,ACCENT);
+    }
     int left = r.x+8, end = r.x+r.w-(tab_count > 1 ? 30 : 8);
     if (primary->unread || (paired && paired->unread)) {
       rounded(left,r.y+12,6,6,3,ACCENT);
@@ -2701,10 +2843,8 @@ static void draw_terminal_tabs(int w) {
   }
   struct PaneTools tools = pane_tools(w);
   if (tools.columns.w) {
-    tab_icon(tools.columns,IC_SPLIT_COLUMNS);
-    tab_icon(tools.rows,IC_SPLIT_ROWS);
-    control_hint(tools.columns,T_hint_split_columns);
-    control_hint(tools.rows,T_hint_split_rows);
+    terminal_button(tools.columns,IC_SPLIT_COLUMNS,T_terminal_bar_columns,true);
+    terminal_button(tools.rows,IC_SPLIT_ROWS,T_terminal_bar_rows,true);
   }
   if (tools.focus.w) {
     tab_icon(tools.focus,IC_PANE_FOCUS);
@@ -2758,6 +2898,21 @@ static void draw_cell_backgrounds(const struct TerminalStyle *styles,int cols,in
     left = right;
   }
 }
+static bool terminal_symbol(unsigned cp,int x,int y,int width,int height,uint32_t color) {
+  if (cp<0x1f000 || cp>0x1faff) return false;
+  const unsigned char *glyph=terminal_symbols[cp-0x1f000];
+  int size=bound(width-1,1,height-1);
+  bool found=false;
+  for (int row=0;row<size;row++) {
+    int src=row*16/size;
+    unsigned bits=(glyph[src*2]<<8)|glyph[src*2+1];
+    for (int i=0;i<size;i++) if (bits & (0x8000u>>(i*16/size))) {
+      rect(x+i,y+(height-size)/2+row,1,1,color);
+      found=true;
+    }
+  }
+  return found;
+}
 static void draw_cells(const uint32_t *cells, const struct TerminalStyle *styles, int cols,
                        int base, int y, int right,const struct TerminalFont *font) {
   if (!cells) return;
@@ -2769,15 +2924,16 @@ static void draw_cells(const uint32_t *cells, const struct TerminalStyle *styles
     int x = base+col*font->width;
     uint32_t fg = style.flags&REVERSE ? rgb(style.bg,TERM_BG) : rgb(style.fg,TERM_FG);
     if (style.flags&FAINT) fg = ((fg&0xfefefe)>>1)+((cell_background(style)&0xfefefe)>>1);
-    if (cp > 32 && font->pixels == RICH_BODY) {
-      char out[5];
-      encode_cell(cp,out);
-      label(x,y,out,fg,1,right);
-      if (style.flags&BOLD) label(x+1,y,out,fg,1,right);
-    } else if (cp > 32 && x+rich_advance(cp,font->pixels) <= right) {
-      rich_glyph(x,y+font->pixels*13/15,cp,font->pixels,style.flags&BOLD ? RT_BOLD : 0,fg);
-    }
     int width = font->width*(1+(col+1 < cols && cells[col+1] == WIDE_TRAIL));
+    int baseline=y+font->pixels*13/15;
+    if (cp>32 && x+width<=right &&
+        !linux_font_cell(x,baseline,cp,fg,font->pixels,width,style.flags&BOLD) &&
+        !terminal_symbol(cp,x,y,width,font->height,fg)) {
+      int size=font->pixels;
+      int advance=rich_advance(cp,size);
+      if (advance>width) size=size*width/advance;
+      rich_glyph(x,baseline,cp,size,RT_CODE | (style.flags&BOLD ? RT_BOLD : 0),fg);
+    }
     if (style.flags&UNDERLINE) rect(x,y+font->height-3,width,1,fg);
     if (style.flags&STRIKE) rect(x,y+font->height/2,width,1,fg);
   }
@@ -2807,6 +2963,72 @@ static void draw_find_matches(const struct Terminal *tty,int row,int base,int pi
 struct FindBar { struct ControlRect field, count, word, mode, older, newer, close; };
 enum { TERMINAL_TOOL_Y = TERMINAL_TAB_STRIP+5 };
 enum { TOOL_FIND = TERMINAL_TOOLS_END, TOOL_DUPLICATE, TOOL_FOLDER, TOOL_EXPORT };
+// 繪製和點擊共用同一組座標。按鈕固定寬度，各語言說明由滑鼠提示顯示。
+enum { BAR_SCALE, BAR_MINUS, BAR_PLUS, BAR_FONT, BAR_EXPORT, BAR_FOLDER, BAR_COPY, BAR_PASTE,
+       BAR_FIND, BAR_KEYS, BAR_CLEAR, BAR_CLOSE, BAR_UP, BAR_DOWN, BAR_COUNT };
+static const unsigned bar_titles[BAR_COUNT] = {
+  T_terminal_font_size,T_terminal_font_smaller,T_terminal_font_larger,T_terminal_font_size,
+  T_terminal_bar_export,T_terminal_bar_folder,T_terminal_bar_copy,T_clipboard_paste,
+  T_files_search,T_terminal_bar_keyboard,T_terminal_clear_screen,T_hint_close_tab,T_hint_scroll_up,T_hint_scroll_down
+};
+struct TerminalBar { struct ControlRect box[BAR_COUNT]; };
+static struct TerminalBar terminal_bar(int w) {
+  struct TerminalBar bar={0};
+  int space=w-16-4*(BAR_COUNT-1)-54-32*(BAR_COUNT-1);
+  for (int i=0;i<BAR_COUNT;i++) bar.box[i]=(struct ControlRect){0,TERMINAL_TOOL_Y,i==BAR_SCALE?54:32,CONTROL_QUICK_HEIGHT};
+  int x=8;
+  for (int i=0;i<BAR_COUNT;i++) {
+    if (i==BAR_EXPORT) x+=space/2;
+    if (i==BAR_UP) x+=space-space/2;
+    bar.box[i].x=x;
+    x+=bar.box[i].w+4;
+  }
+  return bar;
+}
+static bool wide_bar(int w) { return w>=540; }
+enum TerminalBarAction terminal_bar_tap(int x,int y,int w) {
+  if (!wide_bar(w) || y<TERMINAL_TAB_STRIP || y>=TERMINAL_CONTENT_TOP ||
+      terminal_find_editor() || terminal_rename_editor()) return BAR_IGNORE;
+  struct TerminalBar bar=terminal_bar(w);
+  for (int i=0;i<BAR_COUNT;i++) if (control_contains(bar.box[i],x,y)) {
+    switch (i) {
+    case BAR_SCALE: terminal_font_change(TERMINAL_FONT_NORMAL); break;
+    case BAR_MINUS: terminal_font_change(TERMINAL_FONT_SMALLER); break;
+    case BAR_PLUS: terminal_font_change(TERMINAL_FONT_LARGER); break;
+    case BAR_COPY: return terminal_has_selection()?BAR_DO_COPY:BAR_HANDLED;
+    case BAR_PASTE: return BAR_DO_PASTE;
+    case BAR_CLEAR: if (terminal_clear_can(TERMINAL_CLEAR_SCREEN)) terminal_clear_output(TERMINAL_CLEAR_SCREEN); break;
+    case BAR_CLOSE: if (tab_count) close_tab(active_tab); break;
+    case BAR_KEYS: keyboard_toggle(); break;
+    case BAR_UP: terminal_scroll(false,5); break;
+    case BAR_DOWN: terminal_scroll(false,-5); break;
+    case BAR_FOLDER: if (terminal_can_use_directory()) terminal_directory_action(false); break;
+    case BAR_EXPORT: if (terminal_can_export(false)) terminal_export(false); break;
+    case BAR_FIND: terminal_find_open(); break;
+    default: return BAR_IGNORE;
+    }
+    return BAR_HANDLED;
+  }
+  return BAR_HANDLED;
+}
+static void draw_terminal_bar(struct Terminal *tty,int w) {
+  struct TerminalBar bar=terminal_bar(w);
+  char scale[12];
+  snprintf(scale,sizeof scale,"%d%%",(terminal_font(tty)->pixels*100+RICH_BODY/2)/RICH_BODY);
+  const char *labels[]={scale,"−","+","Aa"};
+  for (int i=0;i<=BAR_FONT;i++) {
+    struct ControlRect r=bar.box[i];
+    control_face(r.x,r.y,r.w,r.h,false);
+    row_label(r.x,r.y,r.w,r.h,labels[i],INK,1,true);
+    control_hint(r,bar_titles[i]);
+  }
+  const enum Icon icons[]={IC_INSTALL,IC_FOLDER,IC_COPY,IC_PASTE,IC_SEARCH,IC_KEYBOARD,IC_DELETE,IC_CLOSE,IC_UP,IC_DOWN};
+  for (int i=BAR_EXPORT;i<BAR_COUNT;i++) {
+    bool enabled=i==BAR_EXPORT ? terminal_can_export(false) : i==BAR_FOLDER ? terminal_can_use_directory() :
+      i==BAR_COPY ? terminal_has_selection() : i==BAR_CLEAR ? terminal_clear_can(TERMINAL_CLEAR_SCREEN) : true;
+    terminal_button(bar.box[i],icons[i-BAR_EXPORT],bar_titles[i],enabled);
+  }
+}
 static struct ControlRect terminal_tool_box(int w,int slot) {
   int pitch = bound((w-16)/8,28,CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP);
   struct ControlRect box = control_quick_button(w-8-pitch*(slot+1)+2,TERMINAL_TOOL_Y);
@@ -2830,9 +3052,11 @@ static struct ControlRect directory_button(int w,bool duplicate) {
   return terminal_tool_box(w,duplicate ? TOOL_DUPLICATE : TOOL_FOLDER);
 }
 static struct ControlRect export_button(int w) {
+  if (wide_bar(w)) return terminal_bar(w).box[BAR_EXPORT];
   return terminal_tool_box(w,terminal_can_use_directory() ? TOOL_EXPORT : TOOL_DUPLICATE);
 }
 static struct ControlRect font_button(int w) {
+  if (wide_bar(w)) return terminal_bar(w).box[BAR_FONT];
   struct ControlRect save = export_button(w);
   return save.x >= 64 && !terminal_find_editor() ? (struct ControlRect){save.x-59,TERMINAL_TOOL_Y,54,CONTROL_QUICK_HEIGHT}
                                                   : (struct ControlRect){0};
@@ -3021,6 +3245,28 @@ static void draw_terminal_body(int x,int y,int w,int h) {
   }
 }
 
+bool terminal_agent_cursor(int *x,int *y,int *height) {
+  if (!agent_pane || agent_pane->ended) return false;
+  const struct TerminalFont *font=terminal_font(agent_pane);
+  const struct TerminalScreen *s=&agent_pane->screen;
+  *x=12+bound(s->col,0,agent_pane->cols-1)*font->width;
+  *y=7+bound(s->line-s->anchor+s->scrollback,0,agent_pane->rows-1)*font->height;
+  *height=font->height;
+  return true;
+}
+bool terminal_agent_draw(const char *id,int w,int h,int top) {
+  struct ControlRect area={0,top,w,h-top};
+  if (area.h<32 || w<48 || !id || !*id) return false;
+  rect(0,top,w,h-top,TERM_BG);
+  if (!agent_pane) {
+    agent_pane=new_pane();
+    if (!agent_pane) return false;
+    resize_pane(agent_pane,area,16);
+    start_pane(agent_pane,false,id,NULL,NULL,-1,false);
+  } else resize_pane(agent_pane,area,16);
+  draw_pane(agent_pane,area,false,window_focus()==WIN_NONE,0,0);
+  return !agent_pane->ended;
+}
 void terminal_draw(bool vault, int w, int h) {
   struct Terminal *tty = terminal_current(vault);
   if (vault) {
@@ -3050,6 +3296,12 @@ void terminal_draw(bool vault, int w, int h) {
   rect(0,tools_y,w,vault ? TERMINAL_FOOT : TERMINAL_CONTENT_TOP-TERMINAL_TAB_STRIP,NAV);
   if (!vault && rename_tab.open) { draw_rename_bar(w); return; }
   if (finding) { draw_find_bar(tty->find,w); return; }
+  if (!vault && wide_bar(w)) {
+    draw_terminal_bar(tty,w);
+    unsigned notice=tty->export_notice ? tty->export_notice : tty->ended ? T_terminal_ended : tty->input_notice;
+    if (notice) control_hint_label(8,TERMINAL_CONTENT_TOP+4,w-16,tr(notice));
+    return;
+  }
   struct ControlRect zoom = vault ? (struct ControlRect){0} : font_button(w);
   int notice_right = vault ? w-206 : zoom.w ? zoom.x-4 : export_button(w).x-4;
   bool loading_layout = !vault && !terminal_layout_available();

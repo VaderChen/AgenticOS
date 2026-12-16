@@ -564,8 +564,10 @@ class LinuxProcess:
         self.executable_path = executable
         self.browser_zygote = bool(self.browser_session and "--type=zygote" in arguments)
         borrow_memory = borrow_guest_buffers if ram_view is not None else None
+        desktop = (self.pid == LEADER_PID and executable == "/opt/agenticos/agenticos-desktop"
+                   and arguments[0] == executable)
         with binary.open("rb") as stream:
-            data, acceleration = accelerated_executable(stream)
+            data, acceleration = accelerated_executable(stream, desktop=desktop)
             if data is None:
                 share = None
                 if self.browser_session and executable == "/opt/google/chrome/chrome":
@@ -588,8 +590,7 @@ class LinuxProcess:
             if linker.interpreter:
                 raise ValueError("動態連結器不可再指定另一個連結器")
         # 已核對的桌面會在翻頁執行緒返回前保留 fbdev 內容。
-        self.overlap_frame_snapshot = (self.pid == LEADER_PID and bool(acceleration)
-                                       and arguments[0] == "/opt/agenticos/agenticos-desktop")
+        self.overlap_frame_snapshot = desktop and "desktopSHA256" in acceleration
         if self.native_orb:
             self.native_orb.install(acceleration)
         if "bulkMemory" in acceleration:
@@ -684,6 +685,12 @@ class LinuxProcess:
         if ("orbMask" in acceleration and self.native_orb_mask is not None and
                 os.getenv("AGENTICOS_INTERPRETED_ORB_MASK") != "1"):
             self.native_memory.install_orb_mask(self.uc, acceleration["orbMask"], self.native_orb_mask)
+        if desktop:
+            profile = "indexed" if self.overlap_frame_snapshot else "matched" if acceleration else "none"
+            memory = self.native_memory
+            panels = sum(key.startswith("panel_rows_") for key in memory.graphics_hooks)
+            print(f"desktop_acceleration profile={profile} panel_rows={panels} "
+                  f"native={','.join(sorted(memory.operations)) or 'none'}", file=self.diagnostics, flush=True)
         self.break_base = self.break_end = image.end
         self.uc.mem_map(STACK - STACK_SIZE, STACK_SIZE, 3)
         self.uc.mem_map(STACK, PAGE, 5)

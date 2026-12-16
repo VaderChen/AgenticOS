@@ -252,6 +252,39 @@ void linux_blend_bitmap_pixels(uint32_t *pixels,const uint8_t *alpha,unsigned w,
   }
 }
 
+/* 固定欄寬的終端機不可讓比例字型越過下一格。寬字只收窄橫向筆畫，保留基線。 */
+bool linux_font_cell(int x,int baseline,unsigned cp,unsigned rgb,int pixels,int width,bool bold) {
+  Glyph *g=lookup(cp,(unsigned)pixels);
+  if (!g->advance || (g->state!=RASTERIZED && !rasterize(g))) return false;
+  int span=width-1-bold;
+  if (!g->w || span<1) return true;
+  if (g->w<=span) {
+    int offset=(width-g->advance)/2+g->x;
+    if (offset<0) offset=0;
+    if (offset>span-g->w) offset=span-g->w;
+    return linux_font_paint(x+offset-g->x,baseline,cp,rgb,pixels,bold ? RT_BOLD : 0);
+  }
+  uint8_t mask[64];
+  if (span>(int)sizeof mask) return false;
+  for (int j=0;j<g->h;j++) {
+    const uint8_t *src=g->alpha+j*g->w;
+    for (int i=0;i<span;i++) {
+      unsigned sum=0;
+      int end=(i+1)*g->w;
+      for (int a=i*g->w;a<end;) {
+        int b=(a/span+1)*span;
+        if (b>end) b=end;
+        sum+=(b-a)*src[a/span];
+        a=b;
+      }
+      mask[i]=(sum+g->w/2)/g->w;
+    }
+    if (bold) linux_blend_bold_row(x,baseline+g->y+j,rgb,mask,span);
+    else linux_blend_row(x,baseline+g->y+j,rgb,mask,span);
+  }
+  return true;
+}
+
 int linux_font_paint(int x, int baseline, unsigned cp, unsigned rgb, int pixels, unsigned style) {
   Glyph *g = lookup(cp, (unsigned)pixels);
   if (!g->advance)

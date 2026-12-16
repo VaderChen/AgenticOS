@@ -11,6 +11,7 @@ agenticos --media-queue visual set cover|spectrum|waveform|both|keep on|off|keep
 agenticos --media-queue modes set on|off|keep off|all|one|keep [--json]
 agenticos --media-queue shuffle [--json | on | off]
 agenticos --media-queue repeat [--json | off | all | one]
+agenticos --media-queue volume [0..100|mute|unmute] [--json]
 agenticos --media-queue fullscreen [on|off] [--json]
 agenticos --media-queue fullscreen set on|off --json
 agenticos --media-queue status [--json]
@@ -380,6 +381,18 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         }
         [] | ["list"] | ["--json"] | ["list", "--json"] => b"@l".to_vec(),
         ["audio"] | ["audio", "--json"] => b"@i".to_vec(),
+        ["volume"] | ["volume", "--json"] => b"@U".to_vec(),
+        ["volume", "set", value, "--json"] => {
+            use agenticos::media_volume::{Receipt, request};
+            let packet = request(value).context(USAGE)?;
+            let result = desktop_receipt(&packet, 3, Receipt::NotDispatched {},
+                Receipt::OutcomeUnknown {}, |data| Receipt::from_reply(data, value));
+            println!("{}", serde_json::to_string(&result)?);
+            return Ok(());
+        }
+        ["volume", value, rest @ ..] if matches!(rest, [] | ["--json"]) => {
+            agenticos::media_volume::request(value).context(USAGE)?.to_vec()
+        }
         ["fullscreen"] | ["fullscreen", "--json"] => b"@F".to_vec(),
         ["fullscreen", "set", mode, "--json"] => {
             use agenticos::media_fullscreen::{Receipt, request};
@@ -563,6 +576,22 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         let mut data = Vec::new();
         socket.take(4 + 17 * 32).read_to_end(&mut data)?;
         return print_tracks(&data, args.ends_with(&["--json"]), request[1] == b'z');
+    }
+    if request[1] == b'U' {
+        let mut data = Vec::new();
+        socket.take(3).read_to_end(&mut data)?;
+        let [1, volume @ 0..=100] = data[..] else {
+            bail!("播放器音量回覆無效")
+        };
+        if let Some(value) = args.get(1).filter(|v| **v != "--json") {
+            ensure!(agenticos::media_volume::matches_target(value, volume), "播放器未套用指定音量");
+        }
+        if args.ends_with(&["--json"]) {
+            println!("{}", serde_json::json!({"volume":volume,"muted":volume==0}));
+        } else {
+            println!("播放器音量 {volume}%");
+        }
+        return Ok(());
     }
     if request[1] == b'F' {
         let mut data = Vec::new();

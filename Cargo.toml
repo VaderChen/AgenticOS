@@ -15,6 +15,8 @@ resolver = "3"
 anyhow = "1"
 base64 = "0.22"
 bytes = "1"
+capstone = { version = "0.14", default-features = false, features = ["std", "full", "arch_x86", "arch_arm64", "arch_arm"] }
+object = { version = "0.37", default-features = false, features = ["read", "std"] }
 chrono = "0.4"
 crc32fast = "1"
 flate2 = "1"
@@ -72,7 +74,9 @@ des = { version = "0.8.1", features = ["zeroize"] }
 csv = "1.4.0"
 ironcalc = "=0.9.1"
 quick-xml = "0.42"
+resvg = { version = "0.47", default-features = false, features = ["text", "system-fonts"] }
 
 [dev-dependencies]
+tar = { version = "0.4.46", default-features = false }
 rsa = "0.9"
 tiny_http = "0.12"

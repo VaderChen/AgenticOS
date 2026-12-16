@@ -42,14 +42,24 @@ const read=file=>fs.readFileSync(__dirname+"/../apps/"+file,"utf8");
       await page.waitForSelector("#find-results mark");
       assert.equal(requests[1].ignore_width,true);
       assert.equal(await page.textContent("#find-results mark"),"ＡＢＣ");
+      assert(!requests[1].flexible_spaces);
+      await page.check("#flexible-spaces");
+      assert.equal(await page.locator("#find-results mark").count(),0);
+      await page.fill("#find-query","ABC DEF");
+      await page.click("#find-submit");
+      await page.waitForSelector("#find-results mark");
+      assert.equal(requests[2].flexible_spaces,true);
+      assert.equal(requests[2].query,"ABC DEF");
+      assert(await page.locator("#office-find").evaluate(d=>d.scrollWidth<=d.clientWidth));
       await page.click("#replace-tools summary");
       await page.fill("#replacement","XYZ");
       await page.click("#replace-all");
       await page.waitForFunction(()=>!document.getElementById("replace-all").disabled);
-      assert.equal(requests[2].ignore_width,true);
-      assert.equal(requests[2].replace_all,"XYZ");
+      assert.equal(requests[3].ignore_width,true);
+      assert.equal(requests[3].flexible_spaces,true);
+      assert.equal(requests[3].replace_all,"XYZ");
       assert.deepEqual(errors,[]);
-      console.log(engine.name(),format,"全半形搜尋與取代選項通過");
+      console.log(engine.name(),format,"全半形與彈性空白搜尋及取代選項通過");
       await page.close();
     }
   } finally { await browser.close(); }

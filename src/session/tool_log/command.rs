@@ -32,7 +32,7 @@ const USAGE: &str = "用法
     [--pointer JSON位置 [--equals JSON值 | --where 條件] [--source result|stdout]]
   agenticos --tool-log --result 參照 --contains 片段 [--offset 位元組|end|before:位元組] [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --pointer JSON位置 [--page 頁碼] [--source result|stdout] [--thread 識別碼] [--json] [--data-dir 目錄]
-  agenticos --tool-log --result 目前參照 --compare 基準參照 [--pointer JSON位置] [--key 每筆識別欄位路徑] [--source result|stdout]
+  agenticos --tool-log --result 目前參照 --compare 基準參照 [--pointer JSON位置] [--key 每筆識別欄位路徑或路徑陣列] [--source result|stdout]
     [--offset 差異筆數] [--thread 識別碼] [--json] [--data-dir 目錄]
   agenticos --tool-log --outputs 回答索引 [--export-folder] [--thread 識別碼] [--json] [--data-dir 目錄]
   預設查閱目前對話，最新紀錄在前。頁碼從 1 起算。
@@ -1402,8 +1402,8 @@ mod tests {
         let thread = store.desktop.current.clone();
         store.desktop.advanced_home = true;
         let wrap = |value: Value| json!({"stdout":value.to_string()}).to_string();
-        let before = wrap(json!({"items":[{"id":"a","n":3},{"id":"b"}],"devices":{"a/b~c":null,"power":false,"states":[1,2,3],"large":"a".repeat(512)}}));
-        let after = wrap(json!({"items":[{"id":"b"},{"id":"a","n":4}],"devices":{"power":"false","states":[1,4],"new":null,"large":"b".repeat(512)}}));
+        let before = wrap(json!({"items":[{"id":"a","n":3,"scope":1},{"id":"b","scope":2}],"devices":{"a/b~c":null,"power":false,"states":[1,2,3],"large":"a".repeat(512)}}));
+        let after = wrap(json!({"items":[{"id":"b","scope":2},{"id":"a","n":4,"scope":1}],"devices":{"power":"false","states":[1,4],"new":null,"large":"b".repeat(512)}}));
         store.append_observations([
             record(&thread,"early","devices",before.clone()),
             record(&thread,"late","devices",after.clone()),
@@ -1430,6 +1430,11 @@ mod tests {
         assert!(Options::parse(["--key","/id"].into_iter().map(str::to_owned)).is_err());
         let frame=|paths:&str|super::super::page(&store.desktop,
             &format!("G\t34\t{thread}\t{}\t{}\tstdout\t0\t{paths}",refs[0],refs[1])).unwrap();
+        let keys=r#"["/id","/scope"]"#;
+        let multi=read(&refs[0],&["--pointer","/items","--key",keys])?;
+        assert_eq!(multi["changes"][0]["row"]["key"],json!(["a",1]));
+        let text=frame(&json!(["/items",keys]).to_string());
+        assert!(text.contains(r#"鍵 ["a",1] [0 → 1]"#) && text.contains("Δ 1"),"{text}");
         let page=frame(r#"["/items","/id"]"#);
         assert!(page.contains("鍵 \"a\" [0 → 1]"),"{page}");
         assert!(frame(r#"["/items","/missing"]"#).ends_with("\tk\n"));

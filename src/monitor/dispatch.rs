@@ -1,6 +1,7 @@
 //! 每批獨立讀取共用的調度預算。壓力資料缺漏時仍按可用 CPU 和設定上限工作。
 use serde::Serialize;
 mod paging;
+mod burst;
 
 #[cfg(target_os = "linux")]
 mod descriptors;
@@ -57,6 +58,8 @@ struct GroupSample {
 
 #[derive(Default, Serialize)]
 pub(crate) struct Load {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recent_wait_pct: Option<burst::Recent>,
     paging: Option<paging::Rate>,
     cpu_wait_pct: Option<f64>,
     memory_wait_pct: Option<f64>,
@@ -258,6 +261,11 @@ fn decide(cores: usize, ceiling: usize, load: Load) -> Budget {
         Some(slots) if slots < workers => (slots, "process_as"),
         _ => (workers, reason),
     };
+    // 短時尖峰只收緊新取樣，避免偶發停等改變常駐模型設定或重複折半。
+    let (workers, reason) = load.recent_wait_pct
+        .map(|recent| recent.limit(slots))
+        .filter(|(limit, _)| *limit < workers)
+        .unwrap_or((workers, reason));
     // 推論執行緒不受唯讀取樣上限影響。平時沿用引擎的拓撲選擇。
     let cpu_budget = limit.unwrap_or(cores).min(cores);
     // 新引擎啟動時也可能與桌面競爭分頁和磁碟。各限制取最嚴格的一級，避免連乘。
@@ -595,6 +603,7 @@ pub(super) fn from_readings(
     #[cfg(target_os = "linux")]
     let platform = if root == std::path::Path::new("/proc") && !memory.as_deref().is_some_and(apple_memory) {
         Platform {
+            recent_wait_pct: burst::current(readings),
             paging: paging::current(memory.as_deref()),
             discharging_pct: battery::current(),
             saving: platform_low_power(std::path::Path::new("/sys")),
@@ -720,6 +729,7 @@ fn sample(wait: [Option<f64>; 3], memory: Option<&str>, group: GroupSample) -> B
 
 #[derive(Default)]
 struct Platform {
+    recent_wait_pct: Option<burst::Recent>,
     paging: Option<paging::Rate>,
     process_fds_left: Option<u64>,
     process_as_left_mib: Option<u64>,
@@ -757,6 +767,7 @@ fn sample_with_affinity(
         cores,
         ceiling,
         Load {
+            recent_wait_pct: platform.recent_wait_pct,
             cpu_wait_pct,
             memory_wait_pct,
             io_wait_pct,

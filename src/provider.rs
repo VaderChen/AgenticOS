@@ -1,4 +1,11 @@
 //! AI 供應商的裝置設定。查詢只讀取金鑰，使用者儲存後才取代現有設定。
+pub(crate) mod images;
+#[cfg(target_os = "linux")]
+mod image_jobs;
+mod model_removal;
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod agents;
 use crate::{
     auth::json_body,
     claude::Claude,
@@ -6,6 +13,7 @@ use crate::{
     local_ai,
     responses::{Model, Responses},
 };
+use crate::online_agents::account::Client;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,9 +32,12 @@ use url::Url;
 pub(crate) const LOCAL_BASE: &str = "http://127.0.0.1:17865/v1";
 const LOCAL_PENDING: &str = "local-ai.pending.json";
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
+    Codex,
+    ClaudeCode,
+    Antigravity,
     Openai,
     Claude,
     Local,
@@ -35,8 +46,26 @@ pub enum Kind {
 }
 
 impl Kind {
+    fn account(self) -> Option<Client> {
+        match self {
+            Self::Codex => Some(Client::Codex),
+            Self::ClaudeCode => Some(Client::Claude),
+            Self::Antigravity => Some(Client::Antigravity),
+            _ => None,
+        }
+    }
+    fn account_profile(self) -> Result<Provider> {
+        let client = self.account().context("不是帳號供應商")?;
+        Ok(Provider {
+            provider: self, base: format!("agenticos://{}", client.command()),
+            model: client.label().to_owned(), key: String::new(), cache_routing: false,
+        })
+    }
     fn parse(value: &str) -> Result<Self> {
         match value {
+            "codex" => Ok(Self::Codex),
+            "claudecode" => Ok(Self::ClaudeCode),
+            "antigravity" => Ok(Self::Antigravity),
             "openai" => Ok(Self::Openai),
             "claude" => Ok(Self::Claude),
             "custom" => Ok(Self::Custom),
@@ -45,8 +74,11 @@ impl Kind {
         }
     }
 
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
+            Self::Codex => "codex",
+            Self::ClaudeCode => "claudecode",
+            Self::Antigravity => "antigravity",
             Self::Openai => "openai",
             Self::Claude => "claude",
             Self::Custom => "custom",
@@ -65,27 +97,118 @@ pub struct Provider {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cache_routing: bool,
 }
-pub fn reply_profile() -> Result<serde_json::Value> {
-    let Some(p) = Provider::load(&path())? else {
-        return Ok(serde_json::json!({"efforts":[]}));
-    };
-    let efforts: Vec<String> = match p.provider {
-        Kind::Local => local_ai::profile(&p.model).map(|p| p.efforts.into_keys().collect()).unwrap_or_default(),
-        Kind::Claude => vec![],
-        _ => ["none","low","medium","high"].map(String::from).to_vec(),
-    };
-    let mut models = Vec::new();
-    if p.provider == Kind::Local {
-        for model in local_ai::catalog() {
-            if model.installed(std::path::Path::new("/var/lib/agenticos-local-ai"))
-                && let Some(profile) = local_ai::profile(&model.alias)
-            {
-                models.push(serde_json::json!({"id":model.id, "name":model.alias,
-                    "efforts":profile.efforts.into_keys().collect::<Vec<_>>()}));
+/// 每次讀取完整設定快照。只有桌面服務建立對話模型，其他用戶端只取得公開欄位。
+pub struct ProviderManager {
+    active: Option<Provider>,
+}
+
+pub(crate) struct Connection {
+    pub kind: Kind,
+    pub model: String,
+    pub host: String,
+    pub backend: Box<dyn Model>,
+}
+
+impl ProviderManager {
+    pub fn current() -> Result<Self> {
+        Ok(Self { active: Provider::load(&path())? })
+    }
+
+    pub(crate) fn revision(&self) -> [u8;32] {
+        use sha2::{Digest,Sha256};
+        let mut digest=Sha256::new();
+        if let Some(p)=&self.active {
+            for field in [p.provider.id(), &p.base, &p.model, &p.key] {
+                digest.update(field.as_bytes());
+                digest.update([0]);
+            }
+            digest.update([u8::from(p.cache_routing)]);
+        }
+        digest.finalize().into()
+    }
+
+    pub(crate) fn connect(self, http: Http) -> Result<Option<Connection>> {
+        let Some(p)=self.active else {return Ok(None)};
+        let host=p.validate(true)?.host_str().unwrap_or("API").to_owned();
+        Ok(Some(Connection {kind:p.provider, model:p.model.clone(), host, backend:p.into_model(http)?}))
+    }
+
+    // 僅允許列出的查詢和固定生圖動作，不代理任意 CLI 或執行檔。
+    #[cfg(target_os = "linux")]
+    pub(crate) fn desktop_query(name: &str, args: &BTreeMap<String, String>) -> Result<Value> {
+        use crate::monitor::gpu_devices;
+        let result = match name {
+            "provider_profile" if args.is_empty() => Self::current()?.profile(),
+            "local_image_generate" | "image_result" | "image_cancel" => image_jobs::dispatch(name, args)?,
+            "gpu_activity" if args.len() == 1 => {
+                gpu_devices::activity(args.get("cursor").context("缺少 GPU 分頁位置")?.parse()?, None, None)?
+            }
+            "gpu_status" if args.len() == 1 => {
+                let cursor = args.get("cursor").context("缺少 GPU 分頁位置")?.parse::<usize>()?;
+                serde_json::to_value(gpu_devices::read(cursor)?)?
+            }
+            "gpu_adapter_status" if args.len() == 1 => {
+                let device = gpu_devices::read_adapter(args.get("adapter").context("缺少 GPU 裝置 ID")?)?;
+                serde_json::json!({"stdout":serde_json::to_string(&device)?,"exit_code":0})
+            }
+            _ => bail!("不支援的供應商查詢或參數"),
+        };
+        ensure!(result.to_string().len() <= 8000, "公開查詢結果過長");
+        Ok(result)
+    }
+
+    pub fn profile(&self) -> Value {
+        self.profile_at(Path::new("/opt/agenticos/local-ai/image"))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn default_for_test(root: &Path) -> Value {
+        Self { active: None }.profile_at(root)
+    }
+
+    fn profile_at(&self, root: &Path) -> Value {
+        let mut profile = self.chat_profile();
+        profile["local_chat_installed"] = Value::Bool(local_ai::installed_alias().is_some());
+        profile["local_chat_enabled"] = Value::Bool(local_ai::Feature::Chat.enabled());
+        profile["local_images_enabled"] = Value::Bool(local_ai::Feature::Images.enabled());
+        images::append(&mut profile, root);
+        profile
+    }
+
+    fn chat_profile(&self) -> Value {
+        let Some(p)=&self.active else {
+            return serde_json::json!({"configured":false,"efforts":[],"models":[]});
+        };
+        let (group,agent)=match p.provider {
+            Kind::Openai=>("key","OpenAI"),
+            Kind::Claude=>("key","Claude"),
+            Kind::Custom=>("key","Responses API"),
+            Kind::Local=>("local","AgenticOS"),
+            _=>("account",p.model.as_str()),
+        };
+        let efforts: Vec<String> = match p.provider {
+            Kind::Local => local_ai::profile(&p.model).map(|p| p.efforts.into_keys().collect()).unwrap_or_default(),
+            Kind::Codex | Kind::ClaudeCode | Kind::Antigravity | Kind::Claude => vec![],
+            _ => ["none","low","medium","high"].map(String::from).to_vec(),
+        };
+        let mut models = Vec::new();
+        if p.provider == Kind::Local {
+            for model in local_ai::catalog() {
+                if model.installed(std::path::Path::new("/var/lib/agenticos-local-ai"))
+                    && let Some(profile) = local_ai::profile(&model.alias)
+                {
+                    models.push(serde_json::json!({"id":model.id, "name":model.alias,
+                        "efforts":profile.efforts.into_keys().collect::<Vec<_>>()}));
+                }
             }
         }
+        serde_json::json!({"configured":true,"provider":p.provider.id(),"group":group,"agent":agent,
+            "model":p.model, "efforts":efforts, "models":models})
     }
-    Ok(serde_json::json!({"model":p.model, "efforts":efforts, "models":models}))
+}
+
+pub fn reply_profile() -> Result<Value> {
+    Ok(ProviderManager::current()?.profile())
 }
 
 pub fn path() -> PathBuf {
@@ -99,6 +222,12 @@ fn valid_model(s: &str) -> bool {
 impl Provider {
     fn validate(&self, need_model: bool) -> Result<Url> {
         let url = Url::parse(&self.base).context("API 網址無效")?;
+        if self.provider.account().is_some() {
+            let expected = self.provider.account_profile()?;
+            ensure!(self.key.is_empty() && self.base == expected.base && self.model == expected.model
+                && !self.cache_routing, "帳號供應商不接受 API 設定");
+            return Ok(url);
+        }
         if self.provider == Kind::Local {
             ensure!(
                 self.base == LOCAL_BASE
@@ -122,7 +251,7 @@ impl Provider {
         let canonical = match self.provider {
             Kind::Openai => Some("https://api.openai.com/v1"),
             Kind::Claude => Some("https://api.anthropic.com/v1"),
-            Kind::Custom | Kind::Local => None,
+            Kind::Custom | Kind::Local | Kind::Codex | Kind::ClaudeCode | Kind::Antigravity => None,
         };
         ensure!(
             canonical.is_none_or(|base| base == self.base.trim_end_matches('/')),
@@ -150,6 +279,7 @@ impl Provider {
 
     fn caption(&self) -> Result<String> {
         let label = match self.provider {
+            Kind::Codex | Kind::ClaudeCode | Kind::Antigravity => return Ok(self.model.clone()),
             Kind::Openai => "OpenAI".into(),
             Kind::Claude => "Claude".into(),
             Kind::Local => "Local AI".into(),
@@ -165,6 +295,7 @@ impl Provider {
 
     pub fn into_model(self, client: Http) -> Result<Box<dyn Model>> {
         Ok(match self.provider {
+            Kind::Codex | Kind::ClaudeCode | Kind::Antigravity => self.provider.account().unwrap().model(),
             Kind::Claude => Box::new(Claude::new(client, self.base, self.key, self.model)),
             Kind::Local => Box::new(Responses::local(
                 client.loopback()?,
@@ -438,13 +569,20 @@ pub fn setup(args: Vec<String>) -> Result<()> {
     let [action, scope, options @ ..] = args.as_slice() else {
         bail!("缺少供應商操作")
     };
+    #[cfg(target_os="linux")]
+    if matches!(action.as_str(), "account-login" | "account-run")
+        && scope == "installed" && options.len() == 1
+    {
+        let client = Kind::parse(&options[0])?.account().context("未知帳號供應商")?;
+        return client.interactive(action == "account-login");
+    }
     ensure!(
         options.is_empty()
             || action == "cache-routing"
             || (scope == "installed"
                 && matches!(
                     action.as_str(),
-                    "activate-local" | "prepare-local" | "local-model" | "local-profile"
+                    "activate-local" | "prepare-local" | "local-model" | "local-profile" | "remove-model"
                 )),
         "供應商操作參數不符"
     );
@@ -494,6 +632,10 @@ pub fn setup(args: Vec<String>) -> Result<()> {
             local_ai::status::read().write_ui(&mut out)?;
             for model in local_ai::catalog() {
                 model.list_entry(&mut out)?;
+                // 沿用對話模型選單的檔案判定，舊版桌面可忽略此附加記錄。
+                if model.installed(std::path::Path::new("/var/lib/agenticos-local-ai")) {
+                    writeln!(out, "local-installed\t{}", model.id)?;
+                }
             }
         }
         return Ok(());
@@ -508,6 +650,7 @@ pub fn setup(args: Vec<String>) -> Result<()> {
             println!("{}", serde_json::to_string(&read_local_id(options)?.profile())?);
             return Ok(());
         }
+        ("remove-model", "installed") => return model_removal::remove(options),
         ("local-model", "installed") => {
             read_local_id(options)?.manifest(io::stdout().lock())?;
             return Ok(());
@@ -565,8 +708,68 @@ pub fn setup(args: Vec<String>) -> Result<()> {
     ensure!(data.len() <= 8192, "設定太長");
     let fields: Vec<_> = data.split_terminator('\n').collect();
     let (kind, base, key, model, switch) = match (action.as_str(), fields.as_slice()) {
+        ("account-list", []) if scope == "installed" => {
+            std::thread::scope(|s| {
+                for target in [Kind::Codex, Kind::ClaudeCode, Kind::Antigravity] {
+                    s.spawn(move || {
+                        let client=target.account().unwrap();
+                        #[cfg(target_os="linux")]
+                        let managed=agents::managed(client);
+                        #[cfg(not(target_os="linux"))]
+                        let managed=false;
+                        println!("client\t{}\t{}\t{}",target.id(),client.desktop_login(),u8::from(managed));
+                    });
+                }
+            });
+            return Ok(());
+        }
+        #[cfg(target_os="linux")]
+        ("account-install" | "account-remove", [kind]) if scope=="installed" => {
+            let target=Kind::parse(kind)?;
+            let client=target.account().context("未知帳號供應商")?;
+            return if action=="account-install" { agents::install(client) }
+                else { agents::remove(&path,target,client) };
+        }
+        ("account-status", [kind]) if scope == "installed" => {
+            let client = Kind::parse(kind)?.account().context("未知帳號供應商")?;
+            println!("account\t{}",client.desktop_login());
+            return Ok(());
+        }
         ("activate", [kind, expected, choice]) => {
-            return Switch::parse(expected, choice)?.apply(&path, Kind::parse(kind)?, None);
+            let target = Kind::parse(kind)?;
+            if let Some(client) = target.account() {
+                ensure!(scope == "installed", "請先完成系統安裝");
+                #[cfg(target_os="linux")]
+                let _package=if unsafe {libc::geteuid()}==0 {
+                    Some(Switch::lock(Path::new("/usr/local/bin/.agenticos-agents"))?)
+                } else { None };
+                let login=client.desktop_login();
+                ensure!(login=="signed-in" || (login=="signed-out" && *choice=="keep"),
+                        "請先安裝官方 Agent，未登入時須保留原設定");
+                ensure!(client.desktop_runnable(),"Agent 無法啟動");
+                return Switch::parse(expected, choice)?.apply(&path, target, Some(target.account_profile()?));
+            }
+            let switch = Switch::parse(expected, choice)?;
+            if target == Kind::Local {
+                ensure!(scope == "installed" && local_ai::Feature::Chat.enabled(), "請先啟用本地對話");
+                let alias = local_ai::installed_alias().context("請先安裝本地對話模型")?;
+                // 使用者切至線上時可能曾移除本地設定。只允許系統設定檔沿用現有引擎憑證。
+                #[cfg(target_os = "linux")]
+                if path == Path::new("/etc/agenticos/provider.json") {
+                    let key = crate::local_ai_api::engine_key()?;
+                    let local = Provider {
+                        provider: Kind::Local,
+                        base: LOCAL_BASE.into(),
+                        model: alias.into(),
+                        key: key.to_string(),
+                        cache_routing: false,
+                    };
+                    return switch.apply(&path, target, Some(local));
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = alias;
+            }
+            return switch.apply(&path, target, None);
         }
         ("save-switch", [kind, base, key, model, expected, choice]) => {
             (*kind, *base, *key, *model, Switch::parse(expected, choice)?)
@@ -581,6 +784,7 @@ pub fn setup(args: Vec<String>) -> Result<()> {
         Kind::Openai => "https://api.openai.com/v1",
         Kind::Claude => "https://api.anthropic.com/v1",
         Kind::Custom => base,
+        Kind::Codex | Kind::ClaudeCode | Kind::Antigravity => bail!("請在官方 App 登入"),
         Kind::Local => bail!("請使用本地 AI 安裝程序"),
     };
     let p = Provider {
@@ -609,6 +813,7 @@ mod tests {
             Kind::Openai => "https://api.openai.com/v1",
             Kind::Claude => "https://api.anthropic.com/v1",
             Kind::Custom => "https://example.invalid/v1",
+            Kind::Codex | Kind::ClaudeCode | Kind::Antigravity => return provider.account_profile().unwrap(),
             Kind::Local => return new_local(),
         };
         Provider {
@@ -618,6 +823,34 @@ mod tests {
             model: "fixture-model".into(),
             key: format!("test-key-{}", provider.id()),
         }
+    }
+
+    #[test]
+    fn manager_routes_and_redacts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("provider.json");
+        let mut previous = None;
+        for (kind, group) in [(Kind::Openai,"key"),(Kind::Codex,"account"),
+            (Kind::ClaudeCode,"account"),(Kind::Antigravity,"account"),
+            (Kind::Claude,"key"),(Kind::Custom,"key"),(Kind::Local,"local")] {
+            Switch::default().apply(&path, kind, Some(fixture(kind)))?;
+            let manager = ProviderManager { active: Provider::load(&path)? };
+            let output = manager.profile();
+            assert_eq!(output["group"],group);
+            assert_eq!(output["provider"],kind.id());
+            assert!(output.get("key").is_none() && output.get("base").is_none());
+            assert!(!output.to_string().contains("test-key-"));
+            assert_ne!(Some(manager.revision()),previous);
+            previous = Some(manager.revision());
+            let backend = manager.connect(Http::new(Arc::new(AtomicBool::new(false)))?)?.unwrap();
+            assert_eq!(backend.kind,kind);
+            assert_eq!(backend.model,output["model"]);
+        }
+        let mut mixed=fixture(Kind::ClaudeCode);
+        mixed.key="unexpected".into();
+        assert!(mixed.validate(true).is_err());
+        assert_eq!(Profiles::load(&path)?.unwrap().retained[&Kind::Openai].key,"test-key-openai");
+        Ok(())
     }
 
     #[test]

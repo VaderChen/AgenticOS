@@ -11,10 +11,68 @@ const cases=[
   ['[{"id":1,"id":2}]','["],["]','[{"id":1,"id":2},"],["]'],
   ["{}","[]"],["[]","true"],["[]","[1,]"],["[1] []","[]"]
 ];
+const zipCases=[
+  ['["代號","價格"]','[9007199254740993,1e999]','[["代號",9007199254740993],["價格",1e999]]'],
+  ['[{"a":1,"a":2},[],null]','[false,1.0,1.0]','[[{"a":1,"a":2},false],[[],1.0],[null,1.0]]'],
+  ["[]","[]","[]"],["[]","[1]"],["[1,2]","[0]"],["{}","[]"],["[1]","[2,]"],
+  ["[".repeat(128)+"0"+"]".repeat(128),"[1]"]
+];
+const leftSet='[{"b":2,"a":1},null,null,9007199254740993,1.0,[3],false]';
+const rightSet='[1,{"a":1,"b":2},[3],true,1,true,9007199254740992]';
+const sets={
+  intersection:'[{"b":2,"a":1},[3]]',
+  difference:'[null,9007199254740993,1.0,false]',
+  union:'[{"b":2,"a":1},null,9007199254740993,1.0,[3],false,1,true,9007199254740992]',
+  "symmetric-difference":'[null,9007199254740993,1.0,false,1,true,9007199254740992]'
+};
 const op={op:"json_concat",pointer:"/a",right:{pointer:"/b"}};
 function cli(){
   const tmp=fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(),"concat-"));
   try{
+    for(const [text,right,want] of zipCases){
+      const path=tmp+"/zip";
+      fs.writeFileSync(path,right);
+      const proc=spawnSync(binary,["--json-tools","zip","-",path],{input:text,encoding:"utf8"});
+      assert.equal(proc.status===0,!!want,proc.stderr);
+      assert.equal(proc.stdout.trimEnd(),want||"");
+      if(!want)continue;
+      assert.equal(run(["--transform",JSON.stringify([{...op,op:"json_zip"}])],JSON.stringify({a:text,b:right})).trimEnd(),want);
+      assert.equal(JSON.parse(run(["--local-tool","json_zip",JSON.stringify({text,right})])).text,want);
+      for(const deferred of [false,true]){
+        const call={name:"json_zip",arguments:{text,right}};
+        const params=deferred?{name:"agenticos.call",arguments:{...call,steps:[{op:"json_zip",pointer:"/text",right:{pointer:"/text"}}]}}:call;
+        const input=[{id:1,method:"initialize",params:{protocolVersion:"2025-11-25"}},
+          {method:"notifications/initialized"},{id:2,method:"tools/call",params}]
+          .map(m=>JSON.stringify({jsonrpc:"2.0",...m})).join("\n")+"\n";
+        const reply=JSON.parse(run(["--mcp","--allow","json_zip",...(deferred?["--defer-tools"]:[])],input).trim().split("\n").pop());
+        const expected=deferred?run(["--transform",JSON.stringify([{...op,op:"json_zip"}])],JSON.stringify({a:want,b:want})).trimEnd():want;
+        assert.equal(reply.result.structuredContent?.text,expected,JSON.stringify(reply));
+      }
+    }
+    for(const [mode,want] of Object.entries(sets)){
+      const path=tmp+"/right";
+      fs.writeFileSync(path,rightSet);
+      assert.equal(run(["--json-tools",mode,"-",path],leftSet).trimEnd(),want);
+      const step={...op,op:"json_set",mode};
+      assert.equal(run(["--transform",JSON.stringify([step])],JSON.stringify({a:leftSet,b:rightSet})).trimEnd(),want);
+      const args={text:leftSet,right:rightSet,mode};
+      assert.equal(JSON.parse(run(["--local-tool","json_set",JSON.stringify(args)])).text,want);
+      for(const deferred of [false,true]){
+        const call={name:"json_set",arguments:args};
+        const params=deferred?{name:"agenticos.call",arguments:{...call,steps:[
+          {op:"json_set",pointer:"/text",right:{pointer:"/text"},mode:"intersection"}
+        ]}}:call;
+        const msgs=[{id:1,method:"initialize",params:{protocolVersion:"2025-11-25"}},
+          {method:"notifications/initialized"},{id:2,method:"tools/call",params}];
+        const input=msgs.map(m=>JSON.stringify({jsonrpc:"2.0",...m})).join("\n")+"\n";
+        const reply=JSON.parse(run(["--mcp","--allow","json_set",...(deferred?["--defer-tools"]:[])],input).trim().split("\n").pop());
+        assert.equal(reply.result.structuredContent?.text,want,JSON.stringify(reply));
+      }
+      assert.equal(spawnSync(binary,["--json-tools",mode,"-",path],{input:"{}"}).status,1);
+    }
+    for(const term of ["JSON 陣列交集","JSON array union","JSON 配列の差集合","JSON 배열 교집합"]){
+      assert.equal(JSON.parse(run(["--find-tools",term,"--json"])).matches[0].tool.name,"json_set",term);
+    }
     for(const [text,right,want] of cases){
       const path=tmp+"/left";
       fs.writeFileSync(path,text);
@@ -72,7 +130,30 @@ async function gui(){
           assert.equal(await page.inputValue("#result"),want||"");
           assert.equal(await page.isDisabled("#copy"),!want);
         }
-        assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        await page.selectOption("#direction","zip");
+        for(const [left,right,want] of zipCases){
+          await page.fill("#source",left);
+          await page.fill("#target",right);
+          await page.press("#target","Control+Enter");
+          assert.equal(await page.inputValue("#result"),want||"");
+          assert.equal(await page.isDisabled("#copy"),!want);
+        }
+        await page.fill("#source",leftSet);
+        await page.fill("#target",rightSet);
+        for(const [mode,want] of Object.entries(sets)){
+          await page.selectOption("#direction",mode);
+          assert.equal(await page.inputValue("#target"),rightSet);
+          await page.click("#generate");
+          assert.equal(await page.inputValue("#result"),want);
+          assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        }
+        await page.fill("#target","{}");
+        await page.click("#generate");
+        assert(await page.isDisabled("#copy"));
+        await page.fill("#target","[]");
+        await page.selectOption("#direction","intersection");
+        await page.press("#target","Control+Enter");
+        assert.equal(await page.inputValue("#result"),"[]");
         await page.selectOption("#direction","diff");
         assert.equal(await page.inputValue("#target"),"{}");
         for(const [mode,right,want] of [["diff","{}","[]"],["merge",'{"id":2}','{"id":2}'],["apply","[]","{}"]]){
@@ -83,7 +164,7 @@ async function gui(){
           assert.deepEqual(JSON.parse(await page.inputValue("#result")),JSON.parse(want));
         }
         await page.close();
-        console.log(engine.name(),locale,width,"串接與草稿切換通過");
+        console.log(engine.name(),locale,width,"配對、串接與草稿切換通過");
       }
     }finally{await browser.close();}
   }

@@ -3,9 +3,12 @@
 #include <stdint.h>
 #include <math.h>
 enum { DAY_W=1280,DAY_H=720,DAY_PIXELS=DAY_W*DAY_H, CLOUD_TILE=512 };
+enum { SKY_LEFT=192, SKY_RIGHT=1152, SKY_ROWS=400, SKY_WIDTH=SKY_RIGHT-SKY_LEFT,
+       SKY_FADE=26, SKY_DISTANCE=3*SKY_FADE };
 struct DayClouds {
   uint8_t noise[2][CLOUD_TILE*CLOUD_TILE];
   uint16_t sky[DAY_W];
+  uint8_t coverage[SKY_ROWS][SKY_WIDTH];
 };
 static float cloud_hash(unsigned x,unsigned y,unsigned seed) {
   uint32_t h=x*0x9e3779b1u+y*0x85ebca77u+seed;
@@ -47,12 +50,49 @@ static void cloud_layer(uint8_t *tile,unsigned seed) {
     for(unsigned x=0;x<CLOUD_TILE;x++)tile[y*CLOUD_TILE+x]=(uint8_t)(row[x]*248);
   }
 }
+// 垂直落差無法反映牆面與尖塔側邊的距離。沿輪廓兩向掃描，直走 3、斜走 4，
+// 只在初始化時計算距離和淡出曲線。畫面頂端仍是天空，不當作前景。
+static void cloud_feather(struct DayClouds *clouds) {
+  for(int y=0;y<SKY_ROWS;y++){
+    uint8_t *row=clouds->coverage[y];
+    for(int x=0;x<SKY_WIDTH;x++){
+      int height=clouds->sky[SKY_LEFT+x];
+      if(y>=height){row[x]=0;continue;}
+      int d=SKY_DISTANCE;
+      if(x && row[x-1]+3<d)d=row[x-1]+3;
+      if(y){
+        const uint8_t *prev=clouds->coverage[y-1];
+        if(prev[x]+3<d)d=prev[x]+3;
+        if(x && prev[x-1]+4<d)d=prev[x-1]+4;
+        if(x+1<SKY_WIDTH && prev[x+1]+4<d)d=prev[x+1]+4;
+      }
+      row[x]=d;
+    }
+  }
+  for(int y=SKY_ROWS-2;y>=0;y--){
+    uint8_t *row=clouds->coverage[y];
+    const uint8_t *next=clouds->coverage[y+1];
+    for(int x=SKY_WIDTH-2;x>0;x--){
+      int d=row[x];
+      if(!d)continue;
+      if(row[x+1]+3<d)d=row[x+1]+3;
+      if(next[x]+3<d)d=next[x]+3;
+      if(next[x-1]+4<d)d=next[x-1]+4;
+      if(next[x+1]+4<d)d=next[x+1]+4;
+      row[x]=d;
+    }
+  }
+  uint8_t ramp[SKY_DISTANCE+1];
+  for(int d=0;d<=SKY_DISTANCE;d++)
+    ramp[d]=(uint8_t)(SKY_FADE*cloud_smooth((float)d/SKY_DISTANCE)+.5f);
+  for(int y=0;y<SKY_ROWS;y++)
+    for(int x=0;x<SKY_WIDTH;x++)
+      clouds->coverage[y][x]=ramp[clouds->coverage[y][x]];
+}
 static void clouds_init(struct DayClouds *clouds,unsigned seed) {
   // 原片半尺寸的屋脊、十字架、鐘樓與山稜。邊緣朝天空內縮並柔化。
   static const int horizon[][2]={
-    {0,0},{105,0},{106,43},{107,49},{108,113},{159,137},{159,145},{151,148},
-    {151,174},{182,187},{214,186},{224,169},{224,125},{229,119},{229,105},
-    {224,98},{224,87},{235,78},{240,62},{244,78},{248,88},{249,98},
+    {0,0},{105,0},{106,43},{107,49},{108,113},{159,137},{160,174},{182,187},{214,186},{224,169},{224,125},{224,98},{224,87},{235,78},{240,57},{244,78},{248,88},{249,98},
     {250,105},{250,119},{254,126},{279,109},{284,92},{289,109},{336,195},
     {364,172},{378,160},{393,141},{407,129},{425,125},{465,113},{479,116},
     {513,110},{540,97},{568,99},{570,0},{640,0}};
@@ -64,6 +104,7 @@ static void clouds_init(struct DayClouds *clouds,unsigned seed) {
       clouds->sky[x]=h>0?h:0;
     }
   }
+  cloud_feather(clouds);
   for(unsigned l=0;l<2;l++)cloud_layer(clouds->noise[l],seed+l*91771);
 }
 static unsigned cloud_sample(const uint8_t *row,unsigned t) {
@@ -75,16 +116,16 @@ static void clouds_draw(const struct DayClouds *clouds,uint32_t *pixels,uint64_t
   unsigned sky=pixels[45*DAY_W+671],r=sky>>16&255,g=sky>>8&255,b=sky&255;
   unsigned light=(r+2*g+b)/4;
   unsigned tint[3]={(b*2+light+90)/4,(g+light*2+96)/4,(r*2+light+115)/4};
-  for(unsigned y=0;y<400;y++){
+  for(unsigned y=0;y<SKY_ROWS;y++){
     const uint8_t *a=clouds->noise[0]+((y*2)&511)*512;
     const uint8_t *brow=clouds->noise[1]+((y*3)&511)*512;
     unsigned wind=(unsigned)(ms*127/100),slow=(unsigned)(ms*53/100);
-    for(unsigned x=200;x<1148;x++){
-      if(y>=clouds->sky[x])continue;
+    for(unsigned x=SKY_LEFT;x<SKY_RIGHT;x++){
+      unsigned edge=clouds->coverage[y][x-SKY_LEFT];
+      if(!edge)continue;
       int f=cloud_sample(a,x*142+wind)*3+cloud_sample(brow,x*249+slow)-456;
       if(f<=0)continue;
-      unsigned edge=clouds->sky[x]-y;
-      unsigned opacity=(unsigned)(f>210?210:f)*(edge<26?edge:26)/37;
+      unsigned opacity=(unsigned)(f>210?210:f)*edge/37;
       uint32_t *p=&pixels[y*DAY_W+x],color=*p&0xff000000;
       for(unsigned c=0;c<3;c++){
         unsigned v=(*p>>(8*c))&255;

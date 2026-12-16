@@ -9,14 +9,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "用法  agenticos --plan-status [計畫識別碼] [--steps] [--watch [--until 條件] [--timeout 秒數]] [--json] [--data-dir 目錄]\n\
+const USAGE: &str = "用法  agenticos --plan-status [計畫識別碼] [--steps] [--watch [--until 條件 [--tool 工具名稱]] [--timeout 秒數]] [--json] [--data-dir 目錄]\n\
   指定識別碼可查看個別計畫，--steps 列出逐步狀態與證據參照，個別計畫的 JSON 預設含 steps。--watch 持續回報變更，直到指定計畫結束。\n\
   查清單時可加 --query 關鍵字與 --state 狀態。關鍵字比對目標、識別碼及步驟標題。用 tool:system_load 精確搜尋已回覆的工具。\n\
-  支援 all、active、attention、resumable、limited、failures、finished、retrying、drafting、ready、running、paused、question、done、cancelled。\n\
+  支援 all、active、attention、resumable、limited、failures、unresolved、repeated、regressed、recovered、finished、retrying、drafting、ready、running、paused、question、done、cancelled。\n\
   resumable 只列出能立即接續的暫停計畫。limited 表示須先處理回合上限。等待回答時請用 question。\n\
   failures 只列有失敗工具證據的計畫。搭配 --json 可取得首筆失敗參照，標題只比對有失敗紀錄的步驟。\n\
+  unresolved 只列未結束計畫的未完成步驟中，同一工具、路徑與參數最近一次可判定的結果仍失敗者。\n\
+  repeated 列出未完成步驟中同一呼叫最近兩次明確結果皆失敗的計畫。\n\
+  regressed 列出未完成步驟中同一呼叫曾成功、最新明確結果失敗的計畫。success_reference 指向最近成功，reading_reference 指向最新失敗。\n\
+  recovered 列出同一步驟同一呼叫曾失敗、最近明確結果為成功的計畫。JSON 的 failure_reference 和 reading_reference 分別指向失敗和成功證據。\n\
   --watch --json 以每行一份快照的 JSONL 格式輸出。\n\
   指定計畫可用 --until reading 等到新增工具證據，--until attention 等到需要操作，或 --until step 等到完成步數增加或需要操作。計畫結束時皆會停止。\n\
+  --until success 或 failure 只等待新增的成功或失敗證據。reading、success、failure 可搭配 --tool system_load 精確指定工具。\n\
   篩選清單可用 --until match 等到有結果，或 --until empty 等到清單為空。第一次讀取即檢查條件。\n\
   --timeout 指定追蹤秒數（1 至 86400）。逾時以非零狀態離開，不會取消計畫。";
 
@@ -32,6 +37,7 @@ pub(crate) struct PlanHit<'a> {
     pub(crate) plan: &'a Plan,
     step: Option<usize>,
     reading: Option<&'a super::Reading>,
+    prior_reading: Option<&'a super::Reading>,
 }
 
 #[derive(Serialize)]
@@ -45,11 +51,13 @@ struct MatchedStep<'a> {
     reading_reference: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failure_reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    success_reference: Option<String>,
 }
 
 impl<'a> PlanHit<'a> {
     pub(crate) fn unfiltered(plan: &'a Plan) -> Self {
-        Self { plan, step: None, reading: None }
+        Self { plan, step: None, reading: None, prior_reading: None }
     }
 
     fn matched_step(self) -> Option<MatchedStep<'a>> {
@@ -57,8 +65,11 @@ impl<'a> PlanHit<'a> {
         let reading_reference = self.reading.map(|r| super::evidence::reading_reference(self.plan, index, r));
         Some(MatchedStep {
             tool: self.reading.map(|r| r.command.as_str()),
-            failure_reference: self.reading.filter(|r| r.outcome() == Some(false))
-                .and_then(|_| reading_reference.clone()),
+            success_reference: self.prior_reading.filter(|r| r.outcome() == Some(true))
+                .map(|r| super::evidence::reading_reference(self.plan, index, r)),
+            failure_reference: self.prior_reading.filter(|r| r.outcome() == Some(false))
+                .map(|r| super::evidence::reading_reference(self.plan, index, r))
+                .or_else(|| self.reading.filter(|r| r.outcome() == Some(false)).and(reading_reference.clone())),
             reading_reference,
             step: index + 1,
             title: &self.plan.steps[index].title,
@@ -124,6 +135,10 @@ enum FilterState {
     Resumable,
     Limited,
     Failures,
+    Unresolved,
+    Repeated,
+    Regressed,
+    Recovered,
     Finished,
     Retrying,
     Exact(&'static str),
@@ -141,6 +156,10 @@ impl PlanFilter {
             "attention" => FilterState::Attention,
             "resumable" => FilterState::Resumable,
             "failures" => FilterState::Failures,
+            "recovered" => FilterState::Recovered,
+            "regressed" => FilterState::Regressed,
+            "repeated" => FilterState::Repeated,
+            "unresolved" => FilterState::Unresolved,
             "limited" => FilterState::Limited,
             "finished" => FilterState::Finished,
             "retrying" => FilterState::Retrying,
@@ -167,7 +186,8 @@ impl PlanFilter {
 
     pub(crate) fn find<'a>(&self, plan: &'a Plan, now: i64) -> Option<PlanHit<'a>> {
         let status_matches = match self.state {
-            FilterState::Failures | FilterState::All => true,
+            FilterState::Failures | FilterState::Recovered | FilterState::All => true,
+            FilterState::Unresolved | FilterState::Repeated | FilterState::Regressed => !matches!(plan.state, State::Done | State::Cancelled),
             FilterState::Active => matches!(plan.state, State::Drafting | State::Running),
             FilterState::Attention => matches!(plan.state, State::Ready | State::Paused),
             FilterState::Resumable => plan.next_action() == NextAction::Resume,
@@ -180,20 +200,78 @@ impl PlanFilter {
             return None;
         }
         let tool = self.query.strip_prefix("tool:").map(str::trim);
-        let failures_only = matches!(self.state, FilterState::Failures);
+        let repeated = matches!(self.state, FilterState::Repeated);
+        let regressed = matches!(self.state, FilterState::Regressed);
+        let unresolved = repeated || regressed || matches!(self.state, FilterState::Unresolved);
+        let recovered = matches!(self.state, FilterState::Recovered);
+        let failures_only = unresolved || recovered || matches!(self.state, FilterState::Failures);
         if tool.is_some() || failures_only {
             let match_plan = tool.is_some() || self.matches_plan(plan);
             return plan.steps.iter().enumerate().find_map(|(index, step)| {
+                if unresolved && step.result.is_some() {
+                    return None;
+                }
                 if !match_plan && !search_text(&step.title).contains(&self.query) {
                     return None;
                 }
                 // 批次中已回覆但尚未合併的證據也要能查到。兩個條件必須落在同一筆。
-                let reading = super::evidence::readings(plan, index).find(|r| {
-                    tool.is_none_or(|name| !name.is_empty() && (r.command.eq_ignore_ascii_case(name)
-                        || r.command.strip_prefix("cli.").is_some_and(|key| key.eq_ignore_ascii_case(name))))
-                        && (!failures_only || r.outcome() == Some(false))
-                })?;
-                Some(PlanHit { plan, step: Some(index), reading: Some(reading) })
+                let mut readings = super::evidence::readings(plan, index)
+                    .filter(|r| tool.is_none_or(|name| matches_tool(&r.command, name)));
+                let (reading, prior_reading) = if repeated {
+                    // 逆序找同一呼叫的最近兩筆明確結果。遇到成功就封住更舊的失敗。
+                    let mut latest = std::collections::BTreeMap::new();
+                    readings.rev().find_map(|r| {
+                        let ok = r.outcome()?;
+                        let key = (&r.command, &r.path, &r.arguments);
+                        if ok {
+                            latest.insert(key, None);
+                            return None;
+                        }
+                        match latest.entry(key) {
+                            std::collections::btree_map::Entry::Vacant(entry) => {
+                                entry.insert(Some(r));
+                                None
+                            }
+                            std::collections::btree_map::Entry::Occupied(entry) => {
+                                (*entry.get()).map(|reply| (reply, Some(r)))
+                            }
+                        }
+                    })?
+                } else if regressed {
+                    // 多組參數交錯時，依失敗時間選取，避免較晚成功過的舊問題搶先命中。
+                    let mut calls = std::collections::BTreeMap::new();
+                    for (order, r) in readings.enumerate() {
+                        let Some(ok) = r.outcome() else { continue };
+                        let key = (&r.command, &r.path, &r.arguments);
+                        let (success, failure) = calls.entry(key).or_insert((None, None));
+                        if ok {
+                            *success = Some(r);
+                            *failure = None;
+                        } else if success.is_some() {
+                            *failure = Some((order, r));
+                        }
+                    }
+                    let (success, (_, failure)) = calls.into_values()
+                        .filter_map(|(success, failure)| Some((success, failure?)))
+                        .max_by_key(|(_, (order, _))| *order)?;
+                    (failure, success)
+                } else if unresolved || recovered {
+                    // 每個呼叫只記住最新明確結果。若成功後又失敗，較早的成功不能當作恢復證據。
+                    let mut latest = std::collections::BTreeMap::new();
+                    readings.rev().find_map(|r| {
+                        let ok = r.outcome()?;
+                        let key = (&r.command, &r.path, &r.arguments);
+                        let success = *latest.entry(key).or_insert(ok.then_some(r));
+                        match (ok, success) {
+                            (false, Some(reply)) if recovered => Some((reply, Some(r))),
+                            (false, None) if unresolved => Some((r, None)),
+                            _ => None,
+                        }
+                    })?
+                } else {
+                    (readings.find(|r| !failures_only || r.outcome() == Some(false))?, None)
+                };
+                Some(PlanHit { plan, step: Some(index), reading: Some(reading), prior_reading })
             });
         }
         if self.matches_plan(plan) {
@@ -201,7 +279,7 @@ impl PlanFilter {
         }
         // 只搜尋標題。每份計畫取最早的命中，讓分頁游標仍對應唯一的計畫。
         let index = plan.steps.iter().position(|s| search_text(&s.title).contains(&self.query))?;
-        Some(PlanHit { plan, step: Some(index), reading: None })
+        Some(PlanHit { plan, step: Some(index), reading: None, prior_reading: None })
     }
 
     fn matches_plan(&self, plan: &Plan) -> bool {
@@ -217,11 +295,18 @@ fn search_text(text: &str) -> String {
         .to_lowercase()
 }
 
+fn matches_tool(command: &str, name: &str) -> bool {
+    !name.is_empty() && (command.eq_ignore_ascii_case(name)
+        || command.strip_prefix("cli.").is_some_and(|key| key.eq_ignore_ascii_case(name)))
+}
+
 #[derive(Clone, Copy)]
 enum Until {
     Attention,
     Step,
     Reading,
+    Success,
+    Failure,
     Match,
     Empty,
 }
@@ -229,6 +314,7 @@ enum Until {
 #[derive(Default)]
 struct Options {
     until: Option<Until>,
+    tool: Option<String>,
     timeout: Option<Duration>,
     id: Option<String>,
     directory: Option<PathBuf>,
@@ -252,10 +338,18 @@ impl Options {
                         Some("attention") => Until::Attention,
                         Some("step") => Until::Step,
                         Some("reading") => Until::Reading,
+                        Some("success") => Until::Success,
+                        Some("failure") => Until::Failure,
                         Some("match") => Until::Match,
                         Some("empty") => Until::Empty,
-                        _ => bail!("--until 需要 attention、step、reading、match 或 empty"),
+                        _ => bail!("--until 需要 attention、step、reading、success、failure、match 或 empty"),
                     });
+                }
+                "--tool" if options.tool.is_none() => {
+                    let name = args.next().context("--tool 缺少工具名稱")?;
+                    ensure!(!name.is_empty() && !name.starts_with('-') && !name.contains(char::is_whitespace),
+                        "--tool 需要單一工具名稱");
+                    options.tool = Some(name);
                 }
                 "--timeout" if options.timeout.is_none() => {
                     let seconds = args.next().and_then(|s| s.parse::<u64>().ok())
@@ -290,8 +384,11 @@ impl Options {
         }
         ensure!(options.watch || (options.timeout.is_none() && options.until.is_none()),
             "--until 和 --timeout 需搭配 --watch");
+        ensure!(options.tool.is_none() || matches!(options.until,
+            Some(Until::Reading | Until::Success | Until::Failure)),
+            "--tool 需搭配 --until reading、success 或 failure");
         match options.until {
-            Some(Until::Step | Until::Reading | Until::Attention) => ensure!(options.id.is_some(), "請提供計畫識別碼"),
+            Some(Until::Step | Until::Reading | Until::Success | Until::Failure | Until::Attention) => ensure!(options.id.is_some(), "請提供計畫識別碼"),
             Some(Until::Match | Until::Empty) => ensure!(options.filter.is_some(), "請用 --query 或 --state 篩選清單"),
             None => {}
         }
@@ -513,12 +610,28 @@ fn render(
         let mut status = Status::from_plan(plan, now, options.json || options.steps);
         observed.observe(&status);
         let baseline = *initial.steps.get_or_insert(status.steps_complete);
-        if matches!(options.until, Some(Until::Reading)) {
-            let refs = super::evidence::reading_refs(plan, baseline);
-            if let Some(seen) = &mut initial.readings {
-                status.new_readings = refs.filter(|r| seen.insert(r.clone())).collect();
-            } else {
-                initial.readings = Some(refs.collect());
+        if let Some(condition @ (Until::Reading | Until::Success | Until::Failure)) = options.until {
+            // 批次結果合併後位置會改變。依步驟和內容去重，只判讀新增證據。
+            let first = initial.readings.is_none();
+            let seen = initial.readings.get_or_insert_with(Default::default);
+            for index in baseline..plan.steps.len() {
+                for reading in super::evidence::readings(plan, index) {
+                    if options.tool.as_deref().is_some_and(|name| !matches_tool(&reading.command, name)) {
+                        continue;
+                    }
+                    let reference = super::evidence::reading_reference(plan, index, reading);
+                    if !seen.insert(reference.clone()) || first {
+                        continue;
+                    }
+                    let matched = match condition {
+                        Until::Success => reading.outcome() == Some(true),
+                        Until::Failure => reading.outcome() == Some(false),
+                        _ => true,
+                    };
+                    if matched {
+                        status.new_readings.push(reference);
+                    }
+                }
             }
         }
         observed.stop = !status.new_readings.is_empty()

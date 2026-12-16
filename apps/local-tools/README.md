@@ -4,6 +4,19 @@
 
 時間戳轉換可輸入 Unix 秒、毫秒、含時區的 RFC 3339、ISO 週日期或年序日。週日期的最後一位從星期一的 1 算到星期日的 7。年序日從 001 起算。兩者都以 UTC 午夜換算。舉例來說，2021 年 1 月 1 日是星期五，仍屬於 2020 年最後一週，因此 `2020-W53-5` 與 `2021-001` 表示同一天。含時區的時間會先換成 UTC 再計算日期。
 
+## 用途搜尋
+
+桌面工具目錄、Agent 和 `--find-tools` 共用排序。查詢可同時寫出動作和對象，兩者之間可以穿插其他文字。搜尋只會列出工具，不會執行操作。
+
+```sh
+agenticos --find-tools '移除照片檔名的前綴' --limit 3
+agenticos --find-tools 'Git 歷史排除合併' --limit 3
+agenticos --find-tools '東京和倫敦什麼時候能開會' --limit 3
+agenticos --find-tools '預覽簡報物件交換位置' --limit 3
+```
+
+批次改名先找 `host_rename_preview`。簡報排列可加「預覽」、「另存」或「寫回」指定操作。要查一個確定的工具，使用完整識別碼，例如 `cli.host_rename_preview`。若它不存在或無法使用，精確查詢會回傳空清單。
+
 ## 排版與角度換算
 
 「長度」可換算印刷點數 `pt`、派卡 `pc` 與 CSS 像素 `csspx`。1 英吋等於 72 點、6 派卡或 96 CSS 像素。CSS 像素是版面單位，實際螢幕像素數取決於顯示縮放。
@@ -17,6 +30,15 @@
 在「單位換算」選「體積」，依量具的標示選擇容量。茶匙 `tsp5` 為 5 mL，大匙 `tbsp15` 為 15 mL。量米杯 `cup180` 為 180 mL，另有 `cup200`、`cup240` 和 `cup250`。美制杯 `cupUS` 是 8 美制液量盎司 `flozUS`。換算體積時請勿把重量盎司 `oz` 當成液量盎司。
 
 例如 1.5 量米杯等於 270 mL。CLI 可執行 `agenticos --calculate 'convert(1.5,cup180,mL)'`。Agent 或 MCP 可呼叫 `calculate` 並傳入 `{"expression":"convert(1.5,cup180,mL)"}`。
+
+## 查看程序的缺頁排行
+
+| Linux 指令 | MCP 工具 | 累計次數 |
+| --- | --- | --- |
+| `agenticos-monitor processes --major-faults --json` | `top_major_fault_processes` | `majflt` 需要 I/O 的缺頁 |
+| `agenticos-monitor processes --minor-faults --json` | `top_minor_fault_processes` | `minflt` 無需 I/O 的缺頁 |
+
+兩個工具均傳入 `{}`。結果按程序啟動後的累計次數由多至少列出前十個可讀取的程序，同分時按 PID 遞增。計數不含已回收子程序的缺頁。若要判斷最近的活動，請在兩次取樣中比對相同 `pid` 和 `start_ticks` 的差值。程序掉出前十名時，不能將缺少的讀值視為零。
 
 ## 查看程序的虛擬記憶體排行
 
@@ -106,14 +128,39 @@ agenticos --local-tool system.uname '{}'
 
 文字統計以 Unicode 碼位計數，詞以空白分隔，空白行分隔段落。時間來源 `from` 支援 `s`、`ms`、`rfc3339`、`iso_week`、`ordinal`，精度到毫秒。
 
+## 傳輸估算
+
+開啟「單位換算」，從類別選擇「傳輸估算」。先選擇要推算的項目，再輸入另外兩項。更換輸出單位可查看相同結果的其他表示方式。例如 1 GB 的檔案，標稱速率 100 Mbps，可用頻寬比例為 80% 時，每秒可傳 10 MB，預估需 100 秒。畫面另顯示時、分、秒，未滿一秒的尾數進位。
+
+估算假設傳輸速率固定，不會連網測速。若填入的是實測速率，比例請用 100，避免重複扣除損耗。容量可用 GB 或 GiB 等單位，速率區分 Mbps、MB/s 與 MiB/s，時間可用 ms、s、min、h 或 d。數值必須大於零。
+
+```sh
+agenticos --calculate --transfer 1 GB 100 Mbps 80
+agenticos --calculate --transfer 1 GiB 2 min
+agenticos --calculate --transfer 16 MiB/s 2 min 50
+```
+
+三行依序推算時間、所需標稱速率和能傳送的容量。CLI 省略最後的百分比時採用 100。MCP 及本機工具使用 `estimate_transfer`，五個欄位都填字串，例如 `{"a":"1","unit_a":"GB","b":"100","unit_b":"Mbps","percent":"80"}`。結果的 `solved` 標示推算項目，`bytes` 和 `seconds` 是容量與時間，`rate_bps` 與 `effective_bps` 分別為標稱及可用位元速率。
+
 ## 單位換算
 
-桌面「單位換算」支援長度、質量、體積、時間、資料大小、面積、速度、溫度、傳輸速率、頻率、功率、能量和壓力。選好類別和兩個單位後，按「⇄」可對調來源和目標。原生計算機的換算頁可用左右箭頭或 Page Up、Page Down 切換常用組合。
+選「油耗」可換算每公升公里數、每百公里用量、美制及英制每加侖英里數。選「電耗」可換算每度電公里數、每百公里度數、每公里瓦時和每度電英里數。里程與用量互換時，請輸入大於零的數值。
+
+```sh
+agenticos --calculate 'convert(600/30,km/L,L/100km)'
+agenticos --calculate 'convert(5,km/kWh,Wh/km)'
+```
+
+第一個範例用 30 公升行駛 600 公里，換算為每百公里 5 公升。第二個範例每度電可行駛 5 公里，相當於每公里 200 瓦時。Agent 可將相同算式放入本機 MCP 工具 `calculate` 的 `expression` 欄位。
+
+桌面「單位換算」支援長度、質量、體積、時間、資料大小、面積、速度、溫度、傳輸速率、頻率、功率、能量、壓力、角度、油耗和電耗。選好類別和兩個單位後，按「⇄」可對調來源和目標。原生計算機的換算頁可用左右箭頭或 Page Up、Page Down 切換常用組合。
 
 單位區分大小寫。網路速率的 Mbps 表示每秒百萬位元，MB/s 表示每秒百萬位元組，MiB/s 則以每秒 1,048,576 位元組為單位。1000 Mbps 的理論值為 125 MB/s，實際傳檔還會受協定開銷等因素影響。
 
 | 類別 | 支援單位 | 算式 | 結果 |
 | --- | --- | --- | --- |
+| 油耗 | km/L、L/100km、mpgUS、mpgUK | `convert(20,km/L,L/100km)` | 5 L/100km |
+| 電耗 | km/kWh、kWh/100km、Wh/km、mi/kWh | `convert(200,Wh/km,kWh/100km)` | 20 kWh/100km |
 | 傳輸速率 | bps、kbps、Mbps、Gbps、Tbps、B/s、KB/s、MB/s、GB/s、KiB/s、MiB/s、GiB/s | `convert(8,MiB/s,Mbps)` | 67.108864 Mbps |
 | 頻率 | Hz、kHz、MHz、GHz、THz | `convert(2.4,GHz,MHz)` | 2400 MHz |
 | 功率 | mW、W、kW、MW、GW | `convert(1250,W,kW)` | 1.25 kW |
@@ -126,6 +173,20 @@ agenticos --local-tool system.uname '{}'
 agenticos --calculate 'convert(1000,Mbps,MB/s)'
 agenticos --local-tool calculate '{"expression":"convert(1000,Mbps,MB/s)"}'
 ```
+
+## 找共同上班時段
+
+世界時鐘加入至少兩個城市後，用底部的「−」「+」或鍵盤減號、加號鍵調整會議長度。預設 30 分鐘，每次增減 15 分鐘，範圍為 15 至 540 分鐘。點分鐘數可重設為 30 分鐘。
+
+按「找共同時段」或 F3，從目前時間或預覽時間開始，往後七天尋找第一段足夠長的共同上班時間。找到後，所有城市會顯示會議開始時間。按「下一時段」或再次按 F3，會從該會議結束時間起找下一段。調整長度後再搜尋會從畫面上的時間重新計算。按「現在」返回。只比對清單中的城市，本機時區也需要加入才會列入計算。
+
+各地採週一至週五 09:00 至 18:00，以當日的時區規則換算。起點有不足一分鐘的零頭時，往後取到整分鐘。這項查詢不讀取行事曆或國定假日，也不建立活動。
+
+```sh
+agenticos --world-clock meeting 2026-03-07T08:00:00Z 30 Europe/London America/New_York --json
+```
+
+CLI 省略城市時沿用桌面清單。MCP 和本機工具 `find_meeting_time` 接受 `{"at":"2026-03-07T08:00:00Z","minutes":"30","cities":"Europe/London,America/New_York"}`，可指定 1 至 540 分鐘及 1 至 12 個城市。回覆的 `slot` 含 UTC 起訖時間及各地日期、時間和偏移，沒有共同時段時為 `null`。
 
 ## 跨時區換算
 
@@ -321,6 +382,8 @@ agenticos --local-tool text_patch '{"text":"old\n","patch":"--- a/text\n+++ b/te
 | 加入天氣卡片 | `agenticos --widgets show weather` | `desktop_set_widget`，`{"action":"show","id":"weather"}` |
 | 移動並縮放天氣卡片 | `agenticos --widgets place weather 2 1 4 2` | `desktop_place_widget`，`{"id":"weather","col":"2","row":"1","cols":"4","rows":"2"}` |
 | 隱藏天氣卡片 | `agenticos --widgets hide weather` | `desktop_set_widget`，`{"action":"hide","id":"weather"}` |
+| 查詢目前及可用的輸入法 | `agenticos --language-settings --json` | `desktop_language_settings`，無參數 |
+| 切換智慧注音並確認結果 | `agenticos --language-settings set-input smart-zhuyin --json` | `desktop_set_input_method`，`{"method":"smart-zhuyin"}` |
 | 查詢螢幕鍵盤 | `agenticos --on-screen-keyboard status --json` | `desktop_onscreen_keyboard`，無參數 |
 | 顯示螢幕鍵盤 | `agenticos --on-screen-keyboard show` | `desktop_set_onscreen_keyboard`，`{"action":"show"}` |
 | 隱藏螢幕鍵盤 | `agenticos --on-screen-keyboard hide` | `desktop_set_onscreen_keyboard`，`{"action":"hide"}` |
@@ -392,6 +455,18 @@ agenticos --local-tool json_compare_records '{"before":"[{\"id\":\"A\",\"qty\":2
 
 MCP 使用同名工具和相同參數。`pointer` 指向待比對的陣列，空字串代表整份文件。`key` 指向每筆資料的唯一字串或整數，數字 `1` 和字串 `"1"` 視為不同識別值。缺少識別欄位、值重複或型別不符時會拒絕比對。每頁最多四項差異，將 `next_offset` 轉成字串作為下一次的 `offset`，直到值為 `null`。若兩次結果已存在解鎖桌面的同一對話中，可改用 `desktop.compare_tool_records` 傳入兩筆參照和 `source`，免去重傳資料。
 
+### 用多個欄位辨識同一筆資料
+
+若單一欄位會重複，可將 2 至 4 個不同的 JSON Pointer 組成陣列，再以 JSON 文字傳給 `key`。例如比對同一台主機、同一次開機期間的程序清單，使用 PID 和啟動時間可避免把重用 PID 的新程序誤認為舊程序。
+
+```sh
+agenticos --tool-log --result "$NEW_REF" --compare "$OLD_REF" --source stdout --key '["/pid","/start_ticks"]' --json
+```
+
+將兩個變數設為同一對話中前後兩次工具結果的參照。上例假設兩筆 `stdout` 都是 JSON 陣列。若陣列位於物件的 `items` 欄位，再加上 `--pointer /items`。桌面 Agent 的 `desktop.compare_tool_records` 與本機 MCP 的 `json_compare_records` 也接受同樣的 `key` 字串。
+
+組合後的識別值必須唯一，`row.key` 會依指定順序列出各欄位值。路徑陣列文字最多 256 位元組，識別值序列化後最多 128 位元組。前後都是整數時，`integer_delta` 以十進位字串表示後值減前值，保留 64 位元計數器的精度。新增、移除、浮點數和字串不計差額。若比較的是排行榜，新增或移除只代表進出清單，無法單憑這點確認程序啟停。
+
 ## 文字編輯器的行操作
 
 - `Ctrl+J` 合併目前行與下一行。選取多行時，只合併選取範圍內的行。接縫的空格和定位字元會縮成一個空格，空白行不會增加分隔空格。
@@ -422,14 +497,42 @@ agenticos --editor-lines join "$edit_token"
 | --- | --- |
 | `insert-above`、`insert-below` | 在選取範圍上方或下方插入新行，快捷鍵為 Ctrl+Shift+Enter、Ctrl+Enter |
 | `indent`、`outdent` | 增加或減少整行縮排，快捷鍵為 Ctrl+]、Ctrl+[ |
+| `toggle-comment` | Ctrl+/ 切換行註解。依檔名選用 `//`、`#` 或 `--`，未命名草稿使用 `//`，無對應規則時保留原文 |
+| `natural-asc`、`natural-desc` | Ctrl+Shift+1 自然升冪、Ctrl+Shift+2 自然降冪。半形數字依數值比較，檔案2 排在檔案10 前，等值保留原順序 |
+| `sort-asc`、`sort-desc` | Ctrl+Shift+U 升冪、Ctrl+Shift+D 降冪排列選取行 |
+| `reverse` | Ctrl+Shift+R 反轉選取行順序 |
+| `unique` | Ctrl+Shift+B 移除重複行，依原順序保留各行第一次出現的位置 |
+| `trim-end` | Ctrl+Shift+J 移除行尾半形空格與 Tab，保留換行 |
 | `join`、`delete` | 合併行、刪除整行 |
 | `move-up`、`move-down` | 向上、向下移動整行 |
 | `copy-up`、`copy-down` | 在上方、下方複製整行 |
 | `undo`、`redo` | 復原、重做最近一次編輯，包含使用者手動編輯 |
 
-未選取文字時以游標所在行為準。若選取剛好結束在下一行行首，該行不列入範圍。向上插行沿用首行縮排，向下插行沿用末行縮排，游標停在新行的縮排後。原文和剪貼簿維持不變。取代面板開啟時，Ctrl+Enter、Ctrl+Shift+Enter 仍執行取代。增加縮排會在非空行開頭插入一個 Tab，減少縮排會移除一個 Tab 或最多四個前導空格。每次操作可一次復原。
+排序、反轉與移除重複行需要選取至少兩行。除自然排序中的數字段外，以 UTF-8 位元組順序比較，區分大小寫、縮排和行尾空白，換行符號不參與比較。操作後維持整行選取，可繼續處理。若結果與原文相同，編輯器不建立復原紀錄，CLI 與 MCP 會回報未執行。
+
+其他操作未選取文字時以游標所在行為準。若選取剛好結束在下一行行首，該行不列入範圍。向上插行沿用首行縮排，向下插行沿用末行縮排，游標停在新行的縮排後。原文和剪貼簿維持不變。取代面板開啟時，Ctrl+Enter、Ctrl+Shift+Enter 仍執行取代。增加縮排會在非空行開頭插入一個 Tab，減少縮排會移除一個 Tab 或最多四個前導空格。每次操作可一次復原。
+
+註解與行尾清理只處理游標行或選取涵蓋的整行。選取結束在下一行行首時，該行維持原狀。切換註解時會略過空白行和檔首的 `#!` 直譯器宣告。若所有有效行都有註解，移除一層，否則每行都加一層。可用一次 `undo` 還原。行尾空格可能影響 Markdown 換行，請先確認範圍。
 
 成功時回傳新的位置、選取統計與編輯代碼，不會儲存檔案或回傳內文。文件、游標或選取範圍改變後，請重新核對位置。若回覆中斷，不要直接重送操作。舊版桌面仍可查詢位置，沒有編輯代碼時無法執行行操作。
+
+## 篩選 Git 歷史
+
+在 Git 工作樹視窗開啟「提交紀錄」，點選篩選按鈕，或按 Tab 與 Shift+Tab 切換。這些查詢從目前的 HEAD 往回追蹤，只讀取本機紀錄。
+
+| 篩選 | 適用情境 |
+| --- | --- |
+| `first-parent` | 沿第一個父提交查看主線，保留主線上的合併紀錄。 |
+| `merges` | 只看有兩個以上父提交的合併紀錄。 |
+| `no-merges` | 排除合併紀錄，保留已合併分支的個別提交。 |
+| `roots` | 找出沒有父提交的歷史起點。合併獨立歷史後可能有多個起點，淺層複製則可能只看到本機歷史的邊界。 |
+
+```sh
+agenticos --git-history "$PWD" --filter no-merges
+agenticos --git-history "$PWD" --filter roots
+```
+
+MCP 呼叫 `host_git_history_filter` 時，將工作樹內的絕對目錄填入 `path`，將 `{"filter":"no-merges"}` 作為 JSON 字串填入 `request`。每頁最多 16 筆。若 `next_start` 有值，下一次在 `request` 中保留原本的 `filter`，帶入第一頁的 `anchor`，並以 `next_start` 作為 `start`。這樣翻頁期間即使分支有新提交，也能接續原本的歷史。
 
 ## 批次更名預覽
 
@@ -440,6 +543,14 @@ echo '{"mode":"number","text":"旅行","start":"001","position":"after","names":
 ```
 
 範例依清單順序產生「旅行-001.jpg」和「旅行-002.jpg」。`before` 會把編號放在前面。其他模式包括 `prefix` 加前綴、`suffix` 加後綴和 `replace` 將 `text` 換成 `replacement`。檔案保留最後一段副檔名，資料夾使用完整名稱。
+
+在檔案管理員多選項目後按 F2，選「移除前綴」或「移除後綴」。輸入要移除的文字，先預覽再套用。對應的 `strip_prefix` 和 `strip_suffix` 只移除一次完全相符的文字，區分大小寫。檔名中間的文字保留，資料夾比對完整名稱。若移除後主檔名為空，整批暫停套用。
+
+例如下列預覽會將「報告-副本.pdf」改為「報告.pdf」，保留「報告-副本-定稿.pdf」。
+
+```sh
+echo '{"mode":"strip_suffix","text":"-副本","names":["報告-副本.pdf","報告-副本-定稿.pdf"]}' | agenticos --files rename-preview-json "$HOME/Documents"
+```
 
 `rows` 逐項列出 `old`、`new` 和 `state`。有名稱衝突、無效名稱、來源缺失或全部維持原名時，`token` 為空值。預覽不會寫入檔案。
 
@@ -618,6 +729,12 @@ Linux 確認系統電池正在放電時，活動監視器的「資源壓力」�
 
 調度器保留更嚴格的 CPU、熱區和記憶體等限制，讓已派送的工作完成。接上外部電源或開始充電時解除電池限制。每個程序最多快取電量兩秒。系統會略過標示為周邊的電池，若有多顆系統電池，則用總剩餘能量除以總滿充能量。缺少必要讀值或無法判定供電狀態時省略百分比，維持其他調度規則。
 
+### 短時間資源等待
+
+在支援 PSI 的 Linux 上，透過同一條 MCP 連線每秒呼叫一次 `system_pressure`，從第二次開始可查看 `agent_dispatch.load.recent_wait_pct`。其中 `window_ms` 是取樣間隔，`cpu`、`memory`、`io` 是期間至少一項工作因該資源而等待的時間百分比。CPU 等待率與 CPU 使用率是不同指標。
+
+調度器在取樣間隔小於 500 毫秒時沿用上次結果，超過 2 秒則重新建立基準。CPU、記憶體、I/O 等待率任一達到各自的 50%、10%、30% 時，新一批唯讀工作的並行上限減半並向上取整。達到 80%、20%、60% 時，上限降為一個。若其他限制更嚴格，採用較低的上限。短暫等待不會中斷執行中的工作或調整模型推論執行緒。
+
 ### 群組記憶體事件
 
 Linux 上的常駐服務也會比較目前 cgroup v2 的 [記憶體事件計數](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files)。只讀取本層的 `memory.events.local`。首次讀取或間隔超過 10 秒時重新建立基準，避免把歷史事件當成新壓力。缺少這個檔案時，仍依可用記憶體、配額與等待率調度。
@@ -682,7 +799,17 @@ agenticos --mcp --allow table_query,table_tools,text_stats,desktop.find_tools,de
 agenticos --local-tool --check uuid_generate '{"version":"v4","count":"2","format":"standard"}'
 ```
 
-也可把最後一個參數換成 `-`，從標準輸入讀取 JSON。預檢會核對當下可用的工具和參數規格，成功時回傳 `schema_valid: true`、`dispatched: false`，不執行目標工具。規格不符時以非零狀態結束，診斷 JSON 寫至標準錯誤。字串內容、檔案權限和執行結果仍要等正式呼叫才能確認。
+也可把最後一個參數換成 `-`，從標準輸入讀取 JSON。預檢會核對當下可用的工具和參數規格，成功時回傳 `schema_valid: true`、`dispatched: false`，不執行目標工具。規格不符時以非零狀態結束，診斷 JSON 寫至標準錯誤。工具若要求內嵌 JSON，預檢也會確認 `request` 的 JSON 語法與最外層型別。內容是否符合業務規則、檔案權限和執行結果仍要等正式呼叫才能確認。
+
+### 在按需 MCP 預檢工具
+
+啟用 `--defer-tools` 後，可在 `agenticos.call` 的外層 `arguments` 內加上布林值 `check_only: true`，與目標工具的 `name`、`arguments` 和選填的 `steps` 同層。以下是 `tools/call` 的 `params` 範例。
+
+```json
+{"name":"agenticos.call","arguments":{"check_only":true,"name":"json_tools","arguments":{"mode":"compact","text":"[1,2]"},"steps":[{"op":"select","pointer":"/text"}]}}
+```
+
+成功時 `structuredContent` 包含 `schema_valid: true`、`execution_state: "not_dispatched"` 與 `dispatched: false`。有提供轉換步驟時，`steps_checked` 會列出已檢查結構的步驟數。預檢不執行目標或轉換，因此不保證文字能解析、檔案能讀寫或結果含指定欄位。省略旗標或設為 `false` 會正式執行，並重新核對權限和規格。字串 `"true"` 和數字 `1` 都會被拒絕。
 
 ### 依回覆修正工具參數
 
@@ -691,6 +818,9 @@ agenticos --local-tool --check uuid_generate '{"version":"v4","count":"2","forma
 - `expected_object` 為真時，將參數改為 JSON 物件。按需模式要修改的是內層 `arguments`。
 - `missing` 列出必填但未提供的欄位，`non_string` 列出需要改為字串的欄位。
 - `invalid_choices` 依欄位列出允許選項。`unexpected_count` 是多餘欄位數，可對照 `inputSchema.properties` 移除。
+- `invalid_json.request` 指出字串內的 JSON 問題。`invalid_syntax` 會附上解析器回報的行號 `line` 與位元組欄位 `column`。`expected_object` 表示需要物件，`string_instead_of_object` 表示解析後仍是字串，請檢查是否多做了一次 JSON 編碼。工時工具仍接受 TSV、班次陣列或報表物件，Office 與試算表保留空字串的預設參數。
+- `duplicate_key` 表示同一物件內有重複鍵，包含解碼後相同的 Unicode 逸出寫法。`line` 與 `column` 指向第二次出現的鍵名結尾（從 1 起算，欄位以 UTF-8 位元組計）。請先確認要保留的值。此檢查適用於工具的 JSON `request`，不限制 JSON 工具要處理的 `text` 原文。
+- `suggested_choices` 只在選項拼法有唯一對應時出現。例如 `Left_Main` 可對應 `left-main`。這是來自工具規格的建議，仍須核對意圖後自行重送。
 
 例如呼叫 `uuid_generate` 時若傳入 `{"version":"4","count":2}`，需要補上格式、把數量改為字串，並選用支援的版本。修正後可傳入 `{"version":"v4","count":"2","format":"standard"}`。診斷不回傳輸入值或多餘欄位名稱。
 
@@ -920,7 +1050,9 @@ agenticos --local-tool desktop.open_app '{"id":"studio.notebook"}'
 
 安裝 Playwright、Chromium 與 WebKit 後，執行 `node tests/local_tools_smoke.cjs target/debug/agenticos` 可比對桌面和 CLI 結果，並檢查 MCP 的工具探索、分頁與呼叫。
 
-## Word 與 PowerPoint 段落行距
+## Word 與 PowerPoint 段落行距和縮排
+
+在「常用」選擇首行縮排或懸掛縮排。CLI 和 MCP 可在段落編輯項目加入 `indentFirst`，接受 -72 到 72 的整數點數字串。正值內縮，負值凸出，`"0"` 對齊其他行，`"inherit"` 恢復繼承。以書目為例，`"indentLeft":"18","indentFirst":"-18"` 會讓後續各行比首行內縮 18 點。[段落設定與完整範例](../../docs/office-paragraph-spacing.md)
 
 開啟 DOCX 或 PPTX，選取要編輯的段落，在「常用」工具列的「行距」選單選擇 1、1.15、1.5 或 2 倍。行距套用至整個段落，選取一部分文字也一樣。可復原或重做，並在存檔前預覽。選「繼承」可移除段落直接設定的行距，改由文件樣式決定。這不會清除段前與段後間距。
 
@@ -963,6 +1095,49 @@ printf '%s' '{"statistics":true,"part":2}' | agenticos --office read /home/agent
 
 命令列可用 `agenticos --media-queue seek-time 1:23.5 --json`。本機 MCP 的 `media_seek` 接受 `{"position_ms":"1:23.5"}` 或原有的 `{"position_ms":"83500"}`。先用 `desktop_media_status` 確認可定位，回傳 `observed` 為真才代表已確認位置。
 
+### 插入 PowerPoint 文字方塊
+
+用 `office_read` 讀取指定頁的 `slide_geometry.next_id`，將這個值填入 `slide_objects` 的 `id`。加入 `insert_text` 會建立原生文字方塊，內容需為非空白單行文字，上限 8192 個 UTF-8 位元組。物件 ID 在同頁不可重複。若回覆沒有 `next_id`，此頁無法新增。
+
+```json
+{"revision":"請換成讀取的版本","part":2,"page":2,"preview":true,"slide_objects":[{"part":2,"id":3,"x":720000,"y":900000,"w":3600000,"h":900000,"insert_text":"下季工作重點"}]}
+```
+
+可以用相同的請求透過 `office_read` 預覽，再移除 `preview` 交給 `office_update`。儲存後請重新讀取文件。調整已存方塊位置時省略 `insert_text`，修改文字則使用 `blocks` 中的段落 ID 與 `edits`。
+
+在 `office_read`、`office_update`、`office_save` 或 PDF 匯出請求中，可用 `slide_layers` 指定物件由後至前的順序。每頁最多出現一次，每組必須列出 2 至 256 個互異的 `slide_geometry.objects[].id`，未列入的物件保留原層位。下例將第 2 頁物件 7 放在 3 的後方。可先用 `office_read` 加上 `preview: true` 與 `page: 2` 確認畫面。
+
+```json
+{"revision":"請換成讀取的版本","part":2,"slide_layers":[{"part":2,"ids":[7,3]}]}
+```
+
+同一批次的文字修改沿用重排前的段落 ID。存檔後必須重新讀取段落 ID 和版本。
+
+依投影片對齊時，從 `office_read` 回傳的 `slide_geometry` 取得頁面尺寸和物件座標。水平靠左、置中、靠右分別用 `x = 0`、`round((width - w) / 2)`、`width - w`。垂直方向使用相同公式，將 `x、width、w` 換成 `y、height、h`。一公分等於 360000 EMU。將更新後的 `part、id、x、y、w、h` 放進 `slide_objects`，連同原本的 `revision` 交給 `office_update`。
+
+在簡報的「物件格式」中多選兩個物件，從「排列選取物件」選「交換位置」。選取三個以上時，改用「依選取順序輪換位置」。例如依序選取 A、B、C，A 移到 B 的左上角，B 移到 C 的左上角，C 移到 A 的左上角。整批可一次復原。
+
+Agent 可從 `office_read` 取得同頁物件的原始座標，保留各自的 `part、id、w、h`，將每個物件的 `x、y` 改為下一個物件的原始座標，最後一個使用第一個的座標。確認所有物件均在頁面內後，將整組 `slide_objects` 與原始 `revision` 一次送交 `office_update`，省略 `slide_layers` 以保留圖層順序。
+
+新增圖案時使用同一頁的 `next_id`。欄位 `insert_shape` 接受 `rect`、`roundRect`、`ellipse`、`triangle`、`diamond`、`rightArrow`、`star5`。可選填 `fill`（預設 `#4472C4`）及置中的 `insert_text`。存檔後移動或縮放請省略這三個新增欄位。
+
+```json
+{"revision":"請換成讀取的版本","slide_objects":[{"part":2,"id":4,"x":720000,"y":1800000,"w":2400000,"h":900000,"insert_shape":"rightArrow","fill":"#208C8A","insert_text":"下一步"}]}
+```
+
+
+### 移動與縮放 PowerPoint 物件
+
+用 `office_read` 讀取指定 `part` 的 `revision` 與 `slide_geometry`。其中 `width`、`height` 是投影片尺寸，`objects` 列出最多 256 個可調整的頂層圖形、文字方塊與圖片。使用物件的 `id`，不要套用段落編號。座標原點位於左上角，單位為 EMU，每毫米 36000。範例將第二頁的物件移到距左方 10 mm、上方 15 mm 的位置，尺寸設為 100 × 40 mm。
+
+```json
+{"revision":"請換成讀取的版本","part":2,"page":2,"preview":true,"slide_objects":[{"part":2,"id":2,"x":360000,"y":540000,"w":3600000,"h":1440000}]}
+```
+
+請換成實際頁碼和物件 ID。僅移動時保留原本的 `w`、`h`。將 JSON 字串交給 `office_read` 的 `request` 預覽，移除 `preview` 再透過 `office_update` 儲存。CLI 可將相同 JSON 傳給 `agenticos --office update /絕對路徑/簡報.pptx --stdin`。一次最多修改 256 個物件，先套用投影片排列及新增頁，再依新頁碼調整物件。物件須完整位於投影片內。`lockAspect` 為真時只能等比例縮放。群組內、已旋轉、鎖定及缺少明確座標的物件不列入。
+
+桌面上先產生預覽，再拖曳物件或右下角控制點。按住 Shift 拖曳控制點可等比例調整。選取物件後用方向鍵移動 1 mm，Shift 加方向鍵移動 10 mm，Alt 加方向鍵調整大小。按 Esc 可取消尚未放開的拖曳。
+
 ### 調整 PowerPoint 播放順序
 
 先用 `office_read` 取得已儲存 PPTX 的 `revision` 和 `parts`。例如把第三頁移到第一頁，可將下列 JSON 編碼成 `request` 字串，傳給 `office_read` 預覽。
@@ -974,6 +1149,20 @@ printf '%s' '{"statistics":true,"part":2}' | agenticos --office read /home/agent
 確認後移除預覽欄位，保留版本和排列，交給 `office_save` 另存或 `office_update` 更新原檔。CLI 可將同一份 JSON 送入 `agenticos --office update /絕對路徑/簡報.pptx --stdin`。只須套用一次，存檔後請重新讀取版本。每個原頁碼必須出現一次，從 1 開始。先重排既有頁面，再處理 `append`，文字修改與搜尋均依新頁碼定位。跨節移動時各節頁數維持不變，自訂放映清單保留原順序。
 
 桌面版在頁碼欄輸入目的頁碼後按「移至」，可連續移動並預覽，按儲存才寫入。請先儲存尚未寫入的文字及新增頁面。
+
+在「檢視」的「投影片瀏覽」按「多選」，可逐張點選或取消。也可按住 Ctrl 或 ⌘ 點選，按住 Shift 選取連續範圍。選好後按「移至最前」、「移至最後」，或拖曳選取的縮圖到其他頁。整組會保留目前頁序，移動後仍保持選取。「清除選取」會結束多選，「還原順序」會撤回尚未儲存的重排。
+
+例如從四張投影片中先點第 4 張再點第 2 張，移至最前後的順序是第 2、4、1、3 張。Agent 可傳入 `"slide_order":[2,4,1,3]` 取得相同結果。
+
+在投影片瀏覽模式多選後，按「前移一頁」或「後移一頁」可分別移動每一段。已碰到首頁或末頁的段落會留在原位，其他段落仍可移動。移動後會保持選取，直到清除選取或離開瀏覽模式。
+
+CLI 與 MCP 的 `office_read`、`office_save`、`office_update` 可指定 `slide_step`。例如以下操作會將第 2、4 張各前移一頁，四張投影片會排成 2、1、4、3。
+
+```json
+{"revision":"請換成讀取的版本","slide_step":{"pages":[2,4],"direction":"up"}}
+```
+
+`direction` 用 `up` 或 `down`，`pages` 指定 1 至 10000 個不重複的頁碼。若已傳入 `slide_order`，頁碼從該排列的第 1 張算起。預覽後可用傳回的完整 `slide_order` 配合原本的 `revision` 儲存，不要再次附加 `slide_step`。逐頁移動不可與反轉、標題排序或整組搬移合用。
 
 連續移動多張投影片時，可使用 `slide_move`。例如將第 2 至 4 張移到最前面，原有三張的相對順序不變。
 
@@ -996,3 +1185,113 @@ printf '%s' '{"statistics":true,"part":2}' | agenticos --office read /home/agent
 `start` 從 1 起算，`count` 為 2 至 10000，不可超出原有頁數。`descending` 設為 true 即可降冪排列。優先採用標題或置中標題的首個非空段落，否則採用一般文字方塊的首個非空段落，略過日期、頁碼、頁首頁尾。數字按自然順序比較，忽略全半形與大小寫差異。同值維持原順序，無文字的頁面在兩個方向都排到所選範圍末尾。
 
 預覽會傳回完整的 `slide_order`。可將此排列和原本的 `revision` 交給 `office_save` 或 `office_update` 儲存。若同時指定 `slide_order` 和 `slide_sort`，先套用排列再依標題排序。不可同時指定 `slide_move` 或 `slide_reverse`。
+
+### 凍結 Excel 窗格
+
+使用 `spreadsheet_read` 取得版本，把下列 JSON 換成實際版本後編碼為 `request` 字串即可預覽。確認後交給 `spreadsheet_update` 儲存。CLI 使用 `agenticos --spreadsheet update /絕對路徑/營收.xlsx --stdin`，標準輸入為相同 JSON。
+
+```json
+{"revision":"請換成讀取的版本","sheet_ops":[{"op":"freeze","sheet":0,"rows":1,"columns":1}]}
+```
+
+`sheet` 從 0 起算，`rows` 是從上方凍結的列數，`columns` 是從左方凍結的欄數。兩者皆填 0 取消凍結。讀取結果的 `frozen.rows` 和 `frozen.columns` 會回傳實際設定。若資料頁不含固定的標題，`frozen.headers` 會另外附上格式化的文字。前 `top` 列含左上角與欄名，接著是當頁每列左方的 `left` 欄。最多補傳 8 列與 4 欄，不改變 `cells` 的索引。
+
+### 讀取 Word 文件大綱
+
+在 `office_read` 的 `request` 傳入 `{"outline":true}`，或由 CLI 執行下列指令。
+
+```sh
+printf '%s' '{"outline":true}' | agenticos --office read /home/user/報告.docx --stdin
+```
+
+`outline` 陣列列出正文標題的段落 `id`、大綱層級 `level`（1 至 9）、`text` 和段落位移 `offset`。超過 256 字元的標題以 `truncated` 標記。每批最多 256 筆。若 `next_offset` 有值，將它填入下一次的 `offset`，同時帶入原回覆的 `revision` 和相同草稿。
+
+要讀取完整段落，移除 `outline`，以該標題的 `offset` 和文件的 `revision` 執行一般讀取。表格內的標題不列入大綱，請使用回傳的位移定位。
+
+### 設定 Word 正文的大綱層級
+
+一般讀取的 `blocks[].outlineLevel` 是段落直接指定的層級。`inherit` 代表沿用樣式，實際標題層級可用 `outline: true` 查詢。在 `office_read` 預覽草稿或用 `office_update`、`office_save` 寫入時，`edits[].outlineLevel` 接受字串 `"1"` 到 `"9"`、`"body"`（本文）與 `"inherit"`（移除直接設定）。只修改層級時，將讀到的段落原文同時放進 `before` 及 `text`。此功能限可編輯的正文段落。
+
+```json
+{"revision":"請換成原檔版本","edits":[{"part":1,"id":"body/3","before":"營收概況","text":"營收概況","outlineLevel":"2"}]}
+```
+
+### DOCX 段落分頁
+
+在「常用」的「分頁設定」選單調整目前正文段落。用 `office_read` 讀取 `blocks[]`，再透過 `office_update`、`office_save` 或 `agenticos --office update /home/user/報告.docx --stdin` 傳入同名欄位。
+
+| 欄位 | 功能 |
+| --- | --- |
+| `keepNext` | 與下段同頁，適合標題和緊接的內文 |
+| `keepLines` | 段落不分頁 |
+| `pageBreakBefore` | 段前分頁，讓章節從新頁開始 |
+| `widowControl` | 孤行控制，減少頁首或頁尾只出現一行的情況 |
+
+`on` 開啟，`off` 明確關閉，`inherit` 移除直接設定並沿用樣式。省略的欄位保留原設定。讀到 `unsupported` 時請略過該欄位。
+
+```json
+{"revision":"請換成原檔版本","edits":[{"part":1,"id":"body/3","before":"營收概況","text":"營收概況","keepNext":"on","pageBreakBefore":"on"}]}
+```
+
+### XLSX 篩選檢視
+
+將以下請求交給 `spreadsheet_read` 或透過標準輸入傳給 `agenticos --spreadsheet read /home/user/業績.xlsx --stdin`。範例讀取第一張工作表 B3 至 F100，保留 C 欄為北區或南區且 E 欄已出貨的資料。
+
+```json
+{"filter_range":{"sheet":0,"row":3,"column":2,"bottom":100,"right":6,"criteria":[{"column":3,"values":["北區","南區"]},{"column":5,"values":["已出貨"]}]}}
+```
+
+工作表從 0 起算，列與欄使用從 1 起算的絕對位置。首列用於 `headers`。各條件依顯示字串精確比對，空白寫成空字串。回覆有 `matches`、資料總筆數 `total`、最多 28 筆 `rows`（原始 `row` 與 `cells`，結果文字每格最多 768 位元組）。將 `next_offset` 填入 `filter_range.offset` 並在外層帶回 `revision` 即可接續讀取。可搭配外層的草稿 `edits` 和 `sheet_ops`。
+
+在 `filter_range` 內加入 `"choices":3` 改為查詢 C 欄候選值與次數。計數會排除該欄自己的篩選條件。若 `clipped` 為真，加入 `query` 以不分大小寫的子字串縮小候選清單。每欄最多選 256 個值，範圍最多 32 欄、十萬個資料格。此查詢不會改寫工作表。
+
+### XLSX 篩選結果排序
+
+在篩選檢視點選欄名，可選「重複值」或「只出現一次」。再點一次取消，或用「清除篩選」一起清除。Agent 可在 `spreadsheet_read` 的 `filter_range` 傳入 `frequency`，一次指定一欄。先套用 `criteria`，再依公式重算後的顯示文字精確比對，忽略空白與空字串。候選值查詢 `choices` 須分開送出。
+
+以下查詢第 2 欄所有重複值，含首次出現的列。改用 `unique` 則只列出出現一次的值。排序和分頁在統計後進行，原始列號不變。
+
+```json
+{"filter_range":{"sheet":0,"row":1,"column":1,"bottom":300,"right":5,"frequency":{"column":2,"mode":"duplicate"}}}
+```
+
+在 `spreadsheet_read` 的 `filter_range` 內傳入 `sort` 陣列，依序指定主要與次要欄。欄號使用工作表絕對位置，不得重複或超出選區。`descending` 預設為 `false`。以下範例先依第 2 欄升冪，同值再依第 5 欄降冪。
+
+```json
+{"filter_range":{"sheet":0,"row":1,"column":1,"bottom":300,"right":5,"sort":[{"column":2},{"column":5,"descending":true}]}}
+```
+
+排序先於分頁。接續查詢需保留相同的 `criteria`、`sort`、草稿及版本，`rows[].row` 仍是原始列號。升冪時數值在文字前，文字在布林值前，降冪反向。空白一律排最後。各欄排序文字轉成小寫後上限 16 MiB。排序不會寫入 XLSX。
+
+### 同時換算全部單位
+
+選好來源單位後按「全部單位」，可查看並複製同類別所有換算結果。再按一次回到單一目標，保留原本選取的單位。無法表示的單項顯示「—」，其他項目仍可使用。
+
+終端機執行 `agenticos --calculate --all-units 32 F`，或以本機工具及 MCP 呼叫 `convert_all_units`，傳入 `{"value":"32","from":"F"}`。來源代號區分大小寫。回傳的 `results` 陣列依畫面順序列出每個 `unit` 和數值 `value`，無法表示的單項為 `null`。
+
+### 批次控制桌面倒數計時器
+
+在已解鎖的桌面開啟「日期與時間」的倒數計時器，按清除按鈕左邊的迴轉箭頭，即可讓所有已到期的項目按各自的設定時長一起重新開始。進行中和暫停中的倒數保持原狀。
+
+可用 `agenticos --timer list --json` 或 `desktop_timers` 核對現況。終端機執行 `agenticos --timer restart-finished --json`，或以本機工具及 MCP 呼叫 `desktop_timer_group` 並傳入 `{"action":"restart-finished"}`。若要讓暫停中的計時器回到各自的完整時長，使用 `agenticos --timer reset-paused --json` 或傳入 `{"action":"reset-paused"}`。這會保留暫停狀態，不影響進行中與已到期的項目。同一工具也支援 `pause-all`、`resume-all` 和 `clear-finished`。回覆中的 `running`、`paused`、`finished` 是操作後各狀態的總數。若只要重新開始單一已到期項目，請用 `desktop_control_timer` 並傳入 `{"action":"restart","id":"3"}`，將編號換成實際值。
+
+## 從桌面 Agent 操作終端機
+
+Linux 桌面解鎖後，官方 Agent 可透過 `--mcp --desktop-agent` 使用以下工具。開啟和切換分頁不會替使用者執行指令。
+
+| 工具 | 參數 | 作用 |
+| --- | --- | --- |
+| `terminal_open` | `draft` | 開啟新分頁並前移視窗。空字串開啟空白分頁，單行文字會留在提示字元後，等待使用者核對及按 Enter。 |
+| `terminal_tabs` | 無 | 查詢分頁 ID、名稱、作用中分頁與窗格。MCP 的陣列放在 `structuredContent.result`。 |
+| `terminal_focus_tab` | `tab_id`、`pane` | 切換到指定分頁。用 `keep` 保留窗格，或以 `1`、`2` 選擇窗格。 |
+| `terminal_place_tab` | `tab_id`、`position` | 將分頁移到從 1 起算的位置，保留原來的焦點。 |
+
+先查詢分頁 ID，再切換或排列。操作後重新查詢確認。若未收到回執，先檢查分頁清單，以免重複建立分頁。
+
+```sh
+agenticos --terminal-open
+printf '%s' 'pwd' | agenticos --terminal-open -
+agenticos --local-tool terminal_tabs '{}'
+```
+
+草稿最多 1024 個 UTF-8 位元組，禁止換行、控制字元和雙向文字控制符。請勿把密碼、金鑰或其他機密放進草稿。需要驗證時，請在終端機的密碼提示中自行輸入。

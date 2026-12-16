@@ -169,7 +169,7 @@ pub(super) fn run(widgets: bool, args: &[String]) -> Result<()> {
 }
 
 pub(super) fn focus(args: &[String]) -> Result<()> {
-    let help = "用法  agenticos --focus-timer [status | start | pause | resume | reset] [--json]";
+    let help = "用法  agenticos --focus-timer [status | start | pause | resume | reset | set-5 | set-15 | set-25 | set-45 | set-60] [--json]";
     if args == ["--help"] || args == ["-h"] {
         println!("{help}");
         return Ok(());

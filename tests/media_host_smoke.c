@@ -43,6 +43,22 @@ static void check_native_audio(bool keep) {
   if (keep) return;
   struct MediaPacket sent_packet;
   while (recv(pair[1],&sent_packet,sizeof sent_packet,0)>0) {}
+  media_view_tap(800-96+45,580,800,600);
+  assert(player.volume==60);
+  media_view_tap(800-110,580,800,600);
+  assert(!player.volume);
+  assert(media_view_key(KEY_M,true,false) && media_view_key(KEY_M,false,false) && player.volume==60);
+  assert(media_view_key(KEY_DOWN,true,false) && player.volume==55);
+  assert(media_view_key(KEY_UP,true,false) && player.volume==60);
+  queue.open=true;
+  assert(media_view_key(KEY_UP,true,false) && player.volume==60);
+  queue.open=false;
+  assert(set_player_volume(100));
+  unsigned levels[]={60,0,60,55,60,100};
+  for (unsigned i=0;i<sizeof levels/sizeof *levels;i++) {
+    assert(recv(pair[1],&sent_packet,sizeof sent_packet,0)==sizeof sent_packet);
+    assert(sent_packet.type==MEDIA_VOLUME && sent_packet.first==levels[i]);
+  }
   unsigned char id[8],id2[8],values[2];
   assert(media_playback_request("t",1,id)==4 && media_playback_request("c",1,id)==4);
   assert(!media_playback_request("h",1,id));
@@ -235,6 +251,10 @@ int main(int argc,char **argv) {
       accept_items("/media/SSD",files,1,NULL);
       assert(!strcmp(sent,"file 1 /media/SSD/test.mp3"));
       media_host_command("timeline 1 0 3 1000 216000 1");
+      if (mac) {
+        media_host_command("volume-v1");
+        media_host_command("volume 1 0 62 62");
+      }
       if (failed) {
         media_host_command("timeline 1 0 2 43000 216000 1");
         media_host_command("timeline 1 0 7 0 0 0");
@@ -263,6 +283,15 @@ int main(int argc,char **argv) {
         assert(result>=0);
       } else assert(poll(fds,DESKTOP_OPEN_FDS,30000)>0);
       desktop_open_poll(fds,hal.millis(),strcmp(argv[1],"locked")!=0);
+      if (mac && !strncmp(sent,"volume ",7)) {
+        unsigned ticket,serial,level;
+        assert(sscanf(sent,"volume %u %u %u",&ticket,&serial,&level)==3);
+        assert(ticket==1 && level<=100);
+        char report[80];
+        snprintf(report,sizeof report,"volume 1 %u %u %u",serial,level,level ? level : player.restore_volume);
+        sent[0]=0;
+        media_host_command(report);
+      }
       if (mac && !strncmp(sent,"control ",8)) {
         unsigned ticket,serial,ms;
         assert(sscanf(sent,"control %u %u seek %u",&ticket,&serial,&ms)==3);
@@ -312,6 +341,25 @@ int main(int argc,char **argv) {
   media_playback_snapshot(host_state);
   assert(host_state[2] && media_widget_state().position==43900);
   assert(media_queue_control("j216001",7)==9);
+  unsigned char level;
+  assert(media_playback_volume(0,&level)==8);
+  media_host_command("volume-v1");
+  media_host_command("volume 1 0 101 100");
+  media_host_command("volume 1 0 50 50 extra");
+  media_host_command("volume 2 0 50 50");
+  assert(media_playback_volume(0,&level)==8);
+  media_host_command("volume 1 0 40 40");
+  assert(!media_playback_volume(0,&level) && level==40);
+  assert(media_view_key(KEY_M,true,false) && !strcmp(sent,"volume 1 1 0"));
+  media_host_command("volume 1 0 40 40");
+  assert(media_playback_volume(0,&level)==8);
+  media_host_command("volume 1 1 0 40");
+  assert(!media_playback_volume(0,&level) && level==0);
+  assert(media_view_key(KEY_M,true,false) && !strcmp(sent,"volume 1 2 40"));
+  assert(media_view_key(KEY_UP,true,false) && !strcmp(sent,"volume 1 3 45"));
+  media_host_command("volume 1 3 45 45");
+  media_host_command("volume 1 2 40 40");
+  assert(!media_playback_volume(0,&level) && level==45 && timeline.serial==2);
   assert(!media_queue_control("P50",3) && !strcmp(sent,"control 1 3 seek 108000"));
   assert(!media_queue_control("J-5000",6) && !strcmp(sent,"control 1 4 back 5000"));
   assert(media_view_key(KEY_L,true,false) && !strcmp(sent,"control 1 5 forward 10000"));
@@ -389,6 +437,9 @@ int main(int argc,char **argv) {
   media_host_command("timeline 1 2 3 43000 216000 1");
   media_playback_snapshot(host_state);
   assert(host_state[1]==6 && !media_playback_observe((char *)token,result));
+  media_host_command("volume 1 3 45 45");
+  assert(media_playback_volume(0,&level)==8);
+
   media_host_command("timeline 2 0 7 0 0 0");
   media_playback_snapshot(host_state);
   assert(host_state[1]==7 && !host_state[2] && !host_state[3]);

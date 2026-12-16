@@ -249,14 +249,46 @@ def width_literal(char):
     return re.escape(char)
 
 
+# 只匹配水平空白，不跨換行。前後斷言讓整串只命中一次，避免在長空白內逐字重試。
+HORIZONTAL = r"[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
+SPACE_RUN = re.compile(HORIZONTAL + "+")
+
+
 def search_pattern(search):
     query = search["query"]
     case_sensitive = search.get("case_sensitive", False)
     whole_word = search.get("whole_word", False)
-    expression = "".join(map(width_literal, query)) if search.get("ignore_width") else re.escape(query)
+    literal = width_literal if search.get("ignore_width") else re.escape
+    if search.get("flexible_spaces"):
+        separator = f"(?<!{HORIZONTAL}){HORIZONTAL}+(?!{HORIZONTAL})"
+        expression = separator.join("".join(map(literal, part)) for part in SPACE_RUN.split(query))
+    else:
+        expression = "".join(map(literal, query))
     if whole_word:
         expression = r"(?<!\w)" + expression + r"(?!\w)"
     return re.compile(expression, 0 if case_sensitive else re.IGNORECASE)
+
+
+def document_outline(doc, offset):
+    """依 Writer 套用樣式後的有效大綱層級列出正文標題。段落位移沿用編輯器列舉順序。"""
+    headings = []
+    following = None
+    for index, (ident, element, _) in enumerate(text_blocks(doc, "docx", 1)):
+        if index > 100_000:
+            raise ValueError("document_limit")
+        if index < offset or ident.count("/") != 1:
+            continue
+        level = element.getPropertyValue("OutlineLevel")
+        if not level or not 1 <= level <= 9:
+            continue
+        text = element.getString().strip()
+        if not text:
+            continue
+        if len(headings) == 256:
+            following = index
+            break
+        headings.append(dict(id=ident, offset=index, level=level, text=text[:256], truncated=len(text)>256))
+    return dict(part=1, parts=1, outline=headings, next_offset=following)
 
 
 def document_statistics(parts, current, page_blocks):
@@ -293,6 +325,8 @@ def search_blocks(kind, request, parts, page_blocks):
     pattern = search_pattern(search)
     # 分頁沿用磁碟版本、來源種類、查詢和未儲存內容。每個位置均為非重疊符合項的起點。
     options = [kind, request["revision"], query, case_sensitive, whole_word, request["edits"], request.get("append", [])]
+    if request.get("slide_step"):
+        options.append(("slide_step", request["slide_step"]))
     if request.get("slide_sort"):
         options.append(("slide_sort", request["slide_sort"]))
     if request.get("slide_reverse"):
@@ -303,6 +337,8 @@ def search_blocks(kind, request, parts, page_blocks):
         options.append(request["slide_order"])
     if search.get("ignore_width"):
         options.append("ignore_width")
+    if search.get("flexible_spaces"):
+        options.append("flexible_spaces")
     scope = hashlib.sha256(json.dumps(options, sort_keys=True, ensure_ascii=False).encode()).digest()
 
     def cursor(part, index, pos):
@@ -334,6 +370,8 @@ def search_blocks(kind, request, parts, page_blocks):
                 start, end = match.span()
                 if len(matches) == limit:
                     return {"matches": matches, "next_cursor": cursor(part, index, start)}
+                if end - start > READ_LIMIT:
+                    raise ValueError("document_limit")
                 units += utf16_length(text[previous:start])
                 finish = units + utf16_length(match[0])
                 left, right = max(0, start - 32), min(len(text), end + 32)
@@ -572,7 +610,7 @@ def stage_existing(source, result, kind, doc, edits, parts, saving, preserve):
             raise ValueError("invalid_edit")
         group[edit["id"]] = edit
     check_text(doc, kind, grouped, "before")
-    if all(edit["before"] == edit["text"] and edit.get("runLengths") is None and not edit.get("marks") and not edit.get("alignment") and not any(key in edit for key in ("lineSpacing", "spaceBefore", "spaceAfter", "indentLeft", "indentRight"))
+    if all(edit["before"] == edit["text"] and edit.get("runLengths") is None and not edit.get("marks") and not edit.get("alignment") and not any(key in edit for key in ("lineSpacing", "spaceBefore", "spaceAfter", "indentLeft", "indentRight", "indentFirst", "outlineLevel", "keepNext", "keepLines", "pageBreakBefore", "widowControl"))
            for edit in edits):
         if saving:
             shutil.copyfile(source, result)
@@ -618,7 +656,12 @@ def process_document(desktop, stage, kind, command, request):
     saving = command == "save"
     edits = request["edits"]
     # 文字格式直接套用至 OOXML。新檔沿用 LibreOffice 的空白範本，和既有檔共用相同的寫入流程。
-    use_package = source.exists() or bool(additions) or any(edit.get("marks") or edit.get("alignment") or any(key in edit for key in ("lineSpacing", "spaceBefore", "spaceAfter", "indentLeft", "indentRight")) for edit in edits)
+    grid = request.get("slide_grid")
+    mirror = request.get("slide_mirror")
+    spread = request.get("slide_spread")
+    positions = request.get("slide_objects", [])
+    layers = request.get("slide_layers", [])
+    use_package = bool(grid or mirror or spread or layers or positions) or (kind == "pptx" and request["preview"]) or source.exists() or bool(additions) or any(edit.get("marks") or edit.get("alignment") or any(key in edit for key in ("lineSpacing", "spaceBefore", "spaceAfter", "indentLeft", "indentRight", "indentFirst", "outlineLevel", "keepNext", "keepLines", "pageBreakBefore", "widowControl")) for edit in edits)
     preserve = stage_module(stage, "preserve") if use_package else None
     options = properties(Hidden=True, Silent=True, ReadOnly=use_package,
                          MacroExecutionMode=ABORT_MACROS, UpdateDocMode=IGNORE_UPDATES)
@@ -630,27 +673,34 @@ def process_document(desktop, stage, kind, command, request):
                 add_first_shape(blank)
             blank.storeToURL(source.as_uri(), properties(FilterName=filter_name))
     paragraph_sort = request.get("paragraph_sort")
-    if paragraph_sort:
-        if kind != "docx" or not source.exists():
+    paragraph_move = request.get("paragraph_move")
+    if paragraph_sort or paragraph_move:
+        if (paragraph_sort and paragraph_move) or kind != "docx" or not source.exists():
             raise ValueError("invalid_part")
         ordered = stage / "ordered.docx"
         with ZipFile(source) as archive:
             preserve.check_package(archive)
-            modified = preserve.sort_paragraphs(archive, **paragraph_sort)
+            if paragraph_move:
+                modified = preserve.move_paragraphs(archive, **paragraph_move)
+            else:
+                modified = preserve.sort_paragraphs(archive, **paragraph_sort)
             preserve.write_package(archive, ordered, modified)
         source = ordered
     order = request.get("slide_order")
     move = request.get("slide_move")
     reverse = request.get("slide_reverse")
     sort = request.get("slide_sort")
-    if order or move or reverse or sort:
+    step = request.get("slide_step")
+    if order or move or reverse or sort or step:
         if kind != "pptx" or not source.exists():
             raise ValueError("invalid_part")
         ordered = stage / "ordered.pptx"
         with ZipFile(source) as archive:
             preserve.check_package(archive)
             slides = stage_module(stage, "slide_append")
-            if sort:
+            if step:
+                order = slides.step_order(len(preserve.slide_names(archive)), order, **step)
+            elif sort:
                 order = slides.title_order(archive, preserve, order, **sort)
             elif move:
                 order = slides.move_order(len(preserve.slide_names(archive)), **move)
@@ -671,6 +721,13 @@ def process_document(desktop, stage, kind, command, request):
                 modified = stage_module(stage, "slide_append").append_slides(archive, additions, preserve)
             preserve.write_package(archive, appended, modified)
         source = appended
+    if positions or grid or mirror or spread:
+        positioned = stage / "positioned.pptx"
+        with ZipFile(source) as archive:
+            preserve.check_package(archive)
+            modified = stage_module(stage, "slide_append").position_objects(archive, positions, preserve, grid, mirror, spread)
+            preserve.write_package(archive, positioned, modified)
+        source = positioned
     existing = source.exists()
     url = source.as_uri() if existing else "private:factory/" + factory
     with contextlib.ExitStack() as documents:
@@ -695,7 +752,22 @@ def process_document(desktop, stage, kind, command, request):
                 check_text(doc, kind, grouped, "text")
         elif not existing:
             apply(doc, kind, edits, parts)
+        # 段落 ID 依原始形狀順序編號。文字套用後才重排輸出，草稿仍沿用原編號。
+        layered = None
+        if layers:
+            with ZipFile(source) as package:
+                preserve.check_package(package)
+                modified = stage_module(stage, "slide_append").layer_objects(package, layers, preserve)
+                if saving or command == "pdf" or request["preview"]:
+                    layered = stage / "layered.pptx"
+                    preserve.write_package(package, layered, modified)
+            if saving:
+                documents.close()
+                layered.replace(result)
+                return {"saved": True}
         if command == "pdf":
+            if layered:
+                doc = documents.enter_context(opened(desktop, layered.as_uri(), service, options))
             return export_pdf(doc, stage, pdf_filter, pdf_options)
         if saving:
             if not existing:
@@ -717,6 +789,8 @@ def process_document(desktop, stage, kind, command, request):
             originals = slide_texts(archive, names, number, preserve, layouts)
             return (item for item in blocks if item[0] in originals or item[1].getString()), originals
 
+        if request.get("outline"):
+            return document_outline(doc, request["offset"])
         if request.get("statistics"):
             return document_statistics(parts, part, page_blocks)
         if request.get("search"):
@@ -785,9 +859,22 @@ def process_document(desktop, stage, kind, command, request):
                 block["marks"] = marks
                 mark_count += len(marks)
         if request["preview"]:
-            options = properties(ExportHiddenSlides=True) if kind == "pptx" else ()
-            export_pdf(doc, stage, pdf_filter, options)
-        return {**({"slide_order": order} if sort else {}),
+            render = documents.enter_context(opened(desktop, layered.as_uri(), service, options)) if layered else doc
+            export_pdf(render, stage, pdf_filter, properties(ExportHiddenSlides=True) if kind == "pptx" else ())
+        geometry = {}
+        if archive is not None and 1 <= part <= len(names):
+            try:
+                slides = stage_module(stage, "slide_append")
+                bounds = slides.slide_geometry(archive, names[part-1], preserve)[1]
+                for layer in layers:
+                    if layer["part"] == part:
+                        selected = {o["id"]: o for o in bounds["objects"] if o["id"] in layer["ids"]}
+                        ids = iter(layer["ids"])
+                        bounds["objects"] = [selected[next(ids)] if o["id"] in selected else o for o in bounds["objects"]]
+                geometry["slide_geometry"] = bounds
+            except (ValueError, KeyError, BadZipFile, ExpatError):
+                pass  # 特殊版面仍可閱讀與放映。
+        return {**geometry, **({"slide_order": order} if sort or step else {}),
                 "part": part, "parts": parts, "offset": offset, "blocks": rows,
                 "next_offset": offset + len(rows) if has_more else None}
 

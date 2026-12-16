@@ -114,7 +114,7 @@ async function run() {
                     'if [ -f /previous/Packages.adb ]; then apk verify /previous/Packages.adb; '+
                     '{ printf "%s\\n" /previous/Packages.adb; cat "$repos"; } >/tmp/ota-repositories; repos=/tmp/ota-repositories; fi; '+
                     'packages() { apk --repositories-file "$repos" "$@"; }; packages update; mkdir /deps/media; '+
-                    'packages fetch -R -o /deps alsa-utils $wifi_apk_dependencies $firewall_apk_dependencies $pdf_apk_dependencies $webview_apk_dependencies $chrome_apk_dependencies $storage_apk_dependencies; '+
+                    'packages fetch -R -o /deps alsa-utils $wifi_apk_dependencies $firewall_apk_dependencies $python_apk_dependencies $pdf_apk_dependencies $webview_apk_dependencies $chrome_apk_dependencies $storage_apk_dependencies; '+
                     'packages fetch -R -o /deps/media $media_apk_dependencies; '+
                     'while [ "$#" -gt 0 ]; do mkdir "/deps/$1"; packages fetch -R -o "/deps/$1" $2; shift 2; done',
                     'fetch-ota',...drivers.flatMap(profile=>[profile.id,profile.packages])],

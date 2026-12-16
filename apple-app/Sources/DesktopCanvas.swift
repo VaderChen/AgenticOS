@@ -29,6 +29,55 @@ struct DesktopCanvasSurface: NSViewRepresentable {
     }
 }
 
+// 僅供 macOS 原型桌面使用。Core Graphics 保留槽位直到最後一位讀者釋放影像。
+private final class PrototypePixels {
+    static let count = Int(AOS_DESKTOP_WIDTH * AOS_DESKTOP_HEIGHT)
+    let address = UnsafeMutablePointer<UInt32>.allocate(capacity: count)
+    var revision: UInt64 = 0
+
+    deinit { address.deallocate() }
+
+    func provider() -> CGDataProvider? {
+        let retained = Unmanaged.passRetained(self)
+        let provider = CGDataProvider(dataInfo: retained.toOpaque(), data: address,
+                                      size: Self.count * MemoryLayout<UInt32>.stride) { info, _, _ in
+            if let info { Unmanaged<PrototypePixels>.fromOpaque(info).release() }
+        }
+        if provider == nil { retained.release() }
+        return provider
+    }
+}
+
+@MainActor
+private final class PrototypeFrames {
+    private var slots: [PrototypePixels] = []
+    private let space = CGColorSpaceCreateDeviceRGB()
+    private(set) var displayed: UInt64 = 0
+
+    func next() -> (image: CGImage, top: Int, bottom: Int)? {
+        var index = 0
+        while index < slots.count && !isKnownUniquelyReferenced(&slots[index]) { index += 1 }
+        if index == slots.count {
+            guard index < 3 else { return nil }
+            slots.append(PrototypePixels())
+        }
+        let slot = slots[index]
+        var top = 0, bottom = 0
+        let revision = aos_desktop_sync_frame(slot.address, slot.revision, displayed, &top, &bottom)
+        guard revision != displayed else { return nil }
+        slot.revision = revision
+        let bitmap = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        guard let provider = slot.provider(),
+              let image = CGImage(width: Int(AOS_DESKTOP_WIDTH), height: Int(AOS_DESKTOP_HEIGHT),
+                                  bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: Int(AOS_DESKTOP_WIDTH) * 4,
+                                  space: space, bitmapInfo: CGBitmapInfo(rawValue: bitmap),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+        displayed = revision
+        return (image, top, bottom)
+    }
+}
+
 @MainActor
 final class DesktopCanvas: NSView {
     var linuxDesktop: LinuxDesktopProcess?
@@ -36,8 +85,7 @@ final class DesktopCanvas: NSView {
     var onAttach: ((DesktopCanvas) -> Void)?
     weak var mediaSurface: DesktopMediaSurface?
     var panelSize: CGSize { (linuxDesktop?.displayMode ?? .fallback).size }
-    private lazy var pixels = [UInt32](repeating: 0, count: Int(AOS_DESKTOP_WIDTH * AOS_DESKTOP_HEIGHT))
-    private var revision: UInt64 = 0
+    private lazy var prototypeFrames = PrototypeFrames()
     private var image: NSImage?
     private var timer: Timer?
     var refreshPolicy: DesktopRefreshPolicy = .automatic {
@@ -198,19 +246,13 @@ final class DesktopCanvas: NSView {
 
     private func updatePrototypeFrame() {
         onTick?()
-        let next = aos_desktop_pixels(&pixels, revision)
-        guard next != revision else { return }
-        revision = next
-        let data = pixels.withUnsafeBytes { Data($0) }
-        let bitmap = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
-        guard let provider = CGDataProvider(data: data as CFData),
-              let frame = CGImage(width: Int(panelSize.width), height: Int(panelSize.height),
-                                  bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: Int(panelSize.width) * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: bitmap),
-                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        else { return }
+        guard let (frame, top, bottom) = prototypeFrames.next() else { return }
         image = NSImage(cgImage: frame, size: panelSize)
-        needsDisplay = true
+        let area = panelRect
+        let scale = area.height / panelSize.height
+        let band = CGRect(x: area.minX, y: area.minY + CGFloat(top) * scale,
+                          width: area.width, height: CGFloat(bottom - top) * scale)
+        setNeedsDisplay(band.integral)
     }
 
     override func draw(_ dirtyRect: NSRect) {

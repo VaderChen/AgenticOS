@@ -148,6 +148,50 @@ pub(super) fn free_cuda_mib() -> Option<u64> {
     })
 }
 
+// Strata 沒有共用繪圖 socket。只在低於串流下限時要求服務釋放閒置權重，
+// 服務以自己的工作佇列判斷是否忙碌，下一筆對話仍會按需載入。
+const CUDA_STREAM_MIN_MIB: u64 = 2048;
+
+#[cfg(target_os = "linux")]
+pub(super) fn release_idle_cuda() -> Result<()> {
+    use crate::local_ai::{performance::Backend, status::backend_identity};
+    use std::fs;
+    let Some(model) = crate::local_ai::installed_alias() else {
+        return Ok(());
+    };
+    let Some(runtime @ (pid, _, Backend::Cuda)) = backend_identity(model) else {
+        return Ok(());
+    };
+    if !fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|s| s.trim() == "strata-host")
+        || !matches!(free_cuda_mib(), Some(free) if free < CUDA_STREAM_MIN_MIB)
+    {
+        return Ok(());
+    }
+    let key = crate::local_ai_api::engine_key()?;
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()?;
+    if backend_identity(model) != Some(runtime) {
+        return Ok(());
+    }
+    let response = client
+        .post(format!("{}/unload?wait=0", crate::provider::LOCAL_BASE))
+        .bearer_auth(key.as_str())
+        .json(&serde_json::json!({}))
+        .send()?;
+    anyhow::ensure!(response.status().is_success(),
+        "本地推論服務尚未釋放 GPU（{}），請稍後重試", response.status());
+    for _ in 0..6 {
+        if free_cuda_mib().is_none_or(|free| free >= CUDA_STREAM_MIN_MIB) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    anyhow::bail!("GPU 可用顯存仍不足，請稍後再試")
+}
+
 fn weights_mib(cfg: &Engine) -> Option<u64> {
     [&cfg.diffusion_model, &cfg.vae, &cfg.llm]
         .into_iter().chain(cfg.vision.iter())
@@ -243,7 +287,7 @@ pub(super) fn select(
 fn cuda_plan(weights: u64, free: u64, cpu: bool) -> Placement {
     if free >= weights.saturating_add(2048) {
         Placement::Configured
-    } else if free < 2048 && cpu {
+    } else if free < CUDA_STREAM_MIN_MIB && cpu {
         Placement::Cpu
     } else {
         Placement::Stream

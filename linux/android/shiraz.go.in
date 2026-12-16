@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// 使用 Shiraz 的 APK 檢查、封裝和白名單解包程式。
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+func prepare(root, apkName string) error {
+	f, err := os.Open(apkName)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() > 512<<20 {
+		return errors.New("APK 格式或大小不符")
+	}
+	apk, err := io.ReadAll(io.LimitReader(f, (512<<20)+1))
+	if err != nil || len(apk) > 512<<20 {
+		return errors.New("讀取 APK 失敗")
+	}
+	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+	meta, err := inspectAPK(apk, "0.372.1", arch)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	var empty bytes.Buffer
+	gz := gzip.NewWriter(&empty)
+	if err := tar.NewWriter(gz).Close(); err != nil {
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		return err
+	}
+	data, err := assemble(empty.Bytes(), apk, raw)
+	if err != nil {
+		return err
+	}
+	return overlay(root, data)
+}
+
+// 先完成解包才連結唯讀基底，避免解包時寫入共用目錄。
+func linkBase(base, root string) error {
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		src, dst := filepath.Join(base, e.Name()), filepath.Join(root, e.Name())
+		if info, err := os.Lstat(dst); err == nil {
+			if e.IsDir() && info.IsDir() {
+				if err := linkBase(src, dst); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if err := os.Symlink(src, dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func run() error {
+	if len(os.Args) < 2 {
+		return errors.New("請指定 APK")
+	}
+	const base = "/usr/local/lib/shiraz-runtime/usr"
+	root, err := os.MkdirTemp("", "shiraz-run-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(root)
+	if err := prepare(root, os.Args[1]); err != nil {
+		return err
+	}
+	usr := filepath.Join(root, "usr")
+	if err := os.MkdirAll(filepath.Join(usr, "bin"), 0700); err != nil {
+		return err
+	}
+	// 上游依執行檔的實體路徑定位應用程式目錄。
+	app := filepath.Join(usr, "bin/shiraz-app")
+	binary, err := os.ReadFile(base + "/bin/shiraz-app")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(app, binary, 0700); err != nil {
+		return err
+	}
+	if err := linkBase(base, usr); err != nil {
+		return err
+	}
+	loader := map[string]string{"amd64": "ld-linux-x86-64.so.2", "arm64": "ld-linux-aarch64.so.1"}[runtime.GOARCH]
+	cmd := exec.Command(base+"/lib/"+loader, append([]string{"--library-path", base + "/lib", app}, os.Args[2:]...)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

@@ -51,7 +51,12 @@ void file_picker_open(enum WinId owner,const char *directory,const char *extensi
   office_choice = choice;
   office_choice_context = context;
 }
-static int regex_requests,calendar_copies;
+static int regex_requests,calendar_copies,rea_requests;
+void app_document_rea_request(unsigned id,const char *request) {
+  assert(!strcmp(request,"hex\n{}"));
+  rea_requests++;
+  webview_editor_reply(id,"{}");
+}
 void app_document_regex_request(unsigned id,const char *request) {
   assert(!strcmp(request,"{}"));
   regex_requests++;
@@ -563,6 +568,7 @@ static void check_app_permissions(void) {
     {"","mail-lock"}, {"paint","image-open"}, {"mail","mail-lock"},
     {"calendar","clip\nmeeting"},
     {"copy-only","regex\n{}"}, {"regex","mail-lock"}, {"regex","regex\n{}"},
+    {"copy-only","hex\n{}"}, {"rea","hex\n{}"},
   };
   for (size_t i = 0; i < sizeof pages/sizeof *pages; ++i) {
     app_view_message('o',"Workbench");
@@ -574,7 +580,8 @@ static void check_app_permissions(void) {
     assert(expect(peer,WEB_EDITOR_REPLY).x == 7);
     assert(image_requests == (i >= 1) && mail_requests == (i >= 2));
     assert(calendar_copies == (i>=3));
-    assert(regex_requests == (i == 6));
+    assert(regex_requests == (i >= 6));
+    assert(rea_requests == (i == 8));
     app_view_close();
     close(peer);
   }
@@ -584,7 +591,7 @@ static void check_office_editor(void) {
   assert(app_view_open_office("/first.pptx") && slide_launches == 1);
   app_view_message('o',"Office Documents");
   app_view_message(APP_DOCUMENT_FRAME,"slides");
-  int peer = open_app(WEB_SLIDE_COLOR_SUPPORT|WEB_SLIDE_INK_SUPPORT|WEB_SLIDE_POINTER_SUPPORT|WEB_SLIDE_RANGE_SUPPORT|WEB_SLIDE_JUMP_SUPPORT|WEB_SLIDE_SUPPORT|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT|WEB_KEY_CONTROL_SUPPORT);
+  int peer = open_app(WEB_SLIDE_BOOKMARK_SUPPORT|WEB_SLIDE_REDO_SUPPORT|WEB_SLIDE_SHUFFLE_SUPPORT|WEB_SLIDE_HISTORY_SUPPORT|WEB_SLIDE_HIGHLIGHT_SUPPORT|WEB_SLIDE_COLOR_SUPPORT|WEB_SLIDE_INK_SUPPORT|WEB_SLIDE_POINTER_SUPPORT|WEB_SLIDE_RANGE_SUPPORT|WEB_SLIDE_JUMP_SUPPORT|WEB_SLIDE_SUPPORT|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT|WEB_KEY_CONTROL_SUPPORT);
   expect(peer,WEB_EDITOR_OPEN);
   struct WebPacket packet = {WEB_EDITOR_REQUEST,7,0,8};
   deliver(peer,&packet,sizeof packet);
@@ -614,6 +621,31 @@ static void check_office_editor(void) {
   visible = true;
   expect_quiet(peer);
   assert(wc->allow_slide_ink && !strcmp(web_slide_action(22),"pointer"));
+  assert(wc->allow_slide_history && !strcmp(web_slide_action(32),"highlighter"));
+  assert(wc->allow_slide_shuffle && !strcmp(web_slide_action(35),"shuffle"));
+  assert(wc->allow_slide_redo && !strcmp(web_slide_action(37),"redoink"));
+  assert(wc->allow_slide_bookmark && !strcmp(web_slide_action(38),"bookmark"));
+  wc->allow_slide_bookmark=false;
+  for(unsigned i=38;i<42;++i) assert(!app_view_slide_action(web_slide_action(i)));
+  expect_quiet(peer);
+  wc->allow_slide_bookmark=true;
+  wc->allow_slide_redo=false;
+  assert(!app_view_slide_action("redoink"));
+  expect_quiet(peer);
+  wc->allow_slide_redo=true;
+  wc->allow_slide_shuffle=false;
+  assert(!app_view_slide_action("shuffle") && !app_view_slide_action("ordered"));
+  expect_quiet(peer);
+  wc->allow_slide_shuffle=true;
+  wc->allow_slide_history=false;
+  assert(!app_view_slide_action("back") && !app_view_slide_action("forward"));
+  expect_quiet(peer);
+  wc->allow_slide_history=true;
+  assert(wc->allow_slide_highlight);
+  wc->allow_slide_highlight=false;
+  assert(!app_view_slide_action("highlighter"));
+  expect_quiet(peer);
+  wc->allow_slide_highlight=true;
   assert(wc->allow_slide_color);
   wc->allow_slide_color=false;
   assert(!app_view_slide_action("pen-blue"));

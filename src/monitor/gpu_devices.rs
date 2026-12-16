@@ -13,7 +13,7 @@ use std::{
 const DEVICE_LIMIT: usize = 64;
 const PAGE_SIZE: usize = 8;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Adapter {
     drm: Vec<String>,
     kgsl: Option<String>,
@@ -278,26 +278,59 @@ fn nvidia_csv(text: &str) -> BTreeMap<String, (String, Metrics)> {
         .collect()
 }
 
-fn nvidia_read(address: &str) -> Option<(String, Metrics)> {
+pub(super) fn nvidia_query(address: Option<&str>) -> Option<BTreeMap<String, (String, Metrics)>> {
+    query_until(address, None, None)
+}
+
+type NvidiaData = BTreeMap<String, (String, Metrics)>;
+
+// 同一輪多卡查詢共用一次 nvidia-smi，查詢失敗也只嘗試一次。
+fn batch(
+    enabled: bool,
+    until: Option<Instant>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> impl FnMut(&str) -> Option<(String, Metrics)> + '_ {
+    let mut cache = None;
+    move |id| {
+        if !enabled {
+            return None;
+        }
+        cache
+            .get_or_insert_with(|| query_until(None, until, stop).unwrap_or_default())
+            .remove(id)
+    }
+}
+
+fn query_until(
+    address: Option<&str>,
+    until: Option<Instant>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Option<NvidiaData> {
+    let timeout = Instant::now() + Duration::from_millis(800);
     let mut command = Command::new(crate::process::executable("nvidia-smi")?);
     crate::process::stop_with_parent(&mut command);
+    if let Some(id) = address {
+        command.args(["--id", id]);
+    }
     command.env_clear().env("LC_ALL", "C").args([
-        "--id", address,
         "--query-gpu=pci.bus_id,utilization.gpu,utilization.memory,memory.total,memory.used,memory.free,temperature.gpu,name",
         "--format=csv,noheader,nounits",
     ]);
     let (status, output) = crate::process::bounded_output(
         &mut command,
         &[],
-        None,
-        4096,
-        Some(Instant::now() + Duration::from_millis(800)),
+        stop,
+        16384,
+        Some(until.map_or(timeout, |t| t.min(timeout))),
     )
     .ok()?;
     if !status.success() {
         return None;
     }
-    nvidia_csv(std::str::from_utf8(&output).ok()?).remove(address)
+    Some(nvidia_csv(std::str::from_utf8(&output).ok()?))
+}
+fn nvidia_read(address: &str) -> Option<(String, Metrics)> {
+    nvidia_query(Some(address))?.remove(address)
 }
 
 fn identity(device: &Path, adapter: &Adapter) -> (String, Option<String>, &'static str) {
@@ -322,7 +355,11 @@ fn identity(device: &Path, adapter: &Adapter) -> (String, Option<String>, &'stat
     (id, pci_address, kind)
 }
 
-fn collect(device: &Path, adapter: Adapter, nvidia: bool) -> Device {
+fn collect(
+    device: &Path,
+    adapter: Adapter,
+    query: &mut impl FnMut(&str) -> Option<(String, Metrics)>,
+) -> Device {
     let (id, pci_address, kind) = identity(device, &adapter);
     let card = adapter.drm.iter().find(|node| node.starts_with("card"));
     let driver = fs::read_link(device.join("driver"))
@@ -345,10 +382,9 @@ fn collect(device: &Path, adapter: Adapter, nvidia: bool) -> Device {
     let mut name = ["gpu_model", "product_name", "label"]
         .iter()
         .find_map(|field| read_text(&device.join(field)));
-    if nvidia
-        && !asleep
+    if !asleep
         && driver.as_deref() == Some("nvidia")
-        && let Some((model, reading)) = pci_address.as_deref().and_then(nvidia_read)
+        && let Some((model, reading)) = pci_address.as_deref().and_then(query)
     {
         source = "nvidia-smi";
         if !model.is_empty() {
@@ -389,12 +425,13 @@ fn read_at(sys: &Path, cursor: usize, nvidia: bool) -> Result<Report> {
     let visible = total.min(DEVICE_LIMIT);
     ensure!(cursor <= visible, "GPU 分頁位置無效，請從第一頁重新查詢");
     let end = (cursor + PAGE_SIZE).min(visible);
+    let mut query = batch(nvidia, None, None);
     Ok(Report {
         adapters: adapters
             .into_iter()
             .skip(cursor)
             .take(end - cursor)
-            .map(|(path, adapter)| collect(&path, adapter, nvidia))
+            .map(|(path, adapter)| collect(&path, adapter, &mut query))
             .collect(),
         total,
         next_cursor: (end < visible).then_some(end),
@@ -417,7 +454,9 @@ fn adapter_at(sys: &Path, id: &str, nvidia: bool) -> Result<Device> {
         .next()
         .context("找不到指定的 GPU，請重新查詢 GPU 裝置清單")?;
     ensure!(found.next().is_none(), "GPU 裝置 ID 不唯一");
-    Ok(collect(&path, adapter, nvidia))
+    Ok(collect(&path, adapter, &mut |id| {
+        if nvidia { nvidia_read(id) } else { None }
+    }))
 }
 
 pub fn read_adapter(id: &str) -> Result<Device> {
@@ -431,10 +470,101 @@ pub fn read(cursor: usize) -> Result<Report> {
 pub fn visit(mut row: impl FnMut(Device) -> io::Result<()>) -> Result<bool> {
     let adapters = discover(Path::new("/sys")).context("無法讀取 Linux 顯示裝置")?;
     let limited = adapters.len() > DEVICE_LIMIT;
+    let mut query = batch(true, None, None);
     for (path, adapter) in adapters.into_iter().take(DEVICE_LIMIT) {
-        row(collect(&path, adapter, true))?;
+        row(collect(&path, adapter, &mut query))?;
     }
     Ok(limited)
+}
+
+// 固定第一次列舉的裝置，避免熱插拔或分頁改變時混入其他卡的讀值。
+pub fn activity(
+    cursor: usize,
+    until: Option<Instant>,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<serde_json::Value> {
+    let start = Instant::now();
+    let all = discover(Path::new("/sys")).context("無法讀取 Linux 顯示裝置")?;
+    let total = all.len();
+    let visible = total.min(DEVICE_LIMIT);
+    ensure!(cursor <= visible, "GPU 分頁位置無效，請從第一頁重新查詢");
+    let end = (cursor + PAGE_SIZE).min(visible);
+    let page: Vec<_> = all.into_iter().skip(cursor).take(end - cursor).collect();
+    let mut rows = Vec::new();
+    let mut readings = vec![Vec::new(); page.len()];
+    let mut offsets = Vec::new();
+    let check = || -> Result<()> {
+        ensure!(
+            !stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire)),
+            crate::fault("interrupted")
+        );
+        ensure!(until.is_none_or(|t| Instant::now() < t), "GPU 取樣逾時");
+        Ok(())
+    };
+    for _ in 0..3 {
+        if page.is_empty() {
+            break;
+        }
+        check()?;
+        let tick = Instant::now();
+        offsets.push(start.elapsed().as_millis());
+        let mut query = batch(true, until, stop);
+        rows.clear();
+        for ((path, adapter), samples) in page.iter().zip(&mut readings) {
+            let card = collect(path, adapter.clone(), &mut query);
+            samples.push(card.metrics.utilization_percent);
+            rows.push(card);
+        }
+        check()?;
+        if offsets.len() < 3 {
+            while let Some(left) = Duration::from_millis(250).checked_sub(tick.elapsed()) {
+                check()?;
+                std::thread::sleep(left.min(Duration::from_millis(25)));
+            }
+        }
+    }
+    let mut adapters = Vec::new();
+    let mut busiest = Vec::new();
+    let mut best = 0.0;
+    for (card, samples) in rows.into_iter().zip(readings) {
+        let (count, mean, peak) = summarize(&samples);
+        // 只有整段都有資料且觀測到正負載時才比較，保留並列。
+        if let Some(value) = mean.filter(|v| count == samples.len() && *v > 0.0) {
+            if value > best {
+                best = value;
+                busiest.clear();
+            }
+            if value == best {
+                busiest.push(card.id.clone());
+            }
+        }
+        adapters.push(serde_json::json!({
+            "id":card.id, "name":card.name, "driver":card.driver,
+            "samples_percent":samples, "valid_samples":count, "mean_percent":mean,
+            "peak_percent":peak, "latest_vram_used_bytes":card.metrics.vram_used_bytes
+        }));
+    }
+    Ok(serde_json::json!({
+        "adapters":adapters, "sample_offsets_ms":offsets, "elapsed_ms":start.elapsed().as_millis(),
+        "busiest_on_page":busiest, "total":total, "limited":visible < total,
+        "next_cursor":(end < visible).then_some(end)
+    }))
+}
+
+fn summarize(samples: &[Option<f64>]) -> (usize, Option<f64>, Option<f64>) {
+    let values = samples.iter().flatten().copied();
+    let count = values.clone().count();
+    let mean = (count > 0).then(|| values.clone().sum::<f64>() / count as f64);
+    (count, mean, values.reduce(f64::max))
+}
+
+#[test]
+fn gpu_activity_keeps_idle_and_unknown_distinct() {
+    assert_eq!(summarize(&[None, None]), (0, None, None));
+    assert_eq!(
+        summarize(&[Some(0.), None, Some(80.)]),
+        (2, Some(40.), Some(80.))
+    );
 }
 
 #[cfg(test)]

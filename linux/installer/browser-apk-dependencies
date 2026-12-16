@@ -1,3 +1,4 @@
+python_apk_dependencies='python3'
 pdf_apk_dependencies='poppler-utils'
 firewall_apk_dependencies='nftables iptables iptables-legacy'
 wifi_apk_dependencies='wpa_supplicant wireless-regdb'

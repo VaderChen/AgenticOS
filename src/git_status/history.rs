@@ -16,10 +16,14 @@ pub enum HistoryFilter {
     All,
     FirstParent,
     Merges,
+    NoMerges,
+    Roots,
     Branches,
     Remotes,
     Tags,
     Stashes,
+    Ahead,
+    Behind,
 }
 
 impl std::str::FromStr for HistoryFilter {
@@ -30,10 +34,14 @@ impl std::str::FromStr for HistoryFilter {
             "first-parent" => Self::FirstParent,
             "tags" => Self::Tags,
             "stashes" => Self::Stashes,
+            "ahead" => Self::Ahead,
+            "behind" => Self::Behind,
             "branches" => Self::Branches,
             "remotes" => Self::Remotes,
             "merges" => Self::Merges,
-            _ => anyhow::bail!("Git 提交篩選須為 all、first-parent、merges、branches、remotes、tags 或 stashes"),
+            "no-merges" => Self::NoMerges,
+            "roots" => Self::Roots,
+            _ => anyhow::bail!("Git 提交篩選須為 all、first-parent、merges、no-merges、roots、branches、remotes、tags、stashes、ahead 或 behind"),
         })
     }
 }
@@ -378,6 +386,29 @@ fn tags(repo: &Repository<'_>, mut report: History, limit: usize) -> Result<Hist
     Ok(report)
 }
 
+fn resolve_tip(repo: &Repository<'_>, revision: &str) -> Result<Option<String>> {
+    let (code, value) = repo.run(
+        repo.command()?.args([
+            "--no-replace-objects",
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            revision,
+        ]),
+        256,
+    )?;
+    // 無追蹤設定和分離的 HEAD 也可能由 Git 回傳 128。
+    if value.is_empty() && (code.code() == Some(1)
+        || (revision == "@{upstream}^{commit}" && code.code() == Some(128)))
+    {
+        return Ok(None);
+    }
+    ensure!(code.success(), "無法讀取 Git 分支提交");
+    let id = std::str::from_utf8(&value)?.trim_end();
+    ensure!(valid_id(id), "Git 未回傳有效的分支提交");
+    Ok(Some(id.to_owned()))
+}
+
 fn read(
     repo: &Repository<'_>,
     start: usize,
@@ -418,26 +449,31 @@ fn read(
     if matches!(filter, HistoryFilter::Branches | HistoryFilter::Remotes) {
         return branches(repo, report, limit);
     }
-    if report.anchor.is_none() {
-        let (code, value) = repo.run(
-            repo.command()?.args([
-                "--no-replace-objects",
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                "HEAD^{commit}",
-            ]),
-            256,
-        )?;
-        if code.code() == Some(1) && value.is_empty() {
+    let comparing = matches!(filter, HistoryFilter::Ahead | HistoryFilter::Behind);
+    let mut range = None;
+    if comparing || report.anchor.is_none() {
+        let Some(head) = resolve_tip(repo, "HEAD^{commit}")? else {
+            ensure!(pinned.is_none(), "目前分支已變更，請重新整理");
             return Ok(report);
+        };
+        if comparing {
+            let Some(upstream) = resolve_tip(repo, "@{upstream}^{commit}")? else {
+                ensure!(pinned.is_none(), "上游分支已變更，請重新整理");
+                return Ok(report);
+            };
+            // 使用已解析的提交，避免讀取期間分支移動使分頁混入其他版本。
+            let revisions = if filter == HistoryFilter::Ahead {
+                format!("{upstream}..{head}")
+            } else {
+                format!("{head}..{upstream}")
+            };
+            pin_refs(&mut report, revisions.as_bytes())?;
+            range = Some(revisions);
+        } else {
+            report.anchor = Some(head);
         }
-        ensure!(code.success(), "無法讀取目前的 Git 提交");
-        let head = std::str::from_utf8(&value)?.trim_end();
-        ensure!(valid_id(head), "Git 未回傳有效的目前提交");
-        report.anchor = Some(head.to_owned());
     }
-    let head = report.anchor.as_deref().context("缺少 Git 版本識別碼")?;
+    let head = range.as_deref().or(report.anchor.as_deref()).context("缺少 Git 版本識別碼")?;
     let mut command = log(repo)?;
     let format = LOG_FORMAT;
     if let Some(path) = file {
@@ -479,7 +515,14 @@ fn read(
             HistoryFilter::Merges => {
                 command.arg("--merges");
             }
-            HistoryFilter::All | HistoryFilter::Branches | HistoryFilter::Remotes | HistoryFilter::Tags | HistoryFilter::Stashes => {}
+            HistoryFilter::NoMerges => {
+                command.arg("--no-merges");
+            }
+            HistoryFilter::Roots => {
+                command.arg("--max-parents=0");
+            }
+            HistoryFilter::All | HistoryFilter::Branches | HistoryFilter::Remotes | HistoryFilter::Tags | HistoryFilter::Stashes
+            | HistoryFilter::Ahead | HistoryFilter::Behind => {}
         }
         command
             .arg(format)

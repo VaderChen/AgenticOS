@@ -1,4 +1,6 @@
 //! 內建 WebView 遊戲及受限的系統 AI 落子請求。
+#[path = "tide.rs"]
+pub(crate) mod tide;
 use crate::apps::{self, AppView, Manifest, Package};
 use crate::responses::Model;
 use serde_json::json;
@@ -11,6 +13,7 @@ pub(crate) enum Game {
     Go,
     Mines,
     Starlight,
+    Tide,
     Sample,
 }
 
@@ -24,6 +27,7 @@ impl Game {
             Self::Gomoku => &[11, 13, 15],
             Self::Go => &[9, 13, 19],
             Self::Starlight => crate::starlight::SIZES,
+            Self::Tide => &[],
             Self::Mines => &[9, 12, 16],
             Self::Sample => &[15],
         }
@@ -41,6 +45,11 @@ impl Game {
                 "games.starlight",
                 "starlight",
                 ["Starlight Circuit", "星光迴路", "星の回路", "별빛 회로"],
+            ),
+            Self::Tide => (
+                "games.tide",
+                "tide",
+                ["Tide Crystals", "潮汐方晶", "潮の結晶", "파도 결정"],
             ),
             Self::Mines => (
                 "games.minesweeper",
@@ -65,6 +74,32 @@ impl Game {
             return apps::parse(SAMPLE);
         }
         let (id, game, names) = self.data();
+        let view = if self == Self::Tide {
+            AppView::Web {
+                html: include_str!("../apps/games/tide.html").replace("__SHAPES__", tide::SHAPES),
+                script: include_str!("../apps/games/tide.js").into(),
+            }
+        } else {
+            self.board_view(game)?
+        };
+        view.validate()?;
+        Ok(Manifest {
+            format: 1,
+            revision: if matches!(self, Self::Mines | Self::Tide) { 8 } else { 7 },
+            id: id.into(),
+            name: crate::LANGUAGES
+                .into_iter()
+                .zip(names)
+                .map(|(locale, name)| (locale.into(), name.into()))
+                .collect(),
+            category: None,
+            fields: vec![],
+            actions: vec![],
+            view: Some(view),
+        })
+    }
+
+    fn board_view(self, game: &str) -> anyhow::Result<AppView> {
         let circuits;
         let (rules, controller, labels) = if self == Self::Starlight {
             circuits = crate::starlight::circuits().to_string();
@@ -116,21 +151,7 @@ impl Game {
                 ),
             script: [GRID, rules, controller].concat(),
         };
-        view.validate()?;
-        Ok(Manifest {
-            format: 1,
-            revision: if self == Self::Mines { 8 } else { 7 },
-            id: id.into(),
-            name: crate::LANGUAGES
-                .into_iter()
-                .zip(names)
-                .map(|(locale, name)| (locale.into(), name.into()))
-                .collect(),
-            category: None,
-            fields: vec![],
-            actions: vec![],
-            view: Some(view),
-        })
+        Ok(view)
     }
 
     pub(crate) fn trusted(package: &Package) -> Option<Self> {
@@ -147,7 +168,7 @@ impl Game {
 }
 
 pub(crate) fn bundled() -> anyhow::Result<Vec<Manifest>> {
-    [Game::Gomoku, Game::Go, Game::Mines, Game::Starlight]
+    [Game::Gomoku, Game::Go, Game::Mines, Game::Starlight, Game::Tide]
         .into_iter()
         .map(Game::manifest)
         .collect()
@@ -163,7 +184,7 @@ pub(crate) struct MoveRequest {
 
 impl MoveRequest {
     pub(crate) fn parse(game: Game, input: &str) -> Option<Self> {
-        if input.len() > 512 || matches!(game, Game::Mines | Game::Starlight) {
+        if input.len() > 512 || matches!(game, Game::Mines | Game::Starlight | Game::Tide) {
             return None;
         }
         let (id, message) = input.split_once('|')?;
@@ -247,7 +268,7 @@ mod tests {
     use super::*;
     #[test]
     fn bundled_manifests_fit_the_webview_and_only_trusted_games_offer_ai() {
-        for game in [Game::Gomoku, Game::Go, Game::Mines, Game::Starlight] {
+        for game in [Game::Gomoku, Game::Go, Game::Mines, Game::Starlight, Game::Tide] {
             let manifest = game.manifest().unwrap();
             apps::parse(&serde_json::to_string(&manifest).unwrap()).unwrap();
             let Some(AppView::Web { html, .. }) = &manifest.view else {

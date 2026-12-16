@@ -71,7 +71,18 @@ enum LocalPage { DEVICE, PROCESSES, DISKS, NETWORK, MEMORY, CPU_CORES, GPU_DEVIC
                  NEIGHBORS, BLOCK_DEVICES, SWAP, BLOCK_LAYOUT };
 static enum LocalPage page, sampled_page;
 static int top_io_sort = 2;
-static char *const top_io_metrics[] = {"read","write","total"};
+enum { IO_STORAGE, IO_CALLS, IO_LOGICAL, IO_MODES };
+static int top_io_group(void) { return top_io_sort/3; }
+static bool top_io_calls(void) { return top_io_group()==IO_CALLS; }
+static int top_io_next_mode(void) { return (top_io_sort+3)%(3*IO_MODES); }
+static struct ControlRect top_io_mode(int right) {
+  return (struct ControlRect){right-142,10,100,34};
+}
+static char *const top_io_metrics[] = {
+  "read","write","total","read_calls","write_calls","calls",
+  "logical_read","logical_write","logical_total"
+};
+_Static_assert(sizeof top_io_metrics/sizeof *top_io_metrics==3*IO_MODES,"top_io_metrics");
 static const unsigned top_io_headings[] = {T_top_io_read,T_top_io_write,T_top_io_total};
 struct BootRun {
   uint64_t first, vulkan;
@@ -469,6 +480,15 @@ pid_t desktop_mount_volume(const char *path, const char *token, bool read_only, 
   return start_helper(MONITOR_CLI_PATH,args,output,false,true,-1);
 }
 pid_t monitor_start_cli(char *const args[], int *output) {
+  // 只有固定的本機取樣指令需要讀取 NVIDIA 裝置。
+  bool gpu_query=args[1] && args[2] &&
+    ((!strcmp(args[1],"gpu-status") && !strcmp(args[2],"--ui-events") && !args[3]) ||
+     ((!strcmp(args[1],"watch") || !strcmp(args[1],"read")) && !strcmp(args[2],"local") &&
+      (!args[3] || (!strcmp(args[3],"--ui-events") && !args[4]))));
+  struct stat device;
+  if (gpu_query && !lstat("/dev/nvidiactl",&device) && S_ISCHR(device.st_mode) &&
+      device.st_uid==0 && device.st_gid)
+    return start_helper_group(MONITOR_CLI_PATH,args,output,true,false,-1,device.st_gid,-1);
   return desktop_start_helper(MONITOR_CLI_PATH, args, output, true);
 }
 bool monitor_local_snapshot(char *out, size_t cap) {
@@ -1128,7 +1148,7 @@ static bool top_io_batch_valid(void) {
     const struct Row *row = &batch[i];
     struct ProcessTarget target;
     uint64_t reading;
-    if (strcmp(row->key,"top_io_process") || strcmp(row->unit,"B/s") || !top_io_identity(row,&target) ||
+    if (strcmp(row->key,"top_io_process") || strcmp(row->unit,top_io_calls() ? "calls/s" : "B/s") || !top_io_identity(row,&target) ||
         !row_u64(row->value,&reading) || !row_u64(row->limits[2],&reading) ||
         !row_u64(row->limits[3],&reading)) return false;
   }
@@ -1199,6 +1219,41 @@ static float chart_percent(const char *text) {
   double value=monitor_number(text);
   return value<=100 ? (float)value : -1;
 }
+// 取樣端依負載排序。曲線依卡名配對，保留暫缺的樣本，避免把兩張卡接成一條線。
+static struct GpuTrace {
+  char name[sizeof rows[0].label];
+  float history[HISTORY];
+} gpu_traces[2];
+static void sample_gpus(void) {
+  if (!samples) memset(gpu_traces,0,sizeof gpu_traces);
+  const struct Row *top[2]={0};
+  int n=0;
+  for (int r=0;r<count && n<2;++r) {
+    const struct Row *row=&rows[r];
+    if ((!strcmp(row->key,"gpu") || !strncmp(row->key,"gpu_",4)) &&
+        *row->label && !strcmp(row->unit,"%") && chart_percent(row->value)>=0)
+      top[n++]=row;
+  }
+  for (int k=0;k<2;++k) {
+    struct GpuTrace *trace=&gpu_traces[k];
+    memmove(trace->history,trace->history+1,(HISTORY-1)*sizeof(float));
+    trace->history[HISTORY-1]=-1;
+    for (int j=0;j<n;++j) {
+      if (top[j] && !strcmp(trace->name,top[j]->label)) {
+        trace->history[HISTORY-1]=chart_percent(top[j]->value);
+        top[j]=NULL;
+      }
+    }
+  }
+  for (int j=0;j<n;++j) if (top[j]) {
+    int k=gpu_traces[0].history[HISTORY-1]<0 ? 0 : 1;
+    struct GpuTrace *trace=&gpu_traces[k];
+    strcpy(trace->name,top[j]->label);
+    for (int t=0;t<HISTORY-1;++t) trace->history[t]=-1;
+    trace->history[HISTORY-1]=chart_percent(top[j]->value);
+  }
+}
+
 
 static void receive_line(char *s) {
   if (log_view.open) { log_view_line(s); return; }
@@ -1398,6 +1453,7 @@ static void receive_line(char *s) {
       memmove(charts[k], charts[k] + 1, (HISTORY - 1) * sizeof(float));
       charts[k][HISTORY - 1] = value;
     }
+    if (!remote_source() && page==DEVICE) sample_gpus();
     if (!remote_source() && (page == DEVICE || resource_keys) && samples < HISTORY)
       samples++;
   } else if (*s) {
@@ -1885,6 +1941,22 @@ static int device_row_count(void) {
 static bool device_percent(float value) {
   return isfinite(value) && value>=0 && value<=100;
 }
+static void device_line(int x,int y,int width,int height,const float *points,unsigned color,bool fill) {
+  int previous=-1;
+  for (int column=0;column<width;++column) {
+    float index=(float)column*(HISTORY-1)/(width-1>0 ? width-1 : 1);
+    int first=(int)index, second=first+1<HISTORY ? first+1 : first;
+    float a=points[first],b=points[second];
+    if (first<HISTORY-samples || !device_percent(a) || !device_percent(b)) { previous=-1; continue; }
+    int point=y+height-2-(int)((a+(b-a)*(index-first))*(height-3)/100);
+    if (previous<0) previous=point;
+    int top=point<previous ? point : previous;
+    int bottom=point>previous ? point : previous;
+    if (fill) rect(x+column,point+2,1,y+height-point-2,ROW_SURFACE);
+    rect(x+column,top,1,bottom-top+2,color);
+    previous=point;
+  }
+}
 static void device_graph(int x,int y,int width,int metric,unsigned color) {
   const int height=29;
   if (width<=0) return;
@@ -1900,19 +1972,23 @@ static void device_graph(int x,int y,int width,int metric,unsigned color) {
     }
     return;
   }
-  int previous=-1;
-  for (int column=0;column<width;++column) {
-    float index=(float)column*(HISTORY-1)/(width-1>0 ? width-1 : 1);
-    int first=(int)index, second=first+1<HISTORY ? first+1 : first;
-    float a=charts[metric][first],b=charts[metric][second];
-    if (first<HISTORY-samples || !device_percent(a) || !device_percent(b)) { previous=-1; continue; }
-    int point=y+height-2-(int)((a+(b-a)*(index-first))*(height-3)/100);
-    if (previous<0) previous=point;
-    int top=point<previous ? point : previous;
-    int bottom=point>previous ? point : previous;
-    rect(x+column,point+2,1,y+height-point-2,ROW_SURFACE);
-    rect(x+column,top,1,bottom-top+2,color);
-    previous=point;
+  device_line(x,y,width,height,charts[metric],color,true);
+}
+static void gpu_summary(int x,int y,int width) {
+  const unsigned colors[]={0x138899,0xd87827};
+  rect(x,y+79,width,1,LINE);
+  for (int k=0;k<2;k++) {
+    const struct GpuTrace *trace=&gpu_traces[k];
+    const char *name=trace->name;
+    if (!strncmp(name,"NVIDIA GeForce ",15)) name+=15;
+    float value=trace->history[HISTORY-1];
+    char text[24]="—";
+    if (device_percent(value)) snprintf(text,sizeof text,"%.1f %%",(double)value);
+    int row=y+k*21, w=width<110 ? 40 : 54;
+    rect(x,row+9,9,3,colors[k]);
+    if (width>w+17) control_ellipsis((struct ControlRect){x+13,row,width-w-16,21},name,INK,12);
+    control_fit_caption((struct ControlRect){x+width-w,row,w,21},text,INK,12,false);
+    device_line(x,y+50,width,29,trace->history,colors[k],false);
   }
 }
 static void device_summary(int x,int right,int h) {
@@ -1966,6 +2042,10 @@ static void device_summary(int x,int right,int h) {
     control_fit_caption((struct ControlRect){left+pad,card.y+8,title_space,24},title,INK,14,false);
     linux_icon(icons[i],left+width-pad-18,card.y+11,18,colors[i],0);
     if (local_page_enabled(device_pages[i])) control_hint(card,page_labels[device_pages[i]]);
+    if (i==1 && samples && *gpu_traces[1].name) {
+      gpu_summary(left+pad,card.y+30,inner);
+      continue;
+    }
     control_fit_caption((struct ControlRect){left+pad,card.y+30,inner,29},values_pct[i],INK,24,false);
     device_graph(left+pad,card.y+62,inner,i,colors[i]);
     const char *note=notes[i];
@@ -2439,6 +2519,7 @@ static const char *io_label(const char *key) {
   static const struct { const char *key; unsigned label; } labels[] = {
     {"mount", T_io_mount}, {"device", T_io_device}, {"fs", T_io_fs}, {"access", T_io_access},
     {"job_kind", T_scheduled_kind}, {"job_source", T_scheduled_source}, {"job_schedule", T_scheduled_expression},
+    {"job_estimate", T_scheduled_estimate},
     {"job_account", T_account}, {"job_target", T_scheduled_target}, {"job_state", T_proc_state},
     {"job_startup", T_services_activation}, {"job_next", T_scheduled_next}, {"job_last", T_scheduled_last},
     {"job_monotonic", T_scheduled_monotonic},
@@ -3383,6 +3464,10 @@ static struct ScrollBar top_io_bar(int right,int h) {
 static void top_io_rate(char *text,size_t size,const char *raw) {
   uint64_t rate = 0;
   row_u64(raw,&rate);
+  if (top_io_calls()) {
+    snprintf(text,size,"%llu/s",(unsigned long long)rate);
+    return;
+  }
   char amount[28];
   monitor_format_bytes(amount,sizeof amount,rate);
   snprintf(text,size,"%s/s",amount);
@@ -3422,7 +3507,14 @@ static void top_io_change_sort(int index) {
   start(false);
 }
 static void draw_top_io(int x,int right,int h) {
-  control_detail_title(x,right-38,tr(T_top_io_title),T_back);
+  struct ControlRect mode = top_io_mode(right);
+  static const unsigned titles[IO_MODES]={T_top_io_title,T_top_io_calls_title,T_top_io_logical_title};
+  static const unsigned captions[IO_MODES]={T_top_io_bytes,T_top_io_calls,T_top_io_logical};
+  int group=top_io_group();
+  control_detail_title(x,mode.x-6,tr(titles[group]),T_back);
+  control_face(mode.x,mode.y,mode.w,mode.h,group!=IO_STORAGE);
+  control_fit_caption(mode,tr(captions[group]),group!=IO_STORAGE ? ON_ACCENT : INK,13,true);
+  control_hint(mode,T_top_io_toggle);
   struct ControlRect refresh = {right-34,10,34,34};
   if (querying) linux_activity(right-26,17,ACCENT);
   else control_icon_action(refresh,IC_RELOAD,T_hardware_refresh,false);
@@ -3447,7 +3539,7 @@ static void draw_top_io(int x,int right,int h) {
   row_label(x+9,113,rates-x-12,26,tr(T_monitor_name),DIM,1,false);
   for (int i = 0; i < 3; ++i) {
     struct ControlRect r = top_io_heading(list,i);
-    bool active = i == top_io_sort;
+    bool active = i == top_io_sort%3;
     control_face(r.x,r.y,r.w,r.h,active);
     control_fit_caption(r,tr(top_io_headings[i]),active ? ON_ACCENT : INK,13,true);
   }
@@ -3456,7 +3548,7 @@ static void draw_top_io(int x,int right,int h) {
     else if (top_io_sort == 2) label(x,150,tr(T_top_io_idle),DIM,1,right);
     else {
       char idle[100];
-      snprintf(idle,sizeof idle,"%s  0 B/s",tr(top_io_headings[top_io_sort]));
+      snprintf(idle,sizeof idle,"%s  0 %s",tr(top_io_headings[top_io_sort%3]),tr(top_io_calls() ? T_top_io_calls : T_top_io_bytes));
       label(x,150,idle,DIM,1,right);
     }
   } else {
@@ -3489,12 +3581,13 @@ static void draw_top_io(int x,int right,int h) {
 
 static void tap_top_io(int x,int y,int right,int h) {
   if (control_contains(control_detail_back(CONTENT_X),x,y)) io_back();
+  else if (control_contains(top_io_mode(right),x,y)) top_io_change_sort(top_io_next_mode());
   else if (control_contains((struct ControlRect){right-34,10,34,34},x,y)) start(false);
   else {
     struct ListView list = top_io_list(right,h);
     for (int i = 0; i < 3; ++i) {
       if (count && control_contains(top_io_heading(list,i),x,y)) {
-        top_io_change_sort(i);
+        top_io_change_sort(3*top_io_group()+i);
         return;
       }
     }
@@ -4439,8 +4532,12 @@ bool monitor_key(unsigned key, bool down, bool reverse, int w, int h) {
       return true;
     }
   }
+  if (page == TOP_IO && key == KEY_TAB) {
+    top_io_change_sort(top_io_next_mode());
+    return true;
+  }
   if (page == TOP_IO && (key == KEY_LEFT || key == KEY_RIGHT)) {
-    top_io_change_sort((top_io_sort+(key == KEY_LEFT ? 2 : 1))%3);
+    top_io_change_sort(3*top_io_group()+(top_io_sort+(key == KEY_LEFT ? 2 : 1))%3);
     return true;
   }
   if (page == TOP_IO && (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_UP || key == KEY_DOWN ||

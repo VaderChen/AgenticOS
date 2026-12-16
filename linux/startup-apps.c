@@ -68,6 +68,14 @@ static void load(void) {
   startup.enabled = (uint32_t)strtoul(text+3,NULL,16);
 }
 
+int startup_apps_enabled_count(void) {
+  load();
+  if (startup.invalid) return -1;
+  int count=0;
+  for (unsigned i=0;i<APP_COUNT;i++) if (startup.enabled & app_bit(i)) count++;
+  return count;
+}
+
 static bool update(unsigned app,bool enabled) {
   load();
   uint32_t bit = app_bit(app);

@@ -356,6 +356,10 @@ static void schedule_request(uint64_t now) {
   detach_client();
 }
 static void request_terminal_pane(void) {
+  if (request[1]=='n') {
+    reply(terminal_open_draft(request+2,received-2));
+    return;
+  }
   switch (request[1]) {
   case 'z': if (received == 2) { reply(terminal_pane_action(TERMINAL_PANE_ZOOM,0)); return; } break;
   case 'u': if (received == 2) { reply(terminal_pane_action(TERMINAL_PANE_RESTORE,0)); return; } break;
@@ -397,6 +401,7 @@ unsigned char desktop_open_file(unsigned char action,const char *path) {
   case 'f': return files_open_target(path,false) ? 0 : 4;
   case 'v': return files_reveal(path) ? 0 : 4;
   case 'p': return files_open_preview(path) ? 0 : 4;
+  case 0x1d: return android_open(path) ? 0 : 4;
   case 'H': return print_view_open_path(path) ? 0 : 4;
   case 't': return text_editor_open(path) ? 0 : 4;
   case 'd': return app_view_open_document(path) ? 0 : 4;
@@ -551,6 +556,12 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
           unsigned char payload[4]={0,1};
           if (media_playback_observe(request+3,payload+2)) send_reply(payload,sizeof payload);
           else reply(8);
+        } else if (request[2]=='U') {
+          if (received!=3 && (received!=4 || !request[3])) { reply(4); return; }
+          unsigned char payload[]={0,1,0};
+          unsigned char error=media_playback_volume(received==3 ? 0 : (unsigned char)request[3],payload+2);
+          if (error) reply(error);
+          else send_reply(payload,sizeof payload);
         } else if (request[2]=='F') {
           /* 在同一輪桌面事件中核對與切換，重送相同目標不會反向切換。 */
           if (received==4 && (request[3]=='0' || request[3]=='1')) {
@@ -586,7 +597,12 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         reply(4);
         return;
       }
-      if (count == 0 && can_dispatch && request[0] == 'i' &&
+      if (count==0 && can_dispatch && received==7 && request[0]==0x1d && !memcmp(request+1,"status",6)) {
+        char payload[256];
+        size_t length=android_session_status(payload,sizeof payload);
+        if (length) send_reply(payload,length);
+        else reply(4);
+      } else if (count == 0 && can_dispatch && request[0] == 'i' &&
           (received == 1 || (received == 3 && request[1] == 'v' && request[2] >= '2' && request[2] <= '6'))) {
         char payload[640] = {0};
         unsigned version = received == 1 ? 1 : (unsigned)(request[2]-'0');
@@ -713,6 +729,11 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         for (unsigned index=0;index<desktop_input_count();++index) {
           const char *id=desktop_input_id(index);
           if (strlen(id)==received-8 && !memcmp(request+8,id,received-8)) {
+            // 避免外部切換清空使用者尚未送出的組字。
+            if (index != desktop_input_option() && desktop_input_composing()) {
+              reply(4);
+              return;
+            }
             desktop_select_input(index);
             reply(0);
             return;

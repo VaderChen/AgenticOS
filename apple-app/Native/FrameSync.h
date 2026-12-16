@@ -35,56 +35,63 @@ static inline bool aos_dense_sample(const uint8_t *dst, const uint8_t *src) {
     return memcmp(dst, src, 4) && memcmp(dst + 12, src + 12, 4);
 }
 
-// 共享緩衝區可能從未對齊的位置開始，逐段比較時不可超過列尾。
-// 單點更新最多寫入 64 位元組。
+// 取樣只決定是否整段複製，不能用來略過未比對的像素。
+static inline bool aos_dense_span(const uint8_t *dst, const uint8_t *src, size_t bytes) {
+    if (bytes < 192) return false;
+    // 另查相鄰的區段，避免等距條紋同時落在所有等分取樣點。
+    return aos_dense_sample(dst, src) &&
+           aos_dense_sample(dst + bytes - 16, src + bytes - 16) &&
+           aos_dense_sample(dst + bytes / 2, src + bytes / 2) &&
+           aos_dense_sample(dst + 64, src + 64) &&
+           aos_dense_sample(dst + bytes - 80, src + bytes - 80);
+}
+
+// 以 64 位元組為單位比對，發現差異直接寫回剛載入的來源向量。
+static inline size_t aos_sync_segment(uint8_t *dst, const uint8_t *src) {
+#if defined(__ARM_NEON) && defined(__aarch64__)
+    uint8x16x4_t before = vld1q_u8_x4(dst);
+    uint8x16x4_t after = vld1q_u8_x4(src);
+    uint8x16_t diff = veorq_u8(before.val[0], after.val[0]);
+    for (unsigned i = 1; i < 4; ++i)
+        diff = vorrq_u8(diff, veorq_u8(before.val[i], after.val[i]));
+    if (!vmaxvq_u8(diff)) return 0;
+    vst1q_u8_x4(dst, after);
+#else
+    if (!memcmp(dst, src, 64)) return 0;
+    memcpy(dst, src, 64);
+#endif
+    return 64;
+}
+
+// 來源和目標可能未對齊，短尾段不得讀寫到下一列。
 static inline size_t aos_sync_pixel_row(uint8_t *dst, const uint8_t *src, size_t bytes) {
-    const size_t block = AOS_SYNC_BLOCK, step = 64;
-    size_t offset = 0;
-    // 跳過相同的前段，第一個有差異的區塊不再重複比對。
-    while (bytes - offset >= block && aos_block_equal(dst + offset, src + offset)) offset += block;
-    if (offset == bytes || (bytes - offset < block && !memcmp(dst + offset, src + offset, bytes - offset)))
-        return 0;
-    // 大幅更新時直接使用連續複製。取樣只用來選擇複製方式，不用來判定相同。
-    size_t remaining = bytes - offset;
-    if (remaining >= 3 * step && aos_dense_sample(dst + offset, src + offset) &&
-        aos_dense_sample(dst + bytes - 16, src + bytes - 16) &&
-        aos_dense_sample(dst + offset + remaining / 2, src + offset + remaining / 2)) {
-        memcpy(dst + offset, src + offset, remaining);
-        return remaining;
-    }
+    const size_t block = AOS_SYNC_BLOCK;
     size_t copied = 0;
-    do {
-        size_t start = offset, end = bytes - offset < block ? bytes : offset + block;
-        while (end - start > step && !memcmp(dst + start, src + start, step)) start += step;
-        while (end - start > step) {
-            size_t tail = start + (end - start - 1) / step * step;
-            if (memcmp(dst + tail, src + tail, end - tail)) break;
-            end = tail;
-        }
-        // 兩端已確認有差異。若中央兩處或首尾各自相鄰的小段也有變動，就連續複製。
-        // 其餘情形逐段核對，保留未變動的間隙，末段只寫到實際列尾。
-        size_t span = end - start;
-        size_t tail = start + (span - 1) / step * step;
-        size_t middle = start + span / 2;
-        if (span <= 2 * step || aos_dense_sample(dst + middle, src + middle) ||
-            (span > 4 * step && memcmp(dst + start + step, src + start + step, step) &&
-             memcmp(dst + tail - step, src + tail - step, step))) {
-            memcpy(dst + start, src + start, span);
-            copied += span;
-        } else {
-            memcpy(dst + start, src + start, step);
-            memcpy(dst + tail, src + tail, end - tail);
-            copied += step + (end - tail);
-            for (size_t pos = start + step; pos < tail; pos += step) {
-                if (!memcmp(dst + pos, src + pos, step)) continue;
-                memcpy(dst + pos, src + pos, step);
-                copied += step;
+    while (bytes) {
+        size_t span = bytes < block ? bytes : block;
+        bool equal = span == block ? aos_block_equal(dst, src) : !memcmp(dst, src, span);
+        if (!equal) {
+            if (!copied && aos_dense_span(dst, src, bytes)) {
+                memcpy(dst, src, bytes);
+                return bytes;
+            }
+            if (span == block && aos_dense_span(dst, src, block)) {
+                memcpy(dst, src, block);
+                copied += block;
+            } else {
+                size_t i = 0;
+                for (; span - i >= 64; i += 64)
+                    copied += aos_sync_segment(dst + i, src + i);
+                if (i < span && memcmp(dst + i, src + i, span - i)) {
+                    memcpy(dst + i, src + i, span - i);
+                    copied += span - i;
+                }
             }
         }
-        offset += block;
-        while (offset < bytes && !memcmp(dst + offset, src + offset,
-                                        bytes - offset < block ? bytes - offset : block)) offset += block;
-    } while (offset < bytes);
+        dst += span;
+        src += span;
+        bytes -= span;
+    }
     return copied;
 }
 

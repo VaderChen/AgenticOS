@@ -8,6 +8,7 @@ void app_document_spreadsheet_open_path(unsigned id,const char *path);
 void app_document_office_request(unsigned id,const char *request);
 void app_document_office_open_path(unsigned id,const char *path);
 void app_document_image_request(unsigned id,const char *request);
+void app_document_rea_request(unsigned id,const char *request);
 void app_document_regex_request(unsigned id,const char *request);
 void app_document_daily_request(unsigned id,const char *request,bool weather);
 void app_document_spatial_request(unsigned id,const char *request);

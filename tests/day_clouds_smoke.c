@@ -1,5 +1,6 @@
 // 從標準輸入讀取 --day-cycle-render 的畫格，輸出合成後的 RGB24。
 #include <stdio.h>
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -25,6 +26,19 @@ int main(int argc,char **argv) {
     clock_t start=clock();
     for(unsigned i=0;i<32;i++)clouds_init(&clouds,seed+31-i);
     fprintf(stderr,"%.3f ms\n",1000.*(clock()-start)/CLOCKS_PER_SEC/32);
+    // 任一方向穿越建物輪廓都應逐像素淡出，且不能把雲畫在前景。
+    unsigned full=0;
+    for(int y=0;y<SKY_ROWS;y++){
+        for(int x=0;x<SKY_WIDTH;x++){
+            int value=clouds.coverage[y][x];
+            assert(value<=SKY_FADE);
+            if(y>=clouds.sky[x+SKY_LEFT])assert(!value);
+            if(x)assert(abs(value-clouds.coverage[y][x-1])<=2);
+            if(y)assert(abs(value-clouds.coverage[y-1][x])<=2);
+            full+=value==SKY_FADE;
+        }
+    }
+    assert(full>100000);
     memcpy(base,pixels,sizeof base);
     for(unsigned frame=0;frame<frames;frame++){
         memcpy(pixels,base,sizeof base);

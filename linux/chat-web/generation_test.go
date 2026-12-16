@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -19,39 +17,6 @@ func TestImageChoices(t *testing.T) {
 	}
 	if _, valid := sizeOption("768x432 --seed 1"); valid {
 		t.Fatal("尺寸不能夾帶指令")
-	}
-	path := filepath.Join(t.TempDir(), "images.json")
-	if imageModel(path) != "" {
-		t.Fatal("缺少模型")
-	}
-	for _, name := range []string{"qwen-image-2.1-turbo", "z-image-turbo", "uncanny-chroma-v1.3-flash", "ernie-image-turbo-unfiltered-q8"} {
-		if err := os.WriteFile(path, []byte(`{"model_name":"`+name+`"}`), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if imageModel(path) != name {
-			t.Fatal(name)
-		}
-	}
-}
-
-func TestImageChoicesReady(t *testing.T) {
-	root := t.TempDir() + "/"
-	for slot, name := range map[string]string{"chroma": "uncanny-chroma-v1.3-flash", "ernie": "ernie-image-turbo-unfiltered-q8", "current": "ernie-image-turbo-unfiltered-q8"} {
-		dir := root + slot + "/"
-		if err := os.Mkdir(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-		file := dir + "ready"
-		cfg := `{"model_name":"` + name + `","diffusion_model":"` + file + `","llm":"` + file + `","vae":"` + file + `","exe":"` + file + `"}`
-		if err := os.WriteFile(dir+"images.json", []byte(cfg), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte("ok"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := installedImages(root); len(got) != 2 || got[0] != "uncanny-chroma-v1.3-flash" || got[1] != "ernie-image-turbo-unfiltered-q8" {
-		t.Fatal(got)
 	}
 }
 

@@ -1,0 +1,29 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff5fa;color:#183550;font:14px system-ui;height:100vh;display:flex;flex-direction:column;padding:12px;gap:10px;user-select:none}
+header,nav,main{display:flex;gap:8px;align-items:center}h1{font-size:19px;margin:0 auto 0 0}h1:before{content:"◆";color:#078c9a;margin-right:8px}
+button,section{background:white;border:1px solid #c6d6e5;border-radius:10px;color:inherit;font:inherit}
+button{font-weight:600;min-height:38px;padding:4px 12px;touch-action:manipulation;cursor:pointer}
+button:hover{background:#e1edfb}button:active{transform:translateY(1px)}button:focus-visible{outline:2px solid #286dd1}
+#go,#drop{background:#1766c9;color:white;border-color:#1766c9}
+main{flex:1;min-height:0;justify-content:center;gap:14px}
+#sea{height:100%;width:auto;max-width:calc(100% - 138px);aspect-ratio:3/5;max-height:calc((100vw - 162px)*5/3);border-radius:14px;box-shadow:0 4px 14px #173c5829;background:linear-gradient(#092243,#0a425d 65%,#0c616c)}
+aside{display:grid;width:124px;gap:10px}section{padding:12px;display:grid;gap:6px;color:#526d84}strong{font-size:22px;line-height:1.15;color:#103554;font-variant-numeric:tabular-nums}
+#next{width:100%;height:64px}p{font-size:12px;color:#465f74;line-height:1.55;margin:0}
+nav button{flex:1;font-size:21px;height:48px}nav #drop{flex:1.4}nav{max-width:560px;width:100%;margin:auto}
+@media(max-height:505px){p{display:none}section{padding:5px;gap:2px}strong{font-size:16px}#next{height:40px}aside{gap:5px}body{padding:6px;gap:5px}nav button{height:38px}}
+@media(max-width:420px){aside{width:94px}main{gap:6px}#sea{max-width:calc(100% - 100px);max-height:calc((100vw - 124px)*5/3)}button{padding:3px 7px}h1{font-size:15px}section{padding:7px}strong{font-size:18px}header{gap:4px}}
+#share:disabled{opacity:.45;cursor:default}
+#snapshot{position:fixed;inset:auto 10% 10%;width:80%;height:7em;resize:none;border:1px solid #1766c9;border-radius:8px;padding:8px;user-select:text}
+</style></head>
+<body>
+<header><h1 id="title"></h1><button id="sound"></button><button id="go"></button></header>
+<main><canvas id="sea" width="450" height="750"></canvas>
+<aside><section><span id="nextTitle"></span><canvas id="next" width="196" height="128"></canvas></section>
+<section><span id="points"></span><strong id="score">0</strong><span id="lines"></span><strong id="count">0</strong><span id="speed"></span><strong id="level">1</strong></section>
+<button id="share" hidden></button><textarea readonly hidden id="snapshot"></textarea>
+<p id="help"></p></aside></main>
+<nav><button id="left">←</button><button id="turn">↻</button><button id="right">→</button><button id="down">↓</button><button id="drop">⤓</button></nav>
+<template id="shapes">__SHAPES__</template>
+<script src="/app.js"></script>
+</body></html>

@@ -2,9 +2,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub const GROUP_ACTIONS: [&str; 3] = ["pause-all", "resume-all", "clear-finished"];
+pub const GROUP_ACTIONS: [&str; 5] = ["pause-all", "resume-all", "reset-paused", "restart-finished", "clear-finished"];
 
-pub const ACTIONS: [&str; 7] = ["duplicate", "pause", "resume", "restart", "add-minute", "subtract-minute", "cancel"];
+pub const ACTIONS: [&str; 8] = ["duplicate", "pause", "resume", "reset", "restart", "add-minute", "subtract-minute", "cancel"];
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,12 +81,14 @@ pub(crate) fn checked(data: &[u8], action: &str, value: &str, title: &str) -> Va
         return unknown();
     }
     if GROUP_ACTIONS.contains(&action) {
-        let forbidden = match action {
-            "pause-all" => "running",
-            "resume-all" => "paused",
-            _ => "finished",
-        };
-        if readings.iter().any(|timer| timer.state == forbidden) {
+        if readings.iter().any(|timer| match action {
+            "pause-all" => timer.state == "running",
+            "resume-all" => timer.state == "paused",
+            "reset-paused" => timer.state == "paused"
+                && timer.remaining_ms != u64::from(timer.duration_seconds) * 1000,
+            "restart-finished" | "clear-finished" => timer.state == "finished",
+            _ => true,
+        }) {
             return unknown();
         }
         let count = |state: &str| readings.iter().filter(|timer| timer.state == state).count();
@@ -123,6 +125,8 @@ pub(crate) fn checked(data: &[u8], action: &str, value: &str, title: &str) -> Va
         }
         "add-minute" => timer.duration_seconds > 60 && timer.remaining_ms > 0,
         "subtract-minute" => timer.duration_seconds <= 86400 - 60 && timer.remaining_ms > 0,
+        "reset" => timer.state == "paused"
+            && timer.remaining_ms == u64::from(timer.duration_seconds) * 1000,
         "pause" => timer.state == "paused",
         "resume" | "restart" => timer.state != "paused",
         _ => false,
@@ -136,6 +140,16 @@ pub(crate) fn checked(data: &[u8], action: &str, value: &str, title: &str) -> Va
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reset_requires_full_paused_duration() {
+        for (state, ms, ok) in [("paused", 90000, true), ("running", 90000, false),
+                                ("paused", 89999, false), ("finished", 0, false)] {
+            let data = json!({"applied":[{"id":2,"duration_seconds":90,"remaining_ms":ms,
+                "state":state,"title":"泡茶"}]});
+            let reply = checked(&serde_json::to_vec(&data).unwrap(), "reset", "2", "");
+            assert_eq!(reply["execution_state"] == "state_verified", ok);
+        }
+    }
     #[test]
     fn duplicate_requires_distinct_matching_countdown() {
         let data = br#"{"applied":[{"id":2,"title":"tea","duration_seconds":30,"remaining_ms":12000,"state":"paused"},{"id":7,"title":"tea","duration_seconds":30,"remaining_ms":29999,"state":"running"}]}"#;
@@ -185,5 +199,15 @@ mod tests {
         assert!(!valid("start", "10", &"日".repeat(27)));
         assert!(!valid("start", "10", "a\nb"));
         assert!(!valid("pause", "0", ""));
+    }
+
+    #[test]
+    fn reset_paused_requires_full_duration_and_allows_finished() {
+        let data = br#"{"applied":[{"id":1,"duration_seconds":90,"remaining_ms":90000,"state":"paused","title":""},{"id":2,"duration_seconds":30,"remaining_ms":0,"state":"finished","title":""}]}"#;
+        let result = checked(data, "reset-paused", "", "");
+        assert_eq!(result["paused"], 1);
+        assert_eq!(result["finished"], 1);
+        let stale = std::str::from_utf8(data).unwrap().replace("90000", "89999");
+        assert_eq!(checked(stale.as_bytes(), "reset-paused", "", ""), unknown());
     }
 }

@@ -1,10 +1,10 @@
 "use strict";
 // 使用正式編輯器封裝，記錄桌面橋接訊息。
-const {chromium}=require("playwright-core");
+const {chromium,webkit}=require("playwright-core");
 const assert=require("node:assert/strict");
 const read=file=>require("node:fs").readFileSync(__dirname+"/../apps/"+file,"utf8");
 (async()=>{
-  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN});
+  const browser=process.env.WEBKIT_BIN ? await webkit.launch({executablePath:process.env.WEBKIT_BIN}) : await chromium.launch({executablePath:process.env.CHROME_BIN});
   try {
     const page=await browser.newPage({locale:"zh-TW",viewport:{width:760,height:640}});
     page.setDefaultTimeout(4000);
@@ -25,15 +25,34 @@ const read=file=>require("node:fs").readFileSync(__dirname+"/../apps/"+file,"utf
       .replace("<body>",'<body data-office-format="docx">'));
     await page.evaluate(()=>{window.webkit={messageHandlers:{documentEditor:{postMessage:v=>window.bridge(v)}}};});
     await page.addScriptTag({content:read("office/office.bundle.js")});
+    await page.waitForSelector("#open:enabled",{state:"attached"});
     await page.evaluate(()=>document.querySelector("#open").click());
     await page.waitForSelector("#paragraph-asc:enabled");
     await page.selectOption("#block","1");
+    await page.fill("#paragraph-count","1");
+    assert(await page.isDisabled("#paragraph-asc"));
+    assert(await page.isDisabled("#paragraph-reverse"));
+    await page.click("#paragraph-up");
+    await page.waitForSelector("#paragraph-reset:enabled");
+    assert.deepEqual(requests.at(-1).paragraph_move,{start:2,count:1,to:1});
+    assert.equal(await page.inputValue("#block"),"0");
+    assert(await page.isDisabled("#paragraph-up"));
+    await page.click("#paragraph-down");
+    await page.waitForSelector("#paragraph-count:enabled");
+    assert.equal(requests.at(-1).paragraph_move,null);
+    assert.equal(await page.inputValue("#block"),"1");
+    await page.fill("#paragraph-count","2");
     await page.click("#paragraph-asc");
     await page.waitForSelector("#paragraph-reset:enabled");
     assert.deepEqual(requests.at(-1).paragraph_sort,{start:2,count:2,descending:false});
     await page.click("#paragraph-reset");
     await page.waitForSelector("#paragraph-asc:enabled");
     assert.equal(requests.at(-1).paragraph_sort,null);
+    await page.click("#paragraph-reverse");
+    await page.waitForSelector("#paragraph-reset:enabled");
+    assert.deepEqual(requests.at(-1).paragraph_sort,{start:2,count:2,descending:false,reverse:true});
+    await page.click("#paragraph-reset");
+    await page.waitForSelector("#paragraph-asc:enabled");
     await page.click("#paragraph-desc");
     await page.waitForSelector("#paragraph-reset:enabled");
     await page.evaluate(()=>document.querySelector("#update").click());
@@ -43,6 +62,7 @@ const read=file=>require("node:fs").readFileSync(__dirname+"/../apps/"+file,"utf
     await page.fill("#text","未存的文字");
     const length=requests.length;
     await page.click("#paragraph-asc");
+    await page.click("#paragraph-reverse");
     assert.equal(requests.length,length);
     assert.equal(await page.inputValue("#text"),"未存的文字");
     assert.deepEqual(errors,[]);

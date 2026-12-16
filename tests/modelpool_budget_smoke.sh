@@ -25,8 +25,8 @@ cat /tmp/budget
 BUDGET
 cat >/usr/local/bin/nvidia-smi <<'GPU'
 #!/bin/sh
-echo '0, GPU-ab12, 16384'
-echo '1, GPU-ab34, 512'
+echo '0, GPU-ab12, 16384, 24576'
+echo '1, GPU-ab34, 512, 2048'
 GPU
 # 只記錄送給引擎的參數，不真的配置 GPU。
 cat >probe <<'PROBE'
@@ -61,7 +61,7 @@ echo '{"cache_ram_mib":128,"threads":1,"host_offload_blocked":true}' >/tmp/budge
 pool(){
   su -s /bin/sh agenticos -c "/check/agenticos --local-ai-pool $1"
 }
-pool status | grep -F '"free_mib":512' | grep -F '"text":null'
+pool status | grep -F '"free_mib":512' | grep -F '"total_mib":2048' | grep -F '"text":null'
 tight=$(chat)
 echo "$tight" | grep -qF -- '--ubatch-size 2048 --cache-ram 128 --threads 1 --threads-batch 1'
 echo '{"cache_ram_mib":1536,"threads":null,"host_offload_blocked":false}' >/tmp/budget
@@ -73,6 +73,7 @@ report=$(/check/agenticos --local-ai-status --budget-ui --image)
 test "$(echo "$report" | wc -l)" -eq 3
 echo "$report" | sed -n '2p' | grep -E '^I (available [1-9][0-9]*|(reserve|pressure|unknown) 0)$'
 echo "$report" | sed -n '3p' | grep -Fx "P 512 test"
+AGENTICOS_BUDGET_CAPACITY=1 /check/agenticos --local-ai-status --budget-ui --image | grep -Fx "P 512/2048 test"
 pool image | grep -F '"released":[]' | grep -F '"text":"test"'
 test "$(chat)" = "$tight"
 su -s /bin/sh agenticos -c '/check/agenticos --local-tool local_ai_pool_status "{}"' | grep -F '"text":"test"'
@@ -98,12 +99,16 @@ render(){
 echo '{"cache_ram_mib":128,"threads":1,"host_offload_blocked":true}' >/tmp/budget
 render | grep -F '暫時無法使用主記憶體承接權重'
 test ! -e /tmp/attempt
+test "$(chat)" = "$again"
 # 三份各 1 MiB 的權重，測試有空間但無法承接整份模型的情況。
 echo '{"cache_ram_mib":128,"threads":2,"host_offload_blocked":false,"image_offload_limit_mib":2}' >/tmp/budget
 render | grep -F '暫時無法使用主記憶體承接權重'
 test ! -e /tmp/attempt
+test "$(chat)" = "$again"
 echo '{"cache_ram_mib":128,"threads":2,"host_offload_blocked":false,"image_offload_limit_mib":3}' >/tmp/budget
 render | grep -F '503'
+pool status | grep -F '"text":null'
+echo '單卡容量不足且主記憶體無法承接時，保留原對話 PID。預算恢復後可正常切換。'
 grep -qF -- '--offload-to-cpu' /tmp/attempt
 grep -qF -- '--threads 2' /tmp/attempt
 echo '記憶體壓力下略過啟動，解除後重新取樣與分批載入參數通過'

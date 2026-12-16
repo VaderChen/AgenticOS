@@ -9,6 +9,9 @@ function call(args,input){
 const catalog=JSON.parse(call(["--bundled-apps-json"]));
 const app=JSON.parse(catalog.find(a=>a.id==="development.regex").package);
 assert.equal(app.category,"development");
+const hash=require("node:crypto").createHash("sha256").update(JSON.stringify(app.view)).digest("hex");
+const routes=fs.readFileSync("apps/bundled-view-updates.tsv","utf8").split("\n").filter(row=>row.startsWith("development.regex\t"));
+assert(routes.length&&routes.every(row=>row.endsWith("\t"+hash)));
 async function check(browser,locale,width){
   const page=await browser.newPage({locale,viewport:{width,height:640}});
   const errors=[];
@@ -43,6 +46,14 @@ async function check(browser,locale,width){
   assert.deepEqual(await page.locator("details:first-child code").allTextContents(),["甲=23","甲","23"]);
   await page.click("#copy");
   assert.equal(await page.evaluate(()=>window.copied),"😀甲: 23\n乙: 5");
+  await page.selectOption("#operation","format");
+  assert(await page.isVisible("#replacement"));
+  assert(await page.locator("#replacement").evaluate(el=>el.required));
+  await page.click("#run");await ready();
+  await page.click("#copy");
+  assert.equal(await page.evaluate(()=>window.copied),"甲: 23\n乙: 5");
+  assert.equal(await page.inputValue("#text"),"😀甲=23\n乙=5");
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.selectOption("#operation","records");
   assert(await page.isHidden("#replacement"));
   await page.click("#run");await ready();
@@ -141,6 +152,20 @@ async function check(browser,locale,width){
   await page.click("#copy");
   assert.deepEqual(JSON.parse(await page.evaluate(()=>window.copied)),totals);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  for(const mode of ["values","unique"]){
+    await page.selectOption("#operation",mode);
+    assert.equal(await page.inputValue("#frequency"),"code");
+    await page.click("#run");await ready();
+    assert(await page.isHidden("#ranking"));
+    const values=JSON.parse(await page.textContent("#preview"));
+    assert.equal(values.length,mode==="values"?52:12);
+    assert.equal(values[0],"A");
+    assert.equal(values.at(-1),"X10");
+    await page.click("#next");await ready();
+    await page.click("#copy");
+    assert.deepEqual(JSON.parse(await page.evaluate(()=>window.copied)),values);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  }
   await page.selectOption("#operation","replace");
   assert(await page.isHidden("#frequency"));
   await page.fill("#pattern","(");await page.click("#run");await page.waitForSelector("#status.error");

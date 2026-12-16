@@ -2,6 +2,29 @@
 
 在「開發工具」開啟「正規表示式測試」。輸入模式和文字後，按「執行」或 Ctrl／⌘ + Enter。點開單筆結果可查看群組與反白位置。原文會保留在視窗中。
 
+## 擷取單一群組
+
+選「擷取群組清單」保留每筆值，或選「擷取不重複的值」按首次出現順序去重。群組可填 `0` 取得整筆比對，也可填群組編號或名稱。結果與複製使用全文，切換頁面只改變反白範圍。未參與比對的群組會輸出 `null`，符合空字串則為 `""`。即使比對時忽略大小寫，去重仍保留大小寫不同的原文。
+
+例如從日誌依序擷取狀態碼。
+
+```sh
+printf '%s' 'status=404 status=200 status=404' |
+  agenticos --regex 'status=(?P<code>[0-9]+)' --unique code
+```
+
+輸出中的 `values` 為 `["404","200"]`。換成 `--values code` 則為 `["404","200","404"]`。本機 MCP 工具 `regex_test` 接受以下內容作為 `request` JSON 字串。
+
+```json
+{"pattern":"status=(?P<code>[0-9]+)","text":"status=404 status=200 status=404","unique":"code"}
+```
+
+要保留重複值，請將 `unique` 欄改成 `values`。兩者不能並用。使用 `--transform`、`data_pipeline` 或 `transform_tool_result` 時，步驟可用 `regex_values` 或 `regex_unique`，直接輸出 JSON 陣列。
+
+```json
+[{"op":"regex_unique","pattern":"status=(?P<code>[0-9]+)","group":"code"}]
+```
+
 ## 出現次數統計
 
 在「操作」選「出現次數統計」。群組填 `0` 可統計整筆比對，也可輸入捕獲群組編號或名稱。比方說，要從 `status=404 status=200 status=404` 找出常見狀態碼，請使用模式 `status=(?P<code>[0-9]+)`，群組填 `code`。長條圖會列出前十名，按「複製」可取得所有項目的 JSON。
@@ -120,3 +143,28 @@ printf '%s' 'A1 A2 A3 A4' | agenticos --transform '[{"op":"regex_replace","patte
 ```
 
 兩者的取代結果都是 `A1 B2 A3 B4`。在 MCP 的 `regex_test` 要求及 `data_pipeline` 的 `regex_replace` 步驟中使用相同的 `only` 字串。範圍重疊只算一次，空白、倒置或超出符合筆數的範圍會報錯。省略 `only` 則全部取代。指定筆次時，`count` 仍為全文比對數，`selected_count` 為選取數，`matches` 的 `selected` 標示各筆是否選取。
+
+## 依範本擷取
+
+在「操作」選「依範本擷取」，可將每筆符合內容重新組合，略過比對範圍外的文字。範本可用 `$0` 表示完整比對、`$2` 表示第二個捕獲群組、`${name}` 表示具名群組、`$$` 表示一個錢號。未參與比對的群組會展開為空字串。
+
+例如將兩筆日誌整理成「狀態碼 路徑」清單。
+
+```sh
+printf '%s' 'GET /help 200 | POST /draft 201' |
+  agenticos --regex '(?P<path>/[a-z]+) ([0-9]+)' --format '$2 ${path}'
+```
+
+`preview` 會包含兩行 `200 /help` 和 `201 /draft`。各筆以換行分隔，保留群組內的換行。切換反白頁面不影響擷取和複製的範圍。範本須為 1 至 512 位元組，結果最多 64 KiB。無符合項目時回傳空字串。
+
+本機 MCP 工具 `regex_test` 的 `request` 可填入以下 JSON 文字。
+
+```json
+{"pattern":"(?P<path>/[a-z]+) ([0-9]+)","text":"GET /help 200 | POST /draft 201","format":"$2 ${path}"}
+```
+
+用 `--transform`、`data_pipeline` 或 `transform_tool_result` 接續處理時，以下步驟直接輸出純文字。
+
+```json
+[{"op":"regex_format","pattern":"(?P<path>/[a-z]+) ([0-9]+)","template":"$2 ${path}"}]
+```

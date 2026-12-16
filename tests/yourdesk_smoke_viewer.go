@@ -56,6 +56,7 @@ func main() {
 		panic(err)
 	}
 	defer sock.Close()
+	returned := make(chan string, 1)
 	keyboard := make(chan struct{}, 1)
 	frames := make(chan p2p.Frame, 8)
 	peer, err := p2p.NewViewer(ctx, sock, func(frame p2p.Frame) {
@@ -64,6 +65,9 @@ func main() {
 		default:
 		}
 	}, func(c p2p.Control) {
+		if c.Type == "clipboard-text" {
+			returned <- string(c.Clipboard)
+		}
 		if c.Type == "keyboard-capabilities" && c.Platform == "linux" {
 			select {
 			case keyboard <- struct{}{}:
@@ -92,6 +96,8 @@ func main() {
 					panic("未收到鍵盤能力")
 				}
 				for _, event := range []p2p.Control{
+					{Type: "clipboard-capabilities"},
+					{Type: "clipboard-text", Clipboard: []byte("原生端🍎")},
 					{Type: "button", Button: 1, X: 0.10, Y: 0.10, Down: true},
 					{Type: "raw-key", RawKey: &rawkey.Event{Platform: "darwin", Code: 0, Down: true}},
 				} {
@@ -101,6 +107,14 @@ func main() {
 				}
 				pressed = true
 			} else if pressed && !frame.Keyframe && frame.X == 16 && frame.Y == 24 && checkColor(frame, [3]int{52, 128, 72}) {
+				select {
+				case data := <-returned:
+					if data != "桌面端🖥" {
+						panic(data)
+					}
+				case <-ctx.Done():
+					panic("未收到桌面文字")
+				}
 				// 刻意讓按鍵維持按下。原生桌面應在斷線時清理狀態。
 				fmt.Println("YourDesk Viewer 驗證 AgenticOS 首張畫面與局部 JPEG 更新")
 				return

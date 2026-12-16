@@ -347,7 +347,9 @@ mod tests {
     }
 }
 
-pub const FOCUS_ACTIONS: [&str; 4] = ["start", "pause", "resume", "reset"];
+pub const FOCUS_ACTIONS: [&str; 9] = [
+    "start", "pause", "resume", "reset", "set-5", "set-15", "set-25", "set-45", "set-60",
+];
 
 pub fn focus_confirmed(value: &serde_json::Value, action: &str) -> bool {
     let Some(left) = value["remaining_ms"].as_u64() else {
@@ -360,7 +362,13 @@ pub fn focus_confirmed(value: &serde_json::Value, action: &str) -> bool {
         return false;
     }
     match value["state"].as_str() {
-        Some("idle") => left == duration && matches!(action, "status" | "reset"),
+        Some("idle") => {
+            left == duration
+                && (matches!(action, "status" | "reset")
+                    || (FOCUS_ACTIONS.contains(&action)
+                        && action.strip_prefix("set-").and_then(|s| s.parse::<u64>().ok())
+                            .and_then(|m| m.checked_mul(60_000)) == Some(duration)))
+        }
         Some("running") => left > 0 && matches!(action, "status" | "start" | "resume"),
         Some("paused") => left > 0 && matches!(action, "status" | "pause"),
         Some("finished") => left == 0 && action == "status",

@@ -118,7 +118,40 @@ pub(crate) const GROUPS: &[&[(&str, f64)]] = &[
     ],
 ];
 
+// 同組以每公升或每度電可行駛的公里數為基準。第三欄標記單位是否為用量除以距離。
+pub(crate) const ECONOMY: &[&[(&str, f64, bool)]] = &[
+    &[
+        ("km/L", 1., false),
+        ("L/100km", 100., true),
+        ("mpgUS", 1.609344 / 3.785411784, false),
+        ("mpgUK", 1.609344 / 4.54609, false),
+    ],
+    &[
+        ("km/kWh", 1., false),
+        ("kWh/100km", 100., true),
+        ("Wh/km", 1000., true),
+        ("mi/kWh", 1.609344, false),
+    ],
+];
+
 pub(super) fn convert(value: f64, from: &str, to: &str) -> Number {
+    for group in ECONOMY {
+        let lookup = |name: &str| group.iter().find(|item| item.0 == name);
+        if let Some(&(_, a, inverse)) = lookup(from) {
+            let &(_, b, target_inverse) = lookup(to).ok_or(Error::Unit)?;
+            if value < 0. {
+                return Err(Error::Domain);
+            }
+            let ratio = if target_inverse { b / a } else { a / b };
+            return if inverse == target_inverse {
+                finite(value * ratio)
+            } else if value == 0. {
+                Err(Error::DivisionByZero)
+            } else {
+                finite(ratio / value)
+            };
+        }
+    }
     for group in GROUPS {
         let scale = |name: &str| group.iter().find(|item| item.0 == name).map(|item| item.1);
         if let Some(a) = scale(from) {
@@ -141,4 +174,22 @@ pub(super) fn convert(value: f64, from: &str, to: &str) -> Number {
         "K" => celsius + 273.15,
         _ => return Err(Error::Unit),
     })
+}
+
+/// 沿用單一換算的定義，個別無法表示的結果不影響同組其他單位。
+pub(crate) fn convert_all(input: &str, from: &str) -> Result<serde_json::Value, Error> {
+    let value = finite(input.trim().parse().map_err(|_| Error::Syntax)?)?;
+    let from = from.trim();
+    convert(value, from, from)?;
+    let targets: Vec<_> = if let Some(group) = GROUPS.iter().find(|g| g.iter().any(|u| u.0 == from)) {
+        group.iter().map(|u| u.0).collect()
+    } else if let Some(group) = ECONOMY.iter().find(|g| g.iter().any(|u| u.0 == from)) {
+        group.iter().map(|u| u.0).collect()
+    } else {
+        vec!["C", "F", "K"]
+    };
+    let results: Vec<_> = targets.into_iter().map(|unit| {
+        serde_json::json!({"unit":unit, "value":convert(value, from, unit).ok()})
+    }).collect();
+    Ok(serde_json::json!({"from":from, "value":value, "results":results}))
 }

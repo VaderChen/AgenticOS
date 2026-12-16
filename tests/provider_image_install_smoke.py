@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert result.splitlines() == ["prepare -1", "image-engine -1", "model -1", "verify -1", "ready 100"]
     assert json.loads((current / "images.json").read_text())["model_name"] == "z-image-turbo"
     previous = current.resolve()
-    assert "model -1" not in run("z-image")
+    assert run("z-image").splitlines() == ["prepare -1", "image-engine -1", "reuse -1", "ready 100"]
     assert previous == current.resolve()
     run("image", False)
     run("../invalid", False)

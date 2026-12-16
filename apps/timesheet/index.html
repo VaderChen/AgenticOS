@@ -32,6 +32,18 @@ textarea{width:100%;height:96px}
 @media(max-width:720px){.row{grid-template-columns:1.5fr 1fr 1fr}.remove{justify-self:end}strong{font-size:1.2rem}}
 @media(max-width:470px){main{padding:10px}.row{grid-template-columns:1.25fr 1fr}#summary{gap:4px}input{padding:6px 3px}#summary span{font-size:.8rem}}
 #groups{overflow-x:auto}
+#periodSettings:not([hidden]),#targetBox:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#periodSettings label:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+#periodSettings input,#periodSettings select{max-width:100%;margin:0}
+#cycleDays{width:5em}
+#targetBox [hidden]{display:none}
+#target{width:7em;margin:0}
+#balance{margin-left:auto;font-weight:600;color:var(--accent)}
+#target[aria-invalid=true]{border-color:var(--aos-danger,#bf4234)}
+#groups td{white-space:nowrap}
+#groups .shortfall td:last-child{color:var(--aos-danger,#bf4234)}
+@media(max-width:620px){#groups td:nth-child(-n+2){white-space:normal}}
+#groups progress{display:block;width:100%;height:6px;accent-color:var(--accent)}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 td,th{padding:7px;text-align:right;border-bottom:1px solid var(--line)}
 td:first-child,th:first-child{text-align:left;white-space:nowrap}
@@ -49,6 +61,12 @@ td:last-child{color:var(--accent);font-weight:600}
 <nav><button id="cancel"></button><button id="replace"></button><button id="merge"></button></nav>
 <div role="alert"></div></section>
 <section id="summary" aria-live="polite"><div><span></span><strong id="gross"></strong></div><div><span></span><strong id="rest"></strong></div><div><span></span><strong id="net"></strong></div></section>
+<section id="periodSettings" hidden>
+<label><span></span><select id="weekStart"></select></label>
+<label><span></span><input id="cycleStart" type="date" min="0001-01-01" max="9999-12-31" required></label>
+<label><span></span><input id="cycleDays" type="number" min="1" max="31" step="1" value="14" required></label>
+</section>
+<section id="targetBox" hidden><select id="nightMode" hidden></select><label for="target"></label><input id="target" type="text" maxlength="6" autocomplete="off" aria-describedby="targetHint"><span id="targetHint"></span><output id="balance" for="target"></output></section>
 <section id="groups" hidden><p id="note"></p><table><thead></thead><tbody></tbody></table></section>
 <section id="rows"></section>
 <nav><button id="add"></button><button id="next"></button></nav>

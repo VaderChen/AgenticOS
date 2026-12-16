@@ -24,7 +24,7 @@ function restoreSelect(select,key,fallback){
 }
 const canEdit=f=>["image/png","image/jpeg","image/webp"].includes(f.type);
 let faceBox=null, draftBox=null, origin=null;
-const editModel="qwen-image-edit-2511-uncensored";
+const legacyEditModel="qwen-image-edit-2511-uncensored";
 function editControls(){
  const photo=attachment&&canEdit(attachment);
  const face=$("keepFace").checked;
@@ -95,7 +95,7 @@ function clearAttachment(){
 }
 function reset(){
  accountKey="";clearAttachment();
- applyProfile(null);$("viewer").close();closeOptions();listVersion++;token="";epoch++;clearTimeout(timer);clearImages();thread="";previous="";busy=false;
+ applyProfile(null);$("viewer").close();closeOptions();listVersion++;token="";epoch++;clearTimeout(timer);clearImages();thread="";previous="";busy=false;stationRunning=false;
  $("workspace").hidden=true;$("signin").hidden=false;$("threads").replaceChildren();
  $("messages").replaceChildren();$("composer").reset();$("planCommands").hidden=true;$("send").disabled=false;
  $("remember").checked=false;$("problem").textContent="";$("pwd").focus();
@@ -149,17 +149,37 @@ async function list(cursor=0){
  }
  if(result.next_cursor){const b=node("button",t("更多對話"));b.id="more";b.onclick=()=>list(result.next_cursor).catch(report);$("threads").append(b)}
 }
-let profileKey="",profile=null;
+let profileKey="",profile=null,stationRunning=false;
+function planCommand(text){
+ return !attachment&&!/[\r\n]/.test(text)&&/^\/(plans|handoff|compare)(?:\s|$)/.test(text);
+}
+function featureWarning(){
+ if(mode==="generate"&&profile?.local_images_installed===false)return t("尚未設定生圖模型");
+ if(mode==="chat"&&profile?.group==="local"&&profile.local_chat_installed===false&&!planCommand($("prompt").value.trim()))
+  return t("尚未安裝本地對話模型。");
+ if(mode==="generate"&&profile?.local_images_enabled===false)
+  return t("本地圖片生成已關閉，請在設備的 AI 供應商設定中開啟。");
+ if(mode==="chat"&&profile?.group==="local"&&profile.local_chat_enabled===false&&!planCommand($("prompt").value.trim()))
+  return t("本地對話已關閉，請在設備的 AI 供應商設定中開啟。");
+ return "";
+}
+function syncAvailability(){
+ if(!token||busy)return;
+ const warning=featureWarning();
+ $("send").disabled=stationRunning||!!warning;
+ status(stationRunning?t("Agent 正在處理…"):warning||t("已與桌面同步"),!stationRunning&&!!warning);
+}
 function updateModel(){
  const image=mode==="generate", picker=$("model");
  const active=(image?profile?.image_model:profile?.model)||"";
  const names=image?[...(profile?.image_models||[])]:(profile?.models||[]).map(m=>m.name);
  if(active&&!names.includes(active))names.unshift(active);
- picker.replaceChildren(...names.map(n=>new Option(n,n)));
+ const agent=image?"":profile?.agent;
+ picker.replaceChildren(...names.map(n=>new Option(agent&&agent!==n?agent+" · "+n:n,n)));
  if(!names.length)picker.add(new Option(image?t("尚未設定生圖模型"):"—",""));
  picker.disabled=names.length<2;
  restoreSelect(picker,"model."+mode,active||names[0]||"");
- picker.title=picker.value;editControls();
+ picker.title=picker.selectedOptions[0]?.text||picker.value;editControls();
  const name=image?profile?.model:picker.value;
  const efforts=profile?.models?.find(m=>m.name===name)?.efforts||profile?.efforts;
  const select=$("effort");
@@ -177,14 +197,15 @@ function applyProfile(data){
 }
 applyProfile(null);
 function planSuggestions(){
+ if(featureWarning()||profile?.local_chat_enabled===false||profile?.local_chat_installed===false)syncAvailability();
  const list=$("planCommands"),input=$("prompt"),prefix=input.value.trimStart();
  list.replaceChildren();list.hidden=true;
  if(mode!=="chat"||attachment||!prefix.startsWith("/"))return;
- for(const [cmd,label] of [["/plans",t("查看計畫")],["/handoff",t("交接摘要")]]){
+ for(const [cmd,label] of [["/plans",t("查看計畫")],["/handoff",t("交接摘要")],["/compare",t("比較驗收")]]){
   if(!cmd.startsWith(prefix))continue;
   const button=node("button",cmd+" · "+label);
   button.type="button";
-  button.onclick=()=>{input.value=cmd+" ";list.hidden=true;input.focus()};
+  button.onclick=()=>{input.value=cmd+" ";syncAvailability();list.hidden=true;input.focus()};
   list.append(button);list.hidden=false;
  }
 }
@@ -195,7 +216,7 @@ $("planCommands").onkeydown=e=>{
 function selectMode(m){
  $("file").accept=m==="chat"?"":"image/png,image/jpeg,image/webp";
  mode=m;$("upload").hidden=m==="chat";$("strength").hidden=m!=="chat";
- $("modes").value=m;updateModel();planSuggestions();
+ $("modes").value=m;updateModel();planSuggestions();syncAvailability();
  $("prompt").placeholder={chat:t("輸入訊息…"),generate:t("描述要生成的畫面或希望修改的地方…")}[m];
 }
 $("modes").onchange=()=>{selectMode($("modes").value);rememberSetting("mode",mode)};
@@ -346,7 +367,7 @@ async function refresh(){
    if(thread)await history(seq);
    if(seq===epoch&&!busy)clearProgress();
   }
-  if(seq===epoch&&!busy){status(running?t("Agent 正在處理…"):t("已與桌面同步"));$("send").disabled=running}
+  if(seq===epoch&&!busy){stationRunning=running;syncAvailability()}
  }catch(e){if(seq===epoch)report(e)}
  finally{refreshing=false;if(seq===epoch&&token)timer=setTimeout(refresh,delay)}
 }
@@ -355,7 +376,7 @@ function readImage(file){
  return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(",")[1]);reader.onerror=()=>reject(Error(t("讀取原圖失敗")));reader.readAsDataURL(file)})
 }
 $("composer").onsubmit=async e=>{
- e.preventDefault();if(busy||!$("prompt").value.trim())return;
+ e.preventDefault();if(busy||stationRunning||featureWarning()||!$("prompt").value.trim())return;
  const seq=epoch,body={thread,mode,text:$("prompt").value,model:$("model").value};
  busy=true;clearTimeout(timer);$("send").disabled=true;status(t("正在送出…"));
  try{
@@ -363,13 +384,13 @@ $("composer").onsubmit=async e=>{
   if(mode==="chat"){
    $("planCommands").hidden=true;
    const text=body.text.trim();
-   if(!file&&!/[\r\n]/.test(text)&&/^\/(plans|handoff)(?:\s|$)/.test(text))delete body.model;
+   if(planCommand(text))delete body.model;
    else body.effort=$("effort").value;
    if(file){body.file=file.name;body.data=await readImage(file)}
   }
   else{
    body.size=$("resolution").value;
-   if(body.model===editModel||file){
+   if(body.model===(profile?.image_edit_model||legacyEditModel)||file){
     body.mode="edit";
     if($("keepFace").checked){
      body.keepFace=true;
@@ -383,7 +404,7 @@ $("composer").onsubmit=async e=>{
   progress({},body.text);
   const result=await api("send",body);
   if(seq!==epoch)return;
-  epoch++;thread=result.thread_id;if(file&&attachment===file)clearAttachment();
+  stationRunning=true;epoch++;thread=result.thread_id;if(file&&attachment===file)clearAttachment();
   if($("prompt").value===body.text)$("prompt").value="";
   if(!body.thread)$("title").textContent=body.text.slice(0,40);
   list().catch(report);status(t("Agent 已接收"));timer=setTimeout(refresh,300);

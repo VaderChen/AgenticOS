@@ -28,7 +28,7 @@ struct Header {
 
 // 只讓無外部狀態、輸入較小的計算超車。以與 execute 相同的 Value 解析重複欄位。
 fn independent(line: &[u8], deferred: bool) -> bool {
-    if line.len() > 16 * 1024 {
+    if line.len() > super::catalog::INDEPENDENT_BYTES {
         return false;
     }
     let Ok(request) = serde_json::from_slice::<Value>(line) else {
@@ -49,37 +49,7 @@ fn independent(line: &[u8], deferred: bool) -> bool {
     let Some(name) = target["name"].as_str() else {
         return false;
     };
-    matches!(
-        name.strip_prefix("cli.").unwrap_or(name),
-        "text_stats"
-            | "split_bill"
-            | "board_replay"
-            | "board_variation"
-            | "mines_hint"
-            | "starlight_hint"
-            | "starlight_play"
-            | "timesheet_total"
-            | "workday_calc"
-            | "subnet_calc"
-            | "permission_mode"
-            | "permission_umask"
-            | "color_contrast"
-            | "text_frequency"
-            | "text_lines"
-            | "timestamp_convert"
-            | "uuid_inspect"
-            | "data_checksums"
-            | "data_codec"
-            | "data_pipeline"
-            | "calculate"
-            | "calculate_integer"
-            | "json_pointer"
-            | "json_keys"
-            | "json_find_key"
-            | "table_tools"
-            | "table_query"
-            | "table_join"
-    )
+    super::catalog::independent_calculation(name.strip_prefix("cli.").unwrap_or(name))
 }
 
 struct Work {

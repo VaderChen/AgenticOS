@@ -10,13 +10,23 @@ pub mod calculator;
 pub mod world_time;
 pub mod table_tools;
 pub mod text_diff;
+pub mod rea;
 pub mod regex_lab;
 pub mod checksums;
 pub mod bill_split;
+pub mod list_compare;
+mod fixed_decimal;
+pub mod trip_cost;
+pub mod unit_price;
+pub mod recipe;
+pub mod weighted_average;
+pub mod cron_preview;
 pub mod board_replay;
 pub mod mines_hint;
 pub mod starlight;
 pub mod permission_mode;
+pub mod online_agents;
+pub mod image_size;
 pub mod subnet;
 pub mod timesheet;
 pub mod workdays;
@@ -43,6 +53,8 @@ pub mod editor_location;
 #[cfg(any(target_os = "linux", test))]
 pub mod terminal_tabs;
 #[cfg(any(target_os = "linux", test))]
+pub mod terminal_draft;
+#[cfg(any(target_os = "linux", test))]
 pub mod timer_control;
 #[cfg(any(target_os = "linux", test))]
 pub mod stopwatch_control;
@@ -50,6 +62,8 @@ pub mod stopwatch_control;
 pub mod alarm_control;
 #[cfg(any(target_os = "linux", test))]
 pub mod media_speed;
+#[cfg(any(target_os = "linux", test))]
+pub mod media_volume;
 #[cfg(any(target_os = "linux", test))]
 pub mod media_fullscreen;
 #[cfg(any(target_os = "linux", test))]

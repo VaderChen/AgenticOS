@@ -1,0 +1,37 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>REA</title><script defer src="/app.js"></script>
+<style>
+:root{font:14px/1.5 system-ui,sans-serif;color:var(--aos-text,#203146);background:var(--aos-canvas,#f4f8fc);--line:var(--aos-border,#c9d8e6);--paper:var(--aos-surface,#fff);--accent:var(--aos-accent,#1968cb);color-scheme:var(--aos-color-scheme,light)}
+*{box-sizing:border-box}
+body{max-width:1380px;margin:auto;padding:16px}header,nav,footer,.bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1{font-size:20px;margin:0 auto 0 0}h1 b{color:var(--accent);margin-right:8px}
+section,button,input,textarea,select{font:inherit;background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:9px;padding:7px 11px}
+section{padding:13px;margin:12px 0;border-radius:14px}
+button,select{cursor:pointer}button:enabled:hover,:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+button:disabled{opacity:.45;cursor:default}#run{background:var(--accent);color:white;border-color:transparent;margin-left:auto}
+label{display:flex;gap:7px;align-items:center;flex-wrap:wrap}input{min-width:0;width:11em}
+textarea,td,input{font:14px/1.6 ui-monospace,monospace}textarea{display:block;width:100%;resize:vertical;margin-top:10px}
+#message{color:#bc4938}#message:empty{display:none}#info{margin-right:auto;font-weight:600}
+.scroll{margin:12px 0;overflow:auto;max-height:max(220px,calc(100vh - 360px));border-block:1px solid var(--line)}
+table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}
+th,td{padding:6px 12px}th{position:sticky;top:0;background:var(--aos-canvas,#edf4fb);font-weight:600}
+td:first-child{color:var(--accent)}td:nth-child(2){opacity:.75}td:nth-child(3){font-weight:700;color:var(--accent)}
+tr.data td{color:inherit;opacity:.65}tbody tr:nth-child(even){background:color-mix(in srgb,currentColor 4%,transparent)}
+tbody tr:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+footer{justify-content:flex-end}#count{margin-right:auto}
+@media(max-width:540px){body{padding:8px}section{padding:9px}input{max-width:40vw}h1{font-size:17px}td,th{padding:5px}}
+</style></head>
+<body>
+<header><h1><b>REA</b><span data-i="0"></span></h1><button id="open" data-i="1"></button></header>
+<section>
+<nav><label><span data-i="2"></span><select id="arch"><option value="x64">x86-64</option><option value="x86">x86</option><option value="arm64">ARM64</option><option value="arm">ARM</option><option value="thumb">Thumb</option></select></label>
+<label><span data-i="3"></span><input id="address" value="0x1000" maxlength="18" spellcheck="false"></label>
+<button id="example" data-i="4"></button><button id="run" data-i="5"></button></nav>
+<textarea id="hex" rows="2" maxlength="131072" spellcheck="false"></textarea>
+</section>
+<div id="message" role="alert"></div>
+<section><div class="bar"><span id="info" aria-live="polite"></span><input type="search" id="filter"><button id="copy" data-i="6"></button></div>
+<div class="scroll"><table><thead><tr><th data-i="7"></th><th data-i="8"></th><th data-i="9"></th><th data-i="10"></th></tr></thead><tbody></tbody></table></div>
+<footer><span id="count"></span><button id="prev" data-i="11" disabled></button><button id="next" data-i="12" disabled></button></footer>
+</section></body></html>

@@ -1,0 +1,230 @@
+//! 只檢查工具明訂的內嵌 JSON，不讀檔、不啟動目標，也不將解析器原文帶入對話。
+use super::Tool;
+use serde::{Deserialize, Serialize};
+
+// 預檢只保留各層物件的鍵，避免建立整棵值樹或讓後面的同名欄位覆寫前面的值。
+#[derive(PartialEq)]
+enum Shape {
+    Object,
+    Array,
+    String,
+    Scalar,
+}
+
+impl<'de> Deserialize<'de> for Shape {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(ShapeVisitor)
+    }
+}
+
+struct ShapeVisitor;
+
+impl<'de> serde::de::Visitor<'de> for ShapeVisitor {
+    type Value = Shape;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JSON 值")
+    }
+
+    fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Shape, M::Error> {
+        let mut keys = std::collections::HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !keys.insert(key) {
+                return Err(serde::de::Error::custom("duplicate_key"));
+            }
+            map.next_value::<Shape>()?;
+        }
+        Ok(Shape::Object)
+    }
+
+    fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut seq: S) -> Result<Shape, S::Error> {
+        while seq.next_element::<Shape>()?.is_some() {}
+        Ok(Shape::Array)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Shape, E> {
+        Ok(Shape::String)
+    }
+
+    fn visit_unit<E>(self) -> Result<Shape, E> {
+        Ok(Shape::Scalar)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Shape, E> {
+        Ok(Shape::Scalar)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Shape, E> {
+        Ok(Shape::Scalar)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Shape, E> {
+        Ok(Shape::Scalar)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Shape, E> {
+        Ok(Shape::Scalar)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Format {
+    Object,
+    Office,
+    Timesheet,
+}
+
+impl Format {
+    pub(super) fn for_field(tool: &Tool, key: &str) -> Option<Self> {
+        if tool.namespace != "cli" || key != "request" {
+            return None;
+        }
+        Some(match tool.name() {
+            "timesheet_total" => Self::Timesheet,
+            "office_read" | "office_save" | "office_update" | "office_pdf" | "spreadsheet_read"
+            | "spreadsheet_save" | "spreadsheet_update" | "spreadsheet_pdf" => Self::Office,
+            "mail_draft_link"
+            | "desktop_mail_compose"
+            | "calendar_availability"
+            | "calendar_query"
+            | "calendar_create"
+            | "calendar_update"
+            | "calendar_delete"
+            | "rea_disassemble"
+            | "regex_test"
+            | "compare_lists"
+            | "recipe_scale"
+            | "weighted_average"
+            | "compare_unit_prices"
+            | "trip_cost"
+            | "split_bill"
+            | "workday_calc"
+            | "document_read"
+            | "document_create"
+            | "document_update"
+            | "local_image_generate"
+            | "host_image_export"
+            | "host_rename_preview"
+            | "host_rename_apply"
+            | "host_git_status_filter"
+            | "host_git_history_filter"
+            | "host_git_blame"
+            | "host_git_file_history"
+            | "host_git_diff" => Self::Object,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn description(self) -> &'static str {
+        match self {
+            Self::Object => "將 JSON 物件序列化一次，傳入字串。",
+            Self::Office => "傳入 JSON 物件字串，空字串沿用預設參數。",
+            Self::Timesheet => "傳入 TSV 文字、班次 JSON 陣列字串或報表 JSON 物件字串。",
+        }
+    }
+
+    pub(super) fn issue(self, raw: &str) -> Option<Issue> {
+        match self {
+            Self::Office if raw.is_empty() => return None,
+            Self::Timesheet if !raw.trim_start().starts_with(['{', '[']) => return None,
+            _ => {}
+        }
+        match serde_json::from_str::<Shape>(raw) {
+            Ok(Shape::Object) => None,
+            Ok(Shape::Array) if matches!(self, Self::Timesheet) => None,
+            Ok(Shape::String) => Some(Issue::StringInsteadOfObject),
+            Ok(_) => Some(Issue::ExpectedObject),
+            // 所有合法 JSON 型別都有對應的訪問方法，唯一的資料錯誤是重複鍵。
+            Err(error) if error.is_data() => Some(Issue::DuplicateKey {
+                line: error.line(),
+                column: error.column(),
+            }),
+            Err(error) => Some(Issue::InvalidSyntax {
+                line: error.line(),
+                column: error.column(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub(super) enum Issue {
+    DuplicateKey { line: usize, column: usize },
+    InvalidSyntax { line: usize, column: usize },
+    ExpectedObject,
+    StringInsteadOfObject,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn embedded_json_preserves_non_json_paths_and_scopes() {
+        let accepts = |ns, name, text: &str| {
+            Tool::new(ns, name, "", &["request"])
+                .accepts(&BTreeMap::from([("request".into(), text.to_owned())]))
+        };
+        assert!(accepts("system", "calendar_create", "raw"));
+        assert!(accepts(
+            "cli",
+            "timesheet_total",
+            "2026-12-16\t09:00\t17:00"
+        ));
+        assert!(accepts("cli", "timesheet_total", " [] "));
+        assert!(accepts(
+            "cli",
+            "timesheet_total",
+            r#"[{"x":1},{"x":[null,true,-2,1.5,"a"]}]"#
+        ));
+        assert!(!accepts(
+            "cli",
+            "timesheet_total",
+            r#"[{"x":1,"\u0078":2}]"#
+        ));
+        assert!(!accepts("cli", "document_update", r#"{"a":1,"a":2}"#));
+        assert!(!accepts("cli", "timesheet_total", " [{"));
+        assert!(accepts("cli", "spreadsheet_read", ""));
+        assert!(accepts("cli", "office_read", ""));
+        assert!(!accepts("cli", "calendar_create", ""));
+        assert!(!accepts("cli", "document_update", "null"));
+        assert!(!accepts("cli", "host_rename_apply", "{} {}"));
+        for tool in super::super::cli::tools() {
+            if tool.params.contains_key("request") {
+                assert!(
+                    Format::for_field(tool, "request").is_some(),
+                    "請核對 {} 的輸入格式",
+                    tool.name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn embedded_json_diagnostics_are_structured_and_private() {
+        let tool = Tool::new("cli", "workday_calc", "", &["request"]);
+        for (raw, reason) in [
+            ("{\n  \"confidential\":}", "invalid_syntax"),
+            (
+                r#"{"list":[{"confidential":1,"confidentia\u006c":2}]}"#,
+                "duplicate_key",
+            ),
+            ("[1]", "expected_object"),
+            (r#""{\"confidential\":1}""#, "string_instead_of_object"),
+        ] {
+            let args = BTreeMap::from([("request".into(), raw.into())]);
+            assert!(!tool.accepts(&args));
+            let report = json!(tool.argument_issues(&args));
+            assert!(!report.to_string().contains("confidential"));
+            let value = &report["invalid_json"]["request"];
+            assert_eq!(value["reason"], reason);
+            if reason == "invalid_syntax" {
+                assert_eq!(value["line"], 2);
+                assert!(value["column"].as_u64().unwrap() > 1);
+            }
+        }
+    }
+}

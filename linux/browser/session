@@ -62,6 +62,42 @@ if [ -e /proc/self/fd/8 ] && command -v pulseaudio >/dev/null; then
         -L "module-native-protocol-unix socket=$runtime/pulse.sock auth-anonymous=1 auth-cookie-enabled=0" \
         -L "module-pipe-sink sink_name=agenticos file=$runtime/pcm rate=48000 $channels format=s16le use_system_clock_for_timing=yes" \
         -L "module-suspend-on-idle timeout=1" </dev/null >&2 5<&- 6<&- 7<&- 8<&- & pulse=$!
+fi
+# 顯示伺服器和音效服務可同時初始化，交給 Chrome 前才等候音效管線。
+start_display() {
+    Xtigervnc "$DISPLAY" -geometry 960x520 -depth 24 -s 0 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$runtime/rfb" -rfbunixmode 0600 -SecurityTypes None -SendPrimary=0 -SetPrimary=0 "$@" 5<&- 6<&- 7<&- 8<&- >&2 &
+    server=$!
+    local i=0
+    until [ -S "$runtime/rfb" ]; do
+        kill -0 "$server" 2>/dev/null || return 1
+        i=$((i+1))
+        [ "$i" -lt 2000 ] || return 1
+        sleep 0.01
+    done
+}
+
+gpu=(--disable-gpu)
+if command -v agenticos-x11-dri3 >/dev/null; then
+    for device in /dev/dri/renderD*; do
+        [ -c "$device" ] && [ -r "$device" ] && [ -w "$device" ] || continue
+        if start_display -rendernode "$device" && agenticos-x11-dri3 "$device" 6<&- 8<&-; then
+            gpu=()
+            break
+        fi
+        kill "$server" 2>/dev/null || :
+        wait "$server" 2>/dev/null || :
+        server=''
+        rm -f "$runtime/rfb"
+    done
+    # 客體無 GPU 時直接啟動軟體模式，省去 DRM 初始化及重試。
+    if [ -z "$server" ]; then start_display -rendernode ''; fi
+else
+    # 直接啟動發行版自備的 Xvnc 時，沿用該版本的選項與 GPU 判定。
+    set -- /dev/dri/renderD*
+    if [ -c "$1" ]; then gpu=(); fi
+    start_display
+fi
+if [ -n "$pulse" ]; then
     for ((i=0;i<40;i++)); do
         if [ -S "$runtime/pulse.sock" ] && [ -p "$runtime/pcm" ]; then
             export PULSE_SERVER="unix:$runtime/pulse.sock"
@@ -81,39 +117,6 @@ if [ "${AGENTICOS_CHROME_DOWNLOAD_FD:-}" = 6 ] && [ -e /proc/self/fd/6 ]; then
     if [ ! -x "$downloader" ]; then downloader=/usr/local/libexec/agenticos-chrome-downloads; fi
     "$downloader" serve "$HOME/Downloads" "$HOME/Uploads" <&6 >&6 6>&- 5<&- 7<&- & downloads=$!
     exec 6<&-
-fi
-start_display() {
-    Xtigervnc "$DISPLAY" -geometry 960x520 -depth 24 -s 0 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$runtime/rfb" -rfbunixmode 0600 -SecurityTypes None -SendPrimary=0 -SetPrimary=0 "$@" 5<&- 7<&- >&2 &
-    server=$!
-    local i=0
-    until [ -S "$runtime/rfb" ]; do
-        kill -0 "$server" 2>/dev/null || return 1
-        i=$((i+1))
-        [ "$i" -lt 200 ] || return 1
-        sleep 0.1
-    done
-}
-
-gpu=(--disable-gpu)
-if command -v agenticos-x11-dri3 >/dev/null; then
-    for device in /dev/dri/renderD*; do
-        [ -c "$device" ] && [ -r "$device" ] && [ -w "$device" ] || continue
-        if start_display -rendernode "$device" && agenticos-x11-dri3 "$device"; then
-            gpu=()
-            break
-        fi
-        kill "$server" 2>/dev/null || :
-        wait "$server" 2>/dev/null || :
-        server=''
-        rm -f "$runtime/rfb"
-    done
-    # 客體無 GPU 時直接啟動軟體模式，省去 DRM 初始化及重試。
-    if [ -z "$server" ]; then start_display -rendernode ''; fi
-else
-    # 直接啟動發行版自備的 Xvnc 時，沿用該版本的選項與 GPU 判定。
-    set -- /dev/dri/renderD*
-    if [ -c "$1" ]; then gpu=(); fi
-    start_display
 fi
 image_helper=/usr/local/bin/agenticos-chrome-image-clipboard
 if [ -x "$image_helper" ]; then
@@ -153,8 +156,47 @@ if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ] || [ "${AGENTICOS_STREAMING_APP:
     /opt/agenticos-streaming/electron "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage \
         /opt/agenticos-streaming/app 5<&- >&2 & chrome=$!
 else
-    google-chrome-stable "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage --no-first-run \
-        --no-default-browser-check --start-maximized --user-data-dir="$profile" about:blank 5<&- >&2 & chrome=$!
+    # 只移轉一次舊版英文預設值，之後保留使用者自訂的語言和首頁。
+    if [ ! -e "$profile/.agenticos-defaults-v1" ] && [ ! -L "$profile/SingletonLock" ]; then
+        perl -MJSON::PP - "$profile" <<'PREFS' || echo '保留原有 Chrome 設定。' >&2
+use strict;
+use warnings;
+my $root = shift;
+my $dir = "$root/Default";
+exit if -l $dir;
+mkdir $dir, 0700 unless -d $dir;
+my $file = "$dir/Preferences";
+exit if -l $file;
+my $p = {};
+if (-e $file) {
+    open my $in, '<', $file or die $!;
+    local $/;
+    $p = decode_json(<$in>);
+}
+my $langs = "en-US,en,zh-TW,zh-CN,ja,ko,es,fr,de,it,pt-BR,ru,ar,hi,id,vi,th";
+my $intl = $p->{intl} //= {};
+if (!grep { $_ ne '' && $_ ne 'en-US,en' && $_ ne 'en-US' } map { $intl->{$_} // '' } qw(selected_languages accept_languages)) {
+    $intl->{selected_languages} = $intl->{accept_languages} = $langs;
+}
+if (!exists $p->{homepage} && !exists $p->{homepage_is_newtabpage}) {
+    $p->{homepage} = 'https://www.google.com/';
+    $p->{homepage_is_newtabpage} = JSON::PP::false;
+    $p->{browser}->{show_home_button} //= JSON::PP::true;
+}
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
+my $tmp = "$file.tmp.$$";
+sysopen my $out, $tmp, O_WRONLY|O_CREAT|O_EXCL, 0600 or die $!;
+print $out encode_json($p) or die $!;
+close $out or die $!;
+rename $tmp, $file or die $!;
+sysopen my $marker, "$root/.agenticos-defaults-v1", O_WRONLY|O_CREAT|O_EXCL, 0600 or die $!;
+PREFS
+    fi
+    # 共用記憶體不足時才退回暫存檔。
+    shm=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $4}')
+    if [ ! -w /dev/shm ] || [ "${shm:-0}" -lt 131072 ]; then gpu+=(--disable-dev-shm-usage); fi
+    google-chrome-stable "${gpu[@]}" --ozone-platform=x11 --no-first-run \
+        --no-default-browser-check --start-maximized --user-data-dir="$profile" https://www.google.com/ 5<&- >&2 & chrome=$!
 fi
 if [ "${AGENTICOS_CHROME_OPEN_PIPE:-}" = 1 ] && [ -p /run/agenticos-browser/open ]; then
     read_urls </run/agenticos-browser/open & uri_reader=$!

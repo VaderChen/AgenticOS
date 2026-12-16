@@ -22,8 +22,28 @@ func TestSelectedMiB(t *testing.T) {
 		{both, "2", true, -1}, {both, "0", true, 1024}, {one + one, "0", true, -1}, {"0, GPU-ab, N/A", "", false, -1},
 		{"0, GPU-ab, 0", "", false, 0}, {"0, GPU-ab, -2", "", false, -1}, {"0, GPU-ab", "", false, -1},
 	} {
-		if got := selectedMiB(c.report, c.visible, c.specified); got != c.want {
+		if got := selectedMemory(c.report, c.visible, c.specified).free; got != c.want {
 			t.Fatalf("%+v 得到 %d", c, got)
+		}
+	}
+}
+
+func TestSelectedCapacity(t *testing.T) {
+	both := "0, GPU-ab12, 16384, 24576\n1, GPU-ab34, 512, 2048\n"
+	for _, c := range []struct {
+		report, visible string
+		want            gpuMemory
+	}{
+		{both, "GPU-ab3", gpuMemory{512, 2048}},
+		{both, "1,0", gpuMemory{512, 2048}},
+		{both, "GPU-ab", unknownMemory},
+		{"0,GPU-ab,1024", "0", gpuMemory{1024, -1}},
+		{"0,GPU-ab,1024,N/A", "0", gpuMemory{1024, -1}},
+		{"0,GPU-ab,1024,512", "0", gpuMemory{1024, -1}},
+		{"0,GPU-ab,0,8192", "0", gpuMemory{0, 8192}},
+	} {
+		if got := selectedMemory(c.report, c.visible, true); got != c.want {
+			t.Fatalf("%+v 得到 %+v", c, got)
 		}
 	}
 }
