@@ -40,7 +40,7 @@ figcaption{margin-top:.8rem;font-size:.88rem;text-align:center;color:var(--soft)
 .actions{font-weight:650}
 .button{padding:.75rem 1.15rem;border-radius:.6rem;background:var(--accent);color:var(--paper);text-decoration:none}
 .button:hover{filter:brightness(1.12)}
-#features{grid-template-columns:repeat(3,1fr);gap:3rem;padding-bottom:2.4rem}
+#features{grid-template-columns:repeat(3,1fr);gap:2rem 3rem;padding-bottom:2.4rem}
 #features svg{color:var(--accent)}
 #features h2{font-size:1.26rem;margin:.5rem 0}
 #features p,.guide,.task,.section-head span,details p,#download p{color:var(--soft)}
@@ -92,10 +92,13 @@ details th,details td{text-align:start;border-bottom:1px solid var(--line);paddi
   header nav:first-of-type{order:3;width:100%}
   .hero{grid-template-columns:1fr;gap:1.75rem}
   .hero figure{width:100%;max-width:36rem;justify-self:center}
-  #features{grid-template-columns:1fr;gap:1.4rem}
+  #features{grid-template-columns:repeat(2,1fr);gap:1.6rem 2rem}
   #features svg{float:left;margin-right:.8rem}
   #features h2{margin-top:0}
   .scores{grid-template-columns:1fr}
+}
+@media(max-width:40rem){
+  #features{grid-template-columns:1fr;gap:1.4rem}
 }
 @media(max-width:32rem){
   header nav:first-of-type{font-size:.94rem;gap:1rem}

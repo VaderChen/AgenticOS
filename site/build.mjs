@@ -32,10 +32,14 @@ const downloads = ['X64','ARM64'].map(arch => {
 const icons = [
   'M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6',
   'M3 4h18v13H3zM3 8h18M12 17v4M8 21h8',
-  'M3 6h5m4 0h9M3 18h9m4 0h5M10 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4M14 16a2 2 0 1 0 0 4 2 2 0 1 0 0-4'
+  'M3 6h5m4 0h9M3 18h9m4 0h5M10 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4M14 16a2 2 0 1 0 0 4 2 2 0 1 0 0-4',
+  'M3 18a10 10 0 1 1 18 0H3ZM12 15l5-6M5 13h1M8 8l1 1M12 6v1M18 13h1',
+  'M10 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2M6 21h4M9 17v4M15 10h6a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1ZM17 18h2',
+  'M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16'
 ];
 for (const page of languages) {
   const copy = home[page.lang];
+  if (copy.features.length !== icons.length) throw Error(page.lang + ' 的特色與圖示數量不符');
   const markdown = new MarkdownIt();
   const escape = markdown.utils.escapeHtml;
   const desktop = await readFile(new URL(`desktop/${page.lang}.md`, import.meta.url), 'utf8');
@@ -59,7 +63,7 @@ for (const page of languages) {
 <link rel="canonical" href="${new URL(page.path + file, base)}">
 ${alternates}
 <link rel="icon" href="${prefix}mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="${prefix}style.css?v=10">
+<link rel="stylesheet" href="${prefix}style.css?v=11">
 </head>
 <body id="top">
 <header>
