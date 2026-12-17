@@ -324,7 +324,7 @@ if (binary) {
   }
 }
 async function check(engine) {
-  const browser = await engine.launch();
+  const browser = await engine.launch(engine===webkit && process.env.WEBKIT_BIN ? {executablePath:process.env.WEBKIT_BIN} : {});
   try {
     for (const [locale,title,width] of [["zh-TW","JSON 工具",820],["en","JSON Tools",360],["ja","JSON ツール",620],["ko","JSON 도구",360]]) {
       const page = await browser.newPage({locale,viewport:{width,height:650}});

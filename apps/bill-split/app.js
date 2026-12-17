@@ -35,6 +35,28 @@
   const via=node("optgroup","");
   via.label=({zh:"指定收付人",ja:"幹事が一括精算",ko:"총무 정산"}[lang]||"Settle through");
   strategy.append(via);
+  const statement=$("statement");
+  const [allPeople,personTitle,copyOne]=({
+    zh:["全體成員","個人對帳單","複製個人明細"],
+    ja:["全員","個人明細","個人明細をコピー"],
+    ko:["전체 인원","개인 정산 내역","개인 내역 복사"]
+  })[lang]||["Everyone","Personal statement","Copy personal statement"];
+  statement.setAttribute("aria-label",personTitle);
+  statement.add(new Option(allPeople,""));
+  function syncStatement(rows){
+    const current=statement.value;
+    rows.forEach((row,i)=>{
+      const title=row.firstChild.value.trim()||t[16]+" "+(i+1);
+      const option=statement.options[i+1];
+      if(!option)statement.add(new Option(title,row.dataset.id));
+      else{
+        if(option.text!==title)option.text=title;
+        if(option.value!==row.dataset.id)option.value=row.dataset.id;
+      }
+    });
+    while(statement.length>rows.length+1)statement.remove(statement.length-1);
+    statement.value=rows.some(row=>row.dataset.id===current)?current:"";
+  }
   function syncCoordinator(rows){
     const selected=strategy.value;
     rows.forEach((row,i)=>{
@@ -163,6 +185,11 @@
     ko:"항목별 금액은 결제액에 추가됩니다. 중복 입력하지 마세요."
   }[lang]||"Expenses are added to the amounts above. Enter each payment only once."),"parts");
   expenses.before(expenseHint);
+  const [refundTitle,refundError]=({
+    zh:["退款","退款須為非負金額，且不能超過該筆代墊金額。"],
+    ja:["返金","返金額は0以上、立替額以下で入力してください。"],
+    ko:["환불","환불 금액은 0 이상 결제 금액 이하여야 합니다."]
+  }[lang]||["Refund","Enter a refund between zero and the original amount."]);
   addExpense.textContent="＋ "+expenseTitle;
   addExpense.onclick=()=>{
     if(addExpense.disabled)return;
@@ -171,8 +198,10 @@
     const beneficiary=node("select","","beneficiary");
     beneficiary.add(new Option(common,"shared"));
     payer.className="payer";
+    const refund=node("input","","refund");
+    refund.placeholder="0";refund.inputMode="decimal";
     name.maxLength=32;price.inputMode="decimal";payer.add(new Option("—",""));
-    for(const [title,field] of [[g[1],name],[payerTitle,payer],[chargedTo,beneficiary],[g[2],price]]){
+    for(const [title,field] of [[g[1],name],[payerTitle,payer],[chargedTo,beneficiary],[g[2],price],[refundTitle,refund]]){
       const label=node("label",title);label.append(field);box.append(label);
     }
     const remove=node("button","×");
@@ -219,7 +248,12 @@
       select.value=selected==="included"||selected==="shared"||rows.some(row=>row.dataset.id===selected)?selected:"";
     }
   }
-  let next=0,report="";
+  let next=0,report="",tableText="",ledgerText="";
+  const [copyLedger,pendingTitle]=({
+    zh:["複製轉帳表","待轉帳"],ja:["送金表をコピー","送金予定"],ko:["송금표 복사","송금 예정"]
+  }[lang]||["Copy transfers","Pending"]);
+  $("copyLedger").textContent=copyLedger;
+  $("copyTable").textContent=({zh:"複製表格",ja:"表をコピー",ko:"표 복사"})[lang]||"Copy table";
   function add(){
     const row=node("div","","row");
     const index=++next;row.dataset.id=String(index);
@@ -246,6 +280,7 @@
     individual.hidden=!itemized;$("hint").textContent=itemized?labels[5]:t[9];
     syncPayments(rows);
     syncCoordinator(rows);
+    syncStatement(rows);
     const boxes=[...groups.children];
     addGroup.disabled=boxes.length>=32;
     if(boxes.length)$("hint").textContent=g[4];
@@ -256,7 +291,7 @@
       row.querySelector(".personal").hidden=!itemized;
     }
     $("add").disabled=rows.length===32;
-    $("result").hidden=true;$("total").textContent="—";$("status").textContent=itemized?labels[7]:t[18];report="";
+    $("result").hidden=true;$("total").textContent="—";$("status").textContent=itemized?labels[7]:t[18];report=tableText=ledgerText="";
     const list=[],names=new Set();
     function amount(raw){
       if(!(cents?/^\d{1,9}(?:\.\d{1,2})?$/:/^\d{1,9}$/).test(raw))return NaN;
@@ -274,17 +309,20 @@
     }
     const receipts=[];
     for(const box of expenses.children){
-      const [name,raw]=Array.from(box.querySelectorAll("input"),el=>el.value.trim());
-      const id=box.querySelector("select").value,payer=list.find(p=>p.id===id),value=amount(raw);
-      if(!name||[...name].length>32||/[\x00-\x1f\x7f-\x9f]/.test(name)||!payer||!(value>0)){
+      const [name,raw,credit]=Array.from(box.querySelectorAll("input"),el=>el.value.trim());
+      const id=box.querySelector("select").value,payer=list.find(p=>p.id===id),gross=amount(raw);
+      if(!name||[...name].length>32||/[\x00-\x1f\x7f-\x9f]/.test(name)||!payer||!(gross>0)){
         $("status").textContent=expenseError;return;
       }
+      const refund=amount(credit||"0");
+      if(!(refund<=gross)){$("status").textContent=refundError;return;}
+      const value=gross-refund;
       payer.paid+=value;total+=value;
       const target=box.querySelector(".beneficiary").value;
       const beneficiary=list.find(p=>p.id===target);
       if(target!=="shared"&&!beneficiary){$("status").textContent=missingPerson;return;}
       if(beneficiary){beneficiary.personal+=value;personalTotal+=value;}
-      receipts.push({name,payer,value,beneficiary});
+      receipts.push({name,payer,value,beneficiary,gross,refund});
     }
     let groupTotal=0;
     const items=[];
@@ -311,15 +349,28 @@
     const money=n=>cents?(n<0?"-":"")+Math.floor(Math.abs(n)/100)+"."+String(Math.abs(n)%100).padStart(2,"0"):String(n);
     const portions=allocate(shared,list.map(p=>p.w));
     list.forEach((p,i)=>p.owed=portions[i]);
-    const debts=[],credits=[],lines=[t[8]+" "+money(total)];
-    for(const r of receipts)lines.push([expenseTitle,r.name,r.payer.name,money(r.value),...(r.beneficiary?[chargedTo+" "+r.beneficiary.name]:[])].join("\t"));
+    const person=list.find(p=>p.id===statement.value);
+    $("copy").textContent=person?copyOne:t[14];
+    $("detail").textContent=person?personTitle:t[10];
+    const history=$("history");
+    history.replaceChildren();
+    const debts=[],credits=[],lines=person?[personTitle+" · "+person.name]:[t[8]+" "+money(total)];
+    if(!person)for(const r of receipts)lines.push([expenseTitle,r.name,r.payer.name,money(r.value),...(r.refund?[g[2]+" "+money(r.gross),refundTitle+" "+money(r.refund)]:[]),...(r.beneficiary?[chargedTo+" "+r.beneficiary.name]:[])].join("\t"));
     const ledger=payments.children;
+    const transactions=[[sender,recipient,record,pendingTitle].join("\t")];
+    const addTransfer=(from,to,paid,pending)=>
+      transactions.push(["'"+from,"'"+to,money(paid),money(pending)].join("\t"));
     for(const box of ledger){
       const [a,b]=Array.from(box.querySelectorAll("select"),el=>list.find(p=>p.id===el.value));
       const value=amount(box.querySelector("input").value.trim());
       if(!a||!b||a===b||!(value>0)){$("status").textContent=invalid;return;}
       a.sent+=value;b.sent-=value;
-      lines.push([record,a.name+" → "+b.name,money(value)].join("\t"));
+      if(!person||a===person||b===person){
+        addTransfer(a.name,b.name,value,0);
+        const entry=[record,a.name+" → "+b.name,money(value)];
+        lines.push(entry.join("\t"));
+        if(person)history.append(node("p",entry.join(" · ")));
+      }
     }
     const showPaid=receipts.length||items.some(item=>item.payer);
     const showPersonal=itemized||personalTotal>0;
@@ -327,10 +378,11 @@
     if(detailed){
       $("shared").hidden=false;
       $("shared").textContent=(groupTotal?g[3]+" "+money(groupTotal)+" · ":"")+labels[4]+" "+money(shared);
-      lines.push($("shared").textContent);
-      for(const item of items)lines.push([item.name,money(item.cost),item.members.map((p,i)=>item.weights.some(w=>w!==1)?p.name+" × "+item.weights[i]+" = "+money(item.parts[i]):p.name).join(", "),...(item.payer?[payerTitle+" "+item.payer.name]:[])].join("\t"));
+      if(!person)lines.push($("shared").textContent);
+      if(!person)for(const item of items)lines.push([item.name,money(item.cost),item.members.map((p,i)=>item.weights.some(w=>w!==1)?p.name+" × "+item.weights[i]+" = "+money(item.parts[i]):p.name).join(", "),...(item.payer?[payerTitle+" "+item.payer.name]:[])].join("\t"));
     }
     lines.push([t[4],t[5],...(showPersonal?[labels[3]]:[]),...(groupTotal?[g[3]]:[]),...(detailed?[labels[4]]:[]),t[11],...(ledger.length?[netSent]:[]),t[12]].join("\t"));
+    const cells=[[t[4],t[6],t[5],labels[3],g[3],labels[4],t[11],netSent,t[12]].join("\t")];
     const table=$("breakdown"),plan=$("plan");
     table.replaceChildren();plan.replaceChildren();
     function line(a,b,c,cls){
@@ -342,21 +394,24 @@
       const portion=p.owed;
       p.owed+=p.personal+p.grouped;
       const net=p.paid-p.owed+p.sent,balance=(net>0?"+":"")+money(net);
+      if(net)(net>0?credits:debts).push({id:p.id,name:p.name,left:Math.abs(net)});
+      if(person&&p!==person)continue;
+      cells.push(["'"+p.name,p.w,money(p.paid),money(p.personal),money(p.grouped),
+        money(portion),money(p.owed),money(p.sent),money(net)].join("\t"));
       line(p.name,money(p.owed),balance,"");
       if(detailed)table.lastChild.append(node("span",[
         ...(showPersonal?[labels[3]+" "+money(p.personal)]:[]),
         ...(groupTotal?[g[3]+" "+money(p.grouped)]:[]),labels[4]+" "+money(portion)
       ].join(" · "),"parts"));
-      if(showPaid)table.lastChild.append(node("span",paidTotal+" "+money(p.paid),"parts paidTotal"));
+      if(person||showPaid)table.lastChild.append(node("span",paidTotal+" "+money(p.paid),"parts paidTotal"));
       if(p.sent)table.lastChild.append(node("span",netSent+" "+money(p.sent),"parts"));
       lines.push([p.name,money(p.paid),...(showPersonal?[money(p.personal)]:[]),...(groupTotal?[money(p.grouped)]:[]),...(detailed?[money(portion)]:[]),money(p.owed),...(ledger.length?[money(p.sent)]:[]),balance].join("\t"));
-      if(net)(net>0?credits:debts).push({id:p.id,name:p.name,left:Math.abs(net)});
     }
     lines.push(t[13]);
     const hub=list.find(p=>p.id===strategy.value);
     let transfers=[];
     if(hub){
-      lines.push(via.label+" · "+hub.name);
+      if(!person)lines.push(via.label+" · "+hub.name);
       for(const d of debts)if(d.id!==hub.id)transfers.push([d.name+" → "+hub.name,d.left,d.id,hub.id]);
       for(const c of credits)if(c.id!==hub.id)transfers.push([hub.name+" → "+c.name,c.left,hub.id,c.id]);
     }else transfers=settle(debts,credits);
@@ -370,9 +425,15 @@
       }
       const exact=debts.length+credits.length<=16||transfers.length===lower;
       $("saving").textContent=strategies[exact?3:4]+" · "+original+" → "+transfers.length;
-      lines.push($("saving").textContent);
+      if(!person)lines.push($("saving").textContent);
     }
+    if(person){
+      $("saving").hidden=true;
+      transfers=transfers.filter(([, ,from,to])=>from===person.id||to===person.id);
+    }
+    const memberNames=new Map(list.map(p=>[p.id,p.name]));
     for(const [pair,amount,from,to] of transfers){
+      addTransfer(memberNames.get(from),memberNames.get(to),0,amount);
       const row=node("div","","transfer");
       row.append(node("span",pair),node("strong",money(amount)));plan.append(row);
       const button=node("button",mark);
@@ -381,19 +442,25 @@
       row.append(button);
       lines.push(pair+" "+money(amount));
     }
-    if(!debts.length){plan.textContent=t[15];lines.push(t[15]);}
+    if(!transfers.length){plan.textContent=t[15];lines.push(t[15]);}
+    ledgerText=transactions.join("\n");
+    $("copyLedger").disabled=transactions.length===1;
+    tableText=cells.join("\n");
     report=lines.join("\n");$("status").textContent="";$("total").textContent=money(total);$("result").hidden=false;
   }
-  expenses.oninput=payments.oninput=groups.oninput=strategy.onchange=people.oninput=precision.onchange=mode.onchange=update;
-  $("reset").onclick=()=>{strategy.value="ordered";mode.value="shares";next=0;expenses.replaceChildren();payments.replaceChildren();groups.replaceChildren();people.replaceChildren();add();add();update();};
+  statement.onchange=expenses.oninput=payments.oninput=groups.oninput=strategy.onchange=people.oninput=precision.onchange=mode.onchange=update;
+  $("reset").onclick=()=>{statement.value="";strategy.value="ordered";mode.value="shares";next=0;expenses.replaceChildren();payments.replaceChildren();groups.replaceChildren();people.replaceChildren();add();add();update();};
   $("add").onclick=()=>{if(people.childElementCount<32){add();update();people.lastChild.firstChild.focus();}};
-  $("copy").onclick=async()=>{
-    const text=report,host=window.webkit?.messageHandlers?.documentEditor;
+  $("copy").onclick=()=>copy(report);
+  $("copyLedger").onclick=()=>copy(ledgerText);
+  $("copyTable").onclick=()=>copy(tableText);
+  async function copy(text){
+    const snapshot=report,host=window.webkit?.messageHandlers?.documentEditor;
     try{
       if(host){if(await host.postMessage("clip\n"+text)!=="OK")throw Error();}
       else await navigator.clipboard.writeText(text);
-      if(report===text)$("status").textContent=t[19];
-    }catch{if(report===text)$("status").textContent=t[20];}
+      if(report===snapshot)$("status").textContent=t[19];
+    }catch{if(report===snapshot)$("status").textContent=t[20];}
   };
   $("reset").click();
 })();

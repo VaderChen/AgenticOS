@@ -15,6 +15,19 @@ for(const label of Object.values(app.name)){
   const query=JSON.parse(run(["--find-tools","app:"+label,"--json"]));
   assert(query.matches.some(x=>x.tool.name===name),label);
 }
+const reverse={...request,count:"-8"},prior=cli(reverse);
+assert.deepEqual(prior.runs.slice(0,5),["2026-12-17T09:00","2026-12-16T09:00","2026-12-15T09:00","2026-12-14T09:00","2026-12-11T09:00"]);
+assert.deepEqual(JSON.parse(run(["--local-tool",name,JSON.stringify(reverse)])),prior);
+assert.deepEqual(cli({expression:"0 0 29 FEB *",after:"2104-02-29T00:00",count:"-2"}).runs,["2096-02-29T00:00","2092-02-29T00:00"]);
+assert.deepEqual(cli({expression:"0,30 8,9 * * *",after:"2024-01-01T09:30",count:"-4"}).runs,
+ ["2024-01-01T09:00","2024-01-01T08:30","2024-01-01T08:00","2023-12-31T09:30"]);
+const lower=cli({expression:"@daily",after:"0001-01-02T00:00",count:"-2"});
+assert(!lower.complete);assert.deepEqual(lower.runs,["0001-01-01T00:00"]);
+for(const n of ["0","-0","--2","-33","-1.5","-"])
+ assert.notEqual(spawnSync(bin,["--cron-preview",request.expression,request.after,n]).status,0);
+for(const q of ["回推排程時間","previous cron runs","前回の実行予定","이전 예약 시각"])
+ assert.equal(JSON.parse(run(["--find-tools",q,"--limit","1","--json"])).matches[0].tool.name,name);
+for(const [request,result] of [[reverse,prior],[{...reverse,count:"8"},cli({...reverse,count:"8"})]])
 for(const opts of [["--allow",name],["--allow",name,"--defer-tools"],["--desktop-agent"]]){
   const params={name,arguments:request};
   const messages=[
@@ -49,7 +62,7 @@ console.log("排程 CLI、四語工具探索、一般與延遲 MCP、桌面 Agen
      await page.press("#expression","Enter");
      assert.deepEqual(await page.locator("time").evaluateAll(all=>all.map(t=>t.dateTime)),entry.runs,entry.expression);
      if(!entry.runs.length){assert(await page.isDisabled("#copy"));continue}
-     if(process.env.SHOT&&engine===chromium&&locale==="zh-TW"&&entry===examples[0])await page.screenshot({path:process.env.SHOT});
+
     }
     await page.setViewportSize({width:320,height:640});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -58,6 +71,39 @@ console.log("排程 CLI、四語工具探索、一般與延遲 MCP、桌面 Agen
     await page.click("#preview");
     await page.click("#copy");
     assert.equal(await page.evaluate(()=>window.report),"clip\n"+result.runs.join("\n"));
+    const times=()=>page.locator("time").evaluateAll(all=>all.map(t=>t.dateTime));
+    for(const [mode,sign] of [["previous",-1],["next",1]]){
+      await page.selectOption("#direction",mode);
+      assert(await page.isDisabled("#copy"));
+      await page.click("#preview");
+      const expected=cli({...request,count:String(sign*16)}).runs;
+      assert.deepEqual(await times(),expected.slice(0,8));
+      assert(await page.isDisabled("#back"));
+      await page.click("#more");
+      assert.deepEqual(await times(),expected.slice(8));
+      await page.click("#copy");
+      assert.equal(await page.evaluate(()=>window.report),"clip\n"+expected.slice(8).join("\n"));
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.click("#back");
+      assert.deepEqual(await times(),expected.slice(0,8));
+      if(process.env.SHOT&&engine===chromium&&locale==="zh-TW"&&sign<0){
+        await page.setViewportSize({width:840,height:600});
+        await page.screenshot({path:process.env.SHOT,fullPage:true});
+        await page.setViewportSize({width:320,height:640});
+      }
+    }
+    await page.selectOption("#direction","previous");
+    await page.fill("#expression","@daily");
+    await page.fill("#after","0001-01-10T00:00");
+    await page.click("#preview");await page.click("#more");
+    assert.deepEqual(await times(),lower.runs);
+    assert(await page.isDisabled("#more"));
+    await page.click("#back");
+    assert.equal((await times())[0],"0001-01-09T00:00");
+    await page.fill("#after","2104-02-29T00:00");
+    await page.fill("#expression","0 0 29 FEB *");
+    await page.click("#preview");
+    assert.deepEqual(await times(),cli({expression:"0 0 29 FEB *",after:"2104-02-29T00:00",count:"-8"}).runs);
     for(const rule of bad){
       await page.fill("#expression",rule);
       assert.equal(await page.textContent("#error"),"");

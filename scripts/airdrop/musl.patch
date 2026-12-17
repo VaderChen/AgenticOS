@@ -1,0 +1,22 @@
+--- a/crates/owly-airdrop/src/driver/staging.rs
++++ b/crates/owly-airdrop/src/driver/staging.rs
+@@ -132,8 +132,17 @@
+ 
+ #[cfg(target_os = "linux")]
+ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+-    use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+-    renameat2(AT_FDCWD, from, AT_FDCWD, to, RenameFlags::RENAME_NOREPLACE).map_err(io::Error::from)
++    use nix::libc;
++    use std::{ffi::CString, os::unix::ffi::OsStrExt};
++    let old = CString::new(from.as_os_str().as_bytes())?;
++    let new = CString::new(to.as_os_str().as_bytes())?;
++    // SAFETY: 兩個 CString 在系統呼叫期間有效。核心以原子操作拒絕覆寫既有檔案。
++    #[allow(unsafe_code)]
++    let rc = unsafe {
++        libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, old.as_ptr(),
++                      libc::AT_FDCWD, new.as_ptr(), 1u32)
++    };
++    if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+ }
+ 
+ /// Without an atomic no-replace rename, check first. The race is with the

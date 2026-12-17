@@ -32,6 +32,7 @@ regex = "1"
 ring = "0.17"
 rustix = { version = "1", features = ["fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
@@ -68,6 +69,9 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tar = { version = "0.4.46", default-features = false }
 zstd = { version = "0.13.3", default-features = false }
+sevenz-rust2 = { version = "=0.20.2", default-features = false, features = ["compress", "bzip2"] }
+lzma-rust2 = { version = "0.16", default-features = false, features = ["std","xz","encoder"] }
+bzip2 = "0.6"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "variable-fonts"] }
 des = { version = "0.8.1", features = ["zeroize"] }

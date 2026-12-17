@@ -1,6 +1,7 @@
 """透過私有 UNO 管線處理暫存文件。輸入與輸出路徑由 Rust 工作程序管理。"""
 import contextlib
 from functools import cache
+from itertools import islice
 import hashlib
 import importlib.util
 import json
@@ -658,10 +659,15 @@ def process_document(desktop, stage, kind, command, request):
     # 文字格式直接套用至 OOXML。新檔沿用 LibreOffice 的空白範本，和既有檔共用相同的寫入流程。
     grid = request.get("slide_grid")
     mirror = request.get("slide_mirror")
+    center = request.get("slide_center")
+    align = request.get("slide_align")
+    if align and center:
+        raise ValueError("invalid_edit")
+    placement = align or center
     spread = request.get("slide_spread")
     positions = request.get("slide_objects", [])
     layers = request.get("slide_layers", [])
-    use_package = bool(grid or mirror or spread or layers or positions) or (kind == "pptx" and request["preview"]) or source.exists() or bool(additions) or any(edit.get("marks") or edit.get("alignment") or any(key in edit for key in ("lineSpacing", "spaceBefore", "spaceAfter", "indentLeft", "indentRight", "indentFirst", "outlineLevel", "keepNext", "keepLines", "pageBreakBefore", "widowControl")) for edit in edits)
+    use_package = bool(grid or mirror or spread or placement or layers or positions) or (kind == "pptx" and request["preview"]) or source.exists() or bool(additions) or any(edit.get("marks") or edit.get("alignment") or any(key in edit for key in ("lineSpacing", "spaceBefore", "spaceAfter", "indentLeft", "indentRight", "indentFirst", "outlineLevel", "keepNext", "keepLines", "pageBreakBefore", "widowControl")) for edit in edits)
     preserve = stage_module(stage, "preserve") if use_package else None
     options = properties(Hidden=True, Silent=True, ReadOnly=use_package,
                          MacroExecutionMode=ABORT_MACROS, UpdateDocMode=IGNORE_UPDATES)
@@ -698,7 +704,10 @@ def process_document(desktop, stage, kind, command, request):
         with ZipFile(source) as archive:
             preserve.check_package(archive)
             slides = stage_module(stage, "slide_append")
-            if step:
+            if step and step["direction"] in ("title_asc", "title_desc"):
+                order = slides.title_order(archive, preserve, order, selected=step["pages"],
+                                           descending=step["direction"] == "title_desc")
+            elif step:
                 order = slides.step_order(len(preserve.slide_names(archive)), order, **step)
             elif sort:
                 order = slides.title_order(archive, preserve, order, **sort)
@@ -721,11 +730,11 @@ def process_document(desktop, stage, kind, command, request):
                 modified = stage_module(stage, "slide_append").append_slides(archive, additions, preserve)
             preserve.write_package(archive, appended, modified)
         source = appended
-    if positions or grid or mirror or spread:
+    if positions or grid or mirror or spread or placement:
         positioned = stage / "positioned.pptx"
         with ZipFile(source) as archive:
             preserve.check_package(archive)
-            modified = stage_module(stage, "slide_append").position_objects(archive, positions, preserve, grid, mirror, spread)
+            modified = stage_module(stage, "slide_append").position_objects(archive, positions, preserve, grid, mirror, spread, placement)
             preserve.write_package(archive, positioned, modified)
         source = positioned
     existing = source.exists()
@@ -797,86 +806,144 @@ def process_document(desktop, stage, kind, command, request):
             if "replace_all" in request["search"]:
                 return replacement_plan(request["search"], kind, parts, page_blocks, source, doc, preserve)
             return search_blocks(kind, request, parts, page_blocks)
-        rows = []
-        elements = []
-        offset = 0 if select_last else request["offset"]
-        blocks, originals = page_blocks(part, True)
-        if select_last and kind == "docx":
-            last = None
-            for offset, last in enumerate(blocks):
-                if offset > 100_000:
-                    raise ValueError("document_limit")
-            blocks = (last,) if last else ()
-        row_start = offset if select_last else 0
-        for index, (ident, element, _) in enumerate(blocks, row_start):
-            if index < offset:
-                continue
-            if len(rows) == 24:
-                break
-            rows.append(block_view(ident, element.getString(), request.get("focus")))
-            elements.append(element)
-        else:
-            index = offset
-        has_more = len(rows) == 24 and index >= offset + len(rows)
-        if existing and originals is None:
-            try:
-                with ZipFile(source) as archive:
-                    originals = word_layouts(archive, preserve, rows, index == offset, doc)
-            except (BadZipFile, ExpatError, KeyError, ValueError):
-                originals = {}
-        mark_count = 0
-        for position, (block, element) in enumerate(zip(rows, elements)):
-            direct = []
-            if existing:
-                layout = originals.get(block["id"])
-                block["editable"] = block["editable"] and layout is not None and layout[0] == block["text"]
-                if block["editable"]:
-                    if layout[1] is not None:
-                        block["runLengths"] = layout[1]
-                    direct = layout[2]
-                    block["alignment"] = layout[3]
-                    block.update(layout[4])
-            if not block["editable"]:
-                continue
-            if not block["text"]:
-                weight, posture, line, crossed, offset = element.getPropertyValues(
-                    ("CharWeight", "CharPosture", "CharUnderline", "CharStrikeout", "CharEscapement"))
-                bold, italic = font_style(weight, posture)
-                underline, strike = bool(line), bool(crossed)
-                baseline = baseline_for(offset)
-                if bold or italic or underline or strike or baseline:
-                    block["caretStyle"] = {"bold": bold, "italic": italic, "underline": underline, "strike": strike}
-                    if baseline:
-                        block["caretStyle"]["baseline"] = baseline
-                continue
-            marks = effective_marks(element, block["text"], direct)
-            if marks:
-                # 預留 PDF 預覽的回覆空間。密集交錯的樣式從下一頁繼續讀取。
-                if position and mark_count + len(marks) > READ_LIMIT:
-                    rows = rows[:position]
-                    has_more = True
+        # 保留前一批多讀的一段，密集格式提前截斷時亦不跳過剩餘段落。
+        stream = None
+        if request.get("prefetch_blocks"):
+            stream = islice(text_blocks(doc, kind, part), request["offset"], None)
+        pending = []
+
+        def describe_page(part, offset):
+            rows = []
+            elements = []
+            if stream is not None:
+                pending.extend(islice(stream, 25 - len(pending)))
+                blocks, originals = pending, None
+            else:
+                blocks, originals = page_blocks(part, True)
+            if select_last and kind == "docx":
+                last = None
+                for offset, last in enumerate(blocks):
+                    if offset > 100_000:
+                        raise ValueError("document_limit")
+                blocks = (last,) if last else ()
+            row_start = offset if select_last or stream is not None else 0
+            for index, (ident, element, _) in enumerate(blocks, row_start):
+                if index < offset:
+                    continue
+                if len(rows) == 24:
                     break
-                block["marks"] = marks
-                mark_count += len(marks)
-        if request["preview"]:
+                rows.append(block_view(ident, element.getString(), request.get("focus")))
+                elements.append(element)
+            else:
+                index = offset
+            has_more = len(rows) == 24 and index >= offset + len(rows)
+            if existing and originals is None:
+                try:
+                    with ZipFile(source) as word_archive:
+                        originals = word_layouts(word_archive, preserve, rows, index == offset, doc)
+                except (BadZipFile, ExpatError, KeyError, ValueError):
+                    originals = {}
+            mark_count = 0
+            for position, (block, element) in enumerate(zip(rows, elements)):
+                direct = []
+                if existing:
+                    layout = originals.get(block["id"])
+                    block["editable"] = block["editable"] and layout is not None and layout[0] == block["text"]
+                    if block["editable"]:
+                        if layout[1] is not None:
+                            block["runLengths"] = layout[1]
+                        direct = layout[2]
+                        block["alignment"] = layout[3]
+                        block.update(layout[4])
+                if not block["editable"]:
+                    continue
+                if not block["text"]:
+                    weight, posture, line, crossed, escapement = element.getPropertyValues(
+                        ("CharWeight", "CharPosture", "CharUnderline", "CharStrikeout", "CharEscapement"))
+                    bold, italic = font_style(weight, posture)
+                    underline, strike = bool(line), bool(crossed)
+                    baseline = baseline_for(escapement)
+                    if bold or italic or underline or strike or baseline:
+                        block["caretStyle"] = {"bold": bold, "italic": italic, "underline": underline, "strike": strike}
+                        if baseline:
+                            block["caretStyle"]["baseline"] = baseline
+                    continue
+                marks = effective_marks(element, block["text"], direct)
+                if marks:
+                    # 預留 PDF 預覽的回覆空間。密集交錯的樣式從下一頁繼續讀取。
+                    if position and mark_count + len(marks) > READ_LIMIT:
+                        rows = rows[:position]
+                        has_more = True
+                        break
+                    block["marks"] = marks
+                    mark_count += len(marks)
+            if stream is not None:
+                del pending[:len(rows)]
+            geometry = {}
+            if archive is not None and 1 <= part <= len(names):
+                try:
+                    slides = stage_module(stage, "slide_append")
+                    bounds = slides.slide_geometry(archive, names[part-1], preserve)[1]
+                    for layer in layers:
+                        if layer["part"] == part:
+                            selected = {o["id"]: o for o in bounds["objects"] if o["id"] in layer["ids"]}
+                            ids = iter(layer["ids"])
+                            bounds["objects"] = [selected[next(ids)] if o["id"] in selected else o for o in bounds["objects"]]
+                    geometry["slide_geometry"] = bounds
+                except (ValueError, KeyError, BadZipFile, ExpatError):
+                    pass  # 特殊版面仍可閱讀與放映。
+            return {**geometry, **({"slide_order": order} if sort or step else {}),
+                    "part": part, "parts": parts, "offset": offset, "blocks": rows,
+                    "next_offset": offset + len(rows) if has_more else None}
+        # 翻閱排版頁時只需輸出已套用草稿的 PDF，略過逐段 UNO 與原檔樣式查詢。
+        if request.get("preview_only"):
+            result_page = {"part": part}
+        else:
+            result_page = describe_page(part, 0 if select_last else request["offset"])
+        if stream is not None:
+            extras = []
+            remaining = 3 * 1024 * 1024 - len(json.dumps(result_page, ensure_ascii=False).encode())
+            start = time.monotonic()
+            following = result_page["next_offset"]
+            while (following is not None and following <= 100_000 and len(extras) < 3
+                   and remaining > 0 and time.monotonic() - start < 0.3):
+                try:
+                    item = describe_page(part, following)
+                    size = len(json.dumps(item, ensure_ascii=False).encode())
+                except Exception:
+                    break  # 附加段落讀取失敗時保留主批，切換到該位置再獨立讀取。
+                if size > remaining:
+                    break
+                extras.append(item)
+                remaining -= size
+                following = item["next_offset"]
+            result_page["block_batches"] = extras
+        if request["preview"] and not request.get("reuse_render"):
             render = documents.enter_context(opened(desktop, layered.as_uri(), service, options)) if layered else doc
-            export_pdf(render, stage, pdf_filter, properties(ExportHiddenSlides=True) if kind == "pptx" else ())
-        geometry = {}
-        if archive is not None and 1 <= part <= len(names):
             try:
-                slides = stage_module(stage, "slide_append")
-                bounds = slides.slide_geometry(archive, names[part-1], preserve)[1]
-                for layer in layers:
-                    if layer["part"] == part:
-                        selected = {o["id"]: o for o in bounds["objects"] if o["id"] in layer["ids"]}
-                        ids = iter(layer["ids"])
-                        bounds["objects"] = [selected[next(ids)] if o["id"] in selected else o for o in bounds["objects"]]
-                geometry["slide_geometry"] = bounds
-            except (ValueError, KeyError, BadZipFile, ExpatError):
-                pass  # 特殊版面仍可閱讀與放映。
-        return {**geometry, **({"slide_order": order} if sort or step else {}),
-                "part": part, "parts": parts, "offset": offset, "blocks": rows,
-                "next_offset": offset + len(rows) if has_more else None}
+                export_pdf(render, stage, pdf_filter, properties(ExportHiddenSlides=True) if kind == "pptx" else ())
+            except Exception:
+                if not request.get("initial_preview"):
+                    raise
+                # 自動預覽失敗仍可編輯文字，勿使用未完成的 PDF。
+                (stage / "render.pdf").unlink(missing_ok=True)
+        # 沿用同一份 UNO 文件與 OOXML 封裝，額外頁面不能擠掉主頁的回覆空間。
+        if kind == "pptx" and request.get("preview_pages") and not request.get("preview_only"):
+            remaining = 3 * 1024 * 1024 - len(json.dumps(result_page, ensure_ascii=False).encode())
+            extras = []
+            for number in request["preview_pages"]:
+                if number > parts or remaining <= 0:
+                    continue
+                try:
+                    item = describe_page(number, 0)
+                    size = len(json.dumps(item, ensure_ascii=False).encode())
+                except Exception:
+                    continue  # 特殊版面留給單頁讀取，仍送回主頁。
+                if size <= remaining:
+                    extras.append(item)
+                    remaining -= size
+            result_page["preview_pages"] = extras
+        return result_page
 
 
 def run(stage, kind, command, request):

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 binary = sys.argv[1]
 assert os.getuid() != 0 and os.environ.get("AOS_SHOW_SMOKE") == "1"
-actions = "start current next previous first last pause resume black reveal loop once manual 3s 5s 10s 15s 30s 60s end white laser pointer pen undoink clearink pen-red pen-blue pen-green pen-yellow pen-white pen-black highlighter back forward shuffle ordered redoink bookmark unbookmark nextmark prevmark".split()
+actions = "start current next previous first last pause resume black reveal loop once manual 3s 5s 10s 15s 30s 60s end white laser pointer pen undoink clearink pen-red pen-blue pen-green pen-yellow pen-white pen-black highlighter back forward shuffle ordered redoink bookmark unbookmark nextmark prevmark reverse".split()
 
 
 def run(*args, data="", ok=True):

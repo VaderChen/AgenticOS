@@ -14,6 +14,16 @@ for(const q of ["app:"+id,...Object.values(app.name),"等比例縮放","aspect r
   const result=JSON.parse(call(["--find-tools",q,"--limit","1","--json"]));
   assert.equal(result.matches[0]?.tool.name,name,q);
 }
+const printName="image_print_size",printArgs={source:"3000x2000",paper:"297x210",ppi:"250"};
+const printed=JSON.parse(call(["--image-size","print",printArgs.source,printArgs.paper,printArgs.ppi]));
+assert.deepEqual(printed.required_px,{width:2924,height:2067});
+assert.deepEqual(printed.print_mm,{width:304.8,height:203.2});
+assert.deepEqual(printed.fit,{ppi:256,meets_target:true});
+assert.deepEqual(printed.fill,{ppi:241,meets_target:false});
+assert.deepEqual(JSON.parse(call(["--local-tool",printName,JSON.stringify(printArgs)])),printed);
+for(const q of ["列印解析度","print resolution","印刷サイズ","인쇄 해상도"]){
+  assert.equal(JSON.parse(call(["--find-tools",q,"--limit","1","--json"])).matches[0]?.tool.name,printName,q);
+}
 const cases=["top-left","top","top-right","left","center","right","bottom-left","bottom","bottom-right"].map((anchor,i)=>({
   source:i%2?"1001x670":"670x1001",target:"720x720",anchor
 }));
@@ -29,10 +39,13 @@ for(const deferred of [false,true]){
     const params={name,arguments:{source,target,anchor}};
     requests.push({id:i+2,method:"tools/call",params:deferred?{name:"agenticos.call",arguments:params}:params});
   }
-  const replies=call(["--mcp","--allow",name,...(deferred?["--defer-tools"]:[])],
+  const printCall={name:printName,arguments:printArgs};
+  requests.push({id:100,method:"tools/call",params:deferred?{name:"agenticos.call",arguments:printCall}:printCall});
+  const replies=call(["--mcp","--allow",name+","+printName,...(deferred?["--defer-tools"]:[])],
     requests.map(r=>JSON.stringify({jsonrpc:"2.0",...r})).join("\n")+"\n").trim().split("\n").map(JSON.parse);
   cases.forEach((item,i)=>assert.deepEqual(replies.find(r=>r.id===i+2).result.structuredContent,item.result));
-  assert.ok(replies.at(-1).result.isError);
+  assert.ok(replies.at(-2).result.isError);
+  assert.deepEqual(replies.at(-1).result.structuredContent,printed);
 }
 console.log("已核對工具搜尋、CLI、本機工具與兩種 MCP 呼叫。");
 (async()=>{
@@ -56,7 +69,7 @@ console.log("已核對工具搜尋、CLI、本機工具與兩種 MCP 呼叫。")
         for(const {source,target,anchor,result} of cases){
           const [w,h]=source.split("x"),[a,b]=target.split("x");
           await page.evaluate(values=>{
-            document.querySelectorAll("input").forEach((f,i)=>f.value=values[i]);
+            document.querySelectorAll("#inputs article:not([hidden]) input").forEach((f,i)=>f.value=values[i]);
             document.querySelector("input").dispatchEvent(new Event("input"));
           },[w,h,a,b]);
           await page.selectOption("#anchor",anchor);
@@ -74,6 +87,21 @@ console.log("已核對工具搜尋、CLI、本機工具與兩種 MCP 呼叫。")
         await page.selectOption("#preset","1080x1920");
         assert.equal(await page.inputValue("#targetHeight"),"1920");
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        await page.click("#print");
+        await page.selectOption("#format","210x297");
+        await page.click("#inputs article:last-child button");
+        await page.fill("#sourceWidth","3000");
+        await page.fill("#sourceHeight","2000");
+        await page.fill("#ppi","250");
+        assert.deepEqual(await page.locator("#printResults b").allTextContents(),["304.8 × 203.2 mm","2924 × 2067 px"]);
+        assert.match(await page.locator("#printResults small.low").innerText(),/241 PPI/);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        await page.fill("#ppi","0");
+        assert.ok(await page.locator("#printResults").isHidden());
+        await page.click("#reset");
+        assert.equal(await page.inputValue("#ppi"),"300");
+        await page.click("#print");
+        assert.ok(await page.locator("#results").isVisible());
         assert.deepEqual(errors,[]);
         await page.close();
       }

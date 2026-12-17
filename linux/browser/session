@@ -14,7 +14,7 @@ fi
 mkdir -p "$profile"
 touch "$XAUTHORITY"
 xauth -q add "$DISPLAY" . "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-server='' wm='' chrome='' relay='' uri_reader='' downloads='' image_clipboard='' mail_relay='' pulse='' audio=''
+server='' wm='' chrome='' relay='' uri_reader='' pipe_reader='' downloads='' image_clipboard='' mail_relay='' pulse='' audio='' prefs='' shm_check=''
 cleanup() {
     trap '' HUP INT TERM
     if [ -n "$uri_reader" ]; then
@@ -38,127 +38,31 @@ cleanup() {
         kill -TERM "$chrome" 2>/dev/null || :
         wait "$chrome" 2>/dev/null || :
     fi
-    for pid in "$audio" "$pulse" "$relay" "$wm" "$server"; do [ -z "$pid" ] || kill "$pid" 2>/dev/null || :; done
+    for pid in "$pipe_reader" "$prefs" "$shm_check" "$audio" "$pulse" "$relay" "$wm" "$server"; do [ -z "$pid" ] || kill "$pid" 2>/dev/null || :; done
     wait || :
     rm -rf "$runtime"
 }
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
-if [ -p /run/agenticos-browser/audio ]; then
-    exec 8>/run/agenticos-browser/audio
-elif [ "${AGENTICOS_CHROME_AUDIO_FD:-}" != 8 ]; then
-    exec 8>&-
-fi
-if [ -e /proc/self/fd/8 ] && command -v pulseaudio >/dev/null; then
-    # 這是私有混音器，只有本次工作階段的播放管線。
-    channels='channels=2'
-    if [ "${AGENTICOS_CHROME_SURROUND:-}" = 1 ]; then
-        channels='channels=8 channel_map=front-left,front-right,front-center,lfe,rear-left,rear-right,side-left,side-right'
-        printf '%s\n' 'remixing-use-all-sink-channels = no' 'remixing-produce-lfe = no' > "$runtime/daemon.conf"
-        export PULSE_CONFIG="$runtime/daemon.conf"
+first_url='' partial_url='' url_channel=''
+if [ "${AGENTICOS_CHROME_OPEN_PIPE:-}" = 1 ] && [ -p /run/agenticos-browser/open ]; then
+    # Linux 的雙向 FIFO 開啟不必等轉送程序，並可在顯示初始化時接收首個網址。
+    if [ -w /run/agenticos-browser/open ]; then
+        exec 5<>/run/agenticos-browser/open
+    else
+        # 唯讀掛載交由背景程序等待寫入端，結束時一併回收。
+        exec 5< <(exec cat </run/agenticos-browser/open 6<&- 7<&- 8<&-)
+        pipe_reader=$!
     fi
-    pulseaudio -n --daemonize=no --use-pid-file=no --exit-idle-time=-1 --disable-shm=yes \
-        --disallow-module-loading --disallow-exit --log-target=stderr \
-        -L "module-native-protocol-unix socket=$runtime/pulse.sock auth-anonymous=1 auth-cookie-enabled=0" \
-        -L "module-pipe-sink sink_name=agenticos file=$runtime/pcm rate=48000 $channels format=s16le use_system_clock_for_timing=yes" \
-        -L "module-suspend-on-idle timeout=1" </dev/null >&2 5<&- 6<&- 7<&- 8<&- & pulse=$!
+    url_channel=1
+elif [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
+    url_channel=1
 fi
-# 顯示伺服器和音效服務可同時初始化，交給 Chrome 前才等候音效管線。
-start_display() {
-    Xtigervnc "$DISPLAY" -geometry 960x520 -depth 24 -s 0 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$runtime/rfb" -rfbunixmode 0600 -SecurityTypes None -SendPrimary=0 -SetPrimary=0 "$@" 5<&- 6<&- 7<&- 8<&- >&2 &
-    server=$!
-    local i=0
-    until [ -S "$runtime/rfb" ]; do
-        kill -0 "$server" 2>/dev/null || return 1
-        i=$((i+1))
-        [ "$i" -lt 2000 ] || return 1
-        sleep 0.01
-    done
-}
-
-gpu=(--disable-gpu)
-if command -v agenticos-x11-dri3 >/dev/null; then
-    for device in /dev/dri/renderD*; do
-        [ -c "$device" ] && [ -r "$device" ] && [ -w "$device" ] || continue
-        if start_display -rendernode "$device" && agenticos-x11-dri3 "$device" 6<&- 8<&-; then
-            gpu=()
-            break
-        fi
-        kill "$server" 2>/dev/null || :
-        wait "$server" 2>/dev/null || :
-        server=''
-        rm -f "$runtime/rfb"
-    done
-    # 客體無 GPU 時直接啟動軟體模式，省去 DRM 初始化及重試。
-    if [ -z "$server" ]; then start_display -rendernode ''; fi
-else
-    # 直接啟動發行版自備的 Xvnc 時，沿用該版本的選項與 GPU 判定。
-    set -- /dev/dri/renderD*
-    if [ -c "$1" ]; then gpu=(); fi
-    start_display
-fi
-if [ -n "$pulse" ]; then
-    for ((i=0;i<40;i++)); do
-        if [ -S "$runtime/pulse.sock" ] && [ -p "$runtime/pcm" ]; then
-            export PULSE_SERVER="unix:$runtime/pulse.sock"
-            (
-                if [ "${AGENTICOS_CHROME_SURROUND:-}" = 1 ]; then printf 'AOSPCM2\n'; fi
-                exec cat "$runtime/pcm"
-            ) </dev/null >&8 5<&- 6<&- 7<&- 8<&- & audio=$!
-            break
-        fi
-        kill -0 "$pulse" 2>/dev/null || break
-        sleep 0.05
-    done
-fi
-exec 8>&-
-if [ "${AGENTICOS_CHROME_DOWNLOAD_FD:-}" = 6 ] && [ -e /proc/self/fd/6 ]; then
-    downloader=/usr/local/bin/agenticos-chrome-downloads
-    if [ ! -x "$downloader" ]; then downloader=/usr/local/libexec/agenticos-chrome-downloads; fi
-    "$downloader" serve "$HOME/Downloads" "$HOME/Uploads" <&6 >&6 6>&- 5<&- 7<&- & downloads=$!
-    exec 6<&-
-fi
-image_helper=/usr/local/bin/agenticos-chrome-image-clipboard
-if [ -x "$image_helper" ]; then
-    if [ -S /run/agenticos-browser/clipboard ]; then
-        "$image_helper" /run/agenticos-browser/clipboard </dev/null >&2 5<&- 7<&- & image_clipboard=$!
-    elif [ "${AGENTICOS_CHROME_IMAGE_FD:-}" = 7 ] && [ -e /proc/self/fd/7 ]; then
-        "$image_helper" <&7 >&7 5<&- 7<&- & image_clipboard=$!
-    fi
-fi
-exec 7<&-
-read_urls() {
-    local uri LC_ALL=C
-    while IFS= read -r uri; do
-        case "$uri" in
-            *[![:graph:]]*|*\\*) continue;;
-            http://?*|https://?*) ;;
-            *) continue;;
-        esac
-        [ "${#uri}" -le 4095 ] || continue
-        # 等待同一份設定檔的 Chrome 接收新分頁，避免啟動第二個工作階段。
-        until [ -S "$profile/SingletonSocket" ]; do
-            kill -0 "$chrome" 2>/dev/null || return
-            sleep 0.05
-        done
-        kill -0 "$chrome" 2>/dev/null || return
-        timeout --foreground 15s google-chrome-stable --user-data-dir="$profile" --new-tab -- "$uri" \
-            </dev/null >/dev/null 2>&1 || :
-    done
-}
-if [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
-    export AGENTICOS_CHROME_MAILTO_PIPE="$runtime/mailto"
-    mkfifo "$AGENTICOS_CHROME_MAILTO_PIPE"
-    (exec 3<>"$AGENTICOS_CHROME_MAILTO_PIPE"; exec cat <&3 >&5 3<&- 5<&-) & mail_relay=$!
-fi
-matchbox-window-manager -use_titlebar no 5<&- >&2 & wm=$!
-if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ] || [ "${AGENTICOS_STREAMING_APP:-}" = spotify ]; then
-    /opt/agenticos-streaming/electron "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage \
-        /opt/agenticos-streaming/app 5<&- >&2 & chrome=$!
-else
+# 首次設定及共用記憶體檢查與顯示服務並行，啟動瀏覽器前再收取結果。
+if [ "${AGENTICOS_STREAMING_APP:-}" != netflix ] && [ "${AGENTICOS_STREAMING_APP:-}" != spotify ]; then
     # 只移轉一次舊版英文預設值，之後保留使用者自訂的語言和首頁。
     if [ ! -e "$profile/.agenticos-defaults-v1" ] && [ ! -L "$profile/SingletonLock" ]; then
-        perl -MJSON::PP - "$profile" <<'PREFS' || echo '保留原有 Chrome 設定。' >&2
+        perl -MJSON::PP - "$profile" 5<&- 6<&- 7<&- 8<&- <<'PREFS' &
 use strict;
 use warnings;
 my $root = shift;
@@ -191,18 +95,172 @@ close $out or die $!;
 rename $tmp, $file or die $!;
 sysopen my $marker, "$root/.agenticos-defaults-v1", O_WRONLY|O_CREAT|O_EXCL, 0600 or die $!;
 PREFS
+        prefs=$!
     fi
-    # 共用記憶體不足時才退回暫存檔。
-    shm=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $4}')
-    if [ ! -w /dev/shm ] || [ "${shm:-0}" -lt 131072 ]; then gpu+=(--disable-dev-shm-usage); fi
-    google-chrome-stable "${gpu[@]}" --ozone-platform=x11 --no-first-run \
-        --no-default-browser-check --start-maximized --user-data-dir="$profile" https://www.google.com/ 5<&- >&2 & chrome=$!
+    (
+        [ -w /dev/shm ] && df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {ok=($4 >= 131072)} END {exit !ok}'
+    ) </dev/null 5<&- 6<&- 7<&- 8<&- & shm_check=$!
 fi
-if [ "${AGENTICOS_CHROME_OPEN_PIPE:-}" = 1 ] && [ -p /run/agenticos-browser/open ]; then
-    read_urls </run/agenticos-browser/open & uri_reader=$!
-elif [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
-    read_urls <&5 5<&- & uri_reader=$!
+if [ -p /run/agenticos-browser/audio ]; then
+    exec 8>/run/agenticos-browser/audio
+elif [ "${AGENTICOS_CHROME_AUDIO_FD:-}" != 8 ]; then
+    exec 8>&-
+fi
+if [ -e /proc/self/fd/8 ] && command -v pulseaudio >/dev/null; then
+    # 這是私有混音器，只有本次工作階段的播放管線。
+    channels='channels=2'
+    if [ "${AGENTICOS_CHROME_SURROUND:-}" = 1 ]; then
+        channels='channels=8 channel_map=front-left,front-right,front-center,lfe,rear-left,rear-right,side-left,side-right'
+        printf '%s\n' 'remixing-use-all-sink-channels = no' 'remixing-produce-lfe = no' > "$runtime/daemon.conf"
+        export PULSE_CONFIG="$runtime/daemon.conf"
+    fi
+    pulseaudio -n --daemonize=no --use-pid-file=no --exit-idle-time=-1 --disable-shm=yes \
+        --disallow-module-loading --disallow-exit --log-target=stderr \
+        -L "module-native-protocol-unix socket=$runtime/pulse.sock auth-anonymous=1 auth-cookie-enabled=0" \
+        -L "module-pipe-sink sink_name=agenticos file=$runtime/pcm rate=48000 $channels format=s16le use_system_clock_for_timing=yes" \
+        -L "module-suspend-on-idle timeout=1" </dev/null >&2 5<&- 6<&- 7<&- 8<&- & pulse=$!
+fi
+# 顯示伺服器和音效服務可同時初始化，交給 Chrome 前才等候音效管線。
+start_display() {
+    Xtigervnc "$DISPLAY" -geometry 960x520 -depth 24 -s 0 -nolisten tcp -auth "$XAUTHORITY" -rfbport -1 -rfbunixpath "$runtime/rfb" -rfbunixmode 0600 -SecurityTypes None -SendPrimary=0 -SetPrimary=0 "$@" 5<&- 6<&- 7<&- 8<&- >&2 &
+    server=$!
+    local i=0
+    until [ -S "$runtime/rfb" ]; do
+        kill -0 "$server" 2>/dev/null || return 1
+        i=$((i+1))
+        [ "$i" -lt 2000 ] || return 1
+        if [ "$i" -le 4 ]; then sleep 0.003; else sleep 0.01; fi
+    done
+}
+
+gpu=(--disable-gpu)
+if command -v agenticos-x11-dri3 >/dev/null; then
+    for device in /dev/dri/renderD*; do
+        [ -c "$device" ] && [ -r "$device" ] && [ -w "$device" ] || continue
+        if start_display -rendernode "$device" && agenticos-x11-dri3 "$device" 6<&- 8<&-; then
+            gpu=()
+            break
+        fi
+        kill "$server" 2>/dev/null || :
+        wait "$server" 2>/dev/null || :
+        server=''
+        rm -f "$runtime/rfb"
+    done
+    # 客體無 GPU 時直接啟動軟體模式，省去 DRM 初始化及重試。
+    if [ -z "$server" ]; then start_display -rendernode ''; fi
+else
+    # 直接啟動發行版自備的 Xvnc 時，沿用該版本的選項與 GPU 判定。
+    set -- /dev/dri/renderD*
+    if [ -c "$1" ]; then gpu=(); fi
+    start_display
+fi
+# 顯示可用就先啟動視窗管理器，不必等混音器和剪貼簿。
+matchbox-window-manager -use_titlebar no 5<&- 6<&- 7<&- 8<&- >&2 & wm=$!
+if [ -n "$pulse" ]; then
+    for ((i=0;i<45;i++)); do
+        if [ -S "$runtime/pulse.sock" ] && [ -p "$runtime/pcm" ]; then
+            export PULSE_SERVER="unix:$runtime/pulse.sock"
+            (
+                if [ "${AGENTICOS_CHROME_SURROUND:-}" = 1 ]; then printf 'AOSPCM2\n'; fi
+                exec cat "$runtime/pcm"
+            ) </dev/null >&8 5<&- 6<&- 7<&- 8<&- & audio=$!
+            break
+        fi
+        kill -0 "$pulse" 2>/dev/null || break
+        if ((i<6)); then sleep 0.008; else sleep 0.05; fi
+    done
+fi
+exec 8>&-
+if [ "${AGENTICOS_CHROME_DOWNLOAD_FD:-}" = 6 ] && [ -e /proc/self/fd/6 ]; then
+    downloader=/usr/local/bin/agenticos-chrome-downloads
+    if [ ! -x "$downloader" ]; then downloader=/usr/local/libexec/agenticos-chrome-downloads; fi
+    "$downloader" serve "$HOME/Downloads" "$HOME/Uploads" <&6 >&6 6>&- 5<&- 7<&- & downloads=$!
+    exec 6<&-
+fi
+image_helper=/usr/local/bin/agenticos-chrome-image-clipboard
+if [ -x "$image_helper" ]; then
+    if [ -S /run/agenticos-browser/clipboard ]; then
+        "$image_helper" /run/agenticos-browser/clipboard </dev/null >&2 5<&- 7<&- & image_clipboard=$!
+    elif [ "${AGENTICOS_CHROME_IMAGE_FD:-}" = 7 ] && [ -e /proc/self/fd/7 ]; then
+        "$image_helper" <&7 >&7 5<&- 7<&- & image_clipboard=$!
+    fi
+fi
+exec 7<&-
+valid_url() {
+    case "$1" in
+        *[![:graph:]]*|*\\*) return 1;;
+        http://?*|https://?*) [ "${#1}" -le 4095 ];;
+        *) return 1;;
+    esac
+}
+read_urls() {
+    local uri i prefix=${2:-} first=${1:-} LC_ALL=C
+    local -a tabs
+    while [ -n "$first" ] || IFS= read -r uri; do
+        if [ -n "$first" ]; then
+            uri=$first
+            first=''
+        else
+            uri=$prefix$uri
+            prefix=''
+        fi
+        valid_url "$uri" || continue
+        # 同一份設定檔就緒後，將已排隊的網址合併交給一次 Chrome 呼叫。
+        until [ -S "$profile/SingletonSocket" ]; do
+            kill -0 "$chrome" 2>/dev/null || return
+            sleep 0.02
+        done
+        kill -0 "$chrome" 2>/dev/null || return
+        tabs=("$uri")
+        for ((i=1;i<16;i++)); do
+            # 沒有後續網址時立即送出。若管線只收到半行，保留前段待下次接續。
+            IFS= read -r -t 0 || break
+            if ! IFS= read -r -t 0.01 uri; then
+                prefix=$uri
+                break
+            fi
+            if valid_url "$uri"; then tabs+=("$uri"); fi
+        done
+        timeout --foreground 15s google-chrome-stable --user-data-dir="$profile" --new-tab -- "${tabs[@]}" \
+            </dev/null >/dev/null 2>&1 || :
+    done
+}
+if [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
+    export AGENTICOS_CHROME_MAILTO_PIPE="$runtime/mailto"
+    mkfifo "$AGENTICOS_CHROME_MAILTO_PIPE"
+    (exec 3<>"$AGENTICOS_CHROME_MAILTO_PIPE"; exec cat <&3 >&5 3<&- 5<&-) & mail_relay=$!
+fi
+if [ "${AGENTICOS_STREAMING_APP:-}" = netflix ] || [ "${AGENTICOS_STREAMING_APP:-}" = spotify ]; then
+    /opt/agenticos-streaming/electron "${gpu[@]}" --ozone-platform=x11 --disable-dev-shm-usage \
+        /opt/agenticos-streaming/app 5<&- >&2 & chrome=$!
+else
+    if [ -n "$prefs" ]; then
+        wait "$prefs" || echo '保留原有 Chrome 設定。' >&2
+        prefs=''
+    fi
+    if [ -n "$shm_check" ] && ! wait "$shm_check"; then gpu+=(--disable-dev-shm-usage); fi
+    shm_check=''
+    # 連結由短命的分頁程序送出，避免將登入網址留在常駐程序的參數。
+    startup=https://www.google.com/
+    if [ -n "$url_channel" ] && IFS= read -r -t 0 <&5; then
+        if IFS= read -r -t 0.01 first_url <&5; then
+            if valid_url "$first_url"; then startup=--no-startup-window; fi
+        else
+            partial_url=$first_url
+            first_url=''
+        fi
+    fi
+    cache_flags=()
+    if [[ -d /run/agenticos-cache && -w /run/agenticos-cache ]]; then
+        cache_flags=(--disk-cache-dir=/run/agenticos-cache/http --disk-cache-size=33554432)
+    fi
+    google-chrome-stable "${cache_flags[@]}" "${gpu[@]}" --ozone-platform=x11 --no-first-run \
+        --no-default-browser-check --start-maximized --user-data-dir="$profile" "$startup" 5<&- >&2 & chrome=$!
+fi
+if [ -n "$url_channel" ]; then
+    read_urls "$first_url" "$partial_url" <&5 5<&- & uri_reader=$!
 fi
 exec 5<&-
-socat STDIO "UNIX-CONNECT:$runtime/rfb" <&0 >&1 & relay=$!
+# 影片更新常連續傳送大矩形。提高單次讀取上限，短訊息仍立即轉送。
+socat -b 131072 STDIO "UNIX-CONNECT:$runtime/rfb" <&0 >&1 & relay=$!
 wait -n "$chrome" "$relay"

@@ -99,7 +99,7 @@ enum Filter<'a> {
     Tag(Tag),
 }
 
-struct Bounds<T> {
+pub(super) struct Bounds<T> {
     low: Option<T>,
     high: Option<T>,
 }
@@ -121,7 +121,7 @@ impl<T: Copy + Ord> Bounds<T> {
         Ok(Self { low, high })
     }
 
-    fn contains(&self, value: T) -> bool {
+    pub(super) fn contains(&self, value: T) -> bool {
         self.low.is_none_or(|low| value >= low) && self.high.is_none_or(|high| value <= high)
     }
 }
@@ -208,7 +208,7 @@ fn calendar_days(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate>>
     calendar_period(value, today)
 }
 
-fn calendar_period(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate>> {
+pub(super) fn calendar_period(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate>> {
     // 以週期的第一天為基準，避免月底扣月截短及跨年誤差。
     let period = match value {
         "thisweek" | "lastweek" => {
@@ -328,11 +328,16 @@ struct FileTraits {
     executable: bool,
     linked: bool,
     compact: bool,
+    allocated: Option<Bounds<u64>>,
 }
 
 impl FileTraits {
     fn active(&self) -> bool {
-        self.readonly || self.executable || self.linked || self.compact
+        self.readonly || self.executable || self.linked || self.compact || self.allocated.is_some()
+    }
+
+    fn allocated_bytes(stat: &Stat) -> Option<u64> {
+        u64::try_from(stat.st_blocks).ok()?.checked_mul(512)
     }
 
     fn matches(&self, stat: &Stat) -> bool {
@@ -340,6 +345,10 @@ impl FileTraits {
             && (!self.executable || stat.st_mode & 0o111 != 0)
             && (!self.linked || stat.st_nlink > 1)
             // Linux st_blocks 以 512 位元組為單位，壓縮與稀疏檔都可能符合。
+            && self.allocated.as_ref().is_none_or(|bounds| {
+                Self::allocated_bytes(stat)
+                    .is_some_and(|bytes| bounds.contains(bytes))
+            })
             && (!self.compact || (stat.st_blocks >= 0
                 && i128::from(stat.st_blocks) * 512 < i128::from(stat.st_size)))
     }
@@ -461,6 +470,9 @@ impl Criteria {
                 {
                     depth = Some(value.parse().map_err(|_| ErrorKind::InvalidInput)?);
                 }
+                Some(("allocated", value)) if traits.allocated.is_none() => {
+                    traits.allocated = Some(size_bounds(value)?);
+                }
                 Some(("size", value)) if size.is_none() => size = Some(size_bounds(value)?),
                 Some(("modified", value)) if modified.is_none() => {
                     modified = Some(calendar_days(value, *today)?);
@@ -471,7 +483,7 @@ impl Criteria {
                 Some(("sort", value)) if sort.is_none() => {
                     sort = Some(Sort::parse_search(OsStr::new(value)).ok_or(ErrorKind::InvalidInput)?);
                 }
-                Some(("kind" | "ext" | "-ext" | "scope" | "depth" | "size" | "modified" | "accessed" | "sort", _)) => {
+                Some(("kind" | "ext" | "-ext" | "scope" | "depth" | "size" | "allocated" | "modified" | "accessed" | "sort", _)) => {
                     return Err(ErrorKind::InvalidInput.into());
                 }
                 _ => break,
@@ -935,7 +947,7 @@ fn compare_matches(
 ) -> Ordering {
     match sort.key {
         SortKey::Name | SortKey::Natural => sort.compare_names(a_path.file_name(), b_path.file_name()),
-        SortKey::Size => sort.compare_field(a.size, b.size),
+        SortKey::Size | SortKey::Allocated => sort.compare_field(a.size, b.size),
         SortKey::Modified => sort.compare_field(a.modified, b.modified),
         SortKey::Kind => Ordering::Equal,
     }
@@ -1144,10 +1156,12 @@ fn scan(
             } else {
                 let mut fields = MatchFields { kind, line, size: None, modified: None };
                 if let Some(sort) = budget.sort {
-                    if sort.key == SortKey::Modified || (sort.key == SortKey::Size && kind == 'f') {
+                    if sort.key == SortKey::Modified || (matches!(sort.key, SortKey::Size | SortKey::Allocated) && kind == 'f') {
                         match metadata.map_or_else(|| entry_stat(scoped_entry.as_ref()), Ok) {
                             Ok(stat) if FileType::from_raw_mode(stat.st_mode) == file_type => {
-                                if sort.key == SortKey::Size {
+                                if sort.key == SortKey::Allocated {
+                                    fields.size = FileTraits::allocated_bytes(&stat);
+                                } else if sort.key == SortKey::Size {
                                     fields.size = u64::try_from(stat.st_size).ok();
                                 } else {
                                     fields.modified = u32::try_from(stat.st_mtime_nsec)
@@ -1435,6 +1449,7 @@ fn desktop_sort(out: &mut impl Write, output: Output, sort: Option<Sort>) -> io:
         let field = match sort.key {
             SortKey::Name | SortKey::Natural => "name",
             SortKey::Size => "size",
+            SortKey::Allocated => "allocated",
             SortKey::Modified => "modified",
             SortKey::Kind => return Err(ErrorKind::InvalidInput.into()),
         };
@@ -1446,6 +1461,7 @@ fn desktop_sort(out: &mut impl Write, output: Output, sort: Option<Sort>) -> io:
 impl MatchFields {
     fn with_sort_key(self, mut entry: serde_json::Value, sort: Option<Sort>) -> serde_json::Value {
         match sort.map(|sort| sort.key) {
+            Some(SortKey::Allocated) => entry["allocated_bytes"] = json!(self.size),
             Some(SortKey::Size) => entry["size_bytes"] = json!(self.size),
             Some(SortKey::Modified) => {
                 entry["modified_unix_seconds"] = json!(self.modified.map(|(seconds, _)| seconds));

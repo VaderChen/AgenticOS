@@ -110,6 +110,10 @@ with tempfile.TemporaryDirectory() as root:
     path = Path(root) / "草稿.md"
     payload = json.dumps({"path": str(path), "request": json.dumps({"text": "草稿"})})
     base = [binary, "--local-tool"]
+    calls = [dict(name="document_create", arguments=json.loads(payload))] * 2
+    report = subprocess.check_output([*base, "--check-batch", "--allow", "document_create"],
+                                     input=json.dumps(dict(calls=calls)), text=True, timeout=10)
+    assert json.loads(report)["valid_count"] == 2 and not path.exists()
     checked = subprocess.check_output([*base, "--check", "cli.document_create", "-"],
                                       input=payload, text=True, timeout=10)
     assert json.loads(checked) == dict(tool="document_create", schema_valid=True,
@@ -167,6 +171,13 @@ for parallel in (False, True):
                 return request("tools/call", rid, name="agenticos.call", arguments=dict(check_only=True, **args),
                                _meta={"progressToken":rid})["result"]
 
+            report = request("agenticos/checkTools", 90, calls=[
+                target, dict(name="calculate", arguments={}),
+                dict(name="document_create", arguments=dict(path=str(path), request='{"text":1,"text":2}')),
+                target], _meta={"progressToken":90})["result"]
+            assert report["valid_count"] == 2 and not report["dispatched"] and not path.exists()
+            assert report["results"][1]["error"] == "unavailable"
+            assert report["results"][2]["argument_issues"]["invalid_json"]["request"]["reason"] == "duplicate_key"
             assert check(2, **target)["structuredContent"] == dict(tool="document_create", schema_valid=True,
                                                                 execution_state="not_dispatched", dispatched=False)
             for rid, wrong in enumerate(["null", '{"text":"'+secret+'"',json.dumps("{}")], 20):

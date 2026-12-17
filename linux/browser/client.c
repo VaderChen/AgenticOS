@@ -11,6 +11,7 @@
 #include "../graphics/pixels.h"
 #include "../controls.h"
 #include "../keyboard.h"
+#include "../navigation-keys.h"
 #include "../monitor-view.h"
 #include "../power.h"
 #include "../surface.h"
@@ -75,6 +76,10 @@ static void release_previous_frame(void) {
   free(previous_frame.data);
   previous_frame = (struct BrowserFrame){0};
 }
+/* 接收與桌面執行緒在既有鎖內更新，避免每個矩形都呼叫計時器。 */
+static struct BrowserCounters {
+  uint64_t session, batches, rectangles, pixels, redraws;
+} counters;
 static bool refresh_visible, refresh_inflight, refresh_incremental;
 enum { RFB_FRAME_MAX_W = 1920, RFB_FRAME_MAX_H = 1200 };
 enum { RFB_SET_DESKTOP_SIZE = 251, RFB_EXTENDED_DESKTOP_SIZE = -308 };
@@ -83,7 +88,7 @@ static struct {
   uint8_t screen_id[4], screen_flags[4];
   bool supported, pending;
 } viewport;
-enum { RFB_LEFT_BUTTON = 1, RFB_RIGHT_BUTTON = 4, RFB_WHEEL_UP = 8, RFB_WHEEL_DOWN = 16 };
+enum { RFB_LEFT_BUTTON = 1, RFB_MIDDLE_BUTTON = 2, RFB_RIGHT_BUTTON = 4, RFB_WHEEL_UP = 8, RFB_WHEEL_DOWN = 16 };
 struct BrowserPoint { unsigned x,y; };
 /* 保留最新的移動位置。按下、放開及捲輪仍在原佇列中依序傳送。 */
 static struct {
@@ -519,7 +524,7 @@ bool browser_pointer_drag(int x,int y,int w,int h,bool down) {
   pthread_mutex_unlock(&lock);
   return captured;
 }
-bool browser_pointer_context(int x,int y,int w,int h) {
+static bool pointer_click(int x,int y,int w,int h,unsigned button) {
   if (browser_image_pasting()) browser_image_invalidate(monotonic_ms());
   pthread_mutex_lock(&lock);
   struct BrowserPoint at;
@@ -527,12 +532,18 @@ bool browser_pointer_context(int x,int y,int w,int h) {
   if (hit) {
     uint8_t message[2*RFB_POINTER_BYTES];
     mark_pointer_position(at);
-    pointer_message(message,at,RFB_RIGHT_BUTTON);
+    pointer_message(message,at,button);
     pointer_message(message+RFB_POINTER_BYTES,at,0);
     send_message(message,sizeof message);
   }
   pthread_mutex_unlock(&lock);
   return hit;
+}
+bool browser_pointer_context(int x,int y,int w,int h) {
+  return pointer_click(x,y,w,h,RFB_RIGHT_BUTTON);
+}
+bool browser_pointer_middle(int x,int y,int w,int h) {
+  return pointer_click(x,y,w,h,RFB_MIDDLE_BUTTON);
 }
 void browser_pointer_scroll(int x,int y,int w,int h,int lines) {
   if (!lines) return;
@@ -560,14 +571,20 @@ void browser_pointer_scroll(int x,int y,int w,int h,int lines) {
 static bool span_differs(const uint32_t *a, const uint32_t *b, unsigned count) {
   if (a[0] != b[0] || a[count - 1] != b[count - 1])
     return true;
-  while (count >= 256) {
-    if (!same_pixels(a, b, 256))
-      return true;
-    a += 256;
-    b += 256;
-    count -= 256;
-  }
-  return !same_pixels(a, b, count);
+  /* 常見的整塊更新直接比對固定寬度，省去每列的可變長度迴圈。 */
+  if (count == 16) return !same_pixels(a, b, 16);
+  if (count == 32) return !same_pixels(a, b, 32);
+  if (count == 64) return !same_pixels(a, b, 64);
+  /* 捲動時長列常在前段就有差異。固定區塊可以提早結束，
+   * 最後不足一塊時從尾端往回比，重疊部分仍在同一列內。 */
+  if (count < 16) return !same_pixels(a, b, count);
+  if (!same_pixels(a, b, 16)) return true;
+  unsigned x = 16;
+  for (; x + 64 <= count; x += 64)
+    if (!same_pixels(a + x, b + x, 64)) return true;
+  for (; x + 16 <= count; x += 16)
+    if (!same_pixels(a + x, b + x, 16)) return true;
+  return x < count && !same_pixels(a + count - 16, b + count - 16, 16);
 }
 static bool rectangle_differs(const uint32_t *a, unsigned a_stride,
                               const uint32_t *b, unsigned b_stride,
@@ -592,21 +609,56 @@ static void mark_frame_damage(unsigned x, unsigned y, unsigned w, unsigned h) {
   graphics_add_region(&frame_damage, (struct Region){x, y, w, h});
 }
 
+/* 固定寬度比較讓編譯器向量化整段，避免每列重複判斷長度與兩端像素。 */
+enum { RFB_TRIM_COLS = 8, RFB_TRIM_MIN_PIXELS = 64 };
+static inline bool edge_unchanged(const uint32_t *a, unsigned stride,
+                                  const uint32_t *b, unsigned next_stride,
+                                  unsigned rows) {
+  /* 已知首尾兩列有異動，先比對這兩列，避免為了末列的差異掃過整段。 */
+  if (!same_pixels(a, b, RFB_TRIM_COLS)) return false;
+  for (unsigned y = rows - 1; y > 0; --y)
+    if (!same_pixels(a + y * stride, b + y * next_stride, RFB_TRIM_COLS))
+      return false;
+  return true;
+}
+
 /* 大矩形可能只更新幾處。先略過相同的整列，再將變更合併成有限的面板更新區。 */
 static struct DamageRegions rectangle_damage(const uint32_t *old, unsigned stride,
-                                              const uint32_t *next, struct Region box,
+                                              const uint32_t *next, unsigned next_stride,
+                                              struct Region box,
                                               unsigned frame_pixels) {
   struct DamageRegions whole = {.count=1,.areas={box}}, updates = {0};
   enum { RFB_FINE_MIN_PIXELS = 16384, RFB_DAMAGE_COLS = 32, RFB_DAMAGE_ROWS = 8 };
   unsigned area = box.w * box.h;
-  if (area < RFB_FINE_MIN_PIXELS || area * 6 < frame_pixels)
-    return rectangle_differs(old,stride,next,box.w,box.w,box.h) ? whole : updates;
+  if (area < RFB_FINE_MIN_PIXELS || area * 6 < frame_pixels) {
+    if (area < RFB_TRIM_MIN_PIXELS)
+      return rectangle_differs(old,stride,next,next_stride,box.w,box.h) ? whole : updates;
+    /* 沿四邊略過未變的列與欄，仍只送一個矩形。 */
+    unsigned top = 0, bottom = box.h, left = 0, right = box.w;
+    while (top < bottom && !span_differs(old + top * stride, next + top * next_stride, box.w))
+      ++top;
+    if (top == bottom) return updates;
+    while (bottom > top + 1 && !span_differs(old + (bottom - 1) * stride,
+                                             next + (bottom - 1) * next_stride, box.w))
+      --bottom;
+    old += top * stride;
+    next += top * next_stride;
+    while (right - left > RFB_TRIM_COLS &&
+           edge_unchanged(old + left, stride, next + left, next_stride, bottom - top))
+      left += RFB_TRIM_COLS;
+    while (right - left > RFB_TRIM_COLS &&
+           edge_unchanged(old + right - RFB_TRIM_COLS, stride,
+                          next + right - RFB_TRIM_COLS, next_stride, bottom - top))
+      right -= RFB_TRIM_COLS;
+    whole.areas[0] = (struct Region){box.x + left, box.y + top, right - left, bottom - top};
+    return whole;
+  }
   /* 大片捲動時，若分散的取樣位置都有變更，直接沿用原矩形。 */
   if (box.w >= 2 * RFB_DAMAGE_COLS) {
     bool dense = true;
     for (unsigned i = 1; i <= 3; i++) {
       unsigned y = i * box.h / 4, x = i * (box.w - RFB_DAMAGE_COLS) / 4;
-      if (same_pixels(old + (size_t)y * stride + x,next + (size_t)y * box.w + x,RFB_DAMAGE_COLS)) {
+      if (same_pixels(old + (size_t)y * stride + x,next + (size_t)y * next_stride + x,RFB_DAMAGE_COLS)) {
         dense = false;
         break;
       }
@@ -616,13 +668,13 @@ static struct DamageRegions rectangle_damage(const uint32_t *old, unsigned strid
   unsigned touched = 0, budget = area / 4;
   for (unsigned y = 0; y < box.h; y += RFB_DAMAGE_ROWS) {
     unsigned h = box.h - y < RFB_DAMAGE_ROWS ? box.h - y : RFB_DAMAGE_ROWS;
-    const uint32_t *before = old + (size_t)y * stride, *after = next + (size_t)y * box.w;
-    if (!rectangle_differs(before,stride,after,box.w,box.w,h))
+    const uint32_t *before = old + (size_t)y * stride, *after = next + (size_t)y * next_stride;
+    if (!rectangle_differs(before,stride,after,next_stride,box.w,h))
       continue;
     unsigned start = 0, run = 0;
     for (unsigned x = 0; x < box.w;) {
       unsigned w = box.w - x < RFB_DAMAGE_COLS ? box.w - x : RFB_DAMAGE_COLS;
-      if (rectangle_differs(before + x,stride,after + x,box.w,w,h)) {
+      if (rectangle_differs(before + x,stride,after + x,next_stride,w,h)) {
         touched += w * h;
         if (touched > budget) return whole;
         if (!run) start = x;
@@ -642,12 +694,47 @@ static struct DamageRegions rectangle_damage(const uint32_t *old, unsigned strid
   return total > budget ? whole : updates;
 }
 
+/* 來源為獨立解碼緩衝區。每列一次複製 16 像素，
+ * 尾端不足時從列尾往前取完整一塊，重疊部分寫入相同像素。 */
+static inline void copy_browser_rows(uint32_t *dest, unsigned stride,
+                                     const uint32_t *source, unsigned pitch,
+                                     unsigned width, unsigned rows) {
+  if (width >= 16) {
+    unsigned last = width - 16;
+    for (unsigned y = 0; y < rows; ++y) {
+      uint32_t *out = dest + (size_t)y * stride;
+      const uint32_t *in = source + (size_t)y * pitch;
+      for (unsigned x = 0; x < last; x += 16)
+        __builtin_memcpy(out + x, in + x, 16 * sizeof *out);
+      __builtin_memcpy(out + last, in + last, 16 * sizeof *out);
+    }
+    return;
+  }
+  /* 細邊與窄直線直接搬移首尾兩塊，避免每列呼叫變長 memcpy。 */
+  if (!width) return;
+  for (unsigned y = 0; y < rows; ++y) {
+    uint32_t *out = dest + (size_t)y * stride;
+    const uint32_t *in = source + (size_t)y * pitch;
+    if (width >= 8) {
+      __builtin_memcpy(out, in, 8 * sizeof *out);
+      __builtin_memcpy(out + width - 8, in + width - 8, 8 * sizeof *out);
+    } else if (width >= 4) {
+      __builtin_memcpy(out, in, 4 * sizeof *out);
+      __builtin_memcpy(out + width - 4, in + width - 4, 4 * sizeof *out);
+    } else {
+      out[0] = in[0];
+      if (width == 3) out[1] = in[1];
+      out[width - 1] = in[width - 1];
+    }
+  }
+}
+
 static uint32_t *commit_rectangle(uint32_t *display, uint32_t **scratch,
                                   unsigned stride, unsigned height, struct Region box) {
   /* 接收執行緒是畫素的唯一寫入者，關閉連線時也會等它退出才回收。 */
   const uint32_t *next = *scratch;
   struct DamageRegions updates = rectangle_damage(display + (size_t)box.y * stride + box.x,
-                                                   stride,next,box,stride * height);
+                                                   stride,next,box.w,box,stride * height);
   if (!updates.count) return display;
   pthread_mutex_lock(&lock);
   if (box.w == stride && box.h == height) {
@@ -663,8 +750,7 @@ static uint32_t *commit_rectangle(uint32_t *display, uint32_t **scratch,
         memcpy(dest,source,(size_t)part.h * stride * sizeof *dest);
         continue;
       }
-      for (unsigned row = 0; row < part.h; row++)
-        memcpy(dest + (size_t)row * stride,source + (size_t)row * box.w,part.w * sizeof *dest);
+      copy_browser_rows(dest, stride, source, box.w, part.w, part.h);
     }
   }
   for (unsigned i = 0; i < updates.count; i++) {
@@ -685,22 +771,42 @@ static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
   unsigned sx = be16(source), sy = be16(source + 2);
   if (sx + rw > w || sy + rh > h)
     return false;
-  pthread_mutex_lock(&lock);
+  if (sx == x && sy == y) return true;
   uint32_t *dest = display + (size_t)y * w + x;
   const uint32_t *src = display + (size_t)sy * w + sx;
-  if (!first_content || rectangle_differs(dest, w, src, w, rw, rh)) {
-    if (rw == w) {
-      memmove(dest, src, (size_t)rh * w * sizeof *display);
-    } else {
-      for (unsigned j = 0; j < rh; j++) {
-        unsigned row = y > sy ? rh - 1 - j : j;
-        memmove(dest + (size_t)row * w, src + (size_t)row * w,
-                rw * sizeof *display);
+  struct Region box = {x,y,rw,rh};
+  struct DamageRegions updates = {.count=1,.areas={box}};
+  /* 接收執行緒獨佔寫入，先在鎖外比對。來源和目標都使用畫布的列距。 */
+  if (first_content)
+    updates = rectangle_damage(dest,w,src,w,box,w*h);
+  if (!updates.count) return true;
+  pthread_mutex_lock(&lock);
+  if (updates.count == 1 && updates.areas[0].w == w) {
+    struct Region part = updates.areas[0];
+    size_t offset = (size_t)(part.y-y)*w;
+    memmove(dest+offset,src+offset,(size_t)part.h*w*sizeof *display);
+  } else {
+    /* 依垂直方向走訪，同一列只搬一次，避免重疊區域蓋掉尚未使用的來源。 */
+    for (unsigned j = 0; j < rh; j++) {
+      unsigned row = y > sy ? rh - 1 - j : j;
+      unsigned left = x+rw, right = x;
+      for (unsigned i=0; i<updates.count; i++) {
+        struct Region part = updates.areas[i];
+        if (y+row < part.y || y+row >= part.y+part.h) continue;
+        if (part.x < left) left = part.x;
+        if (part.x+part.w > right) right = part.x+part.w;
       }
+      if (left >= right) continue;
+      size_t offset = (size_t)row*w + (left-x);
+      memmove(dest+offset,src+offset,(right-left)*sizeof *display);
     }
-    preview_pending = first_content;
-    if (first_content)
-      mark_frame_damage(x, y, rw, rh);
+  }
+  preview_pending = first_content;
+  if (first_content) {
+    for (unsigned i=0; i<updates.count; i++) {
+      struct Region part = updates.areas[i];
+      mark_frame_damage(part.x,part.y,part.w,part.h);
+    }
   }
   pthread_mutex_unlock(&lock);
   return true;
@@ -842,6 +948,8 @@ static bool session(void) {
     unsigned rects = be16(b + 1);
     if (rects > 8192)
       break;
+    unsigned image_rects = 0;
+    uint64_t image_pixels = 0;
     bool used_large_scratch = false;
     for (unsigned i = 0; i < rects; i++) {
       if (!readall(b, 12))
@@ -859,6 +967,8 @@ static bool session(void) {
       }
       if (!rw || !rh || x + rw > w || y + rh > h)
         goto stop;
+      ++image_rects;
+      image_pixels += (uint64_t)rw * rh;
       if (encoding == 1) {
         if (!copy_rectangle(display, w, h, x, y, rw, rh))
           goto stop;
@@ -900,6 +1010,11 @@ static bool session(void) {
     bool repaint = preview_pending;
     preview_pending = false;
     pthread_mutex_lock(&lock);
+    if (image_rects) {
+      ++counters.batches;
+      counters.rectangles += image_rects;
+      counters.pixels += image_pixels;
+    }
     if (rects) {
       if (!first_content) {
         uint32_t background = display[0] & 0xffffff;
@@ -1152,6 +1267,7 @@ static void start_browser(enum BrowserService media) {
   file_transfer.can_upload = download_fd >= 0 &&
       access("/var/lib/agenticos-dev/browser/upload-stage-v1",R_OK) == 0;
   linkfd = s[0];
+  counters = (struct BrowserCounters){.session = monotonic_ms()};
   failed = false;
   update_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   refresh_visible = linux_screen_awake() && window_content_visible(WIN_BROWSER);
@@ -1162,6 +1278,33 @@ static void start_browser(enum BrowserService media) {
   }
 }
 void browser_open(void) { start_browser(BROWSER_NORMAL); }
+bool browser_performance(unsigned char payload[BROWSER_PERF_BYTES]) {
+  pthread_mutex_lock(&lock);
+  bool ready = linkfd >= 0 && first_content && !failed && !closing;
+  uint64_t data[] = {streaming, counters.session, monotonic_ms(), refresh_visible,
+                     counters.batches, counters.rectangles, counters.pixels, counters.redraws};
+  pthread_mutex_unlock(&lock);
+  if (!ready) return false;
+  _Static_assert(sizeof data + 2 == BROWSER_PERF_BYTES, "browser counter layout");
+  payload[0] = 0;
+  payload[1] = 1;
+  for (unsigned i=0; i<sizeof data / sizeof *data; ++i)
+    for (unsigned j=0; j<8; ++j)
+      payload[2+i*8+j] = (unsigned char)(data[i] >> (56-j*8));
+  return true;
+}
+
+void browser_status(unsigned char payload[9]) {
+  enum { CLOSED, STARTING, STREAMING, CLOSING, FAILED };
+  pthread_mutex_lock(&lock);
+  unsigned state = closing ? CLOSING : failed ? FAILED : linkfd < 0 ? CLOSED :
+                   first_content ? STREAMING : STARTING;
+  unsigned w = state == STREAMING ? width : 0, h = state == STREAMING ? height : 0;
+  bool channel = !streaming && url_fd >= 0 && (state == STARTING || state == STREAMING);
+  unsigned char data[] = {0, 1, streaming, state, channel, w >> 8, w, h >> 8, h};
+  pthread_mutex_unlock(&lock);
+  memcpy(payload, data, sizeof data);
+}
 enum BrowserService browser_service(void) { return (closing && reopen) ? reopen_streaming : streaming; }
 bool browser_streaming(void) { return browser_service() != BROWSER_NORMAL; }
 const char *browser_streaming_id(void) {
@@ -1386,6 +1529,8 @@ void browser_poll(void) {
   request_frame();
   /* 隱藏時保留一個通知。重新顯示時，即使客體沒有再送資料也能取得最新畫面。 */
   bool repaint = changed && visible;
+  /* 網址通道獨立於畫面協商。先排入啟動網址，避免另開首頁。 */
+  bool can_send_urls = !failed && !closing && !streaming;
   bool url_ready = width && !failed && !closing;
   if (repaint) {
     if (update_fd >= 0) {
@@ -1393,6 +1538,7 @@ void browser_poll(void) {
       while (eventfd_read(update_fd, &count) < 0 && errno == EINTR) {}
     }
     changed = false;
+    if (first_content && !failed && !closing) ++counters.redraws;
     if (frame_damage.count && !failed && !closing && first_content)
       repaint = !linux_refresh_browser_frame(pixels, width, height, &frame_damage);
     frame_damage.count = 0;
@@ -1420,7 +1566,7 @@ void browser_poll(void) {
     explicit_bzero(copied,strlen(copied));
     free(copied);
   }
-  if (url_ready) send_urls();
+  if (can_send_urls) send_urls();
   receive_mail_links(available && visible && window_focus() == WIN_BROWSER);
   if (repaint)
     desktop_invalidate();
@@ -1619,19 +1765,6 @@ bool browser_key(unsigned key, bool down) {
   }
   unsigned sym = 0;
   switch (key) {
-  case 1:
-    sym = 0xff1b;
-    break;
-  case 14:
-    sym = 0xff08;
-    break;
-  case 15:
-    sym = 0xff09;
-    break;
-  case 28:
-  case 96:
-    sym = 0xff0d;
-    break;
   case KEY_LEFT_CTRL:
     sym = 0xffe3;
     break;
@@ -1656,25 +1789,9 @@ bool browser_key(unsigned key, bool down) {
   case KEY_RIGHT_SUPER:
     sym = 0xffec;
     break;
-  case KEY_HOME: sym=0xff50; break;
-  case KEY_END: sym=0xff57; break;
-  case KEY_PAGEUP: sym=0xff55; break;
-  case KEY_PAGEDOWN: sym=0xff56; break;
-  case KEY_INSERT: sym=0xff63; break;
-  case KEY_DELETE: sym=0xffff; break;
-  case 103:
-    sym = 0xff52;
-    break;
-  case 105:
-    sym = 0xff51;
-    break;
-  case 106:
-    sym = 0xff53;
-    break;
-  case 108:
-    sym = 0xff54;
-    break;
   default:
+    sym = navigation_keysym(key);
+    if (sym) break;
     if (key < sizeof lower - 1)
       sym = (unsigned char)(shift ? upper : lower)[key];
     else sym = (unsigned char)keypad_character(key);

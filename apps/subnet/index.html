@@ -19,6 +19,9 @@ section{padding:14px;margin-top:12px}
 output{display:block;font-weight:600;margin-top:10px}
 output:empty{display:none}
 [aria-invalid=true]{border-color:#cf514a}
+#difference{margin:10px 0;border-block:1px solid var(--line);padding-block:8px}
+summary{cursor:pointer;color:var(--accent)}
+pre{margin:8px 0 0;padding:8px;background:var(--aos-canvas,#f6f9fc);border-radius:6px;max-height:12em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 dl{margin:0}
 dl div{display:grid;grid-template-columns:30% 1fr;gap:10px;padding:7px 0}
 dl div+div{border-top:1px solid var(--line)}
@@ -33,9 +36,9 @@ nav:not(:empty){margin-top:12px}
 <section>
 <div class="pair">
 <label><span id="network"></span><input id="cidr" spellcheck="false" autocomplete="off" maxlength="50" value="192.168.1.25/24"></label>
-<label><span id="compare"></span><input id="check" spellcheck="false" autocomplete="off" maxlength="45"></label>
+<label><span id="compare"></span><input id="check" spellcheck="false" autocomplete="off" maxlength="50"></label>
 </div>
 <output role="status"></output>
 </section>
-<section id="results"><dl></dl><nav></nav></section>
+<section id="results"><dl></dl><details id="difference" hidden><summary></summary><pre tabindex="0"></pre></details><nav></nav></section>
 </main></body></html>

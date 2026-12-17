@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -927,8 +928,39 @@ static bool admin_agent(const char *id) {
 bool terminal_agent_root(void) {
   return agent_pane && agent_pane->admin && !agent_pane->ended;
 }
+// 分享參數只在 fork 時借用，剪貼簿不進入 shell、argv 或命令記錄。
+struct AirDropJob { const char *const *names; int count; enum AirDropAction action; };
+static void run_airdrop(const struct AirDropJob *job,char **env) {
+  char *args[260]={"/opt/agenticos/agenticos","--airdrop","receive"};
+  if (job->action==DROP_CHECK) args[2]="check";
+  else if (job->action==DROP_CLIPBOARD) {
+    const char *text=clipboard_share_text();
+    size_t n=0;
+    uint8_t *png=clipboard_read_png(&n);
+    if (text || png) {
+      int fd=memfd_create("airdrop",0);
+      if (!png) n=strlen(text);
+      if (fd<0 || write(fd,png ? (const void *)png : (const void *)text,n)!=(ssize_t)n ||
+          lseek(fd,0,SEEK_SET)<0 || dup2(fd,3)<0) _exit(125);
+      if (fd!=3) close(fd);
+      args[2]="desktop";
+      args[3]=png ? "png" : "text";
+    } else if (*clipboard_files.path && !clipboard_files.group.count) {
+      args[2]="send";
+      args[3]=clipboard_files.path;
+    } else {
+      dprintf(2,"AirDrop: %s\n",tr(T_clipboard_join_failed));
+      _exit(1);
+    }
+  } else if (job->action==DROP_FILES) {
+    args[2]="send";
+    for (int i=0;i<job->count;++i) args[3+i]=(char *)job->names[i];
+  }
+  execve(args[0],args,env);
+  _exit(126);
+}
 static void start_pane(struct Terminal *tty,bool vault,const char *request,const char *directory,
-                       const char *file,int working_fd,bool fallback) {
+                       const char *file,int working_fd,bool fallback,const struct AirDropJob *job) {
   if (!tty || tty->master >= 0 || tty->child > 0)
     return;
   tty->editor_session = 0;
@@ -1016,6 +1048,7 @@ static void start_pane(struct Terminal *tty,bool vault,const char *request,const
                    "LANG=C.UTF-8",
                    shell_profile ? "ENV=/opt/agenticos/terminal-profile" : "PS1=$ ",
                    NULL};
+    if (job) run_airdrop(job,env);
     if (vault) {
       const char *bin = "/opt/agenticos/agenticos";
       if (request)
@@ -1055,7 +1088,7 @@ static void start_pane(struct Terminal *tty,bool vault,const char *request,const
 static void start_terminal(bool vault,const char *request,const char *directory,const char *file,int working_fd) {
   struct Terminal *tty = terminal_current(vault);
   if (!tty) tty = append_tab();
-  start_pane(tty,vault,request,directory,file,working_fd,false);
+  start_pane(tty,vault,request,directory,file,working_fd,false,NULL);
 }
 void terminal_open(bool vault, const char *request) {
   start_terminal(vault,request,NULL,NULL,-1);
@@ -1065,7 +1098,7 @@ static unsigned char new_tab_with_input(const char *draft,size_t size) {
   if (!terminal_can_open_tab()) return 5;
   struct Terminal *tty = append_tab();
   if (!tty) return 6;
-  start_pane(tty,false,NULL,NULL,NULL,-1,false);
+  start_pane(tty,false,NULL,NULL,NULL,-1,false,NULL);
   if (tty->child <= 0 || tty->master < 0) {
     window_open(WIN_TERMINAL);
     return 6;
@@ -1085,6 +1118,23 @@ static unsigned char new_tab_with_input(const char *draft,size_t size) {
 unsigned char terminal_open_draft(const char *draft,size_t size) {
   if (!desktop_valid_terminal_draft(draft,size)) return 4;
   return new_tab_with_input(draft,size);
+}
+bool terminal_airdrop(const char *directory,const char *const *names,int count,enum AirDropAction action) {
+  if (action==DROP_CLIPBOARD && clipboard_files.group.count>0) {
+    directory=clipboard_files.path;
+    names=(const char *const *)clipboard_files.group.names;
+    count=clipboard_files.group.count;
+    action=DROP_FILES;
+  }
+  if (action<DROP_FILES || action>DROP_CHECK || (action==DROP_FILES)!=(count>0)) return false;
+  if (count<0 || count>256 || (count && (!names || !directory || *directory!='/'))) return false;
+  struct Terminal *tty=append_tab();
+  if (!tty) return false;
+  const struct AirDropJob job={names,count,action};
+  start_pane(tty,false,NULL,directory,NULL,-1,false,&job);
+  if (tty->child<=0) return false;
+  window_open(WIN_TERMINAL);
+  return true;
 }
 bool terminal_install_office(void) {
   // 僅此固定套件指令會自動送出。WebView 不可指定命令或參數。
@@ -2289,6 +2339,15 @@ static void find_from_selection(struct Terminal *tty) {
     memcpy(tty->find->query,text,size+1);
 }
 
+bool terminal_share_selection(char *out,size_t capacity) {
+  const struct Terminal *tty=terminal_current(false);
+  if (!tty || !tty->screen.cells || !terminal_has_selection() || capacity<5) return false;
+  int64_t start,end;
+  selection_bounds(tty,&start,&end);
+  // 保留額外四個位元組以辨識截斷，並沿用匯出日誌的隱藏字元遮蔽。
+  size_t n=copy_cells(tty,start,end,out,capacity,true,true);
+  return n && n<capacity-4;
+}
 bool terminal_copy_selection(char *text, size_t capacity) {
   if (!capacity || !terminal_has_selection()) return false;
   const struct Terminal *tty = terminal_current(false);
@@ -2499,6 +2558,18 @@ unsigned char terminal_focus_tab(unsigned id,unsigned pane) {
   return 0;
 }
 
+// 由桌面依當下的排列解析位置，切換及驗證窗格在同一次事件內完成。
+unsigned char terminal_focus_relative(const char *selector,unsigned pane) {
+  if (!tab_count) return 6;
+  int index;
+  if (!strcmp(selector,"first")) index=0;
+  else if (!strcmp(selector,"last")) index=tab_count-1;
+  else if (!strcmp(selector,"next")) index=(active_tab+1)%tab_count;
+  else if (!strcmp(selector,"previous")) index=(active_tab+tab_count-1)%tab_count;
+  else return 6;
+  return terminal_focus_tab(tabs[index].serial,pane);
+}
+
 static unsigned char tab_destination(unsigned id,int step,unsigned position,int *source,int *destination) {
   int index;
   unsigned char status=locate_tab(id,&index);
@@ -2541,6 +2612,10 @@ unsigned char terminal_move_tab(unsigned id,bool right) {
   return reorder_tab(id,right ? 1 : -1,0);
 }
 bool terminal_move_tab_key(unsigned key) {
+  if (key==KEY_9) {
+    terminal_focus_relative("last",0);
+    return true;
+  }
   if (key>=KEY_1 && key<=KEY_8) {
     int index=(int)(key-KEY_1);
     if (index<tab_count) terminal_focus_tab(tabs[index].serial,0);
@@ -2557,10 +2632,7 @@ bool terminal_tab_key(unsigned key, bool open_close, bool switch_tab) {
     return true;
   }
   if (switch_tab && (key == KEY_PAGEUP || key == KEY_PAGEDOWN)) {
-    if (tab_count > 1) {
-      int step = key == KEY_PAGEUP ? tab_count-1 : 1;
-      select_tab((active_tab+step)%tab_count);
-    }
+    terminal_focus_relative(key == KEY_PAGEUP ? "previous" : "next",0);
     return true;
   }
   return false;
@@ -2776,7 +2848,7 @@ unsigned char terminal_layout_restore(const unsigned char *data,size_t size) {
       unsigned length = panes[i][p].length;
       memcpy(path,panes[i][p].data,length);
       path[length] = 0;
-      start_pane(tty,false,NULL,length ? path : NULL,NULL,-1,true);
+      start_pane(tty,false,NULL,length ? path : NULL,NULL,-1,true,NULL);
       if (tty->master < 0) goto failed;
     }
     staged[i].serial = staged[i].panes[0]->serial;
@@ -3262,7 +3334,7 @@ bool terminal_agent_draw(const char *id,int w,int h,int top) {
     agent_pane=new_pane();
     if (!agent_pane) return false;
     resize_pane(agent_pane,area,16);
-    start_pane(agent_pane,false,id,NULL,NULL,-1,false);
+    start_pane(agent_pane,false,id,NULL,NULL,-1,false,NULL);
   } else resize_pane(agent_pane,area,16);
   draw_pane(agent_pane,area,false,window_focus()==WIN_NONE,0,0);
   return !agent_pane->ended;

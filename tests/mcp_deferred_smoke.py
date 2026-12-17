@@ -54,6 +54,59 @@ assert results[6] == direct[0] and not results[6]["isError"]
 assert all(r["isError"] for r in results[7:])
 print(f"MCP 按需搜尋與調用通過。12 個工具的初始目錄由 {normal} 降至 {compact} 位元組")
 
+# 摘要沿用一般搜尋的權限、排序及頁碼。選擇後再取得單一工具的完整規格。
+preview_calls = [(search, {"query": "brief:", "offset": i}) for i in range(0, 12, 3)]
+query = "brief:multi:cli.json_tools|cli.calculate|cli.text_stats|cli.json_tools"
+preview_calls.extend([(search, {"query": query}), (search, {"query": "brief:cli.calculate"})])
+_, _, replies = session(["--defer-tools"], preview_calls)
+previews = [r["structuredContent"] for r in replies]
+for page, preview in zip(pages, previews[:4]):
+    assert preview["next_offset"] == page["next_offset"]
+    assert preview["transformable"] == page["transformable"]
+    assert preview["tools"] == [
+        {"id": "cli."+t["name"], "name": t["name"], "params": sorted(t["inputSchema"]["required"])}
+        for t in page["tools"]]
+assert previews[4]["task_offsets"] == [0, None, 1, 0]
+assert previews[5]["tools"] == []
+chosen = previews[4]["tools"][0]
+_, _, fetched = session(["--defer-tools"], [
+    (search, {"query": chosen["id"]}),
+    (call, {"name": chosen["name"], "arguments": args}),
+])
+assert fetched[0]["structuredContent"]["tools"] == [next(t for t in full if t["name"] == "json_tools")]
+assert fetched[1] == direct[0]
+def size(data):
+    return len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode())
+assert size(previews[:4]) < size(pages)
+
+# 同一連線可按需求選擇摘要筆數，不得改變工具順序、權限或突破管理員上限。
+wide = (search, dict(query="brief:", limit=128))
+_, tools, replies_wide = session(["--defer-tools"], [
+    wide, (search, dict(query="", limit=128)), (search, dict(query="brief:", offset=4, limit=5)),
+    (search, dict(query="brief:", offset=12, limit=1)),
+    (search, dict(query=query, limit=6)),
+    *[(search, dict(query="brief:", limit=n)) for n in [None, "2", -1, 0, 129, True, 1.5]],
+])
+assert tools[0]["inputSchema"]["properties"]["limit"]["maximum"] == 128
+all_brief = replies_wide[0]["structuredContent"]
+assert all_brief["tools"] == [t for page in previews[:4] for t in page["tools"]]
+assert all_brief["transformable"] == [t for page in previews[:4] for t in page["transformable"]]
+assert all_brief["next_offset"] is None and replies_wide[1]["structuredContent"] == pages[0]
+middle = replies_wide[2]["structuredContent"]
+assert middle["next_offset"] == 9 and middle["tools"] == all_brief["tools"][4:9]
+assert replies_wide[3]["structuredContent"]["tools"] == []
+assert replies_wide[4]["structuredContent"] == previews[4]
+assert all(r["isError"] for r in replies_wide[5:])
+_, _, capped = session(["--defer-tools", "--page-size", "2"], [wide])
+assert capped[0]["structuredContent"]["tools"] == all_brief["tools"][:2]
+assert capped[0]["structuredContent"]["next_offset"] == 2
+print("摘要查詢四次合併為一次，結果位元組", sum(map(size, replies[:4])), "降至", size(replies_wide[0]))
+print(f"四頁搜尋結果由 {size(pages)} 降至 {size(previews[:4])} 位元組，按名稱載入及調用通過")
+cli = json.loads(subprocess.check_output([binary, "--find-tools", query.replace("cli.calculate","cli.not_found"), "--json"]))
+assert cli["task_offsets"] == previews[4]["task_offsets"]
+assert cli["matches"] == [dict(id=t["id"], params=t["params"]) for t in previews[4]["tools"]]
+assert subprocess.check_output([binary, "--find-tools", "brief:cli.json_tools"], text=True).strip() == "cli.json_tools(mode, text)"
+
 # 在服務端把多筆資料彙總成一張小表。核對兩個 MCP 回傳欄位皆不含原文。
 assert entry[1]["inputSchema"]["properties"]["steps"]["maxItems"] == 8
 assert any("json_tools" in p["transformable"] for p in pages)
@@ -176,6 +229,22 @@ assert json.loads(results[0]["structuredContent"]["text"]) == [{"shop":"297"},{"
 assert results[1]["isError"] and "only_in_original" not in json.dumps(results)
 print("MCP 本機排名、同分取前兩筆與輸出欄位限制通過")
 
+# 同一次呼叫取各組前兩名。用 project 排除其餘欄位。
+per_group = dict(rank, group_pointer="/store")
+sample = [dict(row, score=i//4, id=i) for i,row in enumerate(rows)]
+query = dict(params, arguments={"mode":"compact","text":json.dumps(sample,ensure_ascii=False)})
+project_id = {"op":"project","fields":[{"name":"id","pointer":"/id"}]}
+_, _, replies = session(["--defer-tools"], [
+    (call, query),
+    (call, dict(query, steps=[steps[0], per_group, project_id])),
+    (call, dict(query, steps=[steps[0], dict(per_group, group_pointer="/missing")])),
+])
+full, top, invalid = replies
+assert json.loads(top["structuredContent"]["text"]) == [{"id":i} for i in [296,298,297,299]]
+assert invalid["isError"] and "only_in_original" not in json.dumps([top,invalid])
+assert size(top)*10 < size(full)
+print(f"分組取前兩筆，300 筆 MCP 回應由 {size(full)} 降至 {size(top)} 位元組")
+
 # 同一份稀疏報表，直接與按需調用都應保留欄名、前導零及資料邊界。
 for action, want in [
     ("fill_right", "區,碼\n,001\n北,北\n,0"),
@@ -213,3 +282,34 @@ for action, want in [
     for reply in (direct, lazy):
         assert reply["structuredContent"] == dict(text=want, rows=2, columns=2), reply
 print("表格英數全半形轉換直接與按需 MCP 通過")
+
+# 按名稱查詢的分頁依輸入位置推進，不會跳過未授權項目或卡在整頁空結果。
+specific = ["cli.json_tools", "json_tools", "calculate", "private-test", "text_stats"]
+by_name = {tool["name"]:tool for page in pages for tool in page["tools"]}
+requests = [(search, dict(query="", names=specific, offset=i, limit=9)) for i in [0,2,4,6]]
+requests.extend((search, dict(query="", names=value)) for value in [[],False,None,["text_stats"]*17,
+                ["text_stats","json_tools",None]])
+requests.append((search,dict(query="brief:",names=["text_stats"])))
+_, catalog_tools, replies = session(["--defer-tools","--page-size","2"],requests)
+assert catalog_tools[0]["inputSchema"]["properties"]["names"]["maxItems"]==16
+assert "private-test" not in json.dumps(replies)
+for reply, indexes, names_page, next_offset in zip(replies,
+        [[0,0],[None,None],[0],[]], [["json_tools"],[],["text_stats"],[]], [2,4,None,None]):
+    assert reply["structuredContent"]==dict(indexes=indexes, tools=[by_name[k] for k in names_page],
+            next_offset=next_offset,transformable=names_page), reply
+assert all(reply["isError"] for reply in replies[4:])
+_, _, single = session(["--defer-tools","--page-size","16"],[(search,dict(query="",names=specific))])
+assert single[0]["structuredContent"]["indexes"]==[0,0,None,None,1]
+print("依名稱取回規格、整批格式檢查、權限及空頁續查通過")
+
+# 反覆解析同一工作流程的實際工具，核對規格相同並比較回應大小。
+workflow = ["json_tools", "text_stats", "json_tools", "json_pointer", "text_stats"]
+_, _, results = session(["--defer-tools","--page-size","8"],
+    [(search, dict(query="cli."+key)) for key in workflow] +
+    [(search, dict(query="", names=workflow))])
+batch = results[-1]["structuredContent"]
+assert [batch["tools"][i] for i in batch["indexes"]] == [
+    item["structuredContent"]["tools"][0] for item in results[:-1]]
+original = sum(map(size,results[:-1]))
+assert size(results[-1]) < original
+print(f"五步三工具的 MCP 搜尋結果由 {original} 降至 {size(results[-1])} 位元組")

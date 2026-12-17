@@ -1,0 +1,6 @@
+// 僅允許桌面帳號申請 Owly 無線介面，不代為接受檔案。
+polkit.addRule(function(action, subject) {
+    if (action.id === "io.github.t4t5.Owly.acquire" && subject.user === "agenticos") {
+        return polkit.Result.YES;
+    }
+});

@@ -2,7 +2,45 @@
 
 在應用程式庫的「生產力」開啟文字統計，在「開發」開啟文字比對、正規表示式測試、時間戳轉換、UUID 工具和校驗碼工具，在「工具程式」開啟單位換算。這些工具都在本機運算。
 
-時間戳轉換可輸入 Unix 秒、毫秒、含時區的 RFC 3339、ISO 週日期或年序日。週日期的最後一位從星期一的 1 算到星期日的 7。年序日從 001 起算。兩者都以 UTC 午夜換算。舉例來說，2021 年 1 月 1 日是星期五，仍屬於 2020 年最後一週，因此 `2020-W53-5` 與 `2021-001` 表示同一天。含時區的時間會先換成 UTC 再計算日期。
+時間戳轉換可輸入 Unix 秒、毫秒、微秒、奈秒、含時區的 RFC 3339、ISO 週日期或年序日。週日期的最後一位從星期一的 1 算到星期日的 7。年序日從 001 起算。兩者都以 UTC 午夜換算。舉例來說，2021 年 1 月 1 日是星期五，仍屬於 2020 年最後一週，因此 `2020-W53-5` 與 `2021-001` 表示同一天。含時區的時間會先換成 UTC 再計算日期。
+
+選擇系統時區或世界時鐘的城市，可並列 UTC 和當地時間。當地時間會顯示該日期的 UTC 時差，ISO 週日期與年序日仍以 UTC 計算。Agent 可用 `timestamp_zoned` 傳入城市名稱或 IANA 時區。例如紐約進入夏令時間後，以下指令的 `local` 欄位為 `2024-03-10T03:00:00.000-04:00`。
+
+```sh
+agenticos --local-tool timestamp_zoned '{"text":"2024-03-10T07:00:00Z","from":"rfc3339","zone":"America/New_York"}'
+```
+
+用 `timestamp_convert` 檢查日誌時，將整數時間戳以字串傳入。微秒用 `us`，奈秒用 `ns`。下例的結果是 `1969-12-31T23:59:59.999999999Z`。
+
+```sh
+agenticos --local-tool timestamp_convert '{"from":"ns","text":"-1"}'
+```
+
+輸入微秒、奈秒或含非零毫秒以下數值的 RFC 3339 時，工具會以十進位字串傳回 `seconds`、`milliseconds`、`microseconds`、`nanoseconds`。其他格式沿用秒、毫秒的數值欄位。桌面「現在」讀取的時間精度為毫秒，顯示為微秒或奈秒時以零補足。
+
+## 單價比較與混搭採買
+
+開啟「單價比較」，輸入同類商品的售價、容量、組內件數與折扣。填入需求量後，「最佳購買組合」會列出每種包裝要買幾組、總價、相對於只買一種包裝省下的金額和多買的量。商品編號對應上方輸入順序。複製表格也會包含採買明細。
+
+例如需要 2 公斤，500 克小包裝每包 55 元，1.5 公斤家庭號原價 140 元、打九折。各買一包共 181 元，比買四包小包裝省 39 元。
+
+```sh
+agenticos --unit-price '{"target":"2000","items":[{"name":"小包裝","price":"55","quantity":"500","unit":"g"},{"name":"家庭號","price":"140","quantity":"1.5","unit":"kg","discount":"10"}]}'
+```
+
+MCP `compare_unit_prices` 的 `request` 接受相同 JSON 字串。需求量以 g、ml、m 或 pcs 輸入。每種商品可重複購買整組，每組折後金額四捨五入到分。同價時依次選剩餘量較少、總組數較少的方案。
+
+未填需求量時只比較單價。填入後，`order.best` 表示只買一種包裝的最低價，`basket.status` 為 `optimal` 時，`basket.items` 列出採買明細。為控制記憶體與計算時間，試算以小於需求量的各包裝總量之最大公因數為一步，需求超過 20,000 步時回傳 `basket.status` 為 `limit`，仍保留每種包裝獨立購買的結果。
+
+## 清單核對
+
+在「生產力」開啟「清單核對」，將兩份試算表貼入 A、B。若 A 的前兩欄是訂單號、品號，B 的順序相反，欄號分別填 `1,2` 和 `2,1`。勾選有標題的清單，可用「數量不同」找出缺漏或重複的組合。複製結果會保留各欄。
+
+```sh
+agenticos --compare-lists --files 訂單.tsv 出貨.tsv '{"left_columns":[1,2],"right_columns":[2,1],"left_header":true,"right_header":true,"filter":"different"}'
+```
+
+MCP `compare_lists` 的 `request` 是 JSON 字串，將兩份文字放入 `left`、`right`，其餘選項同上。兩側各指定 1 到 8 個不重複的欄號，數目須相同。每組合計上限為 1024 位元組，包含分欄 Tab。任一指定欄為空白時略過該列，缺欄時回報錯誤。多欄結果的 `parts` 依指定順序列出各欄原值，`counts` 與 `lines` 分別顯示兩側筆數和前八個來源列號。
 
 ## 用途搜尋
 
@@ -13,7 +51,13 @@ agenticos --find-tools '移除照片檔名的前綴' --limit 3
 agenticos --find-tools 'Git 歷史排除合併' --limit 3
 agenticos --find-tools '東京和倫敦什麼時候能開會' --limit 3
 agenticos --find-tools '預覽簡報物件交換位置' --limit 3
+agenticos --find-tools '找出兩份訂單裡重複的品號' --limit 1
+agenticos --find-tools '重開剛才關閉的檔案管理員分頁' --limit 1
+agenticos --find-tools '把終端機第三個分頁移到第一個' --limit 1
+agenticos --find-tools '幫我核對下載的 ISO 跟 SHA256SUMS' --limit 1
 ```
+
+清單核對工具接收貼上的文字。Linux 桌面另提供分頁操作和檔案校驗工具。查詢分頁時請指明檔案管理員或終端機。重開檔案管理員分頁需要先前關閉時取得的 `closed_tab_id`。終端機的 `terminal_reopen_status` 只查詢可還原的分頁數與剩餘空間。
 
 批次改名先找 `host_rename_preview`。簡報排列可加「預覽」、「另存」或「寫回」指定操作。要查一個確定的工具，使用完整識別碼，例如 `cli.host_rename_preview`。若它不存在或無法使用，精確查詢會回傳空清單。
 
@@ -198,6 +242,12 @@ CLI 省略城市時沿用桌面清單。MCP 和本機工具 `find_meeting_time` 
 
 在「開發」開啟「校驗碼工具」，選取格式後貼上資料。按「計算」或在輸入區按 Ctrl／⌘ + Enter，可查看 SHA-256、CRC-32 和解碼後的位元組數。要比對結果，可在「預期校驗碼」貼上 64 位 SHA-256 或 8 位 CRC-32 十六進位數字，大小寫皆可。桌面應用程式 ID 為 `development.checksums`。
 
+核對下載的 ISO 或壓縮檔時，在格式選單選「檔案」，選取檔案後按「計算」。工具每次讀取 256 KiB，計算中可按「取消」。直接讀檔會保留原始換行和所有二進位資料。
+
+桌面「預期校驗碼」、CLI 的 `--check` 與 MCP 的 `expected` 都接受單行 `SHA256SUMS`（摘要後接兩個空格，或空格加星號，再接檔名），也接受 `SHA256 (檔名) = 摘要`。單行只比對內容，請自行確認檔名與版本。
+
+桌面「檔案」模式還可貼入多行清單。工具會以每列路徑最後一段比對所選檔名，區分大小寫。找不到、同名多筆或格式錯誤時會提示，清單中的路徑不會被開啟。修改預期值時會立即比對既有結果，計算中則會在完成時使用最新的預期值。若磁碟上的檔案已變更，請重新選檔並計算。
+
 ```sh
 printf '%s' '123456789' | agenticos --checksums --check CBF43926 --json
 agenticos --checksums ./archive.zip
@@ -207,7 +257,7 @@ agenticos --local-tool data_checksums '{"text":"MTIzNDU2Nzg5","from":"base64","e
 第一與第三個範例都會得到 9 個位元組、`crc32` 為 `cbf43926`、`matches` 為 `true`。CLI 預設直接串流讀取原始檔案或標準輸入，保留換行及二進位資料。使用 `--check` 時，校驗碼不符會回傳非零結束狀態，搭配 `--json` 仍會輸出實際計算結果。
 
 - MCP 使用 `data_checksums`，參數與第三個範例相同。只計算時傳 `"expected":""`，`matches` 會是 `null`。比對不符時 `matches` 為 `false`。本機工具與 MCP 的 `text` 最多 32 KiB。
-- CLI 的 `--from` 和 MCP 的 `from` 支援 `utf8`、`hex`、`base64`、`base64url`、`base32`、`base32hex`。Base64URL 不加填補字元。兩種 Base32 格式均接受大小寫，請保留結尾的 `=`。校驗碼以解碼後的位元組計算。桌面輸入與 CLI 指定文字編碼時，解碼前上限均為 1 MiB。桌面文字框使用 LF 換行，核對原始檔案請使用 CLI 或將位元組轉成 Hex 或 Base64 貼上。
+- CLI 的 `--from` 和 MCP 的 `from` 支援 `utf8`、`hex`、`base64`、`base64url`、`base32`、`base32hex`。Base64URL 不加填補字元。兩種 Base32 格式均接受大小寫，請保留結尾的 `=`。校驗碼以解碼後的位元組計算。桌面輸入與 CLI 指定文字編碼時，解碼前上限均為 1 MiB。桌面文字框使用 LF 換行，核對原始檔案請選「檔案」或使用 CLI。
 
 ## 郵件草稿
 
@@ -811,6 +861,8 @@ agenticos --local-tool --check uuid_generate '{"version":"v4","count":"2","forma
 
 成功時 `structuredContent` 包含 `schema_valid: true`、`execution_state: "not_dispatched"` 與 `dispatched: false`。有提供轉換步驟時，`steps_checked` 會列出已檢查結構的步驟數。預檢不執行目標或轉換，因此不保證文字能解析、檔案能讀寫或結果含指定欄位。省略旗標或設為 `false` 會正式執行，並重新核對權限和規格。字串 `"true"` 和數字 `1` 都會被拒絕。
 
+如果轉換設定錯誤，單筆預檢與正式調用都會在派送前回報 `step_issues`。例如傳入 `[{"op":"select"},{"op":"sha256"}]`，第一步缺少路徑，回覆的 `details` 會標明 `index: 0`、`reason: "missing_field"` 和 `field: "pointer"`。補上 `"pointer":"/text"` 即可選取文字欄位。若工具參數也有問題，同一份回覆會列出 `argument_issues`。只有確認 `dispatched` 為 `false` 才能據此判斷工具尚未執行。
+
 ### 依回覆修正工具參數
 
 一般 MCP 與按需模式的 `agenticos.call` 都會在執行目標工具前檢查參數。若回傳 `isError: true`，且 `structuredContent.error` 為 `invalid_tool_arguments`，請先確認 `execution_state` 是 `not_dispatched` 且 `dispatched` 為 `false`。此時目標工具尚未執行，可依 `inputSchema` 及 `argument_issues` 修正後用新請求 ID 送出。其他錯誤未必能安全重送。
@@ -880,6 +932,18 @@ printf '%s' '{"jobs":[{"name":"預覽","timing":{"ms":3}},{"name":"備份","timi
 - `text` 設為 `true` 時，按解碼後的文字順序比較，區分大小寫。純量與路徑規則同 `filter`，缺欄或遇到無法比較的值時不回傳部分結果。
 - `from` 可選 `array` 或 `jsonl`。搭配 `rows_pointer` 可在多行的子陣列中取全體前幾名。先套用 `filter` 即可限定排名範圍。
 - 按需 MCP 的 `agenticos.call` 接受同一組 `steps`。對話中的 `transform_tool_result` 可直接使用已存結果的 `call_id`，並以 JSON 字串傳入步驟。
+
+### 各組取前幾名
+
+在 `rank` 加入 `group_pointer`，即可在一次呼叫內選出每組的前 `limit` 筆。下例找出各部門耗時最長的工作，再用 `project` 只回傳部門與名稱。
+
+```sh
+printf '%s' '[{"dept":"設計","job":"預覽","ms":3},{"dept":"工程","job":"測試","ms":12},{"dept":"設計","job":"匯出","ms":9}]' | agenticos --transform '[{"op":"rank","group_pointer":"/dept","pointer":"/ms","limit":1},{"op":"project","fields":[{"name":"部門","pointer":"/dept"},{"name":"工作","pointer":"/job"}]}]'
+```
+
+輸出為 `[{"部門":"設計","工作":"匯出"},{"部門":"工程","工作":"測試"}]`。組別按首次出現的順序排列，各組同分時保留原始順序。使用 `jsonl` 時，同組可跨行及子陣列比較。省略 `group_pointer` 仍對全部資料排名。
+
+分組欄位須存在且為 JSON 純量。字串依解碼後的內容分組，數字依原始寫法分組，數字 `1` 與字串 `"1"` 分屬不同組。所有組合計最多保留 4096 筆，超過上限會回報錯誤。直接 MCP 的 `data_pipeline`、按需 MCP 的 `agenticos.call` 和對話內的 `transform_tool_result` 都能使用這個步驟。
 
 ### 在同一步使用兩份工具資料
 
@@ -1164,6 +1228,14 @@ CLI 與 MCP 的 `office_read`、`office_save`、`office_update` 可指定 `slide
 
 `direction` 用 `up` 或 `down`，`pages` 指定 1 至 10000 個不重複的頁碼。若已傳入 `slide_order`，頁碼從該排列的第 1 張算起。預覽後可用傳回的完整 `slide_order` 配合原本的 `revision` 儲存，不要再次附加 `slide_step`。逐頁移動不可與反轉、標題排序或整組搬移合用。
 
+若只想排序不相鄰的頁面，請在「投影片瀏覽」多選至少兩張，按「標題 ↑」或「標題 ↓」。例如第 2、4 頁分別是「章 10」和「章 2」，升冪會交換這兩頁，第 3 頁保持原位。標題相同的頁面維持原來先後，沒有文字的頁面會排到選取位置的最後。排序後可接著調整同一批投影片，儲存前仍可還原順序。
+
+CLI 及 MCP 可用下列請求預覽，降冪時把 `title_asc` 改成 `title_desc`。選取 2 至 10000 個不重複的頁碼。排序以當前草稿的頁序為準，輸入陣列的順序不影響結果。若要將所選頁面原位反轉，可用 `reverse`。
+
+```json
+{"revision":"請換成讀取的版本","slide_step":{"pages":[2,4],"direction":"title_asc"},"part":2,"preview":true,"page":2}
+```
+
 連續移動多張投影片時，可使用 `slide_move`。例如將第 2 至 4 張移到最前面，原有三張的相對順序不變。
 
 ```json
@@ -1246,6 +1318,12 @@ printf '%s' '{"outline":true}' | agenticos --office read /home/user/報告.docx 
 在 `filter_range` 內加入 `"choices":3` 改為查詢 C 欄候選值與次數。計數會排除該欄自己的篩選條件。若 `clipped` 為真，加入 `query` 以不分大小寫的子字串縮小候選清單。每欄最多選 256 個值，範圍最多 32 欄、十萬個資料格。此查詢不會改寫工作表。
 
 ### XLSX 篩選結果排序
+
+在欄位選單勾選「排除勾選值」後，按「套用」即可保留其餘所有值，包含候選清單未列出的值。搜尋只縮小候選清單，先前勾選的值仍會保留。CLI 與 MCP 可在每個條件中獨立設定 `exclude`，預設為 `false`。例如以下條件保留北區，並排除 E 欄空白及已取消的資料。
+
+```json
+{"filter_range":{"sheet":0,"row":1,"column":1,"bottom":300,"right":5,"criteria":[{"column":3,"values":["北區"]},{"column":5,"values":["","已取消"],"exclude":true}]}}
+```
 
 在篩選檢視點選欄名，可選「重複值」或「只出現一次」。再點一次取消，或用「清除篩選」一起清除。Agent 可在 `spreadsheet_read` 的 `filter_range` 傳入 `frequency`，一次指定一欄。先套用 `criteria`，再依公式重算後的顯示文字精確比對，忽略空白與空字串。候選值查詢 `choices` 須分開送出。
 

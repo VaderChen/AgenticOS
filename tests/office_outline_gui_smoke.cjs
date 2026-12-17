@@ -7,7 +7,7 @@ const apps=JSON.parse(execFileSync(process.argv[2],["--bundled-apps-json"],{enco
 const pkg=JSON.parse(apps.find(app=>app.id==="office.documents").package).view;
 const path="/tmp/季度營運計畫.docx";
 async function run(engine){
-  const browser=await engine.launch();
+  const browser=await engine.launch(engine===webkit && process.env.WEBKIT_BIN?{executablePath:process.env.WEBKIT_BIN}:{});
   try{
     const errors=[],page=await browser.newPage({viewport:{width:1190,height:755},locale:"zh-TW"});
     page.setDefaultTimeout(22000);
@@ -57,10 +57,14 @@ async function run(engine){
     assert.equal(await page.inputValue("#outline-level"),"3");
     assert.equal(await page.getAttribute("#outline-list [aria-current]","data-level"),"3");
     if(process.env.OFFICE_SCREENSHOTS) await page.screenshot({path:process.env.OFFICE_SCREENSHOTS+"/word-"+engine.name()+".png"});
+    await page.fill("#outline-filter","下季");
+    assert.equal(await rows.count(),1);
     await page.fill("#text","下一季工作規劃");
     await page.click("#apply");
     assert.equal(await page.textContent("#outline-list [aria-current]"),"下一季工作規劃");
+    assert.equal(await rows.count(),0);
     await page.click("#undo");
+    assert.equal(await rows.count(),1);
     assert.equal(await page.textContent("#outline-list [aria-current]"),"下季規劃");
     await page.setViewportSize({width:375,height:675});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

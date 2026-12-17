@@ -119,3 +119,70 @@ with TemporaryDirectory() as directory:
     assert call(binary, "office_update", path, **full)["saved"]
     assert office(binary, "read", path, request=dict(part=1))["slide_geometry"] == preview
     print("整頁等距、同座標順序、雙端留白、衝突拒絕與 MCP 存檔重開通過")
+
+    current = office(binary, "read", path, request=dict(part=1))
+    center = dict(part=1, ids=[100, 101], axis="both")
+    full = dict(part=1, revision=current["revision"], slide_center=center)
+    source = path.read_bytes()
+    for override in [dict(slide_center=dict(center, ids=[100, 100])),
+                     dict(slide_center=dict(center, ids=[100, 999])),
+                     dict(slide_center=dict(center, axis="z")),
+                     dict(slide_grid=grid), dict(slide_mirror=mirror),
+                     dict(slide_spread=spread), dict(slide_objects=shapes)]:
+        try:
+            office(binary, "update", path, request=dict(full, **override))
+        except RuntimeError:
+            assert path.read_bytes() == source
+        else:
+            raise AssertionError("不正確的置中設定仍可寫入")
+    preview = call(binary, "office_read", path, **full)["slide_geometry"]
+    assert path.read_bytes() == source
+    selected = [r for r in preview["objects"] if r["id"] in center["ids"]]
+    for coord, size, extent in [("x","w","width"), ("y","h","height")]:
+        low = min(r[coord] for r in selected)
+        high = max(r[coord]+r[size] for r in selected)
+        assert 0 <= high+low-preview[extent] <= 1
+    shifts = set()
+    for a, b in zip(current["slide_geometry"]["objects"], preview["objects"]):
+        if a["id"] in center["ids"]:
+            shifts.add((b["x"]-a["x"], b["y"]-a["y"]))
+            assert dict(a, x=b["x"], y=b["y"]) == b
+        else:
+            assert a == b
+    assert len(shifts) == 1
+    assert call(binary, "office_update", path, **full)["saved"]
+    assert office(binary, "read", path, request=dict(part=1))["slide_geometry"] == preview
+    print("整組置中、保留間距、衝突拒絕與 MCP 存檔重開通過")
+
+    current = office(binary, "read", path, request=dict(part=1))
+    align = dict(part=1, ids=[101, 100], anchor="bottom-right")
+    full = dict(part=1, revision=current["revision"], slide_align=align)
+    source = path.read_bytes()
+    for override in [dict(slide_align=dict(align, anchor="invalid")),
+                     dict(slide_align=dict(align, ids=[100, 100])),
+                     dict(slide_align=dict(align, ids=[100, 999])),
+                     dict(slide_center=center), dict(slide_grid=grid), dict(slide_mirror=mirror),
+                     dict(slide_spread=spread), dict(slide_objects=shapes)]:
+        try:
+            office(binary, "update", path, request=dict(full, **override))
+        except RuntimeError:
+            assert path.read_bytes() == source
+        else:
+            raise AssertionError("錯誤的整組對齊仍可寫入")
+    for anchor in ("left", "right", "top", "bottom", "center", "bottom-right"):
+        align["anchor"] = anchor
+        preview = call(binary, "office_read", path, **full)["slide_geometry"]
+        assert path.read_bytes() == source
+        group = [r for r in current["slide_geometry"]["objects"] if r["id"] in align["ids"]]
+        for coord, size, extent, start, end in [("x","w","width","left","right"), ("y","h","height","top","bottom")]:
+            low = min(r[coord] for r in group)
+            high = max(r[coord]+r[size] for r in group)
+            delta = (-low if start in anchor else preview[extent]-high if end in anchor else
+                     (preview[extent]-high-low+1)//2 if anchor=="center" else 0)
+            for a, b in zip(current["slide_geometry"]["objects"], preview["objects"], strict=True):
+                assert a["id"] == b["id"]
+                assert b[coord] == a[coord] + (delta if a["id"] in align["ids"] else 0)
+                assert b[size] == a[size]
+    assert call(binary, "office_update", path, **full)["saved"]
+    assert office(binary, "read", path, request=dict(part=1))["slide_geometry"] == preview
+    print("整組靠邊、靠角、置中、保留未選物件、MCP 預覽與存檔重開通過")

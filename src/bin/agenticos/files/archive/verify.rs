@@ -107,6 +107,12 @@ pub(in super::super) fn verify(
         progress.observe(Event::Checkpoint)?;
         let input = ArchiveInput { file: file.try_clone()?, cancellable: progress.enabled() };
         let result = match format {
+            Format::Seven => {
+                let mut bytes = 0;
+                super::seven::walk(input.file, |_, entry, stream| {
+                    check_entry(stream, entry.size, &mut bytes, &mut progress)
+                }).map(|_| bytes)
+            }
             Format::Zip => verify_zip(input.file, &mut progress),
             Format::Tar => verify_tar(BufReader::new(input), &mut progress),
             Format::CompressedTar(compression) => {
@@ -138,6 +144,9 @@ pub(in super::super) fn verify(
     }
     let (format, code, crc32) = match format {
         Format::Zip => ("zip", 'Z', true),
+        Format::Seven => ("7z", '7', false),
+        Format::CompressedTar(Compression::Xz) => ("tar_xz", 'X', false),
+        Format::CompressedTar(Compression::Bzip) => ("tar_bzip2", 'B', true),
         Format::Tar => ("tar", 'T', false),
         Format::CompressedTar(Compression::Gzip) => ("tar_gzip", 'G', true),
         Format::CompressedTar(Compression::Zstandard) => ("tar_zstd", 'S', false),

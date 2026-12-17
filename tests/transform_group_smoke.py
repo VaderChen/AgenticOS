@@ -117,3 +117,31 @@ assert mcp(False,dict(name="data_pipeline",arguments=dict(text=payload,steps=jso
 call["steps"]=[dict(steps[1],rows_pointer="/records",distinct_pointer="/key"),rank]
 assert mcp(True,dict(name="agenticos.call",arguments=call))==[dict(row,distinct_count=1) for row in target]
 print("組內不重複值、明細、精度、空值與 MCP 回傳通過")
+
+stats = dict(distinct, stats_pointer="/sample/ms")
+samples = [dict(team=team,user=user,sample=dict(ms=value)) for team,user,value in [
+    ("A",1,10),("B",1,2.5),("A",1,14),("A",2,None),("B",2,"3"),("C",3,False)]]
+text = json.dumps(samples)
+empty = dict(count=0, non_numeric=1, min=None, max=None, mean=None)
+summary = [
+    dict(team="A",count=3,distinct_count=2,stats=dict(count=2,non_numeric=1,min=10,max=14,mean=12)),
+    dict(team="B",count=2,distinct_count=2,stats=dict(count=1,non_numeric=1,min=2.5,max=2.5,mean=2.5)),
+    dict(team="C",count=1,distinct_count=1,stats=empty)]
+assert run(text,stats)==summary
+assert run("[]",stats)==[]
+assert run(text,dict(stats,include_rows=True))==[
+    dict(item,rows=[s for s in samples if s["team"]==item["team"]]) for item in summary]
+assert run("\n".join(map(json.dumps,samples)),dict(stats,**{"from":"jsonl"}))==summary
+assert run(json.dumps(samples[:-1]),stats,dict(rank,pointer="/stats/mean",limit=1))==summary[:1]
+for bad in ["{}",'{"ms":1,"ms":2}','{"ms":9007199254740993}','{"ms":18446744073709551616}']:
+    run('[{"team":0,"user":1,"sample":'+bad+'}]',stats,ok=False)
+run(json.dumps(list(range(3500))),dict(scalar,stats_pointer=""),ok=False)
+assert mcp(False,dict(name="data_pipeline",arguments=dict(text=text,steps=json.dumps([stats]))))==summary
+call["steps"]=[dict(steps[1],rows_pointer="/records",stats_pointer="/key"),rank]
+assert mcp(True,dict(name="agenticos.call",arguments=call))==[
+    dict(row,stats=dict(empty,non_numeric=row["count"])) for row in target]
+print("分組數值統計、混合型別、組內去重、排序與 MCP 回傳通過")
+for query in ["JSON 分組平均值","average by group JSON","JSON グループ別平均","JSON 그룹별 평균"]:
+    found = json.loads(subprocess.check_output([binary,"--find-tools",query,"--limit","1","--json"]))
+    assert found["matches"][0]["tool"]["name"]=="data_pipeline", query
+print("四語分組平均值工具探索通過")

@@ -39,6 +39,8 @@ struct Thresholds {
     time: Bounds,
     age: Bounds,
     nice: Bounds,
+    minflt: Bounds,
+    majflt: Bounds,
 }
 
 impl Thresholds {
@@ -55,9 +57,21 @@ impl Thresholds {
 
 enum Search<'a> {
     All,
-    Pid(u32),
-    Parent(u32),
+    Pid(Vec<u32>),
+    Parent(Vec<u32>),
+    Group(Vec<u32>),
+    Session(Vec<u32>),
     Name(&'a str),
+}
+
+// 一次篩選同類識別碼，仍按快照順序輸出，每個程序最多一列。
+fn identifiers(raw: &str) -> Result<Vec<u32>> {
+    let mut ids = Vec::new();
+    for part in raw.split(',') {
+        ensure!(ids.len() < 16, "一次最多指定 16 個程序識別碼");
+        ids.push(number(part)?);
+    }
+    Ok(ids)
 }
 
 fn number(raw: &str) -> Result<u32> {
@@ -80,6 +94,10 @@ fn threshold(key: &str, token: &str) -> Result<u64> {
     }
     let digits = token.bytes().take_while(u8::is_ascii_digit).count();
     let (raw, suffix) = token.split_at(digits);
+    if matches!(key, "minflt" | "majflt") {
+        ensure!(suffix.is_empty(), "缺頁次數不加單位");
+        return raw.parse::<u64>().context("缺頁次數須為非負整數");
+    }
     let value = raw.parse::<u32>().context("資源門檻須為非負整數")?;
     let scale: u64 = match (key, suffix.to_ascii_lowercase().as_str()) {
         ("cpu", "" | "%") => 10,
@@ -128,6 +146,8 @@ fn parse_query<'a>(
             "threads" => &mut limits.threads,
             "age" => &mut limits.age,
             "nice" => &mut limits.nice,
+            "minflt" => &mut limits.minflt,
+            "majflt" => &mut limits.majflt,
             "time" => &mut limits.time,
             _ => break,
         };
@@ -146,10 +166,16 @@ fn parse_query<'a>(
     }
     if let Some((key, value)) = raw.split_once(':') {
         if key.eq_ignore_ascii_case("pid") {
-            return Ok(Search::Pid(number(value)?));
+            return Ok(Search::Pid(identifiers(value)?));
         }
         if key.eq_ignore_ascii_case("ppid") {
-            return Ok(Search::Parent(number(value)?));
+            return Ok(Search::Parent(identifiers(value)?));
+        }
+        if key.eq_ignore_ascii_case("pgid") {
+            return Ok(Search::Group(identifiers(value)?));
+        }
+        if key.eq_ignore_ascii_case("sid") {
+            return Ok(Search::Session(identifiers(value)?));
         }
         if key.eq_ignore_ascii_case("name") {
             ensure!(!value.is_empty(), "請指定程序名稱");
@@ -157,17 +183,19 @@ fn parse_query<'a>(
         }
     }
     if raw.bytes().all(|b| b.is_ascii_digit()) {
-        return Ok(Search::Pid(number(raw)?));
+        return Ok(Search::Pid(vec![number(raw)?]));
     }
     Ok(Search::Name(raw))
 }
 
 impl Search<'_> {
-    fn matches(&self, pid: u32, info: Option<&super::Activity<'_>>) -> bool {
+    fn matches(&self, pid: u32, info: Option<&super::Activity<'_>>, job: Option<(u32, u32)>) -> bool {
         match self {
             Self::All => true,
-            Self::Pid(id) => pid == *id,
-            Self::Parent(id) => info.is_some_and(|p| p.ppid == *id),
+            Self::Pid(id) => id.contains(&pid),
+            Self::Group(id) => job.is_some_and(|(group, _)| id.contains(&group)),
+            Self::Session(id) => job.is_some_and(|(_, session)| id.contains(&session)),
+            Self::Parent(id) => info.is_some_and(|p| id.contains(&p.ppid)),
             Self::Name(name) => info.is_some_and(|p| {
                 p.name
                     .as_bytes()
@@ -198,6 +226,10 @@ struct Row {
     state: Option<String>,
     name: Option<String>,
     ppid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pgid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sid: Option<u32>,
     start_ticks: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resources: Option<Resources>,
@@ -213,6 +245,10 @@ struct Resources {
     age_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     nice: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minflt: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    majflt: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cpu_percent: Option<f64>,
 }
@@ -250,7 +286,10 @@ fn search<'a>(
     );
     let mut limits = Thresholds::default();
     let matcher = parse_query(query, &mut uid_filter, &mut limits)?;
-    let scoped = [&limits.cpu, &limits.rss, &limits.virt, &limits.threads, &limits.time, &limits.age, &limits.nice]
+    let faults = limits.minflt.active() || limits.majflt.active();
+    let native = !root.join(".agenticos-userland").is_file();
+    let read_faults = faults && native;
+    let scoped = faults || [&limits.cpu, &limits.rss, &limits.virt, &limits.threads, &limits.time, &limits.age, &limits.nice]
         .into_iter().any(Bounds::active);
     let (hz, page) = units()?;
     let mut baseline = std::collections::HashMap::new();
@@ -312,12 +351,11 @@ fn search<'a>(
             }
             Err(_) => (None, None),
         };
-        let info = text
-            .as_deref()
-            .and_then(split_stat)
-            .and_then(|fields| parse(pid, fields, hz, page));
+        let stat = text.as_deref().and_then(split_stat);
+        let info = stat.and_then(|fields| parse(pid, fields, hz, page));
         result.unknown_uid += usize::from(uid.is_none());
-        if (uid_filter.is_some() && uid != uid_filter) || !matcher.matches(pid, info.as_ref()) {
+        let job = stat.filter(|_| native && info.is_some()).and_then(|(_, fields)| super::job_ids(fields));
+        if (uid_filter.is_some() && uid != uid_filter) || !matcher.matches(pid, info.as_ref(), job) {
             continue;
         }
         let cpu = info.as_ref().and_then(|p| {
@@ -327,6 +365,12 @@ fn search<'a>(
         });
         let age = info.as_ref().and_then(|p| boot_ticks?.checked_sub(p.start_ticks)).map(|ticks| ticks / hz);
         if !limits.matches(info.as_ref(), cpu, age) {
+            continue;
+        }
+        let counters = stat.filter(|_| read_faults).map(|(_, fields)| super::page_faults(fields));
+        let minflt = counters.as_ref().and_then(|c| c.minor);
+        let majflt = counters.as_ref().and_then(|c| c.major);
+        if faults && (info.is_none() || !limits.minflt.matches(minflt) || !limits.majflt.matches(majflt)) {
             continue;
         }
         let key = info.as_ref().map_or("unknown", |p| group(p.state));
@@ -347,6 +391,8 @@ fn search<'a>(
             group: key,
             state: info.as_ref().map(|p| p.state.to_owned()),
             ppid: info.as_ref().map(|p| p.ppid),
+            pgid: job.map(|pair| pair.0),
+            sid: job.map(|pair| pair.1),
             start_ticks: info.as_ref().map(|p| p.start_ticks),
             resources: info.as_ref().filter(|_| scoped).map(|p| Resources {
                 rss_kib: (p.mem_kib != u64::MAX).then_some(p.mem_kib),
@@ -355,6 +401,8 @@ fn search<'a>(
                 cpu_seconds: p.cpu_seconds,
                 age_seconds: age,
                 nice: limits.nice.active().then_some(p.nice),
+                minflt: minflt.filter(|_| limits.minflt.active()),
+                majflt: majflt.filter(|_| limits.majflt.active()),
                 cpu_percent: cpu.map(|v| v as f64 / 10.0),
             }),
             name: info.map(|p| p.name.into_owned()),
@@ -420,7 +468,11 @@ pub(crate) fn print(args: &[String]) -> Result<()> {
         } else {
             ""
         };
-        writeln!(out, "\nPID\tPPID\tSTATE\tSTART_TICKS\tEUID\t{extra}{nice}COMMAND")?;
+        let minflt = if report.entries.iter().any(|row| row.resources.as_ref().is_some_and(|r| r.minflt.is_some())) { "MINFLT\t" } else { "" };
+        let majflt = if report.entries.iter().any(|row| row.resources.as_ref().is_some_and(|r| r.majflt.is_some())) { "MAJFLT\t" } else { "" };
+        let jobs = report.entries.iter().any(|row| row.pgid.is_some());
+        let columns = if jobs { "PGID\tSID\t" } else { "" };
+        writeln!(out, "\nPID\tPPID\t{columns}STATE\tSTART_TICKS\tEUID\t{extra}{nice}{minflt}{majflt}COMMAND")?;
         for row in report.entries {
             let owner = row
                 .effective_uid
@@ -428,7 +480,14 @@ pub(crate) fn print(args: &[String]) -> Result<()> {
             if let (Some(parent), Some(state), Some(start), Some(name)) =
                 (row.ppid, row.state, row.start_ticks, row.name)
             {
-                write!(out, "{}\t{parent}\t{state}\t{start}\t{owner}\t", row.pid)?;
+                write!(out, "{}\t{parent}\t", row.pid)?;
+                if jobs {
+                    match (row.pgid, row.sid) {
+                        (Some(group), Some(session)) => write!(out, "{group}\t{session}\t")?,
+                        _ => write!(out, "—\t—\t")?,
+                    }
+                }
+                write!(out, "{state}\t{start}\t{owner}\t")?;
                 if let Some(r) = row.resources {
                     let cpu = r
                         .cpu_percent
@@ -442,13 +501,14 @@ pub(crate) fn print(args: &[String]) -> Result<()> {
                     if let Some(age) = r.age_seconds {
                         write!(out, "{age}\t")?;
                     }
-                    if let Some(nice) = r.nice {
-                        write!(out, "{nice}\t")?;
+                    for value in [r.nice.map(i128::from), r.minflt.map(i128::from), r.majflt.map(i128::from)].into_iter().flatten() {
+                        write!(out, "{value}\t")?;
                     }
                 }
                 writeln!(out, "{name}")?;
             } else {
-                writeln!(out, "{}\t—\t—\t—\t{owner}\t—", row.pid)?;
+                let missing = if jobs { "—\t—\t" } else { "" };
+                writeln!(out, "{}\t—\t{missing}—\t—\t{owner}\t—", row.pid)?;
             }
         }
         if let Some(cursor) = report.next_cursor {
@@ -496,6 +556,18 @@ mod tests {
         fs::create_dir(root.join("90"))?;
         fs::write(root.join("90/stat"), "bad")?;
         fs::create_dir(root.join("91"))?;
+        // 統計只取本身，不能加上子程序的 1 次次要和 1 次主要缺頁。
+        let query = "uid:1000 minflt<=0 majflt>=7 majflt<=7";
+        let faults = search(root, "zombie", 0, None, query)?;
+        assert_eq!(faults.total, PAGE + 1);
+        let first = faults.entries[0].resources.as_ref().unwrap();
+        assert_eq!((first.minflt, first.majflt), (Some(0), Some(7)));
+        let next = search(root, "zombie", faults.next_cursor.unwrap(), None, query)?;
+        assert_eq!(next.entries.len(), 1);
+        assert_eq!(search(root, "all", 0, None, "majflt>=8")?.total, 0);
+        fs::write(root.join(".agenticos-userland"), "")?;
+        assert_eq!(search(root, "all", 0, None, "minflt>=0")?.total, 0);
+        fs::remove_file(root.join(".agenticos-userland"))?;
         let mixed = search(root, "zombie", 0, None, "UID:1000 TaSk) NaMe")?;
         assert_eq!(mixed.total, PAGE + 1);
         let next = search(

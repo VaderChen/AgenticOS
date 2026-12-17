@@ -21,7 +21,7 @@ const USAGE: &str = "用法  agenticos --plan-status [計畫識別碼] [--steps]
   recovered 列出同一步驟同一呼叫曾失敗、最近明確結果為成功的計畫。JSON 的 failure_reference 和 reading_reference 分別指向失敗和成功證據。\n\
   --watch --json 以每行一份快照的 JSONL 格式輸出。\n\
   指定計畫可用 --until reading 等到新增工具證據，--until attention 等到需要操作，或 --until step 等到完成步數增加或需要操作。計畫結束時皆會停止。\n\
-  --until success 或 failure 只等待新增的成功或失敗證據。reading、success、failure 可搭配 --tool system_load 精確指定工具。\n\
+  --until success 或 failure 只等待新增的成功或失敗證據。recovered 和 regressed 等待同一步驟、同一呼叫從失敗轉為成功或從成功轉為失敗。這五種條件可搭配 --tool system_load 精確指定工具。\n\
   篩選清單可用 --until match 等到有結果，或 --until empty 等到清單為空。第一次讀取即檢查條件。\n\
   --timeout 指定追蹤秒數（1 至 86400）。逾時以非零狀態離開，不會取消計畫。";
 
@@ -307,6 +307,8 @@ enum Until {
     Reading,
     Success,
     Failure,
+    Recovered,
+    Regressed,
     Match,
     Empty,
 }
@@ -340,9 +342,11 @@ impl Options {
                         Some("reading") => Until::Reading,
                         Some("success") => Until::Success,
                         Some("failure") => Until::Failure,
+                        Some("recovered") => Until::Recovered,
+                        Some("regressed") => Until::Regressed,
                         Some("match") => Until::Match,
                         Some("empty") => Until::Empty,
-                        _ => bail!("--until 需要 attention、step、reading、success、failure、match 或 empty"),
+                        _ => bail!("--until 需要 attention、step、reading、success、failure、recovered、regressed、match 或 empty"),
                     });
                 }
                 "--tool" if options.tool.is_none() => {
@@ -385,10 +389,10 @@ impl Options {
         ensure!(options.watch || (options.timeout.is_none() && options.until.is_none()),
             "--until 和 --timeout 需搭配 --watch");
         ensure!(options.tool.is_none() || matches!(options.until,
-            Some(Until::Reading | Until::Success | Until::Failure)),
-            "--tool 需搭配 --until reading、success 或 failure");
+            Some(Until::Reading | Until::Success | Until::Failure | Until::Recovered | Until::Regressed)),
+            "--tool 需搭配 --until reading、success、failure、recovered 或 regressed");
         match options.until {
-            Some(Until::Step | Until::Reading | Until::Success | Until::Failure | Until::Attention) => ensure!(options.id.is_some(), "請提供計畫識別碼"),
+            Some(Until::Step | Until::Reading | Until::Success | Until::Failure | Until::Recovered | Until::Regressed | Until::Attention) => ensure!(options.id.is_some(), "請提供計畫識別碼"),
             Some(Until::Match | Until::Empty) => ensure!(options.filter.is_some(), "請用 --query 或 --state 篩選清單"),
             None => {}
         }
@@ -492,6 +496,11 @@ impl<'a> Status<'a> {
             caption(self.goal, self.matched_step.as_ref().map(|s| (s.step, s.title)),
                 self.matched_step.as_ref().and_then(|s| s.tool))
         )?;
+        if !self.new_readings.is_empty() && let Some(hit) = &self.matched_step {
+            if let Some(prior) = hit.success_reference.as_ref().or(hit.failure_reference.as_ref()) {
+                writeln!(output, "prior\t{}", one_line(prior))?;
+            }
+        }
         for reference in &self.new_readings {
             writeln!(output, "reading\t{}", one_line(reference))?;
         }
@@ -596,6 +605,49 @@ struct Baseline {
     readings: Option<std::collections::BTreeSet<String>>,
 }
 
+// 同一次呼叫可能恢復到早先完全相同的值。以結果轉換次數和轉換時的
+// 證據辨識事件，忽略同狀態的新數值、重送以及批次合併造成的位置變動。
+fn observe_transitions<'a>(
+    plan: &'a Plan, baseline: usize, tool: Option<&str>, want_success: bool,
+    initial: &mut Baseline, status: &mut Status<'a>,
+) {
+    let first = initial.readings.is_none();
+    let seen = initial.readings.get_or_insert_with(Default::default);
+    for index in baseline..plan.steps.len() {
+        let mut calls = std::collections::BTreeMap::new();
+        for (order, r) in super::evidence::readings(plan, index).enumerate() {
+            if tool.is_some_and(|name| !matches_tool(&r.command, name)) {
+                continue;
+            }
+            let Some(ok) = r.outcome() else { continue };
+            let key = (&r.command, &r.path, &r.arguments);
+            let (last_ok, last, count, change) = calls.entry(key).or_insert((ok, r, 0usize, None));
+            if *last_ok != ok {
+                *count += 1;
+                *last_ok = ok;
+                let reference = super::evidence::reading_reference(plan, index, r);
+                *change = if ok == want_success && seen.insert(format!("{count}:{reference}")) && !first {
+                    Some((order, *last, r))
+                } else {
+                    None
+                };
+            }
+            *last = r;
+        }
+        // 同一快照中若又反轉，先前的狀態已失效。其餘按證據出現順序回報。
+        let mut changes: Vec<_> = calls.into_values().filter_map(|(_, _, _, change)| change).collect();
+        changes.sort_by_key(|&(order, _, _)| order);
+        for (_, prior, reading) in changes {
+            status.new_readings.push(super::evidence::reading_reference(plan, index, reading));
+            if status.matched_step.is_none() {
+                status.matched_step = PlanHit {
+                    plan, step: Some(index), reading: Some(reading), prior_reading: Some(prior),
+                }.matched_step();
+            }
+        }
+    }
+}
+
 fn render(
     snapshot: &PlanSnapshot,
     options: &Options,
@@ -610,7 +662,10 @@ fn render(
         let mut status = Status::from_plan(plan, now, options.json || options.steps);
         observed.observe(&status);
         let baseline = *initial.steps.get_or_insert(status.steps_complete);
-        if let Some(condition @ (Until::Reading | Until::Success | Until::Failure)) = options.until {
+        if let Some(condition @ (Until::Recovered | Until::Regressed)) = options.until {
+            observe_transitions(plan, baseline, options.tool.as_deref(),
+                matches!(condition, Until::Recovered), initial, &mut status);
+        } else if let Some(condition @ (Until::Reading | Until::Success | Until::Failure)) = options.until {
             // 批次結果合併後位置會改變。依步驟和內容去重，只判讀新增證據。
             let first = initial.readings.is_none();
             let seen = initial.readings.get_or_insert_with(Default::default);

@@ -16,8 +16,9 @@ use serde_json::{json, value::RawValue};
 use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.json";
-pub(crate) const MODES: [&str; 43] = [
-    "sort-asc", "sort-desc",
+pub(crate) const MODES: &[&str] = &[
+    "number-range", "percentiles",
+    "sort-asc", "sort-desc", "argsort-asc", "argsort-desc",
     "flat",
     "flat-deep",
     "camel-keys", "snake-keys", "camel-keys-jsonl", "snake-keys-jsonl",
@@ -44,6 +45,7 @@ pub(crate) const MODES: [&str; 43] = [
     "entries",
     "from-entries",
     "transpose",
+    "to-matrix", "from-matrix",
     "to-columns",
     "from-columns",
     "reverse",
@@ -60,9 +62,9 @@ pub(crate) fn validation(mode: &str) -> bool {
 
 const LIMIT: usize = 1024 * 1024;
 const OUTPUT_LIMIT: usize = LIMIT * 4;
-const HELP: &str = "agenticos --json-tools validate|camel-keys|snake-keys|pascal-keys|kebab-keys|constant-keys|strip-nulls|pretty|compact|from-jsonc|sort|entries|from-entries|transpose|flat|flat-deep|sort-asc|sort-desc|to-columns|from-columns|reverse|unique|frequency|duplicates|flatten|summary|profile [檔案|-]
+const HELP: &str = "agenticos --json-tools validate|camel-keys|snake-keys|pascal-keys|kebab-keys|constant-keys|strip-nulls|pretty|compact|from-jsonc|sort|entries|from-entries|transpose|flat|flat-deep|number-range|percentiles|sort-asc|sort-desc|argsort-asc|argsort-desc|to-matrix|from-matrix|to-columns|from-columns|reverse|unique|frequency|duplicates|flatten|summary|profile [檔案|-]
 agenticos --json-tools validate-jsonl|camel-keys-jsonl|snake-keys-jsonl|pascal-keys-jsonl|kebab-keys-jsonl|constant-keys-jsonl|strip-nulls-jsonl|reverse-jsonl|unique-jsonl|frequency-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
-agenticos --json-tools rank|rank-jsonl asc|desc|text-asc|text-desc 筆數 JSON指標 [--rows 陣列路徑] [檔案|-]
+agenticos --json-tools rank|rank-jsonl asc|desc|text-asc|text-desc 筆數 JSON指標 [--rows 陣列路徑] [--group 分組指標] [檔案|-]
 排名保留完整紀錄，同分依輸入順序，筆數 1 至 4096，輸入與輸出各限 256 KiB。數字採十進位，不接受指數。
 agenticos --json-tools page JSON指標 頁碼 [檔案|-]\nagenticos --json-tools select|keys JSON指標 [檔案|-]
 agenticos --json-tools find-key 鍵名 [檔案|-]（遞迴精確比對，依來源順序列出 pointer、value）
@@ -75,8 +77,12 @@ agenticos --json-tools apply 原始檔 差異檔（add、replace、remove、move
 camel-keys、snake-keys、pascal-keys、kebab-keys 和 constant-keys 遞迴轉換英數鍵名為 camelCase、snake_case、PascalCase、kebab-case 和 SCREAMING_SNAKE_CASE，遇同名鍵即停止。加 -jsonl 可逐行處理。
 strip-nulls 和 strip-nulls-jsonl 遞迴移除物件中值為 null 的欄位，保留陣列索引。
 entries 將物件依原順序轉為鍵值對陣列，from-entries 將每組 [字串鍵名, 值] 還原為物件，保留重複鍵。
+to-matrix 將物件陣列轉成首列為欄名的二維陣列，from-matrix 依首列唯一字串欄名還原等寬資料列。
 to-columns 依首筆欄序把同欄物件陣列轉為欄陣列物件，from-columns 還原等長非空欄。最多 4096 欄。
 transpose 互換二維陣列的行與列，每列需等長且非空。
+percentiles 回傳非空數字陣列的筆數與 p50、p90、p95、p99，升冪排序後按百分比乘筆數向上取整取樣，名次從 1 起算。
+number-range 回傳非空數字陣列的筆數、最小值、最大值和各自首次出現的索引（從 0 起算）。
+argsort-asc 和 argsort-desc 回傳排序後各項在原陣列的索引（從 0 起算），等值保留原順序。
 sort-asc 和 sort-desc 穩定排序純量陣列，升冪依序為 null、false、true、數字和字串。
 flat 展平一層子陣列，flat-deep 展平所有子陣列，皆保留物件內的陣列。
 reverse 反轉陣列元素順序，reverse-jsonl 反轉逐行紀錄，保留重複值和巢狀順序。
@@ -95,7 +101,7 @@ JSONL 驗證與匯入會略過空白行。from-jsonl 合併為陣列，to-jsonl 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(
         &json!({
-            "format":1,"revision":26,"id":ID,"category":"development",
+            "format":1,"revision":28,"id":ID,"category":"development",
             "name":{"en":"JSON Tools","zh-TW":"JSON 工具","ja":"JSON ツール","ko":"JSON 도구"},
             "fields":[],"actions":[],
             "view":{"type":"web","html":include_str!("../apps/json-tools/index.html"),
@@ -268,8 +274,14 @@ pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
     ensure!(MODES.contains(&mode), "{HELP}");
     ensure!(text.len() <= LIMIT, "JSON 輸入超過 1 MiB");
     let mut out = String::new();
-    if matches!(mode, "sort-asc" | "sort-desc") {
-        return scalar_order::sort(text, mode == "sort-desc");
+    if mode == "percentiles" {
+        return scalar_order::percentiles(text);
+    }
+    if mode == "number-range" {
+        return scalar_order::range(text);
+    }
+    if matches!(mode, "sort-asc" | "sort-desc" | "argsort-asc" | "argsort-desc") {
+        return scalar_order::sort(text, mode.ends_with("-desc"), mode.starts_with("argsort-"));
     }
     if matches!(mode, "flat" | "flat-deep") {
         return flatten_arrays(text, mode == "flat-deep");
@@ -277,8 +289,8 @@ pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
     if matches!(mode, "entries" | "from-entries") {
         return entries::convert(text, mode == "entries");
     }
-    if matches!(mode, "to-columns" | "from-columns") {
-        return columns::convert(text, mode == "to-columns");
+    if matches!(mode, "to-columns" | "from-columns" | "to-matrix" | "from-matrix") {
+        return columns::convert(text, mode);
     }
     if mode == "transpose" {
         return transpose(text);
@@ -662,14 +674,14 @@ pub(crate) fn concat(left: &str, right: &str) -> Result<String> {
 pub(crate) const RANK_ORDERS: [&str; 4] = ["asc", "desc", "text-asc", "text-desc"];
 
 pub(crate) fn rank(
-    input: &str, from: &str, rows_pointer: &str, pointer: &str, order: &str, limit: &str,
+    input: &str, from: &str, rows_pointer: &str, pointer: &str, order: &str, limit: &str, group_pointer: Option<&str>,
 ) -> Result<String> {
     ensure!(RANK_ORDERS.contains(&order), "請指定數字或文字的升降冪");
     ensure!(matches!(from, "array" | "jsonl"), "輸入格式須為 array 或 jsonl");
     let limit = limit.parse::<usize>().ok().filter(|n| (1..=4096).contains(n))
         .ok_or_else(|| anyhow::anyhow!("排名筆數須介於 1 到 4096"))?;
     let steps = json!([{"op":"rank", "from":from, "rows_pointer":rows_pointer,
-        "pointer":pointer, "limit":limit, "ascending":order.ends_with("asc"),
+        "pointer":pointer, "group_pointer":group_pointer, "limit":limit, "ascending":order.ends_with("asc"),
         "text":order.starts_with("text-")}]);
     crate::transform::Pipeline::parse(&steps.to_string())?.apply(input)
 }
@@ -708,15 +720,21 @@ pub fn cli(args: &[String]) -> Result<()> {
     }
     if matches!(mode.as_str(), "rank" | "rank-jsonl") {
         let [order, count, pointer, rest @ ..] = rest else { bail!("{HELP}") };
-        let (rows, files) = match rest {
-            [flag, path, files @ ..] if flag == "--rows" => (path.as_str(), files),
-            [flag] if flag == "--rows" => bail!("{HELP}"),
-            files => ("", files),
-        };
+        let (mut rows, mut group, mut files) = (None, None, rest);
+        while let [flag, tail @ ..] = files {
+            let slot = match flag.as_str() {
+                "--rows" => &mut rows,
+                "--group" => &mut group,
+                _ => break,
+            };
+            let [path, remaining @ ..] = tail else { bail!("{HELP}") };
+            ensure!(slot.replace(path.as_str()).is_none(), "{HELP}");
+            files = remaining;
+        }
         ensure!(files.len() <= 1, "{HELP}");
         let input = read(files.first().map(String::as_str), 256 * 1024)?;
         let from = if mode == "rank" { "array" } else { "jsonl" };
-        println!("{}", rank(&input, from, rows, pointer, order, count)?);
+        println!("{}", rank(&input, from, rows.unwrap_or(""), pointer, order, count, group)?);
         return Ok(());
     }
     let (pointer, rest) = match (mode.as_str(), rest) {

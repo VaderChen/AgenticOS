@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
-use uuid::Uuid;
+
 
 fn data_dir() -> Result<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
@@ -166,6 +166,47 @@ fn validate_event(event: &mut Event) -> Result<()> {
     Ok(())
 }
 
+const REPEAT_LIMIT: usize = 52;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Frequency {
+    Daily,
+    Weekly,
+    Biweekly,
+    Monthly,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Repeat {
+    frequency: Frequency,
+    count: usize,
+}
+
+// 每次都從原始日期推算，避免 1 月 31 日經過 2 月後偏移到 3 月 28 日。
+fn append_events(events: &mut Vec<Event>, mut event: Event, repeat: Option<Repeat>) -> Result<()> {
+    validate_event(&mut event)?;
+    let count = repeat.as_ref().map_or(1, |rule| rule.count);
+    ensure!(repeat.is_none() || (2..=REPEAT_LIMIT).contains(&count), "重複次數須為 2 至 {REPEAT_LIMIT} 次");
+    ensure!(events.len() + count <= 2048, "行程已達上限");
+    let start = NaiveDate::parse_from_str(&event.date, "%Y-%m-%d")?;
+    for i in 0..count as u32 {
+        let date = match repeat.as_ref().map(|rule| &rule.frequency) {
+            None => Some(start),
+            Some(Frequency::Daily) => start.checked_add_days(chrono::Days::new(i.into())),
+            Some(Frequency::Weekly) => start.checked_add_days(chrono::Days::new(u64::from(i)*7)),
+            Some(Frequency::Biweekly) => start.checked_add_days(chrono::Days::new(u64::from(i)*14)),
+            Some(Frequency::Monthly) => start.checked_add_months(chrono::Months::new(i)),
+        }.context("日期超出範圍")?;
+        event.date = date.to_string();
+        ensure!(valid_calendar_date(&event.date), "日期超出範圍");
+        event.id = uuid::Uuid::new_v4().to_string();
+        events.push(event.clone());
+    }
+    Ok(())
+}
+
 fn calendar(dir: &Path, request: &Value) -> Result<Value> {
     let lock = File::options()
         .write(true)
@@ -209,12 +250,13 @@ fn calendar(dir: &Path, request: &Value) -> Result<Value> {
         Some("query") => query_events(&mut events, request)?,
         Some("save") => {
             let mut event: Event = serde_json::from_value(request["event"].clone())?;
-            validate_event(&mut event)?;
             if event.id.is_empty() {
-                ensure!(events.len() < 2048, "行程已達上限");
-                event.id = Uuid::new_v4().to_string();
-                events.push(event);
+                let repeat = request.get("repeat").cloned().map(serde_json::from_value).transpose()?;
+                ensure!(repeat.is_none() || request.get("revision").is_some(), "重複新增需要日曆版本");
+                append_events(&mut events, event, repeat)?;
             } else {
+                ensure!(request.get("repeat").is_none(), "僅限新增行程時重複");
+                validate_event(&mut event)?;
                 let existing = events
                     .iter_mut()
                     .find(|e| e.id == event.id)
@@ -238,7 +280,7 @@ fn calendar(dir: &Path, request: &Value) -> Result<Value> {
         return Ok(json!({"events":events}));
     }
     let (same, overlaps) = conflict_ids(&events);
-    Ok(json!({"events":events,"revision":agenda::revision(&events)?,"same_start_ids":same,"overlap_ids":overlaps}))
+    Ok(json!({"events":events,"repeat_limit":REPEAT_LIMIT,"revision":agenda::revision(&events)?,"same_start_ids":same,"overlap_ids":overlaps}))
 }
 
 fn weather(dir: &Path, request: &Value) -> Result<Value> {

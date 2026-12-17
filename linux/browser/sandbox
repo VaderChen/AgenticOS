@@ -106,6 +106,15 @@ if [ "${1:-}" = --mounted ]; then
             set -- --setenv AGENTICOS_STREAMING_APP "$AGENTICOS_STREAMING_APP" "$@"
         elif [ -n "$native_engine" ]; then
             set -- --ro-bind "$native_engine" "$engine" "$@"
+            cache=/run/.agenticos-cache/agenticos-browser
+            if [ -d "$cache" ] && [ -w "$cache" ] &&
+               grep -q '^agenticos-cache /run/\.agenticos-cache tmpfs ' /proc/mounts &&
+               df -Pk "$cache" | awk 'NR==2 && $4>=4096 {ok=1} END {exit !ok}'; then
+                key=$(printf '%s' "$profile" | sha256sum | cut -d ' ' -f1)
+                if [ "${#key}" -eq 64 ] && [ ! -L "$cache/$key" ] && mkdir -p -m 700 "$cache/$key"; then
+                    set -- --bind "$cache/$key" /run/agenticos-cache "$@"
+                fi
+            fi
         fi
         if [ -d "$runtime/commands" ]; then
             set -- --ro-bind "$runtime/commands" /run/agenticos-browser "$@"

@@ -37,6 +37,20 @@ async function check(browser,locale,width){
   await page.click("#run");await ready();
   assert.equal(await page.locator("mark").count(),4);
   assert.match(await page.textContent("#preview"),/files: 18/);
+  await page.check("#l");
+  await page.check("#i");
+  assert(await page.isDisabled("#m") && await page.isDisabled("#s"));
+  await page.fill("#pattern","C++");
+  await page.fill("#text","課程 A · C++ 入門\n課程 B · c++ 進階\n課程 C · C 語言");
+  await page.fill("#replacement","$1");
+  await page.click("#run");await ready();
+  assert.deepEqual(await page.locator("mark").allTextContents(),["C++","c++"]);
+  assert.equal(await page.textContent("#preview"),"課程 A · $1 入門\n課程 B · $1 進階\n課程 C · C 語言");
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  if(process.env.REGEX_SCREENSHOT && locale==="zh-TW")
+    await page.screenshot({path:process.env.REGEX_SCREENSHOT,fullPage:true});
+  await page.click("#sample");
+  assert(!await page.isChecked("#l") && await page.isEnabled("#s"));
   await page.fill("#text","😀甲=23\n乙=5");
   assert(await page.isHidden("#results"));
   await page.fill("#pattern","(?P<key>\\p{Han})=(\\d+)");
@@ -128,7 +142,19 @@ async function check(browser,locale,width){
   await page.click("#copy");
   assert.equal(await page.evaluate(()=>window.copied),"😀\nERR 1\nnear\nERR 2\nend\n");
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.check("#separate");
+  assert.equal(await page.inputValue("#after-context"),"1");
+  await page.fill("#context","0");
+  await page.fill("#after-context","2");
+  await page.click("#run");await ready();
+  assert.equal(await page.textContent("#preview"),"ERR 1\nnear\nERR 2\nend\nlast");
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.fill("#context","1");
+  await page.fill("#after-context","0");
+  await page.click("#run");await ready();
+  assert.equal(await page.textContent("#preview"),"😀\nERR 1\nnear\nERR 2\n");
   await page.selectOption("#operation","exclude");
+  assert(await page.isHidden("#after-context"));
   assert(await page.isHidden("#context"));
   await page.click("#run");await ready();
   assert.equal(await page.textContent("#preview"),"skip\n😀\nnear\nend\nlast");
@@ -175,7 +201,7 @@ async function check(browser,locale,width){
 }
 (async()=>{
   for(const type of [webkit,chromium]){
-    const browser=await type.launch();
+    const browser=await type.launch(type===webkit && process.env.WEBKIT_BIN ? {executablePath:process.env.WEBKIT_BIN} : {});
     try{for(const [locale,width] of [["zh-TW",840],["en",320],["ja",375],["ko",600]]){
       await check(browser,locale,width);console.log(type.name(),locale,width,"通過");
     }}finally{await browser.close();}

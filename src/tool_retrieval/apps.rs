@@ -19,10 +19,13 @@ const COMMON: &[&str] = &["desktop.describe_app", "desktop.open_app"];
 
 fn bindings(id: &str) -> Option<&'static [&'static str]> {
     Some(match id {
+        "utilities.archive" => &["host_archive_list","host_archive_search","host_archive_preview","host_archive_verify"],
+        "development.uart" => &["uart_ports", "uart_open", "uart_selftest"],
         crate::rea::ID => &["rea_disassemble"],
         crate::regex_lab::ID => &["regex_test"],
         "development.checksums" => &[
             "data_checksums",
+            "data_verify_checksum_entry",
             "sha256sum",
             "host_file_sha256",
             "host_verify_sha256_manifest",
@@ -42,6 +45,7 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "json_concat",
             "json_set",
             "json_rank",
+            "json_rank_grouped",
             "json_pointer_page",
         ],
         crate::table_tools::ID => &[
@@ -59,24 +63,30 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "text_patch_reverse",
             "host_text_diff",
         ],
-        "development.timestamp" => &["timestamp_convert"],
+        "development.timestamp" => &["timestamp_convert", "timestamp_zoned"],
         crate::apps::FRESHWATER_ID | crate::apps::MARINE_ID => {
             &["screen_saver", "desktop_control_screen_saver"]
         }
         crate::cron_preview::ID => &["cron_preview"],
         crate::list_compare::ID => &["compare_lists"],
+        crate::daily::ID => &["split_bill", "compare_unit_prices", "percentage_calc", "trip_cost", "energy_cost", "recipe_scale"],
         crate::recipe::ID => &["recipe_scale"],
+        crate::percentage::ID => &["percentage_calc"],
         crate::weighted_average::ID => &["weighted_average"],
         crate::trip_cost::ID => &["trip_cost"],
+        crate::version_compare::ID => &["compare_versions"],
+        crate::raid_capacity::ID => &["raid_capacity"],
+        crate::energy_cost::ID => &["energy_cost"],
+        crate::url_inspect::ID => &["url_inspect"],
         crate::unit_price::ID => &["compare_unit_prices"],
         crate::bill_split::ID => &["split_bill"],
         crate::workdays::ID => &["workday_calc"],
         crate::timesheet::ID => &["timesheet_total"],
-        crate::image_size::ID => &["image_size_calc"],
+        crate::image_size::ID => &["image_size_calc", "image_print_size"],
         crate::subnet::ID => &["subnet_calc"],
-        crate::permission_mode::ID => &["permission_mode", "permission_umask"],
+        crate::permission_mode::ID => &["permission_mode", "permission_compare", "permission_umask", "permission_apply_umask"],
         crate::color_contrast::ID => &["color_contrast"],
-        "development.uuid" => &["uuid_generate", "uuid_inspect"],
+        "development.uuid" => &["uuid_generate", "uuid_inspect", "uuid_convert", "uuid_filter"],
         "office.text-stats" => &["text_stats", "text_frequency", "text_lines"],
         workbench::OFFICE | workbench::PRESENTATIONS | workbench::OFFICE_SUITE => OFFICE,
         workbench::SPREADSHEET => SHEET,
@@ -97,7 +107,7 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "calendar_delete",
         ],
         crate::document_editor::ID => &["document_read", "document_create", "document_update"],
-        workbench::PAINT => &["host_image_info", "host_image_export"],
+        workbench::PAINT => &["host_image_info", "host_image_export", "host_image_neighbors"],
         workbench::WEATHER => &["desktop.get_weather"],
         "media.player" => &[
             "desktop_media_status",
@@ -243,6 +253,71 @@ pub(super) fn split(input: &str) -> Option<(&str, &str)> {
     None
 }
 
+// 僅在套件已確定時使用短操作詞，避免把其他應用程式的「測試」導向封存檔。
+fn operation_labels(name: &str) -> &'static str {
+    match name {
+        "host_archive_list" => "清單|列出|列出檔案|瀏覽|內容|list|list files|contents|browse|一覧|ファイル一覧|목록|파일 목록",
+        "host_archive_preview" => "預覽文字|預覽|讀取文字|preview|read text|プレビュー|미리보기",
+        "host_archive_search" => "搜尋|搜尋檔名|尋找|找檔案|search|search files|find|find file|find files|検索|ファイル検索|검색|파일 검색",
+        "host_archive_verify" => "測試|驗證|檢查|完整性檢查|verify|test|check integrity|テスト|検証|무결성 검사|테스트",
+        "uart_open" => "開啟串列埠工具|開啟 UART|授權連線|open UART|open serial monitor|シリアルモニターを開く|직렬 모니터 열기",
+        "uart_selftest" => "虛擬迴路測試|串列埠自測|UART 自測|serial loopback test|loopback|ループバックテスト|루프백 테스트",
+        "uart_ports" => "列出|掃描|重新掃描|列出連接埠|掃描串列埠|list|scan|rescan|list ports|scan ports|再スキャン|ポート一覧|다시 검색|포트 목록",
+        _ => "",
+    }
+}
+
+/// 套件已限定用途，操作名可省略工具族名。例如 json_compare_records 可寫成
+/// compare records，list JSON keys 可寫成 list keys。從完整綁定解析後才篩權限，
+/// 避免停用的操作被同套件內其他碰巧含有相同描述的工具取代。
+pub(super) fn actions(id: &str, text: &str) -> Vec<&'static str> {
+    if text.is_empty() || text.len() > 256 || id.ends_with('*') {
+        return Vec::new();
+    }
+    let action = text.split_whitespace().collect::<Vec<_>>().join("_");
+    let mut direct = Vec::new();
+    let mut phrases = Vec::new();
+    for key in names(id) {
+        let name = key.split_once('.').map_or(key, |(_, name)| name);
+        if name.eq_ignore_ascii_case(&action) {
+            return vec![key];
+        }
+        if operation_labels(name).split('|').any(|label| {
+            !label.is_empty() && label.split_whitespace().map(str::to_ascii_lowercase)
+                .eq(text.split_whitespace().map(str::to_ascii_lowercase))
+        }) {
+            direct.push(key);
+            continue;
+        }
+        let Some((family, operation)) = name.split_once('_') else { continue };
+        if operation.eq_ignore_ascii_case(&action) {
+            direct.push(key);
+            continue;
+        }
+        // 僅消去完整的族名詞，避免誤刪詞中間的片段。
+        for phrase in super::aliases(name).split('|') {
+            let mut words = phrase.split_whitespace();
+            if !words.any(|term| term.eq_ignore_ascii_case(family)) {
+                continue;
+            }
+            let rest = phrase.split_whitespace().filter(|term| !term.eq_ignore_ascii_case(family));
+            let matches = if text.is_ascii() {
+                let mut input = text.split_whitespace();
+                let mut terms = rest;
+                terms.all(|term| input.next().is_some_and(|w| w.eq_ignore_ascii_case(term)))
+                    && input.next().is_none()
+            } else {
+                rest.flat_map(str::chars).eq(text.chars().filter(|c| !c.is_whitespace()))
+            };
+            if matches {
+                phrases.push(key);
+                break;
+            }
+        }
+    }
+    if direct.is_empty() { phrases } else { direct }
+}
+
 pub(super) fn tools<'a, 'q>(
     catalog: &'q ToolCatalog<'a>,
     id: &'q str,
@@ -276,11 +351,11 @@ mod tests {
     #[test]
     fn desktop_catalog_uses_app_ids_and_rejects_unknown_packages() {
         let frame = |id: &str| {
-            super::super::tool_catalog_frame(&format!("c\t4\tapp:{id}"), &[], false).unwrap()
+            super::super::tool_catalog_frame(&format!("c\t5\tapp:{id}"), &[], false).unwrap()
         };
         assert_eq!(
             frame("development.uuid"),
-            "c\t4\t3\t0\ncli.uuid_generate\ncli.uuid_inspect\ndesktop.describe_app\n"
+            "c\t5\t5\t0\ncli.uuid_generate\ncli.uuid_inspect\ncli.uuid_convert\ncli.uuid_filter\ndesktop.describe_app\n"
         );
         for id in [
             "",
@@ -288,7 +363,7 @@ mod tests {
             "development.uuid extra",
             "cli.uuid_generate",
         ] {
-            assert_eq!(frame(id), "c\t4\t0\t0\n");
+            assert_eq!(frame(id), "c\t5\t0\t0\n");
         }
     }
 

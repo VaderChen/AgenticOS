@@ -22,11 +22,12 @@
 #include <unistd.h>
 
 struct Process {
-  unsigned pid, parent, threads, uid;
+  unsigned pid, parent, threads, uid, pgid, sid;
   int sample_index;
   uint64_t start, rss, virt, seconds;
   int cpu, nice;
-  bool has_uid;
+  uint64_t minflt, majflt;
+  bool has_uid, has_faults, has_job;
   char state, name[80];
 };
 struct Snapshot { struct Process *rows; int count, capacity; };
@@ -440,6 +441,38 @@ static bool signed_field(const char **s, int *out) {
 }
 
 bool process_view_append(char *record) {
+  if (!strncmp(record,"P\tjob\t",6)) {
+    const char *s=record+6;
+    unsigned pid,pgid,sid;
+    uint64_t start;
+    if (incoming.count && unsigned_field(&s,'\t',&pid) &&
+        decimal(&s,'\t',UINT64_MAX,&start) && unsigned_field(&s,'\t',&pgid) &&
+        unsigned_field(&s,'\0',&sid)) {
+      struct Process *p=&incoming.rows[incoming.count-1];
+      if (p->state && p->pid==pid && p->start==start) {
+        p->pgid=pgid;
+        p->sid=sid;
+        p->has_job=true;
+      }
+    }
+    return true;
+  }
+  if (!strncmp(record,"P\tfaults\t",9)) {
+    const char *s=record+9;
+    unsigned pid;
+    uint64_t start,minor,major;
+    if (incoming.count && unsigned_field(&s,'\t',&pid) &&
+        decimal(&s,'\t',UINT64_MAX,&start) && decimal(&s,'\t',UINT64_MAX,&minor) &&
+        decimal(&s,'\0',UINT64_MAX,&major)) {
+      struct Process *p=&incoming.rows[incoming.count-1];
+      if (p->state && p->pid==pid && p->start==start) {
+        p->minflt=minor;
+        p->majflt=major;
+        p->has_faults=true;
+      }
+    }
+    return true;
+  }
   if (!strcmp(record,"P\toverview\t1")) {
     resources.overview=true;
     return true;
@@ -601,11 +634,11 @@ static bool within_bounds(struct ProcessBounds bounds,uint64_t value) {
 }
 struct ProcessFilter {
   const char *text, *suffix;
-  unsigned uid, number;
-  struct ProcessBounds cpu, rss, threads, virt, time, age, nice;
+  unsigned uid, ids[16], id_count;
+  struct ProcessBounds cpu, rss, threads, virt, time, age, nice, minflt, majflt;
   uint64_t boot_ticks, hz;
   bool resources;
-  bool by_uid, numeric, parent, invalid;
+  bool by_uid, numeric, parent, group, session, invalid;
 };
 static bool process_clock(uint64_t *boot_ticks,uint64_t *hz) {
   struct timespec boot;
@@ -632,7 +665,8 @@ static bool process_threshold(const char **cursor,const struct ProcessFilter *q,
   }
   const char *start=*cursor, *unit=start+strspn(start,"0123456789");
   uint64_t value,scale=1;
-  if (!decimal(&start,*unit,UINT_MAX,&value)) return false;
+  bool faults=field==&q->minflt || field==&q->majflt;
+  if (!decimal(&start,*unit,faults ? UINT64_MAX : UINT_MAX,&value)) return false;
   size_t n=strcspn(unit," ");
   if (field==&q->cpu) {
     if (n && (n!=1 || *unit!='%')) return false;
@@ -681,6 +715,8 @@ static struct ProcessFilter process_filter(void) {
     else if (n==3 && !strncasecmp(text,"age",n)) bounds=&query.age;
     else if (n==3 && !strncasecmp(text,"rss",n)) bounds=&query.rss;
     else if (n==4 && !strncasecmp(text,"nice",n)) bounds=&query.nice;
+    else if (n==6 && !strncasecmp(text,"minflt",n)) bounds=&query.minflt;
+    else if (n==6 && !strncasecmp(text,"majflt",n)) bounds=&query.majflt;
     else if (n==4 && !strncasecmp(text,"virt",n)) bounds=&query.virt;
     else if (n==4 && !strncasecmp(text,"time",n)) bounds=&query.time;
     else if (n==7 && !strncasecmp(text,"threads",n)) bounds=&query.threads;
@@ -712,10 +748,27 @@ static struct ProcessFilter process_filter(void) {
     return query;
   }
   query.parent=!strncasecmp(text,"ppid:",5);
-  bool explicit_id=query.parent || !strncasecmp(text,"pid:",4);
-  if (explicit_id) text+=query.parent ? 5 : 4;
-  query.numeric=unsigned_field(&text,'\0',&query.number);
-  query.invalid=!query.numeric && (explicit_id || (*text && !text[strspn(text,"0123456789")]));
+  query.group=!strncasecmp(text,"pgid:",5);
+  query.session=!strncasecmp(text,"sid:",4);
+  bool explicit_id=query.parent || query.group || query.session || !strncasecmp(text,"pid:",4);
+  if (explicit_id) text+=query.parent || query.group ? 5 : 4;
+  if (explicit_id || (*text && !text[strspn(text,"0123456789")])) {
+    for (;;) {
+      if (query.id_count == sizeof query.ids / sizeof *query.ids) {
+        query.invalid=true;
+        break;
+      }
+      unsigned *id=&query.ids[query.id_count++];
+      if (unsigned_field(&text,'\0',id)) {
+        query.numeric=true;
+        break;
+      }
+      if (!unsigned_field(&text,',',id)) {
+        query.invalid=true;
+        break;
+      }
+    }
+  }
   return query;
 }
 
@@ -729,14 +782,20 @@ static bool matches_search(const struct Process *p,struct ProcessFilter query) {
         (p->cpu<0 || !within_bounds(query.cpu,(unsigned)p->cpu))) return false;
     if ((query.rss.has_lower || query.rss.has_upper) &&
         (p->rss==UINT64_MAX || !within_bounds(query.rss,p->rss))) return false;
+    if ((query.minflt.has_lower || query.minflt.has_upper || query.majflt.has_lower || query.majflt.has_upper) &&
+        (!p->has_faults || !within_bounds(query.minflt,p->minflt) || !within_bounds(query.majflt,p->majflt))) return false;
     if ((query.nice.has_lower || query.nice.has_upper) &&
         (p->nice < -20 || p->nice > 19 || !within_bounds(query.nice,(uint64_t)(p->nice+20)))) return false;
     if (!within_bounds(query.virt,p->virt) || !within_bounds(query.time,p->seconds) ||
         !within_bounds(query.threads,p->threads)) return false;
   }
   if (!*query.text) return true;
-  if (query.parent) return p->state && p->parent==query.number;
-  return query.numeric ? p->pid==query.number : p->state && strcasestr(p->name,query.text);
+  if (!query.numeric) return p->state && strcasestr(p->name,query.text);
+  if ((query.group || query.session) && !p->has_job) return false;
+  if (query.parent && !p->state) return false;
+  unsigned id=query.group ? p->pgid : query.session ? p->sid : query.parent ? p->parent : p->pid;
+  for (unsigned i=0;i<query.id_count;i++) if (query.ids[i]==id) return true;
+  return false;
 }
 static bool process_matches(const struct Process *p,struct ProcessFilter query) {
   return (filter.state==PROCESS_ALL || process_state_group(p->state)==filter.state) && matches_search(p,query);
@@ -3258,7 +3317,15 @@ static void draw_process_detail(int x,int right,int h,const struct Process *p,bo
     control_ellipsis((struct ControlRect){start,y,end-start-width-10,19},resources.summary.executable,DIM,12);
   }
   control_card(x,base,right-x,5*row+5);
-  row_label_pixels(x+pad,base+3,right-x-2*pad,row,tr(T_proc_overview_basic),INK,16,false);
+  const char *basic_heading=tr(T_proc_overview_basic);
+  row_label_pixels(x+pad,base+3,right-x-2*pad,row,basic_heading,INK,16,false);
+  if (p->has_job) {
+    char job[64];
+    snprintf(job,sizeof job,"PGID %u  ·  SID %u",p->pgid,p->sid);
+    int width=text_width_pixels(job,12);
+    if (width+text_width_pixels(basic_heading,16)+12<=right-x-2*pad)
+      row_label_pixels(right-pad-width,base+3,width,row,job,DIM,12,false);
+  }
   char parent[108], cpu_time[64], threads[20], nice[20], rss[40], virt[40], cpu[26];
   const char *parent_name=NULL;
   const struct Snapshot *data=snapshot();

@@ -252,6 +252,12 @@ fn desktop_request(action: u8, bytes: &[u8]) -> Result<(), (u8, String)> {
     request_with_ack(action, bytes).map_err(RequestFailure::legacy)
 }
 
+pub(super) fn open_uart() -> anyhow::Result<()> {
+    request_with_ack(b'@', b"development.uart").map_err(|error| anyhow::Error::msg(error.legacy().1))?;
+    println!("{}", serde_json::json!({"app":"development.uart","requested":true}));
+    Ok(())
+}
+
 pub(super) fn open_world_clock() -> anyhow::Result<()> {
     request_with_ack(b'O', &[]).map_err(|error| anyhow::Error::msg(error.legacy().1))
 }
@@ -298,7 +304,7 @@ pub(super) fn terminal_directory(json: bool) -> anyhow::Result<()> {
 
 pub(super) fn terminal_tabs(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --terminal-tabs [--json | --status-json | reopen | focus ID keep|1|2 [--json] | move-left ID | move-right ID | move-to ID 位置 [--json]]";
+    const USAGE: &str = "用法  agenticos --terminal-tabs [--json | --status-json | reopen | focus ID|first|last|previous|next keep|1|2 [--json] | move-left ID | move-right ID | move-to ID 位置 [--json]]";
     const LIMIT: u64 = 1280;
     let (json, status_json) = match args {
         [] => (false, false),
@@ -312,9 +318,15 @@ pub(super) fn terminal_tabs(args: &[String]) -> anyhow::Result<()> {
                 [flag] if flag == "--json" => true,
                 _ => bail!("{USAGE}"),
             };
-            ensure!(id.bytes().all(|c| c.is_ascii_digit()), "{USAGE}");
-            let id = id.parse::<u32>().context("終端機分頁編號無效")?;
-            ensure!(id > 0, "終端機分頁編號須大於零");
+            let target = if focus && !id.bytes().all(|c| c.is_ascii_digit()) {
+                FocusReceipt::target(id).context("終端機分頁選擇無效")?
+            } else {
+                ensure!(id.bytes().all(|c| c.is_ascii_digit()), "{USAGE}");
+                let number = id.parse::<u32>().context("終端機分頁編號無效")?;
+                ensure!(number > 0, "終端機分頁編號須大於零");
+                serde_json::json!(number)
+            };
+            let selector = target.as_str().map(str::to_owned).unwrap_or_else(|| target.to_string());
             let code = match (focus, slot.as_str()) {
                 (true, "keep") => "f",
                 (true, "1") => "a",
@@ -323,7 +335,7 @@ pub(super) fn terminal_tabs(args: &[String]) -> anyhow::Result<()> {
                 (false, value) if matches!(value.as_bytes(), [b'1'..=b'8']) => value,
                 _ => bail!("分頁位置須為 1 到 8"),
             };
-            let result = start_desktop_request(b'T', format!("{code}{id}").as_bytes())
+            let result = start_desktop_request(b'T', format!("{code}{selector}").as_bytes())
                 .and_then(|mut socket| {
                     let mut status = [0];
                     socket.read_exact(&mut status).map_err(|_| RequestFailure::Unconfirmed(
@@ -351,9 +363,9 @@ pub(super) fn terminal_tabs(args: &[String]) -> anyhow::Result<()> {
                 Err(RequestFailure::Unconfirmed(_)) => Outcome::OutcomeUnknown,
             };
             let receipt = if focus {
-                serde_json::to_string(&FocusReceipt { tab_id: id, pane: slot.clone(), outcome })?
+                serde_json::to_string(&FocusReceipt { tab_id: target, pane: slot.clone(), outcome })?
             } else {
-                serde_json::to_string(&PlacementReceipt { tab_id: id, position: slot.parse()?, outcome })?
+                serde_json::to_string(&PlacementReceipt { tab_id: target.as_u64().context("分頁編號無效")? as u32, position: slot.parse()?, outcome })?
             };
             println!("{receipt}");
             return Ok(());
@@ -538,6 +550,92 @@ struct FileTab<'a> {
     directory_hex: Option<&'a str>,
 }
 
+fn tab_directory(dir: &str) -> anyhow::Result<(Option<String>, Option<&str>)> {
+    use anyhow::{Context, ensure};
+    const FORMAT: &str = "分頁路徑格式不符";
+    Ok(if dir.is_empty() {
+        (None, None)
+    } else {
+        ensure!(
+            dir.len() < 2 * libc::PATH_MAX as usize && dir.len() % 2 == 0,
+            FORMAT
+        );
+        let mut bytes = Vec::with_capacity(dir.len() / 2);
+        let digit = |byte: u8| (byte as char).to_digit(16).context(FORMAT);
+        for pair in dir.as_bytes().chunks_exact(2) {
+            bytes.push((digit(pair[0])? * 16 + digit(pair[1])?) as u8);
+        }
+        ensure!(bytes.starts_with(b"/") && !bytes.contains(&0), FORMAT);
+        let raw = String::from_utf8_lossy(&bytes);
+        let directory_hex = matches!(raw, std::borrow::Cow::Owned(_)).then_some(dir);
+        (Some(raw.into_owned()), directory_hex)
+    })
+}
+
+fn closed_file_tabs(json: bool) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    const FORMAT: &str = "關閉紀錄格式不符";
+    let (status, socket) = file_tabs_channel(b"h")?;
+    ensure!(
+        status == 0,
+        "目前無法查詢關閉紀錄，請確認桌面已解鎖並支援此功能"
+    );
+    let mut body = String::new();
+    socket
+        .take(FILE_TAB_RESPONSE_LIMIT + 1)
+        .read_to_string(&mut body)?;
+    ensure!(
+        body.len() as u64 <= FILE_TAB_RESPONSE_LIMIT && body.ends_with('\n'),
+        FORMAT
+    );
+    let mut lines = body.lines();
+    let count = lines
+        .next()
+        .and_then(|line| line.strip_prefix("v1\t"))
+        .and_then(|s| s.parse::<usize>().ok())
+        .context(FORMAT)?;
+    ensure!(count <= FILE_TAB_LIMIT, FORMAT);
+    let mut seen = std::collections::HashSet::new();
+    let mut tabs = Vec::new();
+    for line in lines {
+        let mut fields = line.splitn(3, '\t');
+        let id = fields.next().context(FORMAT)?;
+        let view = fields.next().context(FORMAT)?;
+        ensure!(
+            tabs.len() < count && agenticos::desktop_controls::file_tab_id(id) && seen.insert(id),
+            FORMAT
+        );
+        let (directory, directory_hex) = tab_directory(fields.next().context(FORMAT)?)?;
+        ensure!(
+            matches!(
+                (view, directory.is_some()),
+                ("trash", false) | ("folder", true)
+            ),
+            FORMAT
+        );
+        tabs.push(serde_json::json!({"tab_id":id, "view":view, "directory":directory, "directory_hex":directory_hex}));
+    }
+    ensure!(tabs.len() == count, FORMAT);
+    if json {
+        println!("{}", serde_json::json!({"closed_tabs":tabs}));
+    } else if tabs.is_empty() {
+        println!("沒有可還原的分頁");
+    } else {
+        for tab in tabs {
+            println!(
+                "{}\t{}",
+                tab["tab_id"].as_str().unwrap(),
+                if tab["view"] == "trash" {
+                    "垃圾桶".to_string()
+                } else {
+                    tab["directory"].to_string()
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
 fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
     use anyhow::{Context, bail, ensure};
     const FORMAT: &str = "檔案管理員分頁回覆格式不符";
@@ -592,20 +690,7 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
                 && matches!(*sort, "name" | "kind" | "size" | "modified"),
             FORMAT
         );
-        let (directory, directory_hex) = if dir.is_empty() {
-            (None, None)
-        } else {
-            ensure!(dir.len() < 2 * libc::PATH_MAX as usize && dir.len() % 2 == 0, FORMAT);
-            let mut bytes = Vec::with_capacity(dir.len() / 2);
-            let digit = |byte: u8| (byte as char).to_digit(16).context(FORMAT);
-            for pair in dir.as_bytes().chunks_exact(2) {
-                bytes.push((digit(pair[0])? * 16 + digit(pair[1])?) as u8);
-            }
-            ensure!(bytes.starts_with(b"/") && !bytes.contains(&0), FORMAT);
-            let raw = String::from_utf8_lossy(&bytes);
-            let directory_hex = matches!(raw, std::borrow::Cow::Owned(_)).then_some(*dir);
-            (Some(raw.into_owned()), directory_hex)
-        };
+        let (directory, directory_hex) = tab_directory(dir)?;
         tabs.push(FileTab {
             tab_id,
             position: tabs.len() + 1,
@@ -634,7 +719,12 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
 
 pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --file-tabs [--json]\n      agenticos --file-tabs focus|duplicate-id 分頁ID [--json]\n      agenticos --file-tabs move-id 分頁ID 新編號 [--json]\n      agenticos --file-tabs move 原編號 新編號\n      agenticos --file-tabs view list|icons|small-icons\n      agenticos --file-tabs sidebar 160..460|default\n      agenticos --file-tabs duplicate [分頁編號]\n      agenticos --file-tabs close|close-others|close-left|close-right 分頁編號\n      agenticos --file-tabs reopen";
+    const USAGE: &str = "用法  agenticos --file-tabs [--json]\n      agenticos --file-tabs closed [--json]\n      agenticos --file-tabs focus 分頁ID|first|last|previous|next|recent [--json]\n      agenticos --file-tabs duplicate-id|close-id|reopen-id 分頁ID [--json]\n      agenticos --file-tabs move-id 分頁ID 新編號|left|right|first|last [--json]\n      agenticos --file-tabs move 原編號 新編號\n      agenticos --file-tabs view list|icons|small-icons\n      agenticos --file-tabs sidebar 160..460|default\n      agenticos --file-tabs duplicate [分頁編號]\n      agenticos --file-tabs close|close-others|close-left|close-right 分頁編號\n      agenticos --file-tabs reopen";
+    match args {
+        [action] if action == "closed" => return closed_file_tabs(false),
+        [action, flag] if action == "closed" && flag == "--json" => return closed_file_tabs(true),
+        _ => {}
+    }
     let position = |value: &str| -> anyhow::Result<u8> {
         let index = value.parse::<usize>().context("分頁編號必須是整數")?;
         ensure!((1..=FILE_TAB_LIMIT).contains(&index), "分頁編號須介於 1 至 {FILE_TAB_LIMIT}");
@@ -645,7 +735,7 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
         ensure!(status == 0, "無法執行分頁操作，請確認桌面已解鎖且指定分頁或重開紀錄可用");
         Ok(())
     };
-    if args.first().is_some_and(|s|matches!(s.as_str(),"focus"|"move-id"|"duplicate-id")) {
+    if args.first().is_some_and(|s|matches!(s.as_str(),"focus"|"move-id"|"duplicate-id"|"close-id"|"reopen-id")) {
         use agenticos::desktop_controls::{file_tab_request,file_tab_confirmed};
         let json=args.last().is_some_and(|s|s=="--json");
         let (action,id,slot)=match &args[..args.len()-usize::from(json)] {
@@ -663,12 +753,28 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
         socket.take(65).read_to_string(&mut body)?;
         ensure!(body.len()<=64 && body.ends_with('\n'),"分頁回覆不完整");
         let fields:Vec<_>=body.trim_end().split('\t').collect();
-        let ["v1",actual,index,active @ ("0"|"1")]=fields[..] else {bail!("分頁回覆格式不符")};
+        let (actual,index,active,movement)=match fields[..] {
+            ["v1",actual,index,active @ ("0"|"1")] => (actual,index,active,None),
+            ["v3",actual,index,"1",before,count,selector] if action=="focus" && selector==id && request.starts_with('j') =>
+                (actual,index,"1",Some((before.parse::<u8>()?,count.parse::<u8>()?))),
+            ["v2",actual,index,active @ ("0"|"1"),before,count]
+                if action=="move-id" && matches!(slot,"left"|"right"|"first"|"last") =>
+                (actual,index,active,Some((before.parse::<u8>()?,count.parse::<u8>()?))),
+            _ => bail!("分頁回覆格式不符"),
+        };
         let mut result=serde_json::json!({"tab_id":actual,"position":index.parse::<u8>()?,
             "active":active=="1","execution_state":"state_verified","dispatched":true});
-        if action=="duplicate-id" {result["source_tab_id"]=id.into();}
+        if let Some((before,count))=movement {
+            if action=="focus" { result["selector"]=id.into(); }
+            result["previous_position"]=before.into();
+            result["tab_count"]=count.into();
+        }
+        if action=="close-id" {result["closed_tab_id"]=id.into();}
+        if matches!(action,"duplicate-id"|"reopen-id") {result["source_tab_id"]=id.into();}
         ensure!(file_tab_confirmed(&result,action,id,slot),"分頁結果未確認，請查閱分頁清單");
-        if json {println!("{result}");} else {println!("分頁 {actual} 位於第 {index} 個位置");}
+        if json {println!("{result}");}
+        else if action=="close-id" {println!("已關閉 {id}，目前分頁 {actual} 位於第 {index} 個位置");}
+        else {println!("分頁 {actual} 位於第 {index} 個位置");}
         return Ok(());
     }
     let json = match args {
@@ -1029,7 +1135,7 @@ pub(super) fn selected_files(args: &[String]) -> anyhow::Result<()> {
 
 pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders] [--json]";
+    const USAGE: &str = "用法  agenticos --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders | empty-files | no-extension | today | yesterday | this-week | last-week | this-month | last-month | hidden | links] [--json]";
     let (action, json) = match args {
         [] => ("status", false),
         [option] if option=="--help" || option=="-h" => {
@@ -1054,6 +1160,16 @@ pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
         "same-stem" => "stem",
         "files" => "files",
         "folders" => "dirs",
+        "empty-files" => "empty",
+        "today" => "today",
+        "yesterday" => "yday",
+        "this-week" => "week",
+        "last-week" => "pweek",
+        "this-month" => "mon",
+        "last-month" => "pmon",
+        "hidden" => "hidden",
+        "no-extension" => "noext",
+        "links" => "links",
         _ => bail!(USAGE),
     };
     let request = format!("s{wire}");
@@ -1090,15 +1206,200 @@ pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+struct BrowserStatus {
+    app: Option<&'static str>,
+    state: &'static str,
+    url_channel: bool,
+    width: Option<u16>,
+    height: Option<u16>,
+    #[serde(skip)]
+    label: &'static str,
+}
+
+fn read_browser_status() -> anyhow::Result<BrowserStatus> {
+    let socket = desktop_channel(b'u', b"status").map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let mut data = Vec::new();
+    socket.take(10).read_to_end(&mut data)?;
+    let [0, 1, service, state, channel, wh, wl, hh, hl] = data.as_slice() else {
+        anyhow::bail!("無法查詢瀏覽器，請確認桌面已解鎖且支援此功能");
+    };
+    let invalid = || anyhow::anyhow!("瀏覽器狀態無效");
+    let app = ["Chrome", "Netflix", "Spotify"].get(*service as usize).ok_or_else(invalid)?;
+    let (name, label) = [
+        ("closed", "已關閉"), ("starting", "啟動中"), ("streaming", "已收到畫面"),
+        ("closing", "關閉中"), ("failed", "連線失敗"),
+    ].get(*state as usize).ok_or_else(invalid)?;
+    let w = u16::from_be_bytes([*wh, *wl]);
+    let h = u16::from_be_bytes([*hh, *hl]);
+    anyhow::ensure!(*channel <= 1 && (*channel == 0 || (*service == 0 && matches!(*state, 1 | 2)))
+        && if *state == 2 { w > 0 && h > 0 } else { w == 0 && h == 0 }, invalid());
+    Ok(BrowserStatus {
+        app: (*state != 0).then_some(*app),
+        state: name,
+        url_channel: *channel == 1,
+        width: (w > 0).then_some(w),
+        height: (h > 0).then_some(h),
+        label,
+    })
+}
+
+pub(super) fn browser_status(args: &[String]) -> anyhow::Result<()> {
+    const HELP: &str = "用法  agenticos --browser-status [--wait] [--json]\n--wait 在啟動中等待首張畫面約 5 秒。收到畫面無法確認指定網頁已載入。";
+    let (mut json, mut wait) = (false, false);
+    for arg in args {
+        match arg.as_str() {
+            "--json" if !json => json = true,
+            "--wait" if !wait => wait = true,
+            "--help" if args.len() == 1 => {
+                println!("{HELP}");
+                return Ok(());
+            }
+            _ => anyhow::bail!("{HELP}"),
+        }
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut status = read_browser_status()?;
+    let original = status.app;
+    let mut delay = Duration::from_millis(50);
+    while wait && status.state == "starting" && status.app == original {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        std::thread::sleep(delay.min(remaining));
+        status = read_browser_status()?;
+        delay = (delay * 2).min(Duration::from_millis(400));
+    }
+    if json {
+        println!("{}", serde_json::to_string(&status)?);
+    } else {
+        let size = match (status.width, status.height) {
+            (Some(w), Some(h)) => format!(" · {w} × {h}"),
+            _ => String::new(),
+        };
+        println!("{} · {}{size}", status.app.unwrap_or("瀏覽器"), status.label);
+    }
+    Ok(())
+}
+
+// 兩次短查詢之間由 CLI 等待，避免占用桌面事件迴圈。
+fn browser_counters() -> anyhow::Result<[u64; 8]> {
+    let socket = desktop_channel(b'u', b"perf").map_err(|(_, e)| anyhow::Error::msg(e))?;
+    let mut data = Vec::new();
+    socket.take(67).read_to_end(&mut data)?;
+    anyhow::ensure!(data.len() == 66 && data.starts_with(&[0, 1]),
+        "請確認桌面已解鎖、支援瀏覽器取樣且已收到首張畫面");
+    let mut values = [0; 8];
+    for (value, bytes) in values.iter_mut().zip(data[2..].chunks_exact(8)) {
+        *value = u64::from_be_bytes(bytes.try_into()?);
+    }
+    anyhow::ensure!(values[0] <= 2 && values[3] <= 1, "瀏覽器取樣格式不符");
+    Ok(values)
+}
+
+pub(super) fn browser_performance(args: &[String]) -> anyhow::Result<()> {
+    const HELP: &str = "用法  agenticos --browser-performance [--json]  取樣一秒的影像更新與桌面重繪通知，非螢幕 FPS";
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        [flag] if flag == "--help" => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        _ => anyhow::bail!("{HELP}"),
+    };
+    let start = browser_counters()?;
+    std::thread::sleep(Duration::from_secs(1));
+    let end = browser_counters()?;
+    anyhow::ensure!(start[..2] == end[..2] && end[2] > start[2]
+        && (4..8).all(|i| end[i] >= start[i]), "瀏覽器工作階段已變更，請重新取樣");
+    let app = ["Chrome", "Netflix", "Spotify"][end[0] as usize];
+    let elapsed = end[2] - start[2];
+    let batches = end[4] - start[4];
+    let rectangles = end[5] - start[5];
+    let pixels = end[6] - start[6];
+    let redraws = end[7] - start[7];
+    if json {
+        println!("{}", serde_json::json!({
+            "app": app, "elapsed_ms": elapsed,
+            "visible_start": start[3] == 1, "visible_end": end[3] == 1,
+            "update_batches": batches, "rectangles": rectangles,
+            "updated_pixels": pixels, "redraw_notifications": redraws
+        }));
+    } else {
+        let visibility = match (start[3], end[3]) {
+            (0, 0) => "起訖皆隱藏",
+            (1, 1) => "起訖皆可見",
+            _ => "可見狀態變更",
+        };
+        println!("{app} · {elapsed} ms · {visibility}\n影像更新 {batches} 批 · {rectangles} 個矩形 · {pixels} 像素 · 桌面處理重繪通知 {redraws} 次");
+    }
+    Ok(())
+}
+
+fn browser_url(raw: &str) -> anyhow::Result<Url> {
+    let invalid = "請提供單一完整的 HTTP 或 HTTPS 網址，長度上限 4095 位元組，請勿夾帶帳號或密碼";
+    anyhow::ensure!(raw.len() <= 4095 && !raw.contains(['\\', ' '])
+        && !raw.chars().any(char::is_control) && raw.trim() == raw, invalid);
+    let url = Url::parse(raw).map_err(|_| anyhow::anyhow!(invalid))?;
+    anyhow::ensure!(matches!(url.scheme(), "https" | "http") && url.has_host()
+        && raw.get(url.scheme().len()..).is_some_and(|tail| tail.starts_with("://") && !tail.starts_with(":///"))
+        && url.username().is_empty() && url.password().is_none() && url.as_str().len() <= 4095, invalid);
+    Ok(url)
+}
+
+pub(super) fn browser_open(args: &[String]) -> anyhow::Result<()> {
+    const HELP: &str = "用法  agenticos --browser-open 網址 | --stdin | --tabs\n--tabs 從標準輸入讀取，每行一個 HTTP 或 HTTPS 網址，最多 16 筆、共 16384 位元組。accepted 只表示桌面已受理。";
+    let mut input = String::new();
+    let [arg] = args else { anyhow::bail!("{HELP}") };
+    let raw = match arg.as_str() {
+        "--help" => {
+            println!("{HELP}");
+            return Ok(());
+        }
+        "--tabs" => {
+            io::stdin().take(16385).read_to_string(&mut input)?;
+            anyhow::ensure!(input.len() <= 16384, "整批網址超過 16384 位元組");
+            &input
+        }
+        "--stdin" => {
+            io::stdin().take(4098).read_to_string(&mut input)?;
+            input.strip_suffix("\r\n").or_else(|| input.strip_suffix('\n')).unwrap_or(&input)
+        }
+        other => other,
+    };
+    if arg == "--tabs" {
+        let urls = raw.lines().map(browser_url).collect::<anyhow::Result<Vec<_>>>()?;
+        anyhow::ensure!((1..=16).contains(&urls.len()), "每批限 1 至 16 個網址");
+        // 整批檢查完才送出。桌面逐筆回覆，遇到拒絕就停，避免重試已開啟的分頁。
+        let mut accepted = 0;
+        for url in &urls {
+            if desktop_request(b'u', url.as_str().as_bytes()).is_err() {
+                break;
+            }
+            accepted += 1;
+        }
+        println!("{}", serde_json::json!({
+            "accepted": accepted == urls.len(), "accepted_count": accepted, "requested": urls.len()
+        }));
+        return Ok(());
+    }
+    let url = browser_url(raw)?;
+    desktop_request(b'u', url.as_str().as_bytes()).map_err(|(_, detail)| anyhow::anyhow!(detail))?;
+    println!("{}", serde_json::json!({"accepted":true}));
+    Ok(())
+}
+
 pub(super) fn clipboard_history(args: &[String]) -> anyhow::Result<()> {
-    const USAGE: &str = "用法  agenticos --clipboard-history [all | pinned | clear | clear-unpinned]
+    const USAGE: &str = "用法  agenticos --clipboard-history [all | pinned | unpinned | clear | clear-unpinned]
       agenticos --clipboard-history status [--json]
 查詢只顯示記錄開關、總筆數、釘選筆數與容量上限。開啟清單不會自動啟用記錄。";
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let action = match args.as_slice() {
         ["--help"] => { println!("{USAGE}"); return Ok(()); }
         [] => "",
-        [action @ ("all" | "pinned" | "clear" | "clear-unpinned")] => *action,
+        [action @ ("all" | "pinned" | "unpinned" | "clear" | "clear-unpinned")] => *action,
         ["status"] | ["status", "--json"] => {
             let socket = desktop_channel(b'c', b"status")
                 .map_err(|(_, error)| anyhow::Error::msg(error))?;
@@ -3511,6 +3812,7 @@ pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
         bail!("碼表回覆格式不符");
     };
     let elapsed_ms = elapsed.parse()?;
+    ensure!(elapsed_ms <= i64::MAX as u64, "碼表時間超出範圍");
     let mut reading = StopwatchReading {
         state: state.into(),
         elapsed_ms,
@@ -3526,6 +3828,7 @@ pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
         );
         reading.laps.push(StopwatchLap {
             lap: index + 1,
+            delta_ms: agenticos::stopwatch_control::lap_delta(reading.laps.last(), total_ms - previous),
             split_ms: total_ms - previous,
             total_ms,
         });
@@ -3545,9 +3848,9 @@ pub(super) fn stopwatch(args: &[String]) -> anyhow::Result<()> {
     } else {
         println!("STATE\tELAPSED_MS\n{state}\t{elapsed_ms}");
         if !reading.laps.is_empty() {
-            println!("LAP\tSPLIT_MS\tTOTAL_MS");
+            println!("LAP\tSPLIT_MS\tTOTAL_MS\tDELTA_MS");
             for lap in reading.laps {
-                println!("{}\t{}\t{}", lap.lap, lap.split_ms, lap.total_ms);
+                println!("{}\t{}\t{}\t{}", lap.lap, lap.split_ms, lap.total_ms, lap.delta_ms.map_or_else(|| "-".to_owned(), |d| format!("{d:+}")));
             }
         }
     }

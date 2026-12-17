@@ -12,9 +12,10 @@ use std::{
 const BYTES: usize = 256 * 1024;
 const LINES: usize = 16384;
 const MAX_EDITS: usize = 1024;
-const HELP: &str = "agenticos --text-diff [--context 0..20] [--hunks 1,3] [--ignore-case] [--whitespace exact|leading|trailing|edges|tabs2|tabs4|tabs8|collapse|all] [--output patch|added|removed|merged|ranges] [--json] 舊檔 新檔
+const HELP: &str = "agenticos --text-diff [--patch-path 專案相對路徑] [--context 0..20] [--hunks 1,3] [--ignore-case] [--whitespace exact|leading|trailing|edges|tabs2|tabs4|tabs8|collapse|all] [--output patch|added|removed|merged|ranges] [--json] 舊檔 新檔
 任一側可用 - 讀取標準輸入。每側限 UTF-8、256 KiB、16384 行。
---output 預設 patch，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文，ranges 以 JSONL 列出每段連續變更在兩份來源中的起始行與行數，不含內文。預設輸出統一格式差異，保留前後各 3 行。--hunks 指定要輸出的區塊編號，從 1 開始，可用 1-3,6 選取範圍，或用 !2-4 排除範圍。--hunks 也可用 changed:文字、added:文字、removed:文字 比對增刪行、新增行或刪除行，區分大小寫，命中時選取整個區塊，不搜尋前後文。前置 ! 可排除命中區塊。--ignore-case 以小寫比對，輸出保留原字形。--whitespace 預設 exact。leading 只忽略行首空白。tabs2、tabs4、tabs8 只比對行首縮排的欄數，Tab 前進到下一個 2、4 或 8 欄定位點，保留行內和行尾空白。trailing 忽略行尾空白，edges 忽略行首尾空白，collapse 將連續空格和 Tab 視為一個空格並忽略行尾空白，all 忽略所有半形空格與 Tab。
+--patch-path 僅供 patch 標頭使用，預設 text，不讀寫指定路徑。
+--output 預設 patch，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文，ranges 以 JSONL 列出每段連續變更在兩份來源中的起始行與行數，不含內文。預設輸出統一格式差異，保留前後各 3 行。--hunks 指定要輸出的區塊編號，從 1 開始，可用 1-3,6 選取範圍，或用 !2-4 排除範圍。--hunks 也可用 changed:文字、added:文字、removed:文字 比對增刪行、新增行或刪除行，區分大小寫，命中時選取整個區塊，不搜尋前後文。old:2-5,8 依原文刪除行號、new:3-6 依新版新增行號選取完整區塊，從 1 起算。kind:insert、kind:delete、kind:replace 分別選取含純插入、純刪除、替換的區塊。連續變更中同時有增刪行即為替換。前置 ! 可排除命中區塊。--ignore-case 以小寫比對，輸出保留原字形。--whitespace 預設 exact。leading 只忽略行首空白。tabs2、tabs4、tabs8 只比對行首縮排的欄數，Tab 前進到下一個 2、4 或 8 欄定位點，保留行內和行尾空白。trailing 忽略行尾空白，edges 忽略行首尾空白，collapse 將連續空格和 Tab 視為一個空格並忽略行尾空白，all 忽略所有半形空格與 Tab。
 忽略空白時也忽略 CRLF 與 LF 差異，保留原文的相同行。只比較，不修改檔案。";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,18 +162,15 @@ fn keys<'a>(lines: &[&'a str], mode: &str, ignore_case: bool) -> Vec<(bool, usiz
 
 #[cfg(test)]
 pub(crate) fn compare(left: &str, right: &str, context: usize) -> Result<Value> {
-    compare_selected(left, right, context, None, "exact", "patch", false)
+    compare_selected(left, right, context, None, "exact", "patch", false, None)
 }
 
 // 先檢查範圍，再走訪已配置的區塊。排除模式也不能重複指定同一編號。
-fn select_hunks(count: usize, selection: Option<&str>) -> Result<Vec<bool>> {
-    let Some(list) = selection else { return Ok(vec![true; count]) };
-    let list = list.trim();
-    let (exclude, fields) = list.strip_prefix('!').map_or((false, list), |rest| (true, rest));
+fn numbered_ranges(count: usize, fields: &str, exclude: bool, kind: &str) -> Result<Vec<bool>> {
     let mut selected = vec![exclude; count];
     let number = |text: &str| -> Result<usize> {
-        let n = text.trim().parse::<usize>().context("區塊須為正整數或連續範圍，例如 1-3,6")?;
-        ensure!((1..=count).contains(&n), "區塊 {n} 不存在，共 {count} 處變更");
+        let n = text.trim().parse::<usize>().with_context(|| format!("{kind}須為正整數或連續範圍，例如 1-3,6"))?;
+        ensure!((1..=count).contains(&n), "{kind} {n} 不存在，上限為 {count}");
         Ok(n)
     };
     for field in fields.split(',') {
@@ -183,9 +181,9 @@ fn select_hunks(count: usize, selection: Option<&str>) -> Result<Vec<bool>> {
                 (n, n)
             }
         };
-        ensure!(first <= last, "區塊範圍起點不可大於終點");
+        ensure!(first <= last, "{kind}範圍起點不可大於終點");
         for n in first..=last {
-            ensure!(selected[n - 1] == exclude, "區塊編號 {n} 重複");
+            ensure!(selected[n - 1] == exclude, "{kind} {n} 重複");
             selected[n - 1] = !exclude;
         }
     }
@@ -198,11 +196,34 @@ fn matching_hunks(
     selection: Option<&str>,
 ) -> Result<Vec<bool>> {
     let Some((scope, needle)) = selection.and_then(|value| value.split_once(':')) else {
-        return select_hunks(hunks.len(), selection);
+        let Some(list) = selection.map(str::trim) else { return Ok(vec![true; hunks.len()]) };
+        let (exclude, fields) = list.strip_prefix('!').map_or((false, list), |rest| (true, rest));
+        return numbered_ranges(hunks.len(), fields, exclude, "區塊");
     };
     let exclude = scope.starts_with('!');
     let scope = scope.strip_prefix('!').unwrap_or(scope);
-    ensure!(matches!(scope, "changed" | "added" | "removed"), "請使用 changed、added 或 removed 搜尋變更");
+    if scope == "kind" {
+        let expected = match needle {
+            "insert" => (true, false),
+            "delete" => (false, true),
+            "replace" => (true, true),
+            _ => anyhow::bail!("kind 請指定 insert、delete 或 replace"),
+        };
+        // 以未變更的行切開各段，避免前後文把不同位置的插入與刪除誤判為替換。
+        return Ok(hunks.iter().map(|h| {
+            let found = edits[h.clone()].split(|op| *op == Edit::Keep).any(|run| {
+                (run.contains(&Edit::Add), run.contains(&Edit::Remove)) == expected
+            });
+            found != exclude
+        }).collect());
+    }
+    // 排除作用在整個區塊，不能先反轉行號，否則多行變更可能再次命中。
+    let numbers = match scope {
+        "old" => Some(numbered_ranges(left.len(), needle, false, "原文行號")?),
+        "new" => Some(numbered_ranges(right.len(), needle, false, "新版行號")?),
+        "changed" | "added" | "removed" => None,
+        _ => anyhow::bail!("請使用 changed、added、removed、old、new 或 kind 搜尋變更"),
+    };
     ensure!(!needle.is_empty() && !needle.contains(['\r', '\n', '\0']), "請提供非空的單行搜尋文字");
     let mut flags = Vec::with_capacity(hunks.len());
     let (mut old, mut new, mut pos) = (0, 0, 0);
@@ -212,9 +233,11 @@ fn matching_hunks(
         let mut found = false;
         for edit in &edits[h.clone()] {
             if !found {
-                found = match edit {
-                    Edit::Add if scope != "removed" => right[new].contains(needle),
-                    Edit::Remove if scope != "added" => left[old].contains(needle),
+                found = match (edit, &numbers) {
+                    (Edit::Add, Some(lines)) if scope == "new" => lines[new],
+                    (Edit::Remove, Some(lines)) if scope == "old" => lines[old],
+                    (Edit::Add, None) if scope != "removed" => right[new].contains(needle),
+                    (Edit::Remove, None) if scope != "added" => left[old].contains(needle),
                     _ => false,
                 };
             }
@@ -237,10 +260,19 @@ struct ChangeRange {
 }
 
 pub(crate) fn compare_selected(
-    left: &str, right: &str, context: usize, selection: Option<&str>, whitespace: &str, output: &str, ignore_case: bool,
+    left: &str, right: &str, context: usize, selection: Option<&str>, whitespace: &str, output: &str, ignore_case: bool, patch_path: Option<&str>,
 ) -> Result<Value> {
     use Edit::*;
     ensure!(context <= 20, "前後行數須介於 0 到 20");
+    ensure!(patch_path.is_none() || output == "patch", "只有 patch 格式可指定路徑");
+    let path = patch_path.unwrap_or("text");
+    ensure!(
+        path.len() <= 1024
+            && !path.chars().any(|c| c.is_control() || matches!(c, '\\' | '"' | ':' | '\u{2028}' | '\u{2029}'))
+            && path.split('/').all(|part| !part.is_empty() && part.trim() == part
+                && !part.ends_with('.') && !part.eq_ignore_ascii_case(".git")),
+        "請使用有效的 Git 專案相對路徑"
+    );
     let merged = output == "merged";
     let side = match output {
         "patch" | "merged" | "ranges" => None,
@@ -272,7 +304,7 @@ pub(crate) fn compare_selected(
     let (mut removed, mut added, mut count) = (0, 0, 0);
     let mut patch = String::new();
     if output == "patch" && selected.iter().any(|&include| include) {
-        patch.push_str("--- a/text\n+++ b/text\n");
+        writeln!(patch, "--- a/{path}\n+++ b/{path}")?;
     }
     let mut copied = 0;
     let (mut old, mut new, mut pos) = (0, 0, 0);
@@ -400,6 +432,7 @@ pub fn cli(args: &[String]) -> Result<()> {
     let mut whitespace = None;
     let mut ignore_case = false;
     let mut output = None;
+    let mut patch_path = None;
     let mut json = false;
     let mut options = true;
     let mut it = args.iter().map(String::as_str);
@@ -411,6 +444,7 @@ pub fn cli(args: &[String]) -> Result<()> {
             }
             "--" if options => options = false,
             "--json" if options => json = true,
+            "--patch-path" if options && patch_path.is_none() => patch_path = Some(it.next().context(HELP)?),
             "--output" if options && output.is_none() => output = Some(it.next().context(HELP)?),
             "--ignore-case" if options && !ignore_case => ignore_case = true,
             "--whitespace" if options && whitespace.is_none() => whitespace = Some(it.next().context(HELP)?),
@@ -430,7 +464,7 @@ pub fn cli(args: &[String]) -> Result<()> {
     ensure!(a != "-" || b != "-", "標準輸入只能使用一次");
     let context = context.unwrap_or(3);
     ensure!(context <= 20, "前後行數須介於 0 到 20");
-    let result = compare_selected(&read(a, BYTES)?, &read(b, BYTES)?, context, selection, whitespace.unwrap_or("exact"), output.unwrap_or("patch"), ignore_case)?;
+    let result = compare_selected(&read(a, BYTES)?, &read(b, BYTES)?, context, selection, whitespace.unwrap_or("exact"), output.unwrap_or("patch"), ignore_case, patch_path)?;
     if json {
         println!("{result}");
     } else {

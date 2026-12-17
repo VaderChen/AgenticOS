@@ -16,6 +16,14 @@ button:disabled{opacity:.5;cursor:default}
 label{display:block;font-weight:600;font-size:.92em;margin:.75em 0 .35em}
 input,textarea,code{font:14px/1.5 ui-monospace,Menlo,monospace}
 input,textarea{display:block;width:100%}
+[hidden]{display:none!important}
+#pick{position:relative;cursor:pointer}
+#pick:focus-within{outline:2px solid var(--accent);outline-offset:1px}
+#file{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+#fileName{overflow-wrap:anywhere;flex:1;min-width:7em}
+#browse{border:1px solid var(--line);border-radius:.45em;padding:.3em .7em}
+#expected{height:4.2em;resize:vertical}
+progress{width:100%;accent-color:var(--accent)}
 textarea{resize:vertical;height:clamp(6em,21vh,18em)}
 .actions{margin:.75em 0}
 #status{flex:1;min-width:8em;font-size:.93em;overflow-wrap:anywhere}
@@ -29,12 +37,14 @@ small{display:block;margin-top:.7em;opacity:.8}
 @media(max-width:520px){code{order:1;flex-basis:100%}.row button{margin-left:auto}body{padding:.7em}}
 </style></head>
 <body><main><form id="form">
-<header><h1 id="title"></h1><select id="format"><option value="utf8">UTF-8</option><option value="hex">Hex</option><option value="base64">Base64</option><option value="base64url">Base64URL</option><option value="base32">Base32</option><option value="base32hex">Base32hex</option><option value="base58">Base58 (≤ 4096 B)</option><option value="ascii85">ASCII85 (Adobe)</option><option value="base85">Base85 (Git)</option><option value="z85">Z85 (ZeroMQ)</option></select><button type="button" id="clear"></button></header>
+<header><h1 id="title"></h1><select id="format"><option id="fileOption" value="file"></option><option selected value="utf8">UTF-8</option><option value="hex">Hex</option><option value="base64">Base64</option><option value="base64url">Base64URL</option><option value="base32">Base32</option><option value="base32hex">Base32hex</option><option value="base58">Base58 (≤ 4096 B)</option><option value="ascii85">ASCII85 (Adobe)</option><option value="base85">Base85 (Git)</option><option value="z85">Z85 (ZeroMQ)</option></select><button type="button" id="clear"></button></header>
 <label for="source" id="sourceLabel"></label>
 <textarea spellcheck="false" autocapitalize="off" id="source" aria-describedby="hint"></textarea>
+<div class="row" id="pick" hidden><span id="browse"></span><span id="fileName"></span><input id="file" type="file" aria-labelledby="browse" aria-describedby="fileName hint"></div>
 <label for="expected" id="expectedLabel"></label>
-<input id="expected" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="SHA-256 / CRC-32">
-<div class="actions"><button id="run" type="submit"></button><output id="status" role="status"></output></div>
+<textarea id="expected" rows="1" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="SHA-256 / CRC-32 / SHA256SUMS"></textarea>
+<progress id="progress" hidden></progress>
+<div class="actions"><button id="run" type="submit"></button><button type="button" id="cancel" hidden></button><output id="status" role="status"></output></div>
 </form>
 <div class="row"><strong>SHA-256</strong><code id="sha256">—</code><button id="copySha" disabled></button></div>
 <div class="row"><strong>CRC-32</strong><code id="crc32">—</code><button id="copyCrc" disabled></button></div>

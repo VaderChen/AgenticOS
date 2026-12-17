@@ -1047,6 +1047,20 @@ void text_editor_delete(bool backward) {
   }
   replace("",0,begin,end);
 }
+bool text_editor_share_selection(char *out,size_t capacity) {
+  if (!text_editor_has_selection() || find_field()) return false;
+  size_t start=selection_begin(),n=selection_end()-start;
+  if (!n || n>=capacity) return false;
+  memcpy(out,edit.text+start,n);
+  out[n]=0;
+  return true;
+}
+bool text_editor_receive_text(const char *text,bool drop) {
+  if (!text_editor_editing() || find_field() || !*text) return false;
+  size_t begin=selection_begin(),end=selection_end(),n=strlen(text);
+  if (n>LIMIT-(edit.length-(end-begin))) return false;
+  return !drop || replace(text,n,begin,end);
+}
 void text_editor_copy(bool cut) {
   if (!text_editor_has_selection()) return;
   struct FindInput *field = find_field();
@@ -1910,4 +1924,8 @@ void text_editor_draw(int w,int h) {
       control_action(r.x,r.y,r.w,icons[choice],tr(labels[choice]),edit.decision==choice);
     }
   }
+}
+
+const char *text_editor_share_source(void) {
+  return edit.text && !edit.dirty && !edit.operation && !edit.prompt ? edit.origin : NULL;
 }

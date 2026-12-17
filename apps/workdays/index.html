@@ -59,9 +59,20 @@ p{margin:8px 0}
 #streaks strong{color:var(--accent)}
 #planner{margin-bottom:12px}
 #planner label,#leave-dates{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0}
+#planner .required-dates:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:8px}
+#planner .required-dates label{display:block;min-width:0;margin:0}
+.required-dates input{min-width:0;max-width:100%}
+#leave-required{width:auto;margin:0;accent-color:var(--accent)}
 #leave-result{font-variant-numeric:tabular-nums}
 #leave-result button{color:var(--accent)}
 #leave-result strong{font-size:1rem}
+#weekday-report{margin:12px 0}
+#weekday-report summary{color:var(--accent);font-weight:600;cursor:pointer}
+#weekday-report table{width:100%;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums;margin-top:8px;table-layout:fixed;overflow-wrap:anywhere}
+#weekday-report th,#weekday-report td{border-bottom:1px solid var(--line);padding:5px 2px}
+#weekday-report th:first-child{text-align:left}
+#weekday-report thead{font-size:.85rem}
+#weekday-report .changed{color:var(--accent);font-weight:700}
 </style></head>
 <body><main>
 <header><h1 data-t="0"></h1><select id="mode"><option value="range" data-t="1"></option><option value="offset" data-t="2"></option></select></header>
@@ -106,10 +117,18 @@ p{margin:8px 0}
 <div id="streaks"></div>
 <details id="planner"><summary></summary>
 <label><span></span><select id="leave-budget"></select></label>
+<div class="required-dates" hidden>
+<label><span></span><input type="date" id="leave-first"></label>
+<label><span></span><input type="date" id="leave-last"></label>
+</div>
+<label><span></span><textarea id="leave-exclude" rows="1" maxlength="14000" placeholder="YYYY-MM-DD, YYYY-MM-DD"></textarea></label>
 <div id="leave-result" aria-live="polite"></div></details>
+<details id="weekday-report"><summary></summary>
+<table><thead><tr></tr></thead><tbody></tbody></table></details>
 <details id="monthly"><summary id="period-label" data-t="28"></summary>
 <nav><select id="grouping" aria-labelledby="period-label">
 <option value="month" data-t="23"></option><option value="week" data-t="29"></option>
+<option value="quarter" data-t="32"></option><option value="year" data-t="34"></option>
 </select><p id="period-note" data-t="24"></p></nav>
 <div id="ordinal"><label for="direction"></label><select id="direction"></select><select id="rank" hidden></select></div>
 <table><thead><tr><th scope="col" id="period-heading" data-t="25"></th><th scope="col" data-t="11"></th><th scope="col" data-t="12"></th><th scope="col" data-t="13"></th></tr></thead>

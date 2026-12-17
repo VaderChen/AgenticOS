@@ -61,6 +61,35 @@ p:empty{display:none}
  .row div{grid-column:1/4;display:flex;align-items:center;justify-content:space-between}
  .row:not(:first-child) span{position:static;width:auto;height:auto;clip-path:none}
 }
+#inventory{display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--ink)}
+#inventory input{width:17px;height:17px;min-height:0;accent-color:var(--blue)}
+#rows:not(.stock) .pantry,[hidden]{display:none!important}
+#rows.stock .buy{color:var(--danger)}
+#rows.stock .buy[data-enough=true]{color:var(--sub)}
+#capacity,#budget{color:var(--blue);font-weight:600;overflow-wrap:anywhere}
+#budget{text-align:right}
+#budget[data-partial=true]{color:var(--sub)}
+#rows:not(.stock) .pricing,.row:not(.priced) .pricing{display:none}
+@container(min-width:561px){
+ .row .pricing{grid-row:3}
+ .row label.pricing{grid-column:3}
+ .row div.pricing{grid-column:4}
+}
+@container(max-width:560px){
+ .row label.pricing{grid-column:1/4}
+}
+#notice:empty{display:none}
+footer{justify-content:flex-end}
+#notice{margin-right:auto}
+@container(min-width:561px){
+ #rows.stock .row{grid-template-columns:1.55fr 1fr 1fr 1.1fr 38px;border-top:1px solid var(--line);padding-top:10px}
+ #rows.stock .row button{grid-area:1/5}
+ #rows.stock .row span{position:static;clip-path:none;width:auto;height:auto}
+ #rows.stock .row .pantry{grid-row:2}
+}
+@container(max-width:560px){
+ #rows.stock label.pantry{grid-column:1/4}
+}
 </style>
 <main>
 <header><h1></h1><button id="clear"></button></header>
@@ -71,14 +100,15 @@ p:empty{display:none}
 <aside><span id="ratio"></span><output id="factor" for="from to"></output></aside>
 </section>
 <section>
-<div class="spread"><h2></h2><span id="count"></span></div>
-<div id="rows"></div>
-<button id="add"></button>
+<div class="spread"><h2></h2><label id="inventory"><input id="stock" type="checkbox"><span id="stockTitle"></span></label><span id="count"></span></div>
+<p id="stockGuide" hidden></p><div id="rows"></div>
+<div class="spread"><button id="add"></button><p role="status" id="capacity"></p></div>
+<p id="budget" role="status"></p>
 <p id="guide"></p>
 <details><summary></summary><textarea id="paste" rows="4"></textarea><button id="append"></button></details>
 <p id="error" role="alert"></p>
 </section>
-<footer><span id="notice" role="status"></span><button class="primary" id="copy"></button></footer>
+<footer><span id="notice" role="status"></span><button id="shopping" hidden></button><button class="primary" id="copy"></button></footer>
 <textarea id="fallback" readonly hidden></textarea>
 </main>
 </html>

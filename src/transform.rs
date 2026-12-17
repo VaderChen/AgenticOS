@@ -5,6 +5,7 @@ mod filter;
 mod group;
 mod rank;
 mod slice;
+mod validate;
 pub(crate) mod text_lines;
 use crate::{store::Observation, tool_outcome::ToolOutcome, tool_result::validate_pointer};
 use anyhow::{Context, Result, bail, ensure};
@@ -22,20 +23,23 @@ use std::{
 
 const LIMIT: usize = 256 * 1024;
 const HELP: &str = r#"agenticos --transform '步驟 JSON 陣列' [檔案|-]
+agenticos --transform --check '步驟 JSON 陣列'
+--check 只檢查設定並回傳 JSON，不讀輸入、不執行轉換。
 依序執行 1 到 8 步本機文字轉換。預設讀取標準輸入，輸入和各步結果最多 256 KiB。
 slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。
 pluck 以 pointer 從每筆取出單一值為 JSON 陣列，可選 from（array 或 jsonl）與 rows_pointer。lines=true 改為每行一個純量，拒絕內含換行的字串。
 dedup 用 fields（各含 name 與 pointer）依純量欄位組合去重，keep 選 first（預設）或 last，依保留列的原順序輸出完整紀錄，支援 from 與 rows_pointer。
-group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，distinct_pointer 指定組內純量路徑，另回傳 distinct_count（null 算一種），include_rows 為 true 時另以 rows 陣列保留每組完整原列，支援 from 與 rows_pointer。
-rank 依 pointer 取數值最高的 limit 筆（1 至 4096），ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。
+group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，stats_pointer 指定數值路徑，另回傳 stats（count、non_numeric、min、max、mean，非數值不轉型，缺欄報錯），distinct_pointer 指定組內純量路徑，另回傳 distinct_count（null 算一種），include_rows 為 true 時另以 rows 陣列保留每組完整原列，支援 from 與 rows_pointer。
+rank 依 pointer 取數值最高的 limit 筆（1 至 4096），選填 group_pointer 按純量分組各取 limit 筆，依組別首次出現順序平鋪，合計最多 4096 筆，ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。
 filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。
 project 從 JSON 陣列逐筆取欄，輸出物件陣列。from 可選 array（預設）或 jsonl，fields 指定 1 到 16 個不重名的欄位，各含 name 和相對每筆的 JSON Pointer。
 rows_pointer 可指定陣列的 JSON Pointer，例如 /data/items。JSONL 逐行展開陣列並依序合併。
 例  agenticos --transform '[{"op":"project","fields":[{"name":"名稱","pointer":"/user/name"}]}]' rows.json
 lines 以 start、end 指定含首尾的行號（從 1 開始），contains 搜尋單行字面文字，before、after 各最多 100 行，ignore_case 忽略大小寫，numbered 加上行號。
-text_diff 的 hunks 也可用 changed:文字、added:文字、removed:文字 比對增刪行、新增行或刪除行，區分大小寫，命中時選取整個區塊，不搜尋前後文。前置 ! 可排除命中區塊。text_diff 以 right 指定新版，ignore_case 為 true 時忽略大小寫，context 預設 3，whitespace 可選 exact、leading、trailing、edges、tabs2、tabs4、tabs8、collapse 或 all（leading 忽略行首空白，tabs2/4/8 以定位點欄數比較縮排），可用 hunks 字串選取區塊（1-3,6）或排除區塊（!2-4），output 預設 patch 輸出統一格式差異，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文，ranges 以 JSONL 列出連續變更位置與兩側行數。text_patch 以 patch 指定差異，輸出新版。加上 reverse=true 則由新版還原原文。
+text_diff 輸出 patch 時可用 patch_path 指定 Git 專案相對路徑，只寫入標頭。
+text_diff 的 hunks 也可用 changed:文字、added:文字、removed:文字 比對增刪行、新增行或刪除行，區分大小寫，命中時選取整個區塊，不搜尋前後文。old:2-5,8 依原文刪除行號、new:3-6 依新版新增行號選取完整區塊，從 1 起算。kind:insert、kind:delete、kind:replace 分別選取含純插入、純刪除、替換的區塊。連續變更中同時有增刪行即為替換。前置 ! 可排除命中區塊。text_diff 以 right 指定新版，ignore_case 為 true 時忽略大小寫，context 預設 3，whitespace 可選 exact、leading、trailing、edges、tabs2、tabs4、tabs8、collapse 或 all（leading 忽略行首空白，tabs2/4/8 以定位點欄數比較縮排），可用 hunks 字串選取區塊（1-3,6）或排除區塊（!2-4），output 預設 patch 輸出統一格式差異，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文，ranges 以 JSONL 列出連續變更位置與兩側行數。text_patch 以 patch 指定差異，輸出新版。加上 reverse=true 則由新版還原原文。
 table_join 以 from、to、lookup_format、join 物件和 lookup 對照表合併。
-regex_values 和 regex_unique 以 pattern、group 字串擷取群組值陣列，後者依首次出現順序去重。regex_frequency 用 pattern、group 字串（0、群組編號或名稱）統計出現次數，回傳 value、count 陣列。regex_csv 以 pattern 依群組順序擷取含欄名的 CSV。regex_records 以 pattern 擷取所有捕獲群組為 JSON 物件陣列。regex_split 切分為 JSON 字串陣列，regex_format 用 pattern 和 template 擷取符合內容並以換行串接，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行）。四者皆需 pattern，可選 flags（ims）。
+regex_values 和 regex_unique 以 pattern、group 字串擷取群組值陣列，後者依首次出現順序去重。regex_frequency 用 pattern、group 字串（0、群組編號或名稱）統計出現次數，回傳 value、count 陣列。regex_csv 以 pattern 依群組順序擷取含欄名的 CSV。regex_records 以 pattern 擷取所有捕獲群組為 JSON 物件陣列。regex_split 切分為 JSON 字串陣列，regex_format 用 pattern 和 template 擷取符合內容並以換行串接，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行），before_context 和 after_context 分別覆寫前文與後文行數（各 0 至 20）。四者皆需 pattern，可選 flags（imsl，l 以純文字搜尋和取代）。
 json_find_key 以 key 指定完整鍵名，遞迴列出所有相符的路徑與原值。
 coalesce 依 pointers（1 至 16 個 JSON Pointer）選首個存在且非 null 的值，保留 JSON 型別。skip_empty=true 也跳過空字串、空陣列和空物件。全缺時預設失敗，可用 default_json 字串指定 JSON 預設值。省略 from 處理整份輸入，指定 array 或 jsonl 則逐列選值，可用 rows_pointer。
 collect 的 items 指定 1 至 16 項，各用 pointer 取值，依序組成陣列。每項都加不同的 name 則組成物件。從 JSON 字串內再取值可加 json_pointer。collect 的 items 及 project、group_count、dedup 的 fields 每欄可改用 pointers 陣列依序取首個非 null 值，支援 skip_empty 和 default_json，不能與 pointer 混用。
@@ -49,7 +53,7 @@ json_patch 以 right 指定目標並產生 JSON Patch，json_apply 套用操作�
 text_lines 逐行整理，mode 可用 asc、desc（自然排序）、unique、duplicates（保序去重、只取重複）、reverse、trim、nonblank。
 table_query 以 from、to 與 query 物件查詢，可用 {"header":true,"unpivot":[2,3]} 將指定欄轉列，詳見 --table --help。
 table 以 from 和 to 指定 csv、tsv、json、records（JSON 物件陣列），action 可用 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left、trim（首尾空白）、drop_blank_rows（全空列）、drop_blank_columns（全空欄）、clean（三項整理）。uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將英數轉半形，fullwidth 將英數轉全形。填滿保留首列欄名。
-支援 select（pointer）、codec（from、to，含 xml-text、codepoints、unicode-escape、utf16le-hex、utf16be-hex、binary、octal、json-bytes、hex-array、hex-escape、hexdump、base58、ascii85、base85、z85 和 quoted-printable）、json（mode 為 compact、pretty、from-jsonc、sort、flat、flat-deep、sort-asc、sort-desc、transpose、to-columns、from-columns、entries、from-entries、strip-nulls、strip-nulls-jsonl、camel-keys、snake-keys、camel-keys-jsonl、snake-keys-jsonl、pascal-keys、kebab-keys、constant-keys、pascal-keys-jsonl、kebab-keys-jsonl、constant-keys-jsonl、reverse、reverse-jsonl、unique、unique-jsonl、frequency、frequency-jsonl、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
+支援 select（pointer）、codec（from、to，含 xml-text、codepoints、unicode-escape、utf16le-hex、utf16be-hex、binary、octal、json-bytes、hex-array、hex-escape、hexdump、base58、ascii85、base85、z85、mime-subject 和 quoted-printable）、json（mode 為 compact、pretty、from-jsonc、sort、flat、flat-deep、number-range、percentiles、sort-asc、sort-desc、argsort-asc、argsort-desc、transpose、to-matrix、from-matrix、to-columns、from-columns、entries、from-entries、strip-nulls、strip-nulls-jsonl、camel-keys、snake-keys、camel-keys-jsonl、snake-keys-jsonl、pascal-keys、kebab-keys、constant-keys、pascal-keys-jsonl、kebab-keys-jsonl、constant-keys-jsonl、reverse、reverse-jsonl、unique、unique-jsonl、frequency、frequency-jsonl、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
 例  agenticos --transform '[{"op":"select","pointer":"/stdout"},{"op":"sha256"}]' result.json"#;
 
 #[derive(Deserialize)]
@@ -64,6 +68,7 @@ enum Step {
     TextLines { mode: String },
     Slice(slice::Slice),
     Rank {
+        group_pointer: Option<String>,
         #[serde(default)]
         from: RowSource,
         #[serde(default)]
@@ -104,6 +109,7 @@ enum Step {
     },
     GroupCount {
         distinct_pointer: Option<String>,
+        stats_pointer: Option<String>,
         #[serde(default)]
         include_rows: bool,
         #[serde(default)]
@@ -120,6 +126,7 @@ enum Step {
         fields: Vec<Field>,
     },
     TextDiff {
+        patch_path: Option<String>,
         output: Option<String>,
         hunks: Option<String>,
         whitespace: Option<String>,
@@ -182,6 +189,8 @@ enum Step {
         from: String,
         to: String,
     },
+    #[serde(skip)]
+    PreparedRegex(Box<crate::regex_lab::Prepared>),
     RegexValues {
         pattern: String,
         #[serde(default)]
@@ -217,6 +226,8 @@ enum Step {
         flags: String,
         #[serde(default)]
         context: usize,
+        before_context: Option<usize>,
+        after_context: Option<usize>,
     },
     RegexSplit {
         pattern: String,
@@ -259,41 +270,43 @@ struct Lines {
 }
 
 impl Lines {
+    fn validate(&self) -> Result<()> {
+        let start = self.start.unwrap_or(1);
+        let end = self.end.unwrap_or(usize::MAX);
+        ensure!(
+            start > 0 && end >= start,
+            InvalidSetting(if start == 0 { "start" } else { "end" }, "行號從 1 開始，結束行不可早於起始行".into())
+        );
+        ensure!(
+            self.before <= 100 && self.after <= 100,
+            InvalidSetting(if self.before > 100 { "before" } else { "after" }, "前後文各最多 100 行".into())
+        );
+        match &self.contains {
+            Some(value) => {
+                ensure!(
+                    !value.is_empty() && !value.contains(['\r', '\n']),
+                    InvalidSetting("contains", "請提供非空的單行搜尋文字".into())
+                );
+            }
+            None => {
+                ensure!(
+                    !self.ignore_case && self.before == 0 && self.after == 0,
+                    InvalidSetting("contains", "大小寫與前後文選項需要 contains".into())
+                );
+            }
+        }
+        Ok(())
+    }
+
     fn extract(&self, input: &str) -> Result<String> {
         use std::collections::VecDeque;
         use std::fmt::Write as _;
 
         let start = self.start.unwrap_or(1);
         let end = self.end.unwrap_or(usize::MAX);
-        ensure!(
-            start > 0 && end >= start,
-            "行號從 1 開始，結束行不可早於起始行"
-        );
-        ensure!(
-            self.before <= 100 && self.after <= 100,
-            "前後文各最多 100 行"
-        );
-        let needle = match &self.contains {
-            Some(value) => {
-                ensure!(
-                    !value.is_empty() && !value.contains(['\r', '\n']),
-                    "請提供非空的單行搜尋文字"
-                );
-                Some(if self.ignore_case {
-                    value.to_lowercase()
-                } else {
-                    value.clone()
-                })
-            }
-            None => {
-                ensure!(
-                    !self.ignore_case && self.before == 0 && self.after == 0,
-                    "大小寫與前後文選項需要 contains"
-                );
-                None
-            }
-        };
-
+        let needle = self.contains.as_ref().map(|value| {
+            if self.ignore_case { value.to_lowercase() } else { value.clone() }
+        });
         let mut output = String::new();
         let mut emit = |number: usize, line: &str| -> Result<()> {
             if self.numbered {
@@ -379,9 +392,14 @@ pub(crate) fn select_raw<'a>(input: &'a str, pointer: &str) -> Result<&'a str> {
     lookup(serde_json::from_str(input)?, &path)
 }
 
-fn pointer_path(pointer: &str) -> Result<Vec<String>> {
+fn check_path(pointer: &str) -> Result<()> {
     validate_pointer(pointer)?;
     ensure!(pointer.matches('/').count() <= 32, "JSON 路徑最多 32 層");
+    Ok(())
+}
+
+fn pointer_path(pointer: &str) -> Result<Vec<String>> {
+    check_path(pointer)?;
     Ok(pointer
         .split('/')
         .skip(1)
@@ -536,12 +554,9 @@ impl<'a> Rows<'a> {
     }
 
     fn columns(fields: Vec<Field>) -> Result<Vec<(String, coalesce::Selector)>> {
-        ensure!((1..=16).contains(&fields.len()), "請指定 1 到 16 個欄位");
         let mut columns = Vec::with_capacity(fields.len());
         for field in fields {
-            ensure!(!field.name.trim().is_empty(), "輸出欄名不可空白");
             let name = serde_json::to_string(&field.name)?;
-            ensure!(!columns.iter().any(|(key, _)| *key == name), "輸出欄名不可重複");
             columns.push((name, field.selector));
         }
         Ok(columns)
@@ -649,9 +664,53 @@ fn result_text(mut result: Value) -> Result<String> {
     }
 }
 
+// 預檢只公開程式指定的欄名，詳細訊息仍供命令列顯示。
+#[derive(Debug)]
+pub(crate) struct InvalidSetting(pub(crate) &'static str, pub(crate) String);
+
+impl fmt::Display for InvalidSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+impl std::error::Error for InvalidSetting {}
+
+pub(crate) fn setting<T>(field: &'static str, result: Result<T>) -> Result<T> {
+    result.map_err(|err| InvalidSetting(field, err.to_string()).into())
+}
+
+impl Step {
+    fn prepare(self) -> Result<Self> {
+        use crate::regex_lab::{Transform, prepare};
+        use Step::*;
+        let (pattern, flags, mode) = match self {
+            RegexValues { pattern, flags, group } => (pattern, flags, Transform::Values(group, false)),
+            RegexUnique { pattern, flags, group } => (pattern, flags, Transform::Values(group, true)),
+            RegexFrequency { pattern, flags, group } => (pattern, flags, Transform::Frequency(group)),
+            RegexCsv { pattern, flags } => (pattern, flags, Transform::Csv),
+            RegexRecords { pattern, flags } => (pattern, flags, Transform::Records),
+            RegexSplit { pattern, flags } => (pattern, flags, Transform::Split),
+            RegexFormat { pattern, flags, template } => (pattern, flags, Transform::Format(template)),
+            RegexReplace { pattern, flags, replacement, only } => (pattern, flags, Transform::Replace(replacement, only)),
+            RegexLines { pattern, flags, lines, context, before_context, after_context } => (
+                pattern, flags, Transform::Lines(lines, context, before_context, after_context),
+            ),
+            other => {
+                other.validate()?;
+                return Ok(other);
+            }
+        };
+        Ok(PreparedRegex(Box::new(prepare(pattern, flags, mode)?)))
+    }
+}
+
 pub(crate) struct Pipeline(Vec<Step>);
 
 impl Pipeline {
+    pub(crate) const MAX_STEPS: usize = 8;
+    pub(crate) const MAX_STEP_BYTES: usize = 4096;
+
     pub(crate) fn parse(steps: &str) -> Result<Self> {
         Self::parse_with(steps, |_| bail!("只有對話工具結果轉換可指定 call_id"))
     }
@@ -660,9 +719,19 @@ impl Pipeline {
         steps: &str,
         resolve: impl Fn(&str) -> Result<&'a Observation>,
     ) -> Result<Self> {
-        ensure!(steps.len() <= 4096, "步驟說明超過 4096 位元組");
-        let mut steps: Vec<Step> = serde_json::from_str(steps).context("步驟須為 JSON 陣列")?;
-        ensure!((1..=8).contains(&steps.len()), "請提供 1 到 8 個轉換步驟");
+        ensure!(steps.len() <= Self::MAX_STEP_BYTES, "步驟說明超過 {} 位元組", Self::MAX_STEP_BYTES);
+        let steps: Vec<Step> = serde_json::from_str(steps).context("步驟須為 JSON 陣列")?;
+        ensure!((1..=Self::MAX_STEPS).contains(&steps.len()), "請提供 1 到 {} 個轉換步驟", Self::MAX_STEPS);
+        let mut steps = steps.into_iter().enumerate().map(|(index, step)| {
+            step.prepare().map_err(|e| {
+                let message = format!("第 {} 步設定錯誤，{e}", index + 1);
+                if let Some(setting) = e.downcast_ref::<InvalidSetting>() {
+                    anyhow::Error::new(InvalidSetting(setting.0, message))
+                } else {
+                    anyhow::anyhow!(message)
+                }
+            })
+        }).collect::<Result<Vec<_>>>()?;
         // 只解析步驟明列的參照。欄位內容永遠視為資料，不再解譯為步驟或參照。
         for (index, step) in steps.iter_mut().enumerate() {
             if let Step::Collect { items } = step {
@@ -670,14 +739,20 @@ impl Pipeline {
                     .map_err(|e| anyhow::anyhow!("第 {} 步彙整失敗，{e}", index + 1))?;
                 continue;
             }
-            let operand = match step {
-                Step::JsonSet { right, .. } | Step::JsonZip { right, .. } | Step::JsonConcat { right, .. } | Step::TextDiff { right, .. } | Step::JsonPatch { right, .. } => right,
-                Step::TextPatch { patch, .. }
-                | Step::JsonApply { patch, .. }
-                | Step::JsonMerge { patch, .. } => patch,
-                Step::TableJoin { lookup, .. } => lookup,
+            let (pointer, operand) = match step {
+                Step::JsonSet { pointer, right, .. }
+                | Step::JsonZip { pointer, right }
+                | Step::JsonConcat { pointer, right }
+                | Step::TextDiff { pointer, right, .. }
+                | Step::JsonPatch { pointer, right } => (pointer, right),
+                Step::TextPatch { pointer, patch, .. }
+                | Step::JsonApply { pointer, patch }
+                | Step::JsonMerge { pointer, patch } => (pointer, patch),
+                Step::TableJoin { pointer, lookup, .. } => (pointer, lookup),
                 _ => continue,
             };
+            validate::operands(pointer.as_deref(), operand)
+                .map_err(|e| anyhow::anyhow!("第 {} 步路徑錯誤，{e}", index + 1))?;
             if let Operand::Field { pointer, call_id: Some(id) } = operand {
                 let value = resolve(id)
                     .and_then(verified_input)
@@ -710,8 +785,8 @@ impl Pipeline {
             let result = (|| match step {
                 Step::Coalesce(choice) => choice.apply(&text),
                 Step::Collect { items } => collect::apply(items, &text),
-                Step::TextDiff { pointer, right, context, hunks, whitespace, output, ignore_case } => result_text(crate::text_diff::compare_selected(
-                    &primary(&text, pointer)?, &right.read(&text)?, context.unwrap_or(3), hunks.as_deref(), whitespace.as_deref().unwrap_or("exact"), output.as_deref().unwrap_or("patch"), ignore_case,
+                Step::TextDiff { pointer, right, context, hunks, whitespace, output, ignore_case, patch_path } => result_text(crate::text_diff::compare_selected(
+                    &primary(&text, pointer)?, &right.read(&text)?, context.unwrap_or(3), hunks.as_deref(), whitespace.as_deref().unwrap_or("exact"), output.as_deref().unwrap_or("patch"), ignore_case, patch_path.as_deref(),
                 )?),
                 Step::TextPatch { pointer, patch, reverse } => result_text(crate::text_diff::apply(
                     &primary(&text, pointer)?, &patch.read(&text)?, reverse,
@@ -748,14 +823,14 @@ impl Pipeline {
                     let rows = group::Dedup::new(Rows::columns(fields)?, keep);
                     Rows::scan(&text, from, &rows_pointer, RowAction::Dedup(rows))
                 }
-                Step::GroupCount { from, rows_pointer, fields, include_rows, distinct_pointer } => {
-                    let groups = group::Groups::new(Rows::columns(fields)?, include_rows, distinct_pointer.as_deref())?;
+                Step::GroupCount { from, rows_pointer, fields, include_rows, distinct_pointer, stats_pointer } => {
+                    let groups = group::Groups::new(Rows::columns(fields)?, include_rows, distinct_pointer.as_deref(), stats_pointer.as_deref())?;
                     Rows::scan(&text, from, &rows_pointer, RowAction::Group(groups))
                 }
                 Step::Project { from, rows_pointer, fields } =>
                     Rows::scan(&text, from, &rows_pointer, RowAction::Project(Rows::columns(fields)?)),
-                Step::Rank { from, rows_pointer, pointer, limit, ascending, text: as_text } => {
-                    let rank = rank::Rank::new(&pointer, limit, ascending, as_text)?;
+                Step::Rank { from, rows_pointer, group_pointer, pointer, limit, ascending, text: as_text } => {
+                    let rank = rank::Rank::new(&pointer, limit, ascending, as_text, group_pointer.as_deref())?;
                     Rows::scan(&text, from, &rows_pointer, RowAction::Rank(rank))
                 }
                 Step::Filter { from, rows_pointer, pointer, test, value } => {
@@ -772,15 +847,12 @@ impl Pipeline {
                     crate::table_tools::convert(&text, &from, &to, &action).map(|out| out.text)
                 }
                 Step::Codec { from, to } => crate::codec::text(&text, &from, &to),
-                Step::RegexValues { pattern, flags, group } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Values(group, false), stop),
-                Step::RegexUnique { pattern, flags, group } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Values(group, true), stop),
-                Step::RegexFrequency { pattern, flags, group } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Frequency(group), stop),
-                Step::RegexCsv { pattern, flags } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Csv, stop),
-                Step::RegexRecords { pattern, flags } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Records, stop),
-                Step::RegexLines { pattern, lines, flags, context } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Lines(lines, context), stop),
-                Step::RegexSplit { pattern, flags } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Split, stop),
-                Step::RegexFormat { pattern, flags, template } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Format(template), stop),
-                Step::RegexReplace { pattern, flags, replacement, only } => crate::regex_lab::transform(&text, pattern, flags, crate::regex_lab::Transform::Replace(replacement, only), stop),
+                Step::PreparedRegex(prepared) => prepared.apply(&text, stop),
+                Step::RegexValues { .. } | Step::RegexUnique { .. } | Step::RegexFrequency { .. }
+                | Step::RegexCsv { .. } | Step::RegexRecords { .. } | Step::RegexLines { .. }
+                | Step::RegexSplit { .. } | Step::RegexFormat { .. } | Step::RegexReplace { .. } => {
+                    bail!("正規表示式尚未預檢")
+                }
                 Step::JsonFindKey { key } => crate::json_tools::find_key(&text, &key),
                 Step::Json { mode } => crate::json_tools::transform(&text, &mode).map(|out| {
                     if crate::json_tools::validation(&mode) {
@@ -800,6 +872,7 @@ impl Pipeline {
     }
 }
 
+#[cfg(test)]
 fn run(input: &str, steps: &str) -> Result<String> {
     Pipeline::parse(steps)?.apply(input)
 }
@@ -832,10 +905,18 @@ pub fn cli(args: &[String]) -> Result<()> {
         println!("{HELP}");
         return Ok(());
     }
+    if let [flag, steps] = args && flag == "--check" {
+        let pipeline = Pipeline::parse(steps)?;
+        writeln!(std::io::stdout().lock(), "{}", json!({
+            "schema_valid": true, "steps_checked": pipeline.len(), "executed": false
+        }))?;
+        return Ok(());
+    }
     let [steps, tail @ ..] = args else {
         bail!("{HELP}")
     };
     ensure!(tail.len() <= 1, "{HELP}");
+    let pipeline = Pipeline::parse(steps)?;
     let reader: Box<dyn Read> = match tail.first().map(String::as_str) {
         None | Some("-") => Box::new(std::io::stdin().lock()),
         Some(path) => Box::new(std::fs::File::open(path)?),
@@ -844,7 +925,7 @@ pub fn cli(args: &[String]) -> Result<()> {
     reader.take(LIMIT as u64 + 1).read_to_string(&mut input)?;
     std::io::stdout()
         .lock()
-        .write_all(run(&input, steps)?.as_bytes())?;
+        .write_all(pipeline.apply(&input)?.as_bytes())?;
     Ok(())
 }
 

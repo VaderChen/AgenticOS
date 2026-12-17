@@ -354,7 +354,9 @@ def summary_formulas(folder):
     formulas = command("read","-",summary_range=area,**source)["formulas"]
     assert formulas["sum"] == "=SUM('Q1 O''Brien'!$AA$1:$AA$4)"
     expected = dict(count=4,numbers=3,sum=9,average=3,min=1,max=5,
-                    population=(8/3)**0.5,sample=2,var_p=8/3,var_s=4,p90=4.6,p95=4.8,p99=4.96,q1=2,median=3,q3=4,blanks=0)
+                    population=(8/3)**0.5,sample=2,var_p=8/3,var_s=4,p90=4.6,p95=4.8,p99=4.96,q1=2,median=3,q3=4,blanks=0,
+                    range=4,iqr=2,lower_fence=-1,upper_fence=7,below=0,above=0,
+                    positive_count=3,positive_sum=9,negative_count=0,negative_sum=0)
     assert formulas.keys() == expected.keys()
     assert set(command("read","-",summary_range=dict(area,row=4),**source)["formulas"]) == {"count","numbers","blanks"}
     single = command("read","-",summary_range=dict(area,bottom=1),**source)

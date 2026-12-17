@@ -744,7 +744,9 @@ static void stopwatch_history(int w,int h) {
   int y=rows.area.y-43;
   int first=rows.area.w/3;
   if (first>144) first=144;
-  int col=(rows.area.w-first)/2, split_x=rows.area.x+first;
+  bool compare=rows.area.w-first>=420;
+  int col=(rows.area.w-first)/(compare?3:2), split_x=rows.area.x+first;
+  int total_x=split_x+(compare?2:1)*col;
   char text[64];
   snprintf(text,sizeof text,"%s  %zu / %d",tr(T_clock_laps),stopwatch.count,MAX_LAPS);
   int title_width=text_width_pixels(text,16)+2;
@@ -759,7 +761,12 @@ static void stopwatch_history(int w,int h) {
   }
   control_fit_caption((struct ControlRect){21,y+22,first-10,20},tr(T_stopwatch_lap_number),DIM,14,false);
   control_fit_caption((struct ControlRect){split_x,y+22,col,20},tr(T_stopwatch_split),DIM,14,true);
-  control_fit_caption((struct ControlRect){split_x+col,y+22,col,20},tr(T_stopwatch_total),DIM,14,true);
+  if (compare) {
+    static const char *const titles[]={"vs previous","與前圈差距","前周との差","이전 랩 대비"};
+    unsigned locale=desktop_locale();
+    control_fit_caption((struct ControlRect){split_x+col,y+22,col,20},titles[locale<4?locale:0],DIM,14,true);
+  }
+  control_fit_caption((struct ControlRect){total_x,y+22,col,20},tr(T_stopwatch_total),DIM,14,true);
   if (!stopwatch.count) {
     int height=h-rows.area.y-14;
     if (height>128) height=128;
@@ -795,8 +802,17 @@ static void stopwatch_history(int w,int h) {
     }
     format_stopwatch(text,split,true);
     row_label_pixels(split_x,row.y,col,row.h,text,INK,pixels,true);
+    if (compare) {
+      if (!lap) strcpy(text,"—");
+      else {
+        uint64_t prior=lap_split(lap-1);
+        text[0]=split<prior ? '-' : split>prior ? '+' : ' ';
+        format_stopwatch(text+1,split<prior ? prior-split : split-prior,true);
+      }
+      control_fit_caption((struct ControlRect){split_x+col,row.y,col,row.h},text,DIM,pixels,true);
+    }
     format_stopwatch(text,stopwatch.laps[lap],true);
-    row_label_pixels(split_x+col,row.y,col,row.h,text,DIM,pixels,true);
+    row_label_pixels(total_x,row.y,col,row.h,text,DIM,pixels,true);
   }
   scroll_bar_draw(lap_bar(w,rows),&lap_scroll);
 }

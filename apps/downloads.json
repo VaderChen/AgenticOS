@@ -1,4 +1,28 @@
 {
+  "development.uart": {
+    "source_files": [
+      "apps/uart/README.md",
+      "apps/uart/index.html",
+      "apps/uart/app.js",
+      "linux/app-uart.h",
+      "src/uart.rs"
+    ]
+  },
+  "utilities.archive": {
+    "source_files": [
+      "apps/archive/README.md",
+      "apps/archive/index.html",
+      "apps/archive/app.js",
+      "linux/app-archive.h",
+      "linux/archive-drop.h",
+      "src/bin/agenticos/files/archive.rs",
+      "src/bin/agenticos/files/archive/edit.rs",
+      "src/bin/agenticos/files/archive/preview.rs",
+      "src/bin/agenticos/files/archive/seven.rs",
+      "src/bin/agenticos/files/archive/tar_format.rs",
+      "src/bin/agenticos/files/archive/verify.rs"
+    ]
+  },
   "development.text-diff": {
     "source_files": [
       "apps/local-tools/README.md",
@@ -591,6 +615,49 @@
       "apps/list-compare/index.html"
     ]
   },
+  "utilities.daily": {
+    "source_files": [
+      "src/daily.rs",
+      "apps/daily/README.md",
+      "apps/daily/app.js",
+      "apps/daily/index.html",
+      "apps/bill-split/README.md",
+      "apps/bill-split/index.html",
+      "apps/bill-split/app.js",
+      "src/local_tools.rs",
+      "src/bill_split.rs",
+      "src/unit_price.rs",
+      "apps/unit-price/README.md",
+      "apps/unit-price/app.js",
+      "apps/unit-price/index.html",
+      "src/fixed_decimal.rs",
+      "src/percentage.rs",
+      "apps/percentage/README.md",
+      "apps/percentage/app.js",
+      "apps/percentage/index.html",
+      "src/trip_cost.rs",
+      "apps/trip-cost/README.md",
+      "apps/trip-cost/app.js",
+      "apps/trip-cost/index.html",
+      "src/energy_cost.rs",
+      "apps/energy-cost/README.md",
+      "apps/energy-cost/app.js",
+      "apps/energy-cost/index.html",
+      "src/recipe.rs",
+      "apps/recipe/README.md",
+      "apps/recipe/app.js",
+      "apps/recipe/index.html"
+    ]
+  },
+  "office.percentage": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/percentage.rs",
+      "apps/percentage/README.md",
+      "apps/percentage/app.js",
+      "apps/percentage/index.html"
+    ]
+  },
   "office.weighted-average": {
     "source_files": [
       "src/local_tools.rs",
@@ -617,6 +684,44 @@
       "apps/trip-cost/app.js",
       "apps/trip-cost/index.html",
       "src/fixed_decimal.rs"
+    ]
+  },
+  "development.version-compare": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/version_compare.rs",
+      "apps/version-compare/README.md",
+      "apps/version-compare/app.js",
+      "apps/version-compare/index.html"
+    ]
+  },
+  "utilities.raid-capacity": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/raid_capacity.rs",
+      "apps/raid-capacity/README.md",
+      "apps/raid-capacity/app.js",
+      "apps/raid-capacity/index.html",
+      "src/fixed_decimal.rs"
+    ]
+  },
+  "utilities.energy-cost": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/energy_cost.rs",
+      "apps/energy-cost/README.md",
+      "apps/energy-cost/app.js",
+      "apps/energy-cost/index.html",
+      "src/fixed_decimal.rs"
+    ]
+  },
+  "development.url-inspect": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/url_inspect.rs",
+      "apps/url-inspect/README.md",
+      "apps/url-inspect/app.js",
+      "apps/url-inspect/index.html"
     ]
   },
   "utilities.unit-price": {

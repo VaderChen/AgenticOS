@@ -227,12 +227,23 @@ static const unsigned file_captions[FILE_ACTIONS] = {
   [FILE_SELECT_DAY]=T_files_select_day,
   [FILE_SELECT_NEWER]=T_files_select_newer,
   [FILE_SELECT_OLDER]=T_files_select_older,
+  [FILE_OPEN_FOLDER_TAB]=T_files_open_tab,
   [FILE_SELECT_LARGER]=T_files_select_larger,
   [FILE_SELECT_SMALLER]=T_files_select_smaller,
   [FILE_SELECT_SIZE]=T_files_select_size,
   [FILE_SELECT_CATEGORY]=T_files_select_category,
   [FILE_SELECT_STEM]=T_files_select_stem,[FILE_SELECT_EXTENSION]=T_files_select_extension,
   [FILE_SELECT_FILES]=T_files_select_files_only,[FILE_SELECT_FOLDERS]=T_files_select_folders_only,
+  [FILE_SELECT_TODAY]=T_files_select_today,
+  [FILE_SELECT_YESTERDAY]=T_files_select_yesterday,
+  [FILE_SELECT_THIS_WEEK]=T_files_select_this_week,
+  [FILE_SELECT_LAST_WEEK]=T_files_select_last_week,
+  [FILE_SELECT_THIS_MONTH]=T_files_select_this_month,
+  [FILE_SELECT_LAST_MONTH]=T_files_select_last_month,
+  [FILE_SELECT_EMPTY]=T_files_select_empty_only,
+  [FILE_SELECT_HIDDEN]=T_files_select_hidden_only,
+  [FILE_SELECT_NOEXT]=T_files_select_noext_only,
+  [FILE_SELECT_LINKS]=T_files_select_links_only,
   [FILE_SELECT_ALL]=T_files_select_all,[FILE_SELECT_INVERT]=T_files_select_invert,[FILE_SELECT_NONE]=T_files_select_none,
   [FILE_DUPLICATE]=T_files_duplicate,[FILE_RENAME]=T_files_rename,
   [FILE_NEW_FILE]=T_files_new_file,[FILE_TAGS]=T_files_tags,[FILE_UNDO_RENAME]=T_files_undo_rename,
@@ -284,6 +295,7 @@ static enum FileAction available_file_action(int row) {
 }
 /* 以同一份動作表排列主選單與子選單，保留選取項目、垃圾桶及搜尋各自的能力。 */
 static const struct { enum Icon icon; const char *key; } file_menu_style[FILE_ACTIONS+1] = {
+  [FILE_OPEN_FOLDER_TAB]={IC_ADD,"Ctrl+Enter"},
   [FILE_OPEN_ENTRY]={IC_FILE,"Enter"}, [FILE_PREVIEW_ENTRY]={IC_VISIBILITY,"Space"},
   [FILE_COPY]={IC_COPY,"Ctrl+C"}, [FILE_CUT]={IC_CUT,"Ctrl+X"}, [FILE_PASTE]={IC_PASTE,"Ctrl+V"},
   [FILE_PASTE_KEEP_BOTH]={IC_PASTE,NULL}, [FILE_DUPLICATE]={IC_COPY,"Ctrl+D"}, [FILE_SYMLINK]={IC_LINK,NULL},
@@ -298,6 +310,16 @@ static const struct { enum Icon icon; const char *key; } file_menu_style[FILE_AC
   [FILE_SELECT_CATEGORY]={IC_SELECT_FILES,"Ctrl+Shift+J"},
   [FILE_SELECT_EXTENSION]={IC_SELECT_FILES,"Ctrl+Shift+E"}, [FILE_SELECT_STEM]={IC_SELECT_FILES,"Ctrl+Shift+B"},
   [FILE_SELECT_FILES]={IC_FILE,NULL}, [FILE_SELECT_FOLDERS]={IC_FOLDER,NULL},
+  [FILE_SELECT_TODAY]={IC_SELECT_FILES,NULL},
+  [FILE_SELECT_YESTERDAY]={IC_SELECT_FILES,NULL},
+  [FILE_SELECT_THIS_WEEK]={IC_SELECT_FILES,NULL},
+  [FILE_SELECT_LAST_WEEK]={IC_SELECT_FILES,NULL},
+  [FILE_SELECT_THIS_MONTH]={IC_SELECT_FILES,NULL},
+  [FILE_SELECT_LAST_MONTH]={IC_SELECT_FILES,NULL},
+  [FILE_SELECT_EMPTY]={IC_FILE,NULL},
+  [FILE_SELECT_HIDDEN]={IC_SELECT_FILES,"Ctrl+Shift+H"},
+  [FILE_SELECT_NOEXT]={IC_FILE,NULL},
+  [FILE_SELECT_LINKS]={IC_LINK,NULL},
   [FILE_SELECT_INVERT]={IC_SELECT_FILES,"Ctrl+Shift+I"}, [FILE_SELECT_NONE]={IC_SELECT_FILES,"Ctrl+Shift+A"},
   [FILE_RENAME]={IC_PATH_EDIT,"F2"}, [FILE_NEW_FILE]={IC_FILE_PLUS,NULL}, [FILE_TAGS]={IC_TAG,NULL},
   [FILE_UNDO_RENAME]={IC_RESTORE,NULL}, [FILE_FAVORITE]={IC_BOOKMARK,NULL}, [FILE_RESTORE]={IC_RESTORE,NULL},
@@ -322,9 +344,20 @@ static void prepare_file_menu(void) {
   available[FILE_SELECT_STEM]=files_can_transfer(FILE_SELECT_STEM);
   available[FILE_SELECT_FILES]=files_can_transfer(FILE_SELECT_FILES);
   available[FILE_SELECT_FOLDERS]=files_can_transfer(FILE_SELECT_FOLDERS);
+  available[FILE_SELECT_TODAY]=files_can_transfer(FILE_SELECT_TODAY);
+  available[FILE_SELECT_YESTERDAY]=files_can_transfer(FILE_SELECT_YESTERDAY);
+  available[FILE_SELECT_THIS_WEEK]=files_can_transfer(FILE_SELECT_THIS_WEEK);
+  available[FILE_SELECT_LAST_WEEK]=files_can_transfer(FILE_SELECT_LAST_WEEK);
+  available[FILE_SELECT_THIS_MONTH]=files_can_transfer(FILE_SELECT_THIS_MONTH);
+  available[FILE_SELECT_LAST_MONTH]=files_can_transfer(FILE_SELECT_LAST_MONTH);
+  available[FILE_SELECT_EMPTY]=files_can_transfer(FILE_SELECT_EMPTY);
+  available[FILE_SELECT_HIDDEN]=files_can_transfer(FILE_SELECT_HIDDEN);
+  available[FILE_SELECT_NOEXT]=files_can_transfer(FILE_SELECT_NOEXT);
+  available[FILE_SELECT_LINKS]=files_can_transfer(FILE_SELECT_LINKS);
+  available[FILE_OPEN_FOLDER_TAB]=files_can_transfer(FILE_OPEN_FOLDER_TAB);
   available[FILE_OPEN_ENTRY]=files_can_transfer(FILE_OPEN_ENTRY);
   available[FILE_PREVIEW_ENTRY]=files_can_transfer(FILE_PREVIEW_ENTRY);
-  const enum FileAction primary[]={FILE_OPEN_ENTRY,FILE_PREVIEW_ENTRY,FILE_OPEN_WITH,FILE_RESTORE,FILE_RESTORE_TO,
+  const enum FileAction primary[]={FILE_OPEN_ENTRY,FILE_OPEN_FOLDER_TAB,FILE_PREVIEW_ENTRY,FILE_OPEN_WITH,FILE_RESTORE,FILE_RESTORE_TO,
       FILE_COPY,FILE_CUT,FILE_PASTE,FILE_RENAME,FILE_DUPLICATE,FILE_MOVE_TO,FILE_TAGS,FILE_ACTIONS,FILE_TRASH,FILE_INFO};
   context.file_count[0]=context.file_count[1]=0;
   for (unsigned i=0;i<sizeof primary/sizeof *primary;i++) {
@@ -393,7 +426,7 @@ static int context_rows(const struct ContextPanel *panel) {
   if (context.files) return context.file_count[panel==&context.child];
   if (context.desktop) return DESKTOP_MENU_ROWS;
   if (context.chat.message) return 2+context.chat.has_trace+context.chat.editable_prompt;
-  if (context.file_tab) return FILE_TAB_ACTIONS;
+  if (context.file_tab) return files_tab_history_rows() ? files_tab_history_rows() : FILE_TAB_ACTIONS;
   if (context.terminal_font) return TERMINAL_FONT_ACTIONS;
   if (context.terminal_pane_menu) return 3;
   if (terminal_mark_child(panel)) return TERMINAL_MARK_ACTIONS;
@@ -2392,7 +2425,15 @@ static void window_content(enum WinId id, int w, int h) {
     }
   } else if (id == WIN_TIME) clock_timer_draw(w,keyboard_content_height(id,h));
 }
+#include "share-router.h"
 static void window_hit(enum WinId id, int x, int y, int w, int h) {
+  if (key_modifiers&MOD_ALT) {
+    if (id==WIN_CLIPBOARD_HISTORY) {
+      if (clipboard_view_share(x,y,w,keyboard_content_height(id,h),share_drag.text)) share_start(id);
+      return;
+    }
+    if (share_begin(id)) return;
+  }
   if (id==WIN_ABOUT) { shell_about_tap(x,y,w,h); return; }
   if (id == WIN_POWER_PROFILE) { power_profile_tap(x,y,w,h); return; }
   if (id == WIN_AUDIO_DEVICES) {
@@ -2999,6 +3040,8 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
       [FILE_TAB_DUPLICATE]=T_files_duplicate_tab,[FILE_TAB_CLOSE]=T_hint_close_tab,
       [FILE_TAB_CLOSE_OTHERS]=T_files_close_other_tabs,[FILE_TAB_CLOSE_LEFT]=T_files_close_left_tabs,
       [FILE_TAB_CLOSE_RIGHT]=T_files_close_right_tabs,[FILE_TAB_REOPEN]=T_files_reopen_tab,
+      [FILE_TAB_MOVE_LEFT]=T_terminal_move_tab_left,[FILE_TAB_MOVE_RIGHT]=T_terminal_move_tab_right,
+      [FILE_TAB_MOVE_FIRST]=T_files_move_first,[FILE_TAB_MOVE_LAST]=T_files_move_last,
     };
     return captions[row];
   }
@@ -3085,6 +3128,7 @@ static const char *context_shortcut(const struct ContextPanel *panel,int row) {
   return "";
 }
 static const char *context_label(const struct ContextPanel *panel,int row) {
+  if (context.file_tab && files_tab_history_rows()) return files_tab_history_label(row);
   return context.choices.count ? context.choices.labels[row] : tr(context_caption(panel,row));
 }
 static bool context_layout(struct ContextPanel *panel, int x, int y) {
@@ -3302,6 +3346,7 @@ static enum FolderAction files_sidebar_shortcut(unsigned key,bool shortcut,bool 
     if (key == KEY_DELETE) return FOLDER_TRASH;
   } else {
     switch (key) {
+    case KEY_ENTER: case KEY_KP_ENTER: if (!shift) return FOLDER_TAB; break;
     case KEY_COPY: return FOLDER_COPY;
     case KEY_CUT: return FOLDER_CUT;
     case KEY_PASTE: return shift ? FOLDER_PASTE_KEEP_BOTH : FOLDER_PASTE;
@@ -3451,9 +3496,11 @@ static void context_draw_panel(const struct ContextPanel *panel) {
       static const enum Icon icons[FILE_TAB_ACTIONS] = {
         [FILE_TAB_DUPLICATE]=IC_COPY,[FILE_TAB_CLOSE]=IC_CLOSE,[FILE_TAB_CLOSE_OTHERS]=IC_CLOSE,
         [FILE_TAB_CLOSE_LEFT]=IC_BACK,[FILE_TAB_CLOSE_RIGHT]=IC_FORWARD,[FILE_TAB_REOPEN]=IC_RESTORE,
+        [FILE_TAB_MOVE_LEFT]=IC_BACK,[FILE_TAB_MOVE_RIGHT]=IC_FORWARD,
+        [FILE_TAB_MOVE_FIRST]=IC_PATH_BACK,[FILE_TAB_MOVE_LAST]=IC_PATH_FORWARD,
       };
-      if (row == FILE_TAB_REOPEN && i) rect(r.x+7,r.y,r.w-14,1,LINE);
-      linux_icon(icons[row],r.x+7,r.y+(r.h-18)/2,18,enabled ? ACCENT : DIM,0);
+      if (!files_tab_history_rows() && (row == FILE_TAB_REOPEN || row == FILE_TAB_MOVE_LEFT) && i) rect(r.x+7,r.y,r.w-14,1,LINE);
+      linux_icon(files_tab_history_rows() ? IC_RESTORE : icons[row],r.x+7,r.y+(r.h-18)/2,18,enabled ? ACCENT : DIM,0);
       left = 32;
     }
     if (context.files || context.network_menu) {
@@ -3697,11 +3744,13 @@ static bool context_key(unsigned key, bool down) {
     }
   }
   struct ContextPanel *panel = context.group ? &context.child : &context.root;
-  if (key == KEY_UP || key == KEY_DOWN) {
+  if (key == KEY_UP || key == KEY_DOWN || key == KEY_HOME || key == KEY_END) {
     if (down) {
       int count = context_rows(panel);
-      int step = key == KEY_UP ? count-1 : 1;
-      int row = panel->selected < 0 ? key == KEY_UP ? 0 : count-1 : panel->selected;
+      bool backwards = key == KEY_UP || key == KEY_END;
+      int step = backwards ? count-1 : 1;
+      int row = panel->selected;
+      if (row < 0 || key == KEY_HOME || key == KEY_END) row = backwards ? 0 : count-1;
       for (int i = 0; i < count; ++i) {
         row = (row + step) % count;
         if (!context_enabled(panel,row)) continue;
@@ -3834,6 +3883,10 @@ bool linux_remote_pointer_drag(int x,int y,bool down) {
   return browser_pointer_drag(x-p->x-2,y-p->y-36,p->w-4,p->h-40,down);
 }
 bool linux_window_motion(int x, int y, bool down, int w, int h) {
+  if (!remote_pointer_drag_allowed()) {
+    if (share_drag.active) linux_share_cancel();
+    files_drag_cancel();
+  } else if (share_motion(x,y,down,w,h)) return true;
   if (volume_drag!=WIN_NONE && volume_motion(x,w,down,remote_pointer_drag_allowed())) return true;
   if (windows_locker_motion(y,down)) return true;
   if (!remote_pointer_drag_allowed() && shell_dock_drag_cancel()) return true;
@@ -3901,7 +3954,11 @@ bool linux_window_motion(int x, int y, bool down, int w, int h) {
   const struct Window *terminal = window_get(WIN_TERMINAL);
   if (terminal_body_motion(x-terminal->x-2,y-terminal->y-36,terminal->w-4,terminal->h-40,down)) return true;
   const struct Window *files = window_get(WIN_FILES);
-  if (files_drag_motion(x-files->x-2,y-files->y-36,files->w-4,files->h-40,down,key_modifiers&MOD_ALT)) return true;
+  if (files_drag_motion(x-files->x-2,y-files->y-36,files->w-4,files->h-40,down,key_modifiers&MOD_ALT)) {
+    // 遠端輸入可能合併指標事件，跨過拖曳門檻的第一筆座標就可能在另一個視窗。
+    if (down && files_drag_cursor()==POINTER_NO_DROP) share_motion(x,y,true,w,h);
+    return true;
+  }
   if (files_scroll_motion(y-files->y-36-FILES_TAB_STRIP,down,files->w-4,files->h-40-FILES_TAB_STRIP)) return true;
   enum WinId focus = window_focus();
   const struct Window *bluetooth = window_get(WIN_BLUETOOTH);
@@ -4134,6 +4191,10 @@ void linux_window_scroll(int x, int y, int lines) {
   if (file_picker_belongs_to(id)) return;
   if (id == WIN_WIDGET_GALLERY) {
     desktop_widget_gallery_scroll(lines,window_get(id)->h-40);
+  } else if (id == WIN_PDF_READER || id == WIN_IMAGE_VIEWER) {
+    const struct Window *p = window_get(id);
+    if (inside(x,y,p->x+2,p->y+36,p->w-4,p->h-40))
+      files_reader_scroll(id,lines,(key_modifiers & (MOD_CTRL|MOD_COMMAND)) != 0);
   } else if (id == WIN_BROWSER) {
     const struct Window *p = window_get(id);
     if (remote_pointer_uncovered(x,y)) browser_pointer_scroll(x-p->x-2,y-p->y-36,p->w-4,p->h-40,lines);
@@ -4523,6 +4584,7 @@ void linux_reset_input_modifiers(void) {
   screenshot_cancel();
   color_meter_cancel(false);
   browser_pointer_cancel();
+  linux_share_cancel();
   files_drag_cancel();
   terminal_scroll_cancel();
   windows_cancel_move();
@@ -4865,6 +4927,7 @@ bool linux_surface_key(unsigned key, bool down) {
     chat_search_shortcut_held = down;
     return true;
   }
+  if (down && key==KEY_ESCAPE && share_drag.active) { linux_share_cancel(); return true; }
   if (mod & MOD_ALT) files_drag_copy(alt);
   if (down && !mod && key == KEY_ESCAPE && shell_dock_drag_cancel()) return true;
   if (down && !mod && files_drag_cancel() && key == KEY_ESCAPE) return true;
@@ -5092,6 +5155,11 @@ bool linux_surface_key(unsigned key, bool down) {
       }
       return true;
     }
+    if (key == KEY_TAB && ctrl && !command && !alt) {
+      terminal_focus_relative(shift ? "previous" : "next",0);
+      keyboard_hide();
+      return true;
+    }
     if (!alt && (ctrl != command) && terminal_font_key(key,shift)) return true;
     if (key == KEY_T && ((command && shift && !ctrl && !alt) || (ctrl && alt && !shift && !command))) {
       terminal_reopen_last_tab();
@@ -5168,6 +5236,24 @@ bool linux_surface_key(unsigned key, bool down) {
                    key == KEY_SPACE || key == KEY_ESCAPE)) panel_activation_key = key;
       return true;
     }
+    if (!alt && !files_editor() && clipboard_modifiers) {
+      bool open = !shift && (key == KEY_O || (command && key == KEY_DOWN));
+      if (open && (files_sidebar_focused(w) || files_can_transfer(FILE_OPEN_ENTRY))) {
+        if (down) {
+          panel_activation_key = key;
+          if (files_sidebar_focused(w)) files_sidebar_action(FOLDER_OPEN,w,h);
+          else files_transfer(FILE_OPEN_ENTRY);
+        }
+        return true;
+      }
+      if (shift && key == KEY_K) {
+        if (down) {
+          panel_activation_key = key;
+          files_apply_tab_action(FILE_TAB_DUPLICATE,-1);
+        }
+        return true;
+      }
+    }
     if (files_sidebar_focused(w)) {
       enum FolderAction action = files_sidebar_shortcut(key,clipboard_modifiers,shift,alt);
       if (action != FOLDER_ACTIONS) {
@@ -5180,8 +5266,13 @@ bool linux_surface_key(unsigned key, bool down) {
       if (clipboard_modifiers && !alt && (key == KEY_A || (shift && key == KEY_I))) return true;
     }
   }
+  if (target == WIN_FILES && clipboard_modifiers && !alt && !shift && !files_editor() &&
+      (key == KEY_ENTER || key == KEY_KP_ENTER) && files_open_folder_tab(down)) {
+    if (down) panel_activation_key = key;
+    return true;
+  }
   if (target == WIN_FILES && files_navigation_key(key,down,key_modifiers & MOD_ALT,command)) return true;
-  if (target == WIN_FILES && !files_editor() && ((ctrl && key == KEY_H) ||
+  if (target == WIN_FILES && !files_editor() && ((ctrl && !shift && key == KEY_H) ||
       (command && shift && key == KEY_PERIOD))) {
     if (down) files_toggle_hidden();
     return true;
@@ -5230,7 +5321,8 @@ bool linux_surface_key(unsigned key, bool down) {
   if (target == WIN_FILES && !files_editor() && clipboard_modifiers && !alt && shift) {
     enum FileAction action = key == KEY_A ? FILE_SELECT_NONE : key == KEY_I ? FILE_SELECT_INVERT :
                              key == KEY_E ? FILE_SELECT_EXTENSION : key == KEY_B ? FILE_SELECT_STEM :
-                             key == KEY_J ? FILE_SELECT_CATEGORY : key == KEY_D ? FILE_SELECT_DAY : FILE_ACTIONS;
+                             key == KEY_H ? FILE_SELECT_HIDDEN : key == KEY_J ? FILE_SELECT_CATEGORY :
+                             key == KEY_D ? FILE_SELECT_DAY : FILE_ACTIONS;
     if (action != FILE_ACTIONS && (key == KEY_A || key == KEY_I || files_can_transfer(action))) {
       if (down) files_transfer(action);
       return true;
@@ -5298,8 +5390,11 @@ bool linux_surface_key(unsigned key, bool down) {
   }
   if (target == WIN_WIDGET_GALLERY && !mod && !ctrl && !command && !alt)
     return desktop_widget_gallery_key(key,down,shift,window_get(target)->h-40);
-  if ((target == WIN_PDF_READER || target == WIN_IMAGE_VIEWER) && !mod && !ctrl && !command && !alt)
-    return files_reader_key(target,key,down);
+  if ((target == WIN_PDF_READER || target == WIN_IMAGE_VIEWER) && !alt &&
+      ((!mod && !ctrl && !command) || key == KEY_EQUAL || key == KEY_MINUS || key == KEY_0 ||
+       (target == WIN_PDF_READER && clipboard_modifiers && key == KEY_G) ||
+       key == KEY_KP_PLUS || key == KEY_KP_MINUS || key == KEY_KP_0))
+    return files_reader_key(target,key,down,shift);
   if (target == WIN_CALCULATOR && !mod && !ctrl && !command && !alt)
     return calculator_key(key,down,shift);
   if (target == WIN_COLOR_METER && !alt)
@@ -5626,7 +5721,7 @@ bool linux_surface_key(unsigned key, bool down) {
       return true;
     }
     if (key == KEY_ESCAPE || !files_editor()) {
-      bool handled = files_key(key, down);
+      bool handled = files_key_modified(key, down, shift && !alt && !ctrl && !command);
       if (down && !files_editor()) keyboard_hide();
       return handled;
     }

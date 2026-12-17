@@ -58,6 +58,7 @@ async function request(input) {
   if(data.error==="calendar_changed")throw Error(conflict);
   if(!Array.isArray(data.events))throw Error(t[25]);
   calendarRevision=data.revision;
+  repeatLimit=data.repeat_limit || 0;
   $("agenda-open").hidden=!calendarRevision;
   overlapIds=new Set(data.overlap_ids || []);
   overlap.hidden=!Array.isArray(data.overlap_ids);
@@ -74,6 +75,7 @@ function setEventWhen(allDay,date,time) {
   field.type=allDay?"date":"datetime-local";
   field.value=allDay?date:date+"T"+time;
   $("end-field").hidden=$("end").disabled=allDay || overlap.hidden;
+  $("reschedule").hidden=!activeId || !calendarRevision || allDay || overlap.hidden;
   validateEnd();
 }
 $("all-day").onchange=()=>{
@@ -81,7 +83,28 @@ $("all-day").onchange=()=>{
   if(time)lastTime=time;
   setEventWhen($("all-day").checked,date || key(selected),lastTime || "09:00");
 };
-let slotRevision;
+let slotRevision,repeatLimit=0;
+const repeatWords=({
+  zh:["重複","不重複","每天","每週","每兩週","每月","總次數（含首次）","儲存後各筆行程可獨立編輯。","當月沒有該日期時，改用月底。"],
+  ja:["繰り返し","なし","毎日","毎週","隔週","毎月","合計回数（初回を含む）","各予定は個別に編集できます。","該当日がない月は月末になります。"],
+  ko:["반복","없음","매일","매주","격주","매월","총 횟수 (첫 일정 포함)","각 일정을 따로 편집할 수 있습니다.","해당 날짜가 없으면 그 달의 마지막 날로 지정됩니다."]
+})[lang.split("-")[0]] || ["Repeat","Never","Daily","Weekly","Every two weeks","Monthly","Total including first event","Each event can be edited separately.","Shorter months use the last day."];
+$("repeat-label").textContent=repeatWords[0];
+$("repeat-count-label").textContent=repeatWords[6];
+["","daily","weekly","biweekly","monthly"].forEach((value,i)=>$("repeat").add(new Option(repeatWords[i+1],value)));
+function updateRepeat(){
+  const frequency=$("repeat").value;
+  $("repeat-total").hidden=$("repeat-note").hidden=$("repeat-count").disabled=!frequency;
+  $("repeat-note").textContent=repeatWords[7]+(frequency==="monthly"?" "+repeatWords[8]:"");
+}
+$("repeat").onchange=updateRepeat;
+function resetRepeat(){
+  $("repeat-fields").hidden=!!activeId || !calendarRevision || repeatLimit<2;
+  $("repeat").value="";
+  $("repeat-count").max=String(repeatLimit);
+  $("repeat-count").value=String(Math.min(4,repeatLimit));
+  updateRepeat();
+}
 function editor(event,revision) {
   if(busy)return;
   slotRevision=revision;
@@ -92,6 +115,7 @@ function editor(event,revision) {
   setEventWhen(!lastTime,event?.date || key(selected),lastTime);
   $("category").value=String(event?.category || 0);
   $("duplicate").hidden=$("remove").hidden=!activeId;$("remove").textContent=t[22];
+  resetRepeat();
   $("editor").showModal();$("name").focus();
 }
 async function change(op) {
@@ -103,10 +127,14 @@ async function change(op) {
   fields.forEach(n=>n.disabled=true);
   const payload=op==="delete"?{op,id:activeId}:{op,event};
   if(slotRevision)payload.revision=slotRevision;
+  if(op==="save" && !activeId && $("repeat").value){
+    payload.revision=slotRevision || calendarRevision;
+    payload.repeat={frequency:$("repeat").value,count:$("repeat-count").valueAsNumber};
+  }
   if(activeId)payload.previous=events.find(e=>e.id===activeId);
   try {await request(payload);selected=new Date(event.date+"T12:00:00");$("editor").close();draw();}
   catch(err) { $("status").textContent=$("edit-title").textContent=err.message===conflict?conflict:t[25]; }
-  finally {fields.forEach(n=>n.disabled=false);$("end").disabled=$("end-field").hidden;busy=false;}
+  finally {fields.forEach(n=>n.disabled=false);$("end").disabled=$("end-field").hidden;updateRepeat();busy=false;}
 }
 function entries(list,container) {
   container.replaceChildren();
@@ -251,6 +279,7 @@ $("duplicate").onclick=()=>{
   activeId="";pendingDelete=false;slotRevision=calendarRevision;
   $("duplicate").hidden=$("remove").hidden=true;
   $("edit-title").textContent=t[6];
+  resetRepeat();
   setEventWhen(!time,key(next),time);
   $("when").focus();
 };
@@ -370,47 +399,76 @@ const dayLabels=({zh:["查詢星期","請至少選一天"],ja:["検索する曜�
 dayGroup.setAttribute("aria-label",dayLabels[0]);
 const fullDay=fmt({weekday:"long"});
 // 和月曆一樣由星期日開始，送出時使用 ISO 星期編號。
-const dayKeys=Array.from({length:7},(_,i)=>{
-  const day=at(2023,0,1+i), name=fullDay.format(day);
-  const key=button(weekFmt.format(day),()=>{
-    key.setAttribute("aria-pressed",String(key.getAttribute("aria-pressed")!=="true"));
-    updateDays();
-  },"outline");
-  key.title=name;
-  key.setAttribute("aria-label",name);
-  key.setAttribute("aria-pressed","true");
-  dayGroup.append(key);
-  return key;
+function weekdayKeys(group,onChange){
+  return Array.from({length:7},(_,i)=>{
+    const day=at(2023,0,1+i), name=fullDay.format(day);
+    const key=button(weekFmt.format(day),()=>{
+      key.setAttribute("aria-pressed",String(key.getAttribute("aria-pressed")!=="true"));
+      onChange();
+    },"outline");
+    key.title=name;
+    key.setAttribute("aria-label",name);
+    key.setAttribute("aria-pressed","true");
+    group.append(key);
+    return key;
 });
-function chosenDays(){
-  return dayKeys.flatMap((key,i)=>key.getAttribute("aria-pressed")==="true"?[i||7]:[]);
+}
+const dayKeys=weekdayKeys(dayGroup,updateDays);
+function chosenDays(keys=dayKeys){
+  return keys.flatMap((key,i)=>key.getAttribute("aria-pressed")==="true"?[i||7]:[]);
 }
 function updateDays(){
   clearSlots();
   const days=chosenDays();
   workdays.checked=days.length===5 && days.every(n=>n<=5);
-  $("free-submit").disabled=!days.length;
-  if(!days.length)note.textContent=dayLabels[1];
+  validateDays();
+}
+function validateDays(){
+  const invalid=!chosenDays().length || Array.from(breaks.children).some(row=>!breakDays(row).length);
+  $("free-submit").disabled=invalid;
+  if(invalid)note.textContent=dayLabels[1];
 }
 workdays.onchange=()=>{
   dayKeys.forEach((key,i)=>key.setAttribute("aria-pressed",String(!workdays.checked || (i>=1 && i<=5))));
   updateDays();
 };
-$("find-free").onclick=()=>{
-  if(busy)return;
+const moveLabel={zh:"找時間改期",ja:"変更先の空き時間を探す",ko:"일정 변경 시간 찾기"}[lang.split("-")[0]] || "Find a new time";
+$("reschedule").textContent=moveLabel;
+let moving=null;
+function openFinder(date){
   updateDays();
-  $("free-from").value=$("free-to").value=key(selected);
+  $("free-title").textContent=moving?moveLabel:freeText[0];
+  $("free-from").value=$("free-to").value=date;
   exceptions.replaceChildren();addException.disabled=false;
   finder.showModal();
+  finder.scrollTop=0;
+}
+function closeFinder(){
+  if(moving)$("duration").value=moving.previousDuration;
+  moving=null;
+  finder.close();
+}
+$("find-free").onclick=()=>{if(!busy)openFinder(key(selected));};
+$("reschedule").onclick=()=>{
+  if(busy || !activeId || !$("when").reportValidity() || !$("end").reportValidity())return;
+  const [date,time]=$("when").value.split("T");
+  if(!time)return;
+  pendingDelete=false;$("remove").textContent=t[22];
+  moving={id:activeId,revision:slotRevision||calendarRevision,previousDuration:$("duration").value};
+  const minutes=value=>Number(value.slice(0,2))*60+Number(value.slice(3,5));
+  $("duration").value=$("end").value?minutes($("end").value)-minutes(time):$("point").value;
+  openFinder(date);
 };
-$("free-close").onclick=()=>finder.close();
-finder.oncancel=e=>{if(busy)e.preventDefault();};
+$("free-close").onclick=closeFinder;
+finder.oncancel=e=>{e.preventDefault();if(!busy)closeFinder();};
 const breakText=({
-  zh:["每日排除時段","移除時段","結束時間須晚於開始時間"],
-  ja:["毎日の除外時間","時間帯を削除","終了時刻は開始時刻より後にしてください"],
-  ko:["매일 제외할 시간","시간대 삭제","종료 시간은 시작 시간보다 늦어야 합니다"]
-})[lang.split("-")[0]]||["Daily break","Remove break","End time must be after start time"];
+  zh:["排除時段","移除時段","結束時間須晚於開始時間"],
+  ja:["除外時間","時間帯を削除","終了時刻は開始時刻より後にしてください"],
+  ko:["제외할 시간","시간대 삭제","종료 시간은 시작 시간보다 늦어야 합니다"]
+})[lang.split("-")[0]]||["Break","Remove break","End time must be after start time"];
 const breaks=$("daily-breaks"),addBreak=$("add-break");
+const breakDays=row=>chosenDays(Array.from(row.querySelectorAll("[aria-pressed]")));
+const exclusionLabel=({zh:"排除星期",ja:"除外する曜日",ko:"제외할 요일"})[lang.split("-")[0]]||"Days to exclude";
 addBreak.textContent="＋ "+breakText[0];
 function breakTimes(row){
   const time=(label,value)=>{
@@ -428,10 +486,16 @@ addBreak.onclick=()=>{
   clearSlots();
   const row=element("div"),[start]=breakTimes(row);
   const remove=button("×",()=>{
-    row.remove();addBreak.disabled=false;clearSlots();addBreak.focus();
+    row.remove();addBreak.disabled=false;clearSlots();validateDays();addBreak.focus();
   },"outline");
   remove.title=breakText[1];remove.setAttribute("aria-label",breakText[1]);
-  row.append(remove);breaks.append(row);
+  const days=element("div");
+  days.className="break-days";
+  days.setAttribute("role","group");
+  days.setAttribute("aria-label",exclusionLabel);
+  weekdayKeys(days,()=>{clearSlots();validateDays();});
+  row.append(remove,element("span",exclusionLabel,"break-label"),days);breaks.append(row);
+  validateDays();
   addBreak.disabled=breaks.childElementCount>=8;
   start.focus();
 };
@@ -522,7 +586,7 @@ const addZone=button("＋ "+zoneText[0],()=>{
 },"outline");
 addZone.id="add-zone";zoneRows.id="zone-rows";
 addBreak.after(zoneList,zoneLabel,zoneRows,addZone);
-$("free-form").oninput=()=>{clearSlots();if(!chosenDays().length)note.textContent=dayLabels[1];};
+$("free-form").oninput=()=>{clearSlots();validateDays();};
 $("free-from").onchange=()=>{
   if($("free-to").value<$("free-from").value)$("free-to").value=$("free-from").value;
   syncExceptionDates();
@@ -530,14 +594,15 @@ $("free-from").onchange=()=>{
 $("free-to").onchange=syncExceptionDates;
 $("free-form").onsubmit=e=>{
   e.preventDefault();
-  if(busy)return;
+  if(busy || $("free-submit").disabled)return;
   clearSlots();
-  findSlots({op:"calendar_availability",from:$("free-from").value,to:$("free-to").value,
+  findSlots({op:"calendar_availability",...(moving?{reschedule_id:moving.id,revision:moving.revision}:{}),from:$("free-from").value,to:$("free-to").value,
     start:$("free-start").value,end:$("free-end").value,minutes:Number($("duration").value),
     ...(exceptions.childElementCount?{exceptions:readExceptions()}:{}),
     breaks:Array.from(breaks.children,row=>{
       const [start,end]=row.querySelectorAll("input");
-      return {start:start.value,end:end.value};
+      const weekdays=breakDays(row);
+      return {start:start.value,end:end.value,...(weekdays.length===7?{}:{weekdays})};
     }),
     ...(participants.length?{meeting:{calendar_zone:calendarZone,participants:participants.map(read=>read())}}:{}),
     ...($("fixed-slots").checked?{fixed_slots:true}:{}),
@@ -562,11 +627,20 @@ async function findSlots(query){
       for(const date of data.common_dates)commonDate.add(new Option(date,date));
       commonPicker.hidden=false;
     }
+    const firstNew=slots.childElementCount;
     for(const slot of data.slots){
       const item=button((query.common_only?"":slot.date+" · ")+slot.time+"–"+slot.end,()=>{
         if(busy)return;
-        finder.close();
-        editor({...slot,date:query.common_only?commonDate.value:slot.date,end:slot.suggested_end},data.revision);
+        const date=query.common_only?commonDate.value:slot.date;
+        const move=moving;
+        closeFinder();
+        if(move){
+          slotRevision=data.revision;
+          $("end").value=slot.suggested_end;
+          lastTime=slot.time;
+          setEventWhen(false,date,slot.time);
+          $("when").focus();
+        }else editor({...slot,date,end:slot.suggested_end},data.revision);
       },"outline");
       item.append(element("small",slot.minutes+" "+freeText[11]));
       const row=element("div"),box=element("input");
@@ -582,8 +656,12 @@ async function findSlots(query){
     note.textContent=data.total?slots.childElementCount+" / "+data.total:freeText[9];
     more.hidden=data.next_offset==null;
     more.onclick=()=>findSlots({...query,offset:data.next_offset,revision:data.revision});
+    slots.children[firstNew]?.scrollIntoView({block:"center"});
   }catch{note.textContent=freeText[12];}
-  finally{setSearching(false);}
+  finally{
+    setSearching(false);
+    if(finder.open && !slots.childElementCount)note.scrollIntoView({block:"nearest"});
+  }
 }
 const agendaStyle=element("style",`#agenda-share{width:min(460px,94%);max-height:92vh;overflow:auto}
 #agenda-share .controls{flex-wrap:wrap;gap:8px}

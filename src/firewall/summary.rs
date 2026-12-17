@@ -25,6 +25,8 @@ struct Exceptions {
     yourdesk: usize,
     #[serde(default)]
     local_ai_api: usize,
+    #[serde(default)]
+    airdrop: usize,
 }
 
 impl Exceptions {
@@ -32,6 +34,7 @@ impl Exceptions {
         let mut counts = Self::default();
         for rule in rules {
             match rule.service {
+                "airdrop" => counts.airdrop += 1,
                 "manual" => counts.manual += 1,
                 "ipmi" => counts.ipmi += 1,
                 "redfish" => counts.redfish += 1,

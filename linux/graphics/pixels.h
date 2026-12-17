@@ -157,6 +157,25 @@ static inline void graphics_pack_24(uint8_t *restrict dest,const uint32_t *restr
   graphics_pack_24_end(dest,source,count,swap_rb);
 }
 
+#if defined(__x86_64__)
+/* 三次精確的 16 位元組載入，重組為四組各 12 位元組，末列不必額外填充。 */
+static __attribute__((target("ssse3"))) void graphics_expand_24_ssse3(
+    uint32_t *restrict dest, const uint8_t *restrict src, unsigned count, bool swap_rb) {
+  const __m128i order = swap_rb ? _mm_setr_epi8(2,1,0,-1,5,4,3,-1,8,7,6,-1,11,10,9,-1)
+                                : _mm_setr_epi8(0,1,2,-1,3,4,5,-1,6,7,8,-1,9,10,11,-1);
+  while (count >= 16) {
+    __m128i a = _mm_loadu_si128((const __m128i *)src);
+    __m128i b = _mm_loadu_si128((const __m128i *)(src+16));
+    __m128i c = _mm_loadu_si128((const __m128i *)(src+32));
+    _mm_storeu_si128((__m128i *)dest, _mm_shuffle_epi8(a,order));
+    _mm_storeu_si128((__m128i *)(dest+4), _mm_shuffle_epi8(_mm_alignr_epi8(b,a,12),order));
+    _mm_storeu_si128((__m128i *)(dest+8), _mm_shuffle_epi8(_mm_alignr_epi8(c,b,8),order));
+    _mm_storeu_si128((__m128i *)(dest+12), _mm_shuffle_epi8(_mm_srli_si128(c,4),order));
+    src += 48; dest += 16; count -= 16;
+  }
+}
+#endif
+
 /* 只讀取實際像素，允許列首未對齊及最後一列沒有填充位元組。 */
 static inline void graphics_expand_panel_24(uint32_t *restrict dest, const uint8_t *restrict src,
                                              unsigned count, bool swap_rb) {
@@ -167,6 +186,12 @@ static inline void graphics_expand_panel_24(uint32_t *restrict dest, const uint8
     vst4q_u8((uint8_t *)dest,rgba);
     src += 48; dest += 16; count -= 16;
   }
+#elif defined(__x86_64__)
+  if (count >= 16 && graphics_panel_has_ssse3()) {
+    unsigned bulk = count & ~15u;
+    graphics_expand_24_ssse3(dest,src,bulk,swap_rb);
+    src += (size_t)bulk*3; dest += bulk; count -= bulk;
+  }
 #endif
   for (unsigned x = 0; x < count; ++x, src += 3)
     dest[x] = (uint32_t)src[swap_rb ? 0:2] << 16 | (uint32_t)src[1] << 8 | src[swap_rb ? 2:0];
@@ -174,6 +199,24 @@ static inline void graphics_expand_panel_24(uint32_t *restrict dest, const uint8
 
 static inline void graphics_expand_panel_565(uint32_t *restrict dest, const uint8_t *restrict src,
                                               unsigned count, bool swap_rb) {
+  /* 每批八點。中間值最多 16360，以 16 位元平行計算，再交錯成 32 位元色值。 */
+#if defined(__x86_64__) || (defined(__aarch64__) && defined(__ARM_NEON))
+  typedef uint16_t Channel __attribute__((vector_size(16)));
+  while (count >= 8) {
+    Channel pixel;
+    __builtin_memcpy(&pixel,src,sizeof pixel);
+    Channel high = ((pixel >> 11)*527 + 23) >> 6;
+    Channel mid = (((pixel >> 5) & 63)*259 + 33) >> 6;
+    Channel low = ((pixel & 31)*527 + 23) >> 6;
+    Channel bg = (mid << 8) | (swap_rb ? high : low);
+    Channel red = swap_rb ? low : high;
+    Channel first = __builtin_shufflevector(bg,red,0,8,1,9,2,10,3,11);
+    Channel last = __builtin_shufflevector(bg,red,4,12,5,13,6,14,7,15);
+    __builtin_memcpy(dest,&first,sizeof first);
+    __builtin_memcpy(dest+4,&last,sizeof last);
+    src += 16; dest += 8; count -= 8;
+  }
+#endif
   /* 5 位及 6 位色頻在完整定義域內與四捨五入的 v*255/max 相同。 */
   for (unsigned x = 0; x < count; ++x) {
     uint16_t pixel;
@@ -246,14 +289,26 @@ static inline bool layer_refs_in_four(const uint32_t *pixels, uint32_t layer_pix
   PixelGroup matches = (values - GFX_LAYER_TAG) < layer_pixels;
   return (matches[0] | matches[1] | matches[2] | matches[3]) != 0;
 }
+/* 每次掃描 64 位元組，合併四組比較後才判斷是否要細查。
+   使用 memcpy 讓未對齊的起點也能安全讀取。 */
+static inline bool layer_refs_in_sixteen(const uint32_t *pixels, uint32_t layer_pixels) {
+  typedef uint32_t PixelGroup __attribute__((vector_size(16)));
+  PixelGroup values[4], matches = {0};
+  __builtin_memcpy(values, pixels, sizeof values);
+  for (unsigned i = 0; i < 4; ++i)
+    matches |= (values[i] - GFX_LAYER_TAG) < layer_pixels;
+  return (matches[0] | matches[1] | matches[2] | matches[3]) != 0;
+}
 static inline unsigned layer_prefix(const uint32_t *row, unsigned width, uint32_t layer_pixels) {
   unsigned x = 0;
+  while (width - x >= 16 && !layer_refs_in_sixteen(row + x, layer_pixels)) x += 16;
   while (width - x >= 4 && !layer_refs_in_four(row + x, layer_pixels)) x += 4;
   while (x < width && row[x] - GFX_LAYER_TAG >= layer_pixels) x++;
   return x;
 }
 static inline unsigned layer_end(const uint32_t *row, unsigned left, unsigned width,
                                  uint32_t layer_pixels) {
+  while (width - left >= 16 && !layer_refs_in_sixteen(row + width - 16, layer_pixels)) width -= 16;
   while (width - left >= 4 && !layer_refs_in_four(row + width - 4, layer_pixels)) width -= 4;
   while (width > left && row[width - 1] - GFX_LAYER_TAG >= layer_pixels) width--;
   return width;

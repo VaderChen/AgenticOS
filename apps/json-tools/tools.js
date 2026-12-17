@@ -145,17 +145,33 @@ const rankLabels=({
 })[locale]||["Rank by field","Largest first","Smallest first","Text ascending","Text descending","Top rows","Order","Choose 1 to 4096 rows","Use a decimal number without an exponent"];
 shape.add(new Option(rankLabels[0],"rank"));
 const rankOrder=$("rank-order"),rankLimit=$("rank-limit");
-$("rank-label").textContent=rankLabels[5];
+const rankGroup=$("rank-group"),rankPath=$("rank-group-pointer");
+const partitionLabels=({
+  zh:["分組排名","每組前幾筆","分組欄位","各組合計最多 4096 筆","排序欄位"],
+  ja:["グループ別順位","各組の上位件数","グループ化する列","合計 4096 件までです","並べ替えの列"],
+  ko:["그룹별 순위","그룹별 상위 개수","그룹 필드","전체 그룹 합계는 4096개까지입니다","정렬 필드"]
+})[locale]||["Group by","Rows per group","Group field","Select up to 4096 rows across all groups","Rank field"];
+$("rank-group-label").textContent=partitionLabels[0];
+rankPath.setAttribute("aria-label",partitionLabels[2]+" · JSON Pointer");
+function syncRankGroup(){
+  const enabled=shape.value==="rank"&&rankGroup.checked;
+  rankPath.disabled=rankPath.hidden=!enabled;
+  $("rank-label").textContent=enabled?partitionLabels[1]:rankLabels[5];
+}
+rankGroup.onchange=syncRankGroup;
+syncRankGroup();
 rankOrder.setAttribute("aria-label",rankLabels[6]);
 ["desc","asc","text-asc","text-desc"].forEach((key,i)=>rankOrder.add(new Option(rankLabels[i+1],key)));
 shape.onchange=()=>{
   const ranking=shape.value==="rank";
   rankLimit.disabled=$("rank-controls").hidden=!ranking;
+  syncRankGroup();
   const flat=ranking || [1,2].includes(shape.selectedIndex);
   for(const el of [fields,$("headings"),$("add"),$("field-count")])el.hidden=flat;
   group.parentElement.hidden=shape.selectedIndex!==0;
   $("distinct").hidden=!(shape.value==="group-rows" || (shape.selectedIndex===0 && group.checked));
   $("single").hidden=!flat;
+  $("single").querySelector("label").textContent=ranking?partitionLabels[4]:"JSON Pointer";
   $("project").textContent=ranking?rankLabels[0]:flat?pt[0]:shape.selectedIndex?shape.selectedOptions[0].textContent:group.checked?groupLabels[0]:b[7];
   reset();
 };
@@ -214,10 +230,10 @@ $("from-entries").textContent=pairs[1];
 $("transpose").textContent=({zh:"行列互換",ja:"行列の入れ替え",ko:"행과 열 바꾸기"})[locale]||"Transpose";
 const arrayDepth=$("array-depth");
 const flatLabels=({
-  zh:["陣列操作","展平一層","展平全部","升冪排序","降冪排序"],
-  ja:["配列操作","1 階層だけ平坦化","すべての階層を平坦化","昇順","降順"],
-  ko:["배열 작업","한 단계 평탄화","모두 평탄화","오름차순","내림차순"]
-})[locale] || ["Array actions","Flatten one level","Flatten all levels","Sort ascending","Sort descending"];
+  zh:["陣列操作","展平一層","展平全部","升冪排序","降冪排序","數值範圍","升冪排序索引","降冪排序索引","百分位數 P50–P99"],
+  ja:["配列操作","1 階層だけ平坦化","すべての階層を平坦化","昇順","降順","数値の範囲","昇順のインデックス","降順のインデックス","パーセンタイル P50–P99"],
+  ko:["배열 작업","한 단계 평탄화","모두 평탄화","오름차순","내림차순","숫자 범위","오름차순 인덱스","내림차순 인덱스","백분위수 P50–P99"]
+})[locale] || ["Array actions","Flatten one level","Flatten all levels","Sort ascending","Sort descending","Numeric range","Indices ascending","Indices descending","Percentiles P50–P99"];
 arrayDepth.setAttribute("aria-label",flatLabels[0]);
 flatLabels.forEach((label,i)=>arrayDepth.options[i].textContent=label);
 arrayDepth.onchange=()=>{
@@ -330,8 +346,10 @@ function rankingPlan() {
   const limit=rankLimit.valueAsNumber;
   if(!Number.isInteger(limit)||limit<1||limit>4096)throw Error(rankLabels[7]);
   const ascending=rankOrder.value.endsWith("asc"), text=rankOrder.value.startsWith("text");
-  const heap=[];
-  let seen=0;
+  const group_pointer=rankGroup.checked?rankPath.value:undefined;
+  const path=rankGroup.checked?parsePath(group_pointer):null;
+  const heaps=new Map();
+  let seen=0,retained=0;
   function key(value) {
     if(/^[{[]/.test(value))throw Error(groupLabels[2]);
     if(value[0]==='"')value=JSON.parse(value);
@@ -358,8 +376,17 @@ function rankingPlan() {
   }
   const order=(a,b)=>(ascending?1:-1)*compare(a.key,b.key)||a.index-b.index;
   function add(value,raw){
+    let groupKey=null;
+    if(path){
+      groupKey=selectValue(raw,path);
+      if(/^[{[]/.test(groupKey))throw Error(groupLabels[2]);
+      if(groupKey[0]==='"')groupKey=JSON.stringify(JSON.parse(groupKey));
+    }
+    let heap=heaps.get(groupKey);
+    if(!heap){heap=[];heaps.set(groupKey,heap)}
     const item={key:key(value),index:seen++,raw};
     if(heap.length<limit){
+      if(++retained>4096)throw Error(partitionLabels[3]);
       let i=heap.length;
       while(i>0){
         const parent=(i-1)>>1;
@@ -378,8 +405,12 @@ function rankingPlan() {
       heap[i]=item;
     }
   }
-  return {add,step:{op:"rank",pointer:single.value,limit,ascending,text},
-    finish:()=>heap.sort(order).map(item=>item.raw).join(",")};
+  return {add,step:{op:"rank",pointer:single.value,group_pointer,limit,ascending,text},
+    finish(){
+      const rows=[];
+      for(const heap of heaps.values())for(const item of heap.sort(order))rows.push(item.raw);
+      return rows.join(",");
+    }};
 }
 function project(text,stepsOnly) {
   const ranking=shape.value==="rank"?rankingPlan():null;
@@ -823,7 +854,33 @@ function compareNumbers(a,b){
   }
   return a.sign*(carry || order || (a.digits===b.digits?0:a.digits<b.digits?-1:1));
 }
-function sortScalars(text,descending){
+function numberRange(text,percentiles){
+  const data=format(text,"to-jsonl");
+  const msg=({zh:"需要非空數字陣列",ja:"空でない数値配列が必要です",ko:"비어 있지 않은 숫자 배열이 필요합니다"})[locale] || "Expected a nonempty numeric array";
+  if(!data)throw Error(msg);
+  const rows=data.split("\n");
+  function sample(raw,index){
+    if(!/^[-0-9]/.test(raw))throw Error("#"+(index+1)+" · "+msg);
+    return {index,raw,key:numberKey(raw)};
+  }
+  if(percentiles){
+    const sorted=rows.map(sample).sort((a,b)=>compareNumbers(a.key,b.key));
+    const fields=[50,90,95,99].map(p=>'"p'+p+'":'+sorted[Math.ceil(rows.length*p/100)-1].raw);
+    return '{"count":'+rows.length+','+fields.join(",")+"}";
+  }
+  function reduce(start,end){
+    if(end-start===1){
+      const item=sample(rows[start],start);
+      return [item,item];
+    }
+    const mid=Math.floor((start+end)/2);
+    const [lo,hi]=reduce(start,mid), [a,b]=reduce(mid,end);
+    return [compareNumbers(a.key,lo.key)<0?a:lo,compareNumbers(b.key,hi.key)>0?b:hi];
+  }
+  const [lo,hi]=reduce(0,rows.length);
+  return `{"count":${rows.length},"min":${lo.raw},"min_index":${lo.index},"max":${hi.raw},"max_index":${hi.index}}`;
+}
+function sortScalars(text,descending,indices){
   const rows=format(text,"to-jsonl");
   if(!rows)return "[]";
   const items=rows.split("\n").map((raw,index)=>{
@@ -834,7 +891,7 @@ function sortScalars(text,descending){
     const kind=raw==="null"?0:raw==="false"?1:raw==="true"?2:raw[0]==='"'?4:3;
     const key=kind===3?numberKey(raw):kind===4?JSON.parse(raw):null;
     if(kind===4 && /[\uD800-\uDFFF]/u.test(key))throw new SyntaxError("Unicode");
-    return {raw,kind,key};
+    return {raw:indices?index:raw,kind,key};
   });
   function compare(a,b){
     if(a.kind!==b.kind)return a.kind-b.kind;
@@ -851,9 +908,11 @@ function sortScalars(text,descending){
   return "["+items.map(item=>item.raw).join(",")+"]";
 }
 function format(text,mode,base=0,maxDepth=128,totals=null) {
-  if(mode==="sort-asc" || mode==="sort-desc")return sortScalars(text,mode==="sort-desc");
+  if(mode==="number-range"||mode==="percentiles")return numberRange(text,mode==="percentiles");
+  if(["sort-asc","sort-desc","argsort-asc","argsort-desc"].includes(mode))
+    return sortScalars(text,mode.endsWith("-desc"),mode.startsWith("argsort-"));
   if(mode==="flat" || mode==="flat-deep")return flatArray(format(text,"compact"),mode==="flat-deep");
-  if(mode==="to-columns" || mode==="from-columns")return convertColumns(format(text,"compact"),mode==="to-columns");
+  if(["to-columns","from-columns","to-matrix","from-matrix"].includes(mode))return convertColumns(format(text,"compact"),mode);
   if(mode==="entries" || mode==="from-entries"){
     const encode=mode==="entries";
     const raw=format(text,"compact",0,encode?127:128);
@@ -947,7 +1006,14 @@ const columnLabels=({
 })[locale] || ["Rows to columns","Columns to rows","Rows must have the same nonempty set of fields","Columns must be nonempty arrays of equal length"];
 $("to-columns").textContent=columnLabels[0];
 $("from-columns").textContent=columnLabels[1];
-function convertColumns(raw,encode) {
+const matrixLabels=({
+  zh:["物件轉表格","表格轉物件","首列須為不重複的字串欄名，後續至少一列資料，欄數須相同"],
+  ja:["オブジェクトから表へ","表からオブジェクトへ","先頭行に重複のない文字列の列名と、同じ幅のデータ行が必要です"],
+  ko:["객체를 표로","표를 객체로","첫 행에는 고유한 문자열 열 이름, 이후에는 같은 너비의 데이터 행이 필요합니다"]
+})[locale] || ["Objects to table","Table to objects","Use unique string headers and at least one data row of matching width"];
+$("to-matrix").textContent=matrixLabels[0];
+$("from-matrix").textContent=matrixLabels[1];
+function convertColumns(raw,mode) {
   const columns=new Map();
   function add(name,key) {
     if(columns.size>=4096)throw Error(profileLabels[2]);
@@ -955,7 +1021,40 @@ function convertColumns(raw,encode) {
     columns.set(name,col);
     return col;
   }
-  if(encode){
+  if(mode==="from-matrix"){
+    if(raw==="[]")return "[]";
+    if(raw[0]!=="[")throw Error(b[9]);
+    let out="[",extra=0,keys=[],size=2;
+    for(const [index,record] of children(raw)){
+      const row=Number(index),at="#"+(row+1)+" · ";
+      if(record[0]!=="[")throw Error(at+matrixLabels[2]);
+      if(!row){
+        for(const [,key] of children(record)){
+          if(key[0]!=='"')throw Error(at+matrixLabels[2]);
+          const name=JSON.parse(key);
+          if(columns.has(name))throw Error(d[6]+" · "+key);
+          add(name,key);
+          keys.push(key);
+          extra+=bytes(key)+1;
+        }
+        if(!keys.length)throw Error(matrixLabels[2]);
+        continue;
+      }
+      size+=bytes(record)+extra+(row>1?1:0);
+      if(size>4*limit)throw Error(t[12]);
+      out+=row===1?"{":",{";
+      let count=0;
+      for(const [,value] of children(record)){
+        if(count>=keys.length)throw Error(at+matrixLabels[2]);
+        out+=(count?",":"")+keys[count++]+":"+value;
+      }
+      if(count!==keys.length)throw Error(at+matrixLabels[2]);
+      out+="}";
+    }
+    if(out==="[")throw Error(matrixLabels[2]);
+    return out+"]";
+  }
+  if(mode.startsWith("to-")){
     if(raw[0]!=="[")throw Error(b[9]);
     for(const [index,record] of children(raw)){
       const row=Number(index), at="#"+(row+1)+" · ";
@@ -973,6 +1072,14 @@ function convertColumns(raw,encode) {
         const missing=Array.from(columns.values()).find(c=>c.cells.length===row);
         throw Error(at+columnLabels[2]+(missing?" · "+missing.key:""));
       }
+    }
+    if(mode==="to-matrix"){
+      if(!columns.size)return "[]";
+      const cols=Array.from(columns.values());
+      let out="[["+cols.map(c=>c.key).join(",")+"]";
+      for(let i=0;i<cols[0].cells.length;i++)out+=",["+cols.map(c=>c.cells[i]).join(",")+"]";
+      if(bytes(out)+1>4*limit)throw Error(t[12]);
+      return out+"]";
     }
     return "{"+Array.from(columns.values(),c=>c.key+":["+c.cells.join(",")+"]").join(",")+"}";
   }
@@ -1434,7 +1541,7 @@ function run(mode) {
     status.textContent = error instanceof SyntaxError ? t[14] + " · " + error.message : error.message;
   }
 }
-for (const mode of ["validate","compact","pretty","sort","from-jsonc","duplicates","flatten","summary","profile","strip-nulls","unique","frequency","reverse","entries","from-entries","to-columns","from-columns","transpose"]) $(mode).onclick = () => run(mode);
+for (const mode of ["validate","compact","pretty","sort","from-jsonc","duplicates","flatten","summary","profile","strip-nulls","unique","frequency","reverse","entries","from-entries","to-columns","from-columns","to-matrix","from-matrix","transpose"]) $(mode).onclick = () => run(mode);
 $("keys").textContent=keysLabel[0];
 $("keys").onclick=()=>run("keys");
 const searchLabels=({

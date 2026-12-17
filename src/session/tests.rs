@@ -956,7 +956,7 @@ fn branching_uses_the_displayed_message_and_isolates_the_next_agent_turn() -> Re
     assert_eq!(disk.threads[1].origin.as_ref().unwrap().message_index,9);
     let revision = session.conversation_revision;
     session.handle(&Frame(CONVERSATION_EDIT,format!("5\t{branch_id}\torigin\t{revision}")))?;
-    assert_eq!(wait_frame(&mut peer,|f| f.0 == crate::wire::APP_LAUNCHER)?.1,"chat-history\t9\t40");
+    assert_eq!(wait_frame(&mut peer,|f| f.0 == crate::wire::APP_LAUNCHER && f.1.starts_with("chat-history\t"))?.1,"chat-history\t9\t40");
     assert_eq!(session.store.desktop.current,source);
 
     let revision = session.conversation_revision;
@@ -1171,6 +1171,8 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
     assert!(CatalogRequest::system_tool(&headless));
     assert!(!CatalogRequest::system_tool(&store.desktop.apps[apps::MARINE_ID]));
     assert!(!CatalogRequest::system_tool(&store.desktop.apps[crate::workdays::ID]));
+    let game_count = store.desktop.apps.values()
+        .filter(|app| app.manifest.category() == apps::Category::Games).count();
     let legacy_pages = store.desktop.apps.len().div_ceil(5);
     let media_count = store.desktop.apps.values()
         .filter(|app| app.manifest.category() == apps::Category::Media).count();
@@ -1197,12 +1199,12 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
     assert!(response.contains("studio.media-54\t0\t") && !response.contains("games."));
     session.handle(&Frame(b'F', "C\t2\t5\t0\t6".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
-    assert!(response.starts_with("C\t2\t5\t0\t0\t4\n"));
+    assert!(response.starts_with(&format!("C\t2\t5\t0\t0\t{game_count}\n")));
     assert!(response.contains("games.starlight\t0\t"));
     assert!(response.contains("games.go\t0\t") && !response.contains("studio.media-"));
     session.handle(&Frame(b'I', "games.go".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
-    assert!(response.starts_with("C\t2\t5\t0\t0\t4\n") && response.contains("games.go\t1\t"));
+    assert!(response.starts_with(&format!("C\t2\t5\t0\t0\t{game_count}\n")) && response.contains("games.go\t1\t"));
     session.handle(&Frame(b'F', "C\t3\t7\t0\t6".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
     assert!(response.starts_with("C\t3\t7\t0\t0\t"));
@@ -5446,9 +5448,14 @@ fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
     };
     request(&mut session,"desktop","list_apps")?;
     let apps = receive(&mut peer)?;
+    // 生活試算保留舊套件的工具別名，新桌面只安裝整合入口。
+    let listed = apps.as_array().unwrap();
     for id in crate::agent::local_tools::APPS {
-        assert!(apps.as_array().unwrap().iter().any(|a| a["id"]==id && a["installed"]==true));
+        let installed = listed.iter().any(|a| a["id"] == id && a["installed"] == true);
+        assert_eq!(installed, !crate::daily::PAGES.contains(&id), "安裝狀態不符 {id}");
     }
+    assert!(listed.iter().any(|a| a["id"] == crate::daily::ID && a["installed"] == true));
+    assert!(listed.iter().any(|a| a["id"] == crate::version_compare::ID && a["installed"] == true));
     session.store.update(|desktop| {
         let mut plan = crate::plans::Plan::new("整理讀值", &desktop.current, "zh-TW", false)?;
         plan.state = crate::plans::State::Paused;
@@ -5591,6 +5598,7 @@ fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
         receipt("second",2,r#"{"error":"missing"}"#),
         receipt("retry",1,"{}"),
     ])?;
+    let recovered_ref = format!("history:{}:retry",attempt.run);
     let unresolved_ref = format!("history:{}:second",attempt.run);
     session.store.finish_reply(attempt,"核對結束".into())?;
     let deadline = retention_clock().as_millis() + 2000;
@@ -5600,6 +5608,12 @@ fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
     let pending = receive(&mut peer)?;
     assert_eq!(pending["entries"].as_array().unwrap().len(),1);
     assert_eq!(pending["entries"][0]["result_ref"],unresolved_ref);
+    let body = serde_json::json!({"namespace":"desktop","name":"list_tool_results",
+        "arguments":{"tool":"cli.probe","cursor":"recovered:latest:0"}});
+    session.handle(&Frame(CONTROL,format!("1\t{deadline}\tmcp\t{body}")))?;
+    let recovered = receive(&mut peer)?;
+    assert_eq!(recovered["entries"].as_array().unwrap().len(),1);
+    assert_eq!(recovered["entries"][0]["result_ref"],recovered_ref);
     session.handle(&Frame(CONTROL,"2\t0\tmcp\t{}".into()))?;
     assert_eq!(wait_frame(&mut peer, |f| f.0 == CONTROL)?.1, "2\tx");
     Ok(())

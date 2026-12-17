@@ -383,6 +383,15 @@ int main(int argc, char **argv) {
     assert(stopwatch_request("lap",after,sizeof after) && !strcmp(after,"E\tfull\n"));
     render();
     assert(!occlusion_hint_box(WIN_TIME,T_stopwatch_lap).w);
+    // 最小寬度之外也跑四欄版，涵蓋無前圈的第一筆及最新一筆。
+    for (unsigned language=0; language<UI_LANGUAGE_COUNT; ++language) {
+      desktop_set_language(language);
+      key_time(KEY_HOME);
+      clock_timer_draw(800,510);
+      key_time(KEY_END);
+      clock_timer_draw(800,510);
+    }
+    render();
     key_time(KEY_END);
     tap_time_icon(T_stopwatch_copy);
     char table[CLIPBOARD_CAPACITY];

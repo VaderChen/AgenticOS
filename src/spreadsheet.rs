@@ -41,9 +41,19 @@ const DEFAULT_STYLES: &str = r#"<styleSheet xmlns="http://schemas.openxmlformats
 <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#;
 
+const RESPONSE_LIMIT: usize = 4 * 1024 * 1024 - 2048;
+
+#[derive(Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct PagePosition {
+    row: i32,
+    column: i32,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Request {
+    adjacent_pages: Vec<PagePosition>,
     pdf_pages: Option<String>,
     revision: Option<String>,
     sheet: Option<u32>,
@@ -337,7 +347,12 @@ fn write_cells(
     Ok(Vec::new())
 }
 
+#[cfg(test)]
 fn apply(workbook: &mut Workbook, request: &Request) -> Result<OriginalInputs> {
+    apply_request(workbook, request, false)
+}
+
+fn apply_request(workbook: &mut Workbook, request: &Request, preview: bool) -> Result<OriginalInputs> {
     if request.paste.is_some()
         || request.fill.is_some()
         || request.text_transform.is_some()
@@ -367,7 +382,23 @@ fn apply(workbook: &mut Workbook, request: &Request) -> Result<OriginalInputs> {
     }
     ensure!(edit_count <= 2048, "一次最多可套用 2048 筆編輯");
 
-    // 草稿與儲存皆從同一套封裝操作重建工作表，公式會依其輸入當時的表名解析。
+    // 單純凍結只影響檢視。保留原封裝檢查，略過壓縮與重新載入。
+    if preview && !request.sheet_ops.is_empty()
+        && request.sheet_ops.iter().all(|op| op.changes_view() && op.preceding_edits().is_empty())
+        && let Some(source) = workbook.source.as_deref()
+    {
+        ooxml::check_freeze(source, &request.sheet_ops)?;
+        for op in &request.sheet_ops {
+            if let SheetOp::Freeze { sheet, rows, columns, .. } = op {
+                let ws = workbook.model.workbook.worksheet_mut(*sheet).map_err(anyhow::Error::msg)?;
+                ws.frozen_rows = *rows;
+                ws.frozen_columns = *columns;
+            }
+        }
+        return edit_cells(workbook, &request.edits, request.capture_rich);
+    }
+
+    // 其餘草稿依照編輯順序重建封裝。
     // 工作表異動與命名範圍異動分批套用，讓名稱參照依照當下的工作表名稱解析。
     let mut remaining = request.sheet_ops.as_slice();
     while let Some(first) = remaining.first() {
@@ -481,7 +512,7 @@ fn read_request() -> Result<Request> {
 }
 
 pub fn run(args: &[OsString], ui: bool) -> Result<()> {
-    const USAGE: &str = "篩選檢視使用 filter_range，指定 sheet、row、column、bottom、right、criteria（column、values），frequency 可指定 column 及 mode（duplicate 重複值、unique 僅出現一次，略過空白），sort 陣列按優先順序指定 column 和 descending。\n凍結窗格可用 sheet_ops 的 freeze，指定 sheet、rows 及 columns。兩個數量皆為 0 時取消凍結。\n用法  agenticos --spreadsheet read 來源.xlsx [--stdin]\n      agenticos --spreadsheet save 來源.xlsx|- 新檔.xlsx --stdin\n      agenticos --spreadsheet update 來源.xlsx --stdin\n      agenticos --spreadsheet pdf 來源.xlsx|- 新檔.pdf [--stdin]\n請由標準輸入提供 JSON。匯出 PDF 可用 pdf_pages 指定單頁或多段頁碼，例如 1,3-5,8，依序排列且不可重複。讀取用 sheet、row、column，或改用 go_to（例如 B7、報表!A1:C3、整欄 B:D 或整列 2:5）讀取左上角所在頁與 selection。起點 sheet、row、column 可搭配 navigate（up、down、left、right、home、end）跳至資料邊界。go_to 也接受命名範圍，可用 suggest_name 要求未定義的候選名稱回傳 suggested_name，include_names 設為 true 可列出本頁工作表可用的前 256 個名稱。單獨查詢請用 name_search.query，續頁帶回 revision 並將 next_name 填入 name_search.after。統計結果的 formulas 可貼至來源範圍外，保留工作表與絕對座標。可單獨傳入 summary_range（sheet、row、column、bottom、right）取得計數、數值筆數、總和、平均、極值、百分位數（percentiles.p90、percentiles.p95、percentiles.p99）、含端點四分位數（quartiles.q1、quartiles.median、quartiles.q3）、全距及四分位距（spread.range、spread.iqr）、離群值判斷界線（spread.lower_fence、spread.upper_fence）、嚴格低於與高於界線的筆數（outliers.below、outliers.above，附公式）與前 32 格位置及數值（outliers.cells，超過時 truncated 為 true）及母體與樣本標準差（deviation.population、deviation.sample）及變異數（variance.population、variance.sample）。可傳入 copy_range，指定 sheet、row、column、bottom、right，設定 display 為 true 可取得顯示值。設定 include_values 為 true 可將回傳的 values.tsv 與 values.origin 作為 paste 的 tsv 與 origin，只貼上計算結果。搜尋用 search.query，可設定 case_sensitive、whole_cell、only_sheet。用 search.replace_all 或 search.replace_one（sheet、row、column、text）預覽取代，公式需指定 search.include_formulas。核對後傳 revision 與 edits 儲存，續頁沿用搜尋條件、revision、sheet_ops 與 edits，並傳回 search.cursor。sheet_ops 可用 add、rename 或 create_name、update_name、delete_name，名稱操作指定 name、scope（省略為活頁簿，工作表索引從 0 起算），新增和修改另傳 reference（例如 報表!B2:D8），每項可附上先套用的 edits，再套用外層 edits。最後可傳入 paste，包含 sheet、row、column、tsv，一次貼上矩形資料。設定 paste.skip_blanks 為 true 可略過空欄，保留目的格。指定 paste.transpose 為 true 可交換列與欄。外部 TSV 可指定 paste.values_only 為 true，避免執行公式並保留文字編號。複製公式時可將 copy_range 回傳的 origin 放入 paste，依目的地調整相對參照。也可改傳 fill，指定 sheet、row、column、bottom、right 與 direction（down、up、right 或 left）。fill.trend=true 用每列或欄至少兩個數值常數擬合直線，補選區內空格並可外推，文字與公式分段。fill.nearest=true 僅補空格，依方向在選區同欄或同列取最近的非空格，同距取先遇到者，公式調整相對參照，沿方向至少兩格。fill.interpolate=true 按列或欄在相鄰數值常數間線性內插，只補中間空白，遇文字或公式即分段，不外推。fill.growth=true 以沿填滿方向的前兩格數值常數推算公比，首格不可為零，僅接受可精確保留的有限小數。fill.date_step 可選 day、weekday（只排週一至週五）、week、month、quarter、year、month_start（月初）、first_weekday（月初平日）、quarter_start（季初）、quarter_end（季末）、month_end（月底）或 last_weekday（每月最後一個週一至週五）。從日期常數或 YYYY-MM-DD 文字起算，月季年以原日為準，短月截短，月初與月底從次月開始，季初與季末從下個曆季開始，平日只跳過週末。填滿模式互斥。fill.serial=true 沿指定方向逐格遞增文字常數最末段半形數字，保留前導零及前後文字，不可與其他填滿模式併用。fill.cycle 指定循環格數，依方向重複前 N 格，N 至少為 2 且小於選取長度。空白會清除目標，公式會調整相對參照，不可與等差數列或只填空白併用。text_transform 指定 sheet、row、column、bottom、right 與 mode（trim 去首尾空白、compact 合併空白、upper 大寫、lower 小寫、halfwidth 英數半形、fullwidth 英數全形、number 將十進位文字轉為數值，略過前導零料號及超過 15 位的數字）。僅修改文字常數，最多 2048 格，預覽回傳 transformed.changes。fill.blanks_only 設為 true 時沿指定方向只填空白格，保留既有值及公式，遇到非空格就換用該格為來源，不能與數列併用。fill.series 設為 true 時，每列或欄依前兩格數值常數延伸等差數列，沿填滿方向至少選三格。預覽填滿或儲存既有活頁簿請帶入 revision。有數值時 signs.positive 與 signs.negative 分別提供正負數的 count、sum 及對應 COUNTIF、SUMIF 公式。summary_range 回傳的 blanks 包含空字串公式，formulas.blanks 提供 COUNTBLANK 公式。";
+    const USAGE: &str = "讀取時可用 adjacent_pages 陣列附加同表最多三個不同的 row、column 起點，回覆容量不足時依序截短附加頁。篩選檢視使用 filter_range，指定 sheet、row、column、bottom、right、criteria（column、values，可設 exclude 為 true 排除所列顯示值，空字串代表空白），frequency 可指定 column 及 mode（duplicate 重複值、unique 僅出現一次，略過空白），sort 陣列按優先順序指定 column 和 descending。\n凍結窗格可用 sheet_ops 的 freeze，指定 sheet、rows 及 columns。兩個數量皆為 0 時取消凍結。\n用法  agenticos --spreadsheet read 來源.xlsx [--stdin]\n      agenticos --spreadsheet save 來源.xlsx|- 新檔.xlsx --stdin\n      agenticos --spreadsheet update 來源.xlsx --stdin\n      agenticos --spreadsheet pdf 來源.xlsx|- 新檔.pdf [--stdin]\n請由標準輸入提供 JSON。匯出 PDF 可用 pdf_pages 指定單頁或多段頁碼，例如 1,3-5,8，依序排列且不可重複。讀取用 sheet、row、column，或改用 go_to（例如 B7、報表!A1:C3、整欄 B:D 或整列 2:5）讀取左上角所在頁與 selection。起點 sheet、row、column 可搭配 navigate（up、down、left、right、home、end）跳至資料邊界。go_to 也接受命名範圍，可用 suggest_name 要求未定義的候選名稱回傳 suggested_name，include_names 設為 true 可列出本頁工作表可用的前 256 個名稱。單獨查詢請用 name_search.query，續頁帶回 revision 並將 next_name 填入 name_search.after。統計結果的 formulas 可貼至來源範圍外，保留工作表與絕對座標。可單獨傳入 summary_range（sheet、row、column、bottom、right）取得計數、數值筆數、總和、平均、極值、百分位數（percentiles.p90、percentiles.p95、percentiles.p99）、含端點四分位數（quartiles.q1、quartiles.median、quartiles.q3）、全距及四分位距（spread.range、spread.iqr）、離群值判斷界線（spread.lower_fence、spread.upper_fence）、嚴格低於與高於界線的筆數（outliers.below、outliers.above，附公式）與前 32 格位置及數值（outliers.cells，超過時 truncated 為 true）及母體與樣本標準差（deviation.population、deviation.sample）及變異數（variance.population、variance.sample）。可傳入 copy_range，指定 sheet、row、column、bottom、right，設定 display 為 true 可取得顯示值。設定 include_values 為 true 可將回傳的 values.tsv 與 values.origin 作為 paste 的 tsv 與 origin，只貼上計算結果。搜尋用 search.query，可設定 case_sensitive、whole_cell、only_sheet。用 search.replace_all 或 search.replace_one（sheet、row、column、text）預覽取代，公式需指定 search.include_formulas。核對後傳 revision 與 edits 儲存，續頁沿用搜尋條件、revision、sheet_ops 與 edits，並傳回 search.cursor。sheet_ops 可用 add、rename 或 create_name、update_name、delete_name，名稱操作指定 name、scope（省略為活頁簿，工作表索引從 0 起算），新增和修改另傳 reference（例如 報表!B2:D8），每項可附上先套用的 edits，再套用外層 edits。最後可傳入 paste，包含 sheet、row、column、tsv，一次貼上矩形資料。設定 paste.skip_blanks 為 true 可略過空欄，保留目的格。指定 paste.transpose 為 true 可交換列與欄。外部 TSV 可指定 paste.values_only 為 true，避免執行公式並保留文字編號。複製公式時可將 copy_range 回傳的 origin 放入 paste，依目的地調整相對參照。也可改傳 fill，指定 sheet、row、column、bottom、right 與 direction（down、up、right 或 left）。fill.trend=true 用每列或欄至少兩個數值常數擬合直線，補選區內空格並可外推，文字與公式分段。fill.nearest=true 僅補空格，依方向在選區同欄或同列取最近的非空格，同距取先遇到者，公式調整相對參照，沿方向至少兩格。fill.interpolate=true 按列或欄在相鄰數值常數間線性內插，只補中間空白，遇文字或公式即分段，不外推。fill.growth=true 以沿填滿方向的前兩格數值常數推算公比，首格不可為零，僅接受可精確保留的有限小數。fill.date_step 可選 day、weekday（只排週一至週五）、week、month、quarter、year、month_start（月初）、first_weekday（月初平日）、quarter_start（季初）、quarter_end（季末）、month_end（月底）或 last_weekday（每月最後一個週一至週五）。從日期常數或 YYYY-MM-DD 文字起算，月季年以原日為準，短月截短，月初與月底從次月開始，季初與季末從下個曆季開始，平日只跳過週末。填滿模式互斥。fill.serial=true 沿指定方向逐格遞增文字常數最末段半形數字，保留前導零及前後文字，不可與其他填滿模式併用。fill.cycle 指定循環格數，依方向重複前 N 格，N 至少為 2 且小於選取長度。空白會清除目標，公式會調整相對參照，不可與等差數列或只填空白併用。text_transform 指定 sheet、row、column、bottom、right 與 mode（trim 去首尾空白、compact 合併空白、upper 大寫、lower 小寫、proper 單字首字母大寫、clean 移除 ASCII 控制字元 0 至 31、halfwidth 英數半形、fullwidth 英數全形、number 將十進位文字轉為數值，略過前導零料號及超過 15 位的數字）。僅修改文字常數，最多 2048 格，預覽回傳 transformed.changes。fill.blanks_only 設為 true 時沿指定方向只填空白格，保留既有值及公式，遇到非空格就換用該格為來源，不能與數列併用。fill.series 設為 true 時，每列或欄依前兩格數值常數延伸等差數列，沿填滿方向至少選三格。預覽填滿或儲存既有活頁簿請帶入 revision。有數值時 signs.positive 與 signs.negative 分別提供正負數的 count、sum 及對應 COUNTIF、SUMIF 公式。summary_range 回傳的 blanks 包含空字串公式，formulas.blanks 提供 COUNTBLANK 公式。";
     if matches!(args,[help] if help == "--help" || help == "-h") {
         println!("{USAGE}");
         return Ok(());
@@ -511,6 +542,19 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
         } else {
             Request::default()
         };
+        if !request.adjacent_pages.is_empty() {
+            ensure!(target.is_none() && request.adjacent_pages.len() <= 3
+                && request.navigate.is_none() && request.go_to.is_none() && request.search.is_none()
+                && request.name_search.is_none() && request.filter_range.is_none()
+                && request.summary_range.is_none() && request.copy_range.is_none()
+                && request.paste.is_none() && request.fill.is_none() && request.text_transform.is_none(),
+                "僅限讀取同一工作表，最多附加三頁");
+            let primary = (request.row.unwrap_or(1), request.column.unwrap_or(1));
+            for (i, pos) in request.adjacent_pages.iter().enumerate() {
+                ensure!(coordinate(pos.row, pos.column) && (pos.row, pos.column) != primary
+                    && !request.adjacent_pages[..i].contains(pos), "附加頁位置重複或超出範圍");
+            }
+        }
         let pdf = matches!(target, Some(OfficeWrite::Pdf(_)));
         let pages = request.pdf_pages.take();
         ensure!(pdf || pages.is_none(), "pdf_pages 僅適用於匯出 PDF");
@@ -598,7 +642,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
             || !request.sheet_ops.is_empty()
             || request.search.as_ref().is_some_and(find::Search::replacing);
         let mut workbook = local_workbook(source, retain)?;
-        let mut original_inputs = apply(&mut workbook, &request)?;
+        let mut original_inputs = apply_request(&mut workbook, &request, target.is_none())?;
         if let Some(area) = &request.filter_range {
             return area.read(&workbook);
         }
@@ -668,6 +712,24 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
                 }
                 None => {
                     let mut result = with_names(&workbook, page(&workbook, &request)?)?;
+                    if !request.adjacent_pages.is_empty() {
+                        let mut remaining = RESPONSE_LIMIT.saturating_sub(serde_json::to_vec(&result)?.len() + 32);
+                        let mut pages = Vec::new();
+                        for pos in &request.adjacent_pages {
+                            let next = Request {
+                                sheet: request.sheet,
+                                row: Some(pos.row),
+                                column: Some(pos.column),
+                                ..Default::default()
+                            };
+                            let item = with_names(&workbook, page(&workbook, &next)?)?;
+                            let size = serde_json::to_vec(&item)?.len() + 1;
+                            if size > remaining { break; }
+                            remaining -= size;
+                            pages.push(item);
+                        }
+                        result["adjacent_pages"] = Value::Array(pages);
+                    }
                     if let Some(block) = block {
                         result[if transforming { "transformed" } else if filling { "filled" } else { "pasted" }] = block;
                     }
@@ -683,7 +745,7 @@ pub fn run(args: &[OsString], ui: bool) -> Result<()> {
     };
     let json = serde_json::to_vec(&response)?;
     ensure!(
-        json.len() <= 4 * 1024 * 1024 - 2048,
+        json.len() <= RESPONSE_LIMIT,
         "回傳的活頁簿頁面超出大小限制"
     );
     io::stdout().lock().write_all(&json)?;

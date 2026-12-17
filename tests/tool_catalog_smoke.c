@@ -84,6 +84,10 @@ int main(int argc,char **argv) {
   snprintf(expected,sizeof expected,"c\t%u\t",initial);
   assert(!strcmp(outgoing,expected));
 
+  tap_hint(T_tool_catalog_checkable);
+  snprintf(expected,sizeof expected,"c\t%u\tis:checkable ",catalog.nonce);
+  assert(!strcmp(outgoing,expected));
+  tap_hint(T_hint_clear_search);
   tap_hint(T_tool_catalog_transformable);
   snprintf(expected,sizeof expected,"c\t%u\tis:transformable ",catalog.nonce);
   assert(!strcmp(outgoing,expected));

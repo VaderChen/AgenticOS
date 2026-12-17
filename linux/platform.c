@@ -101,6 +101,7 @@ static struct fb_fix_screeninfo fix;
 static uint8_t *panel;
 static Display screen;
 static struct DamageHistory previous;
+static struct LayerCoverage layer_coverage;
 static struct DamageRegions pending_edges;
 static struct MagnifierView previous_magnifier;
 static uint32_t *magnifier_samples;
@@ -144,8 +145,8 @@ struct DesktopInput {
   dev_t device;
   ino_t inode;
   struct input_absinfo ax, ay;
-  bool down, context_pending, absolute, multitouch, show_cursor, updated, valid_x, valid_y, power_key;
-  bool readable, discard_wake_report, monotonic_clock, touchpad_lost;
+  bool down, context_pending, middle_pending, absolute, multitouch, show_cursor, updated, valid_x, valid_y, power_key;
+  bool readable, discard_report, monotonic_clock, touchpad_lost;
   uint8_t keys[DESKTOP_SCAN_COUNT];
   uint8_t chord[DESKTOP_SCAN_COUNT];
   uint64_t last_release[DESKTOP_SCAN_COUNT];
@@ -1112,6 +1113,20 @@ static void dispatch_touchpad(struct DesktopInput *device,const struct input_eve
   }
 }
 
+static void reset_pointer_report(struct DesktopInput *device, bool refresh) {
+  device->down = device->updated = device->valid_x = device->valid_y = false;
+  device->dx = device->dy = device->wheel = 0;
+  device->context_pending = device->middle_pending = false;
+  if (refresh && device->absolute && device->show_cursor && !device->multitouch) {
+    struct input_absinfo x, y;
+    if (!ioctl(device->fd, EVIOCGABS(ABS_X), &x) && !ioctl(device->fd, EVIOCGABS(ABS_Y), &y)) {
+      device->x = x.value;
+      device->y = y.value;
+      device->valid_x = device->valid_y = true;
+    }
+  }
+}
+
 static void poll_inputs(void) {
   update_inputs();
   sticky_watch_context();
@@ -1131,6 +1146,8 @@ static void poll_inputs(void) {
         }
         if (device->touchpad_lost) continue;
         if (e.type == EV_SYN && e.code == SYN_DROPPED) {
+          /* 佇列溢位後，未完成的位移、滾輪或按鍵不可套用到下一次指標位置。 */
+          device->discard_report = true;
           key_repeat_detach(inputs[i].fd);
           mouse_keys_detach(inputs[i].fd);
           slow_input_forget(inputs[i].fd,-1);
@@ -1139,10 +1156,11 @@ static void poll_inputs(void) {
           for (unsigned code = 0; code < sizeof inputs[i].keys; ++code)
             if (inputs[i].keys[code] == INPUT_KEY_REJECTED) inputs[i].keys[code] = INPUT_KEY_UP;
         }
-        if (inputs[i].discard_wake_report) {
+        if (inputs[i].discard_report) {
           if (e.type == EV_SYN && e.code == SYN_REPORT) {
             if (device->touchpad) device->touchpad_lost = true;
-            inputs[i].discard_wake_report = false;
+            else reset_pointer_report(device,screen_awake);
+            inputs[i].discard_report = false;
           }
           continue;
         }
@@ -1169,7 +1187,7 @@ static void poll_inputs(void) {
            ((e.code==ABS_MT_TRACKING_ID && e.value>=0) ||
             (device->show_cursor && (e.code==ABS_X || e.code==ABS_Y)))))){
           screen_idle_activity(now());
-          device->discard_wake_report=true;
+          device->discard_report=true;
           continue;
         }
         if(!screen_awake){
@@ -1179,7 +1197,7 @@ static void poll_inputs(void) {
              (e.type == EV_ABS && ((e.code == ABS_MT_TRACKING_ID && e.value >= 0) ||
               (inputs[i].show_cursor && (e.code == ABS_X || e.code == ABS_Y)))));
           if (((e.type == EV_KEY && e.value == 1) || auto_wake) && linux_set_screen(true))
-            inputs[i].discard_wake_report = true;
+            inputs[i].discard_report = true;
           continue;
         }
         if (device->touchpad && (e.type == EV_ABS || e.type == EV_SYN ||
@@ -1210,12 +1228,13 @@ static void poll_inputs(void) {
             if (e.value == 1) { sticky_promote_modifiers(); key_repeat_cancel(); mouse_keys_cancel(); linux_cancel_slow_keys(); }
             inputs[i].down = e.value != 0;
             inputs[i].updated = true;
-          } else if (e.code == BTN_RIGHT && e.value == 1) {
+          } else if ((e.code == BTN_RIGHT || e.code == BTN_MIDDLE) && e.value == 1) {
             sticky_promote_modifiers();
             key_repeat_cancel();
             mouse_keys_cancel();
             linux_cancel_slow_keys();
-            inputs[i].context_pending = true;
+            if (e.code == BTN_RIGHT) inputs[i].context_pending = true;
+            else inputs[i].middle_pending = true;
             inputs[i].updated = true;
           } else if (desktop_scan_supported(e.code)) {
             /* 同一批 evdev 資料內的按鍵間隔仍以核心事件時間為準。 */
@@ -1237,13 +1256,22 @@ static void poll_inputs(void) {
         } else if (e.type == EV_SYN && e.code == SYN_REPORT &&
                    inputs[i].updated) {
           if (inputs[i].absolute) {
-            if (inputs[i].valid_x && inputs[i].valid_y)
-              touch(i);
+            if (!device->valid_x || !device->valid_y) {
+              /* 座標未齊全時不可在共用游標的舊位置點擊或捲動。 */
+              device->context_pending = device->middle_pending = device->updated = false;
+              device->wheel = 0;
+              continue;
+            }
+            touch(i);
           } else {
             int dx, dy;
             mouse_scale_motion(&inputs[i].motion,inputs[i].dx,inputs[i].dy,screen.width,screen.height,&dx,&dy);
             if (!dx && !dy && (inputs[i].dx || inputs[i].dy)) screen_idle_activity(now());
             linux_relative_pointer(dx,dy,inputs[i].down || touchpad_button_held() || mouse_keys_dragging());
+          }
+          if (inputs[i].middle_pending) {
+            linux_pointer_middle();
+            inputs[i].middle_pending = false;
           }
           if (inputs[i].context_pending) {
             linux_pointer_context();
@@ -1986,18 +2014,7 @@ bool linux_set_screen(bool awake) {
   }
   if(awake){screen_idle_woke(now());force_present=true;desktop_release_pointer();desktop_invalidate();}
   for(unsigned i=0;i<input_count;i++){
-    inputs[i].down=inputs[i].updated=inputs[i].valid_x=inputs[i].valid_y=false;
-    inputs[i].dx=inputs[i].dy=inputs[i].wheel=0;
-    inputs[i].context_pending=false;
-    if (awake && inputs[i].show_cursor) {
-      struct input_absinfo x, y;
-      if (!ioctl(inputs[i].fd, EVIOCGABS(ABS_X), &x) &&
-          !ioctl(inputs[i].fd, EVIOCGABS(ABS_Y), &y)) {
-        inputs[i].x = x.value;
-        inputs[i].y = y.value;
-        inputs[i].valid_x = inputs[i].valid_y = true;
-      }
-    }
+    reset_pointer_report(&inputs[i],awake);
   }
   return true;
 }
@@ -2073,6 +2090,7 @@ bool linux_surface_activity_frame(void) {
   struct ActivityScale scale = {panel_w/screen.width,panel_h/screen.height,bytes,linux_desktop_bar_height(),0};
   uint64_t started_us = monotonic_us();
   wait_for_panel();
+  layer_coverage.revision = 0;
   activity_visit_pixels(present_activity_pixel, &scale);
   commit_panel(true);
   record_display_frame(DISPLAY_SOFTWARE_FRAME,0,started_us,
@@ -2471,6 +2489,7 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
   struct Region glow = animate_orb && source && !refresh ?
                        graphics_orb_overlay_damage(&previous,&frame) : (struct Region){0};
   struct DamageRegions updates = {0};
+  if (animation_only || refresh || (gpu && !graphics_supports_tiles())) layer_coverage.revision = 0;
   if (animation_only) {
     updates.areas[0] = graphics_orb_damage(&previous, &frame);
     updates.count = 1;
@@ -2485,8 +2504,8 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
                                                         NULL, source, layer_revision, layer_update);
     updates.count = 1;
   } else {
-    graphics_damage_with_layer_update(&previous, &frame, screen.pixels, layer, &updates, source,
-                                      layer_revision, layer_update);
+    graphics_frame_regions(&previous, &frame, screen.pixels, layer, &updates, source,
+                           layer_revision, layer_update, &layer_coverage);
   }
   uint64_t video_frame = dma_count && wallpaper_video_owns_dma() ? wallpaper_video_frame() : 0;
   if (video_frame && video_frame != last_video_frame) {

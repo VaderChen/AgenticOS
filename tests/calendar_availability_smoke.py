@@ -136,6 +136,20 @@ with tempfile.TemporaryDirectory() as root:
     for bad in [[],[slot]*2,[dict(slot,end="18:00")],[dict(slot,date="2028-03-01")]]:
         ui(op,False,**{"from":day,"revision":revision,"proposal":dict(locale="en",times=bad)})
     ui(op,False,**{"from":day,"proposal":dict(locale="en",times=[slot])})
+    # 閏日為週二，跨月、跨週後仍依日曆當地星期套用不同排除時段。
+    weekly=[dict(start="12:00",end="13:00",weekdays=[2,4]),
+            dict(start="12:30",end="14:00",weekdays=[4,7])]
+    sample=query(to="2028-03-07",breaks=weekly,weekdays=[2,3,4,7])
+    assert [(r["date"],r["time"],r["end"]) for r in sample["slots"]]==[
+        (day,"09:00","12:00"),(day,"13:00","18:00"),
+        ("2028-03-01","09:00","18:00"),
+        ("2028-03-02","09:00","12:00"),("2028-03-02","14:00","18:00"),
+        ("2028-03-05","09:00","12:30"),("2028-03-05","14:00","18:00"),
+        ("2028-03-07","09:00","12:00"),("2028-03-07","13:00","18:00")]
+    assert windows(query(to="2028-03-04",breaks=weekly,common_only=True,weekdays_only=True,
+                         exceptions=[dict(date="2028-03-02")]))==[("09:00","12:00"),("13:00","18:00")]
+    for bad in [[],[0],[8],[2,2],["2"]]:
+        ui(op,False,**{"from":day,"breaks":[dict(start="01:00",end="02:00",weekdays=bad)]})
     pauses=[dict(start="12:00",end="13:00"),dict(start="08:30",end="09:10"),
             dict(start="12:45",end="13:15"),dict(start="17:00",end="20:00"),
             dict(start="06:00",end="07:00")]
@@ -247,3 +261,21 @@ with tempfile.TemporaryDirectory() as root:
     last=query(**params,offset=12,revision=first["revision"])
     assert len(last["slots"])==2 and last["common_dates"]==first["common_dates"]
     print("共同空檔、跨日分區、全日占用與共同時段分頁通過")
+
+with tempfile.TemporaryDirectory() as root:
+    env=dict(os.environ,HOME=root,XDG_DATA_HOME=root)
+    original=add("09:00","10:15")["events"][0]
+    snapshot=add("11:00","12:00")
+    token=snapshot["revision"]
+    options=dict(start="09:30",end="12:00",minutes=75,buffer_minutes=15)
+    assert not query(**options)["slots"]
+    move=dict(reschedule_id=original["id"],revision=token)
+    available=query(**options,**move)
+    assert available["revision"]==token and windows(available)==[("09:30","10:45")]
+    assert ui("list")==snapshot
+    for extra in [dict(reschedule_id=original["id"]),dict(reschedule_id="missing",revision=token)]:
+        run("--calendar",data=json.dumps(dict(op=op,**{"from":day},**extra)),valid=False)
+    add("09:35","09:45")
+    assert query(**move)["error"]=="calendar_changed"
+    assert ui("save",event=dict(original,time="09:30",end="10:45"),previous=original,revision=token)["error"]=="calendar_changed"
+    print("改期空檔、緩衝、無寫入與版本衝突保護通過")

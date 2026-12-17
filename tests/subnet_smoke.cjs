@@ -9,7 +9,11 @@ const cases=[
   ["192.168.5.20/22","192.168.7.255"],["192.168.5.20/22","192.168.8.0"],
   ["0.0.0.0/0","255.255.255.255"],["10.1.1.2/31","10.1.1.3"],["255.255.255.255/32","0.0.0.0"],
   ["::/0","ffff::"],["2001:0Db8::1/64","2001:db8::"],["::ffff:10.1.2.3/120","::ffff:10.1.3.2"],
-  ["2001:db8:0:0:2:0:0:1/127","2001:db8::2:0:0:2"],["::1/128","::1"]
+  ["2001:db8:0:0:2:0:0:1/127","2001:db8::2:0:0:2"],["::1/128","::1"],
+  ["10.0.0.5/24","10.0.0.200/25"],["10.0.1.3/24","10.0.2.0/24"],
+  ["10.1.2.3/24","10.1.2.88/26"],["::/0","::1/128"],
+  ["::/1","8000::/1"],["::1/128","::/0"],["::1/128","::1/128"],
+  ["192.168.0.1/25","192.168.0.128/25"],["2001:db8::1/64","2001:db8:0:4::/64"]
 ];
 const results=cases.map(pair=>JSON.parse(run(["--subnet",...pair])));
 assert.equal(results[5].addresses,(1n<<128n).toString());
@@ -45,11 +49,33 @@ for(const deferred of [false,true]){
           await page.fill("#cidr",network);
           await page.fill("#check",check);
           const fields=await page.evaluate(()=>Object.fromEntries([...document.querySelectorAll("dd")].map(e=>[e.id,e.textContent])));
-          const {family,cidr,children,contains,...rest}=results[i];
+          const {family,cidr,children,contains,comparison,...rest}=results[i];
+          assert.equal(await page.isVisible("#difference"),!!comparison);
+          if(comparison){
+            if(!await page.locator("#difference").evaluate(d=>d.open))await page.click("summary");
+            if(comparison.remaining.length)
+              assert.deepEqual((await page.textContent("pre")).split("\n"),comparison.remaining);
+            else assert.match(await page.textContent("summary"),/ 0 CIDR$/);
+            if(network==="10.1.2.3/24"&&locale==="zh-TW"&&engine===chromium&&process.env.SHOT)
+              await page.screenshot({path:process.env.SHOT,fullPage:true});
+            rest.other=comparison.cidr;
+            rest.overlap=comparison.overlap??({"zh-TW":"無",en:"None",ja:"なし",ko:"없음"}[locale]);
+            rest.cover=comparison.cover;
+            if(locale==="zh-TW"){
+              const relation={equal:"兩個網段相同",contains:"第一個網段包含第二個",within:"第二個網段包含第一個",disjoint:"兩個網段沒有重疊"};
+              assert.equal(await page.textContent("output"),relation[comparison.relation]+" · "+(comparison.exact?"可精確合併":"合併會涵蓋額外位址"));
+            }
+          }
           assert.deepEqual(fields,{range:cidr,...rest});
           assert.deepEqual(await page.locator(".child").allTextContents(),children);
-          if(locale==="zh-TW")assert.equal(await page.textContent("output"),contains?"屬於此網段":"不屬於此網段");
+          if(!comparison&&locale==="zh-TW")assert.equal(await page.textContent("output"),contains?"屬於此網段":"不屬於此網段");
           assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        }
+        for(const value of ["::/129","192.0.2.0/24","::/64/1","::/"]){
+          await page.fill("#check",value);
+          assert.equal(await page.getAttribute("#check","aria-invalid"),"true");
+          assert(await page.isHidden("#difference"));
+          assert.equal(await page.locator("#cover").count(),0);
         }
         await page.click("#v6");
         await page.locator(".child").last().click();
@@ -65,7 +91,7 @@ for(const deferred of [false,true]){
         assert.deepEqual(errors,[]);
         await page.close();
       }
-      console.log(engine.name(),"四語、網段範圍、子網切分及錯誤處理通過");
+      console.log(engine.name(),"四語、網段交集與合併、網段範圍、子網切分及錯誤處理通過");
     }finally{await browser.close();}
   }
 })().catch(e=>{console.error(e);process.exitCode=1;});

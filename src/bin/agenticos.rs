@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+#[path = "agenticos/airdrop.rs"]
+mod airdrop;
 #[path = "agenticos/ota.rs"]
 mod ota;
 #[path = "agenticos/graphics_drivers.rs"]
@@ -288,6 +291,12 @@ fn launch() -> Result<()> {
             "--audio-spatial" => return agenticos::spatial_audio::run(&args.collect::<Vec<_>>()),
             "--transform" => return agenticos::transform::cli(&args.collect::<Vec<_>>()),
             "--mcp" | "--local-tool" => return agenticos::agent::local_tools::cli(local_bridge(), &arg, &args.collect::<Vec<_>>()),
+            #[cfg(target_os="linux")]
+            "--uart" => {
+                let params = args.collect::<Vec<_>>();
+                if params == ["open"] { return open::open_uart(); }
+                return agenticos::uart::cli(&params);
+            }
             "--rea" => return agenticos::rea::cli(&args.collect::<Vec<_>>()),
             "--regex" => return agenticos::regex_lab::cli(&args.collect::<Vec<_>>()),
             "--regex-ui" => return agenticos::regex_lab::ui(),
@@ -295,8 +304,13 @@ fn launch() -> Result<()> {
             "--cron-preview" => return agenticos::cron_preview::cli(&args.collect::<Vec<_>>()),
             "--compare-lists" => return agenticos::list_compare::cli(&args.collect::<Vec<_>>()),
             "--recipe-scale" => return agenticos::recipe::cli(&args.collect::<Vec<_>>()),
+            "--percentage" => return agenticos::percentage::cli(&args.collect::<Vec<_>>()),
             "--weighted-average" => return agenticos::weighted_average::cli(&args.collect::<Vec<_>>()),
             "--trip-cost" => return agenticos::trip_cost::cli(&args.collect::<Vec<_>>()),
+            "--compare-versions" => return agenticos::version_compare::cli(&args.collect::<Vec<_>>()),
+            "--raid-capacity" => return agenticos::raid_capacity::cli(&args.collect::<Vec<_>>()),
+            "--energy-cost" => return agenticos::energy_cost::cli(&args.collect::<Vec<_>>()),
+            "--url-inspect" => return agenticos::url_inspect::cli(&args.collect::<Vec<_>>()),
             "--unit-price" => return agenticos::unit_price::cli(&args.collect::<Vec<_>>()),
             "--split-bill" => return agenticos::bill_split::cli(&args.collect::<Vec<_>>()),
             "--board-replay" => return agenticos::board_replay::cli(&args.collect::<Vec<_>>()),
@@ -477,7 +491,15 @@ fn launch() -> Result<()> {
                 };
             }
             #[cfg(target_os = "linux")]
+            "--airdrop" => return airdrop::run(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--clipboard-text" => return open::clipboard_text(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--browser-performance" => return open::browser_performance(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--browser-status" => return open::browser_status(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--browser-open" => return open::browser_open(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--clipboard-history" => return open::clipboard_history(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
@@ -685,14 +707,21 @@ fn launch() -> Result<()> {
                 println!("  --transform --help   串接 JSON 與 JSONL 批次取欄、排版、編解碼與 SHA-256");
                 println!("  --mcp                啟動全系統 MCP，支援 --allow、--deny、--page-size、--parallel-queries 和 --defer-tools 按需搜尋");
                 println!("  --local-tool --help  列出或呼叫本機工具");
+                #[cfg(target_os="linux")]
+                println!("  --uart --help        UART 串列埠與收發工作階段");
                 println!("  --rea --help         REA 反組譯檔案或十六進位資料");
                 println!("  --regex --help       比對文字、檢查捕獲群組及預覽取代");
                 println!("  --checksums --help   計算與比對 SHA-256、CRC-32");
-                println!("  --cron-preview       預覽 cron 排程的後續執行時刻");
+                println!("  --cron-preview       向前或向後推算 cron 排程時刻");
                 println!("  --compare-lists      核對兩份清單的缺漏、重複次數與來源列號");
                 println!("  --recipe-scale       依份數換算食材用量，保留精確分數");
+                println!("  --percentage         計算占比、增減幅與反推原值");
                 println!("  --weighted-average   計算加權平均、總分區間與達標所需分數");
                 println!("  --trip-cost          估算行車費用、比較車輛與同行分攤");
+                println!("  --compare-versions   比較語意化版本並列出可更新版本");
+                println!("  --raid-capacity      比較磁碟陣列可用容量及備援開銷");
+                println!("  --energy-cost        估算家電用電量、待機耗電與電費");
+                println!("  --url-inspect      離線檢視網址與移除查詢參數");
                 println!("  --unit-price         比較折後單價與買足需求的整組金額");
                 println!("  --split-bill         多人代墊、按份分帳及結清建議");
                 println!("  --board-replay       重播圍棋或五子棋棋譜，核對盤面與勝負");
@@ -703,10 +732,10 @@ fn launch() -> Result<()> {
                 println!("  --provider-manager   查詢目前供應商或透過桌面傳送對話");
                 println!("  --online-agents      檢查線上 Agent 的 CLI 執行檔");
                 println!("  --image-size         計算圖片比例、留白與裁切範圍");
-                println!("  --subnet             離線計算 IPv4 或 IPv6 網段及檢查位址");
-                println!("  --permissions        換算檔案權限或預覽 umask");
+                println!("  --subnet             離線計算 IPv4 或 IPv6 網段、檢查位址與比對網段");
+                println!("  --permissions        換算、比較檔案權限或預覽 umask");
                 println!("  --color-contrast     計算前景色與背景色的文字對比");
-                println!("  --uuid --help        產生 UUID v4、v7 或檢查識別碼與時間");
+                println!("  --uuid --help        產生、檢查、批次轉換 UUID 或找出重複值");
                 println!("  --text-diff --help   逐行比對兩份文字，輸出統一格式差異");
                 println!("  --table --help       跨表查找、轉換、轉置或去重 CSV、TSV 和 JSON 表格");
                 println!("  --codec --help       轉換文字、Base64、十六進位、URL 元件及原始位元組");
@@ -743,7 +772,11 @@ fn launch() -> Result<()> {
                     println!("  --open-result --help 用 JSON 回報桌面是否接受檔案開啟要求");
                     println!("  --editor-position  查閱文字編輯器目前的行號與欄號");
                     println!("  --reveal [--follow-link] 路徑  在檔案管理員中選取項目或符號連結的目標");
+                    println!("  --browser-performance [--json]  取樣一秒的瀏覽器畫面更新與桌面重繪");
+                    println!("  --browser-status [--wait] [--json]  查詢瀏覽器狀態，可等待首張畫面");
+                    println!("  --browser-open 網址 | --stdin | --tabs  在 Chrome 開啟網頁，--tabs 每行一個網址");
                     println!("  --clipboard-history --help  開啟、篩選、查詢或清除剪貼簿記錄");
+                    println!("  --airdrop --help          附近裝置探索與 AirDrop 傳輸");
                     println!("  --clipboard-text --help    從終端機讀寫桌面剪貼簿文字");
                     println!("  --display-info      查閱桌面合成器和螢幕輸出，可用 --retry 重試 Vulkan");
                     println!("  --graphics-drivers  列出相容的圖形設定，可加 --packages 列出套件");
@@ -785,7 +818,7 @@ fn launch() -> Result<()> {
                     println!("  --terminal-layout save|open|show [--json]  儲存、開啟或查閱終端機配置");
                     println!("  --file-tabs --help   查閱、切換、排列、複製、關閉或重開檔案分頁");
                     println!("  --selected-files [續讀游標] [--json] 查詢一般資料夾的已選名稱");
-                    println!("  --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders] [--json] 調整檔案勾選");
+                    println!("  --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders | empty-files | no-extension | today | yesterday | this-week | last-week | this-month | last-month | hidden | links] [--json] 調整檔案勾選");
                     println!("  --file-transfers --help   查閱、暫停、繼續或取消檔案傳輸");
                     println!("  --video --help     Vulkan 影片生成");
                 }

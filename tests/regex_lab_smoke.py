@@ -21,7 +21,7 @@ assert expected["matches"][0]["spans"] == [[1, 5], [1, 2], [3, 5]]
 assert expected["preview"] == "😀甲: 23\n乙: 5"
 assert run("--regex-ui", data=args["request"]) == expected
 assert run("--local-tool", "regex_test", json.dumps(args)) == expected
-for query in ("依範本擷取", "regex format matches", "正規表現テンプレート抽出", "정규식 템플릿 추출", "regex extract csv", "正規表示式擷取 CSV", "指定筆次取代", "app:development.regex", "正規表示式", "regex", "regex tester", "regex lab", "regex split", "排除符合行", "regex filter lines",
+for query in ("純文字搜尋取代","literal find replace","日誌前後文","regex context lines","正規表現の前後行","정규식 앞뒤 줄","依範本擷取", "regex format matches", "正規表現テンプレート抽出", "정규식 템플릿 추출", "regex extract csv", "正規表示式擷取 CSV", "指定筆次取代", "app:development.regex", "正規表示式", "regex", "regex tester", "regex lab", "regex split", "排除符合行", "regex filter lines",
               "regular expression", "正規表現テスト", "정규식 테스트"):
     hits = run("--find-tools", query, "--json")["matches"]
     assert hits and hits[0]["tool"]["name"] == "regex_test", (query, hits[:1])
@@ -29,7 +29,7 @@ for deferred in (False, True):
     params = dict(name="regex_test", arguments=args)
     if deferred:
         params["steps"] = [dict(op="select", pointer="/preview"),
-                           dict(op="regex_lines", pattern="^😀", lines="keep", context=1),
+                           dict(op="regex_lines", pattern="^😀", lines="keep", after_context=1),
                            dict(op="regex_replace", pattern=": ", replacement="="),
                            dict(op="regex_split", pattern=r"\n")]
         params = dict(name="agenticos.call", arguments=params)
@@ -133,9 +133,22 @@ for n in [0,1,4,5,20]:
     want = "".join(s for i,s in enumerate(rows) if any("!" in v for v in rows[max(0,i-n):i+n+1]))
     out = run("--regex","!","--lines","keep","--context",str(n),"--offset","40",data=source)
     assert out["preview"] == want and out["count"] == 45 and out["matches"][0]["line"] == 361
+for before, after in [(0,2),(2,0),(3,5),(7,4),(20,0),(0,20)]:
+    want = "".join(row for i,row in enumerate(rows)
+                   if any(hit-before <= i <= hit+after for hit in range(0,len(rows),9)))
+    out = run("--regex","!","--lines","keep","--before-context",str(before),
+              "--context","1","--after-context",str(after),"--offset","40",data=source)
+    assert out["preview"] == want and out["matches"][0]["line"] == 361
+for bad in (["--lines","keep","--after-context","21"], ["--lines","keep","--before-context","-1"],
+            ["--lines","exclude","--after-context","1"], ["--before-context","1"]):
+    run("--regex","!",*bad,data=source,ok=False)
+query["before_context"] = 0
+filtered = run("--regex","^error","--flags","i","--lines","keep","--context","1","--before-context","0",data=log)
+assert filtered["preview"] == "ERROR a\rnear\nerror b\n\n"
+assert run("--regex-ui",data=json.dumps(query)) == filtered
 empty_lines = run("--regex","^$","--lines","keep",data="\n"*32768)
 assert empty_lines["count"] == 32768 and len(empty_lines["matches"]) == 40
-steps = [dict(op="regex_lines",pattern="^error",flags="i",lines="keep"),
+steps = [dict(op="regex_lines",pattern="^error",flags="i",lines="keep",after_context=1),
          dict(op="regex_records",pattern=r"error (?P<code>\w+)",flags="i")]
 assert run("--transform",json.dumps(steps),data=log) == [{"code":"a"},{"code":"b"}]
 print("逐行篩選、前後文合併、混合換行、32 KiB 空行、擷取串接通過")
@@ -144,13 +157,33 @@ calls = [
     dict(method="notifications/initialized"),
     dict(id=2,method="tools/call",params=dict(name="regex_test",arguments=dict(request=json.dumps(query)))),
     dict(id=3,method="tools/call",params=dict(name="data_pipeline",arguments=dict(text=log,steps=json.dumps(steps)))),
+    dict(id=4,method="tools/call",params=dict(name="data_pipeline",arguments=dict(text=log,steps=json.dumps(steps[:1])))),
 ]
 wire = "".join(json.dumps(dict(jsonrpc="2.0",**m))+"\n" for m in calls)
 out = subprocess.check_output([binary,"--mcp","--allow","regex_test,data_pipeline"],text=True,input=wire,timeout=12)
 answers = {m["id"]:m["result"] for m in map(json.loads,out.splitlines())}
 assert answers[2]["structuredContent"] == filtered
+assert answers[4]["structuredContent"]["text"] == filtered["preview"]
 assert json.loads(answers[3]["structuredContent"]["text"]) == [{"code":"a"},{"code":"b"}]
 print("MCP 直接篩行及資料管線擷取通過")
+
+plain = dict(pattern="C++",flags="il",replacement="$1 $$",text="😀C++|c++|C")
+literal = run("--regex","C++","--flags","il","--replace","$1 $$",data=plain["text"])
+assert literal["preview"]=="😀$1 $$|$1 $$|C" and literal["matches"][0]["spans"]==[[1,4]]
+assert run("--regex-ui",data=json.dumps(plain))==literal
+assert run("--regex","[","--flags","l","--split",data="[甲[乙")["parts"]==["","甲","乙"]
+assert run("--regex",".","--flags","l","--format","<$0>",data="A.B")["preview"]=="<.>"
+assert run("--regex","$","--flags","l","--replace","$0","--only","2",data="$$")["preview"]=="$$0"
+calls[2]["params"]["arguments"]["request"]=json.dumps(plain)
+calls[3]["params"]["arguments"]=dict(text=plain["text"],steps=json.dumps([
+    dict(op="regex_replace",pattern="C++",flags="il",replacement="$1 $$"),
+    dict(op="regex_split",pattern="|",flags="l")]))
+wire="".join(json.dumps(dict(jsonrpc="2.0",**m))+"\n" for m in calls[:4])
+out=subprocess.check_output([binary,"--mcp","--allow","regex_test,data_pipeline"],text=True,input=wire,timeout=12)
+answers={m["id"]:m["result"] for m in map(json.loads,out.splitlines())}
+assert answers[2]["structuredContent"]==literal
+assert json.loads(answers[3]["structuredContent"]["text"])==literal["preview"].split("|")
+print("純文字模式、取代保留錢號、Unicode 座標及 MCP 管線通過")
 
 partial = dict(request, only="2")
 selected = run("--regex", request["pattern"], "--replace", request["replacement"], "--only", "2", data=request["text"])

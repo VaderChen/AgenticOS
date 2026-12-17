@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+description="AgenticOS AirDrop 無線介面"
+command=/bin/setpriv
+command_args="--no-new-privs --bounding-set=-all,+net_admin,+net_raw /opt/agenticos/owlyd"
+command_background=yes
+pidfile=/run/owlyd.pid
+export TOKIO_WORKER_THREADS=2
+depend() {
+    need dbus polkit bluetooth
+    after networking
+}
+start_pre() {
+    checkpath --directory --mode 0700 /run/owly
+}

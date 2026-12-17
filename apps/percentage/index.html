@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>百分比試算</title>
+<script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);--ink:var(--aos-text,#182f46);--sub:var(--aos-secondary,#4d657b);--paper:var(--aos-surface,#fff);--line:var(--aos-border,#ccd8e4);--blue:var(--aos-accent,#165fc4);font:15px/1.45 system-ui,sans-serif;color:var(--ink);background:var(--aos-canvas,#f4f8fc)}
+*{box-sizing:border-box;min-width:0}
+body,h1,p{margin:0}
+main{max-width:860px;margin:auto;padding:20px}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+h1{font-size:1.4rem}
+button,input,select{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:7px 12px;min-height:38px}
+button,select{cursor:pointer}
+button:hover{border-color:var(--blue)}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+nav,.fields{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:18px 0}
+nav button{padding:7px 3px}
+[aria-pressed=true],#copy{color:white;background:var(--blue);border-color:var(--blue)}
+.fields{grid-template-columns:1fr 1fr;gap:16px}
+label,footer,#formula,#tip{color:var(--sub);font-size:.94rem}
+input{display:block;width:100%;font-size:1.28rem;color:var(--ink);margin-top:6px;font-variant-numeric:tabular-nums}
+section{border:1px solid var(--line);background:var(--paper);border-radius:12px;padding:18px}
+#answer{font-size:clamp(1.8rem,5vw,2.65rem);color:var(--blue);font-variant-numeric:tabular-nums;font-weight:650;overflow-wrap:anywhere;display:block;margin:6px 0}
+#formula,#tip{overflow-wrap:anywhere}
+#formula.error{color:var(--aos-danger,#b83236)}
+footer{margin:12px 0}
+#tip{margin-top:12px}
+@media(max-width:570px){main{padding:12px}nav{grid-template-columns:1fr 1fr}.fields{gap:8px}input{padding:7px}section{padding:12px}}
+</style>
+<main>
+<header><h1></h1><div class="row"><button id="example"></button><button id="clear"></button></div></header>
+<nav><button id="share"></button><button id="change"></button><button id="adjust"></button><button id="reverse"></button></nav>
+<div class="fields">
+<label><span id="left"></span><input id="a" inputmode="decimal" maxlength="18" autocomplete="off"></label>
+<label><span id="right"></span><input id="b" inputmode="text" maxlength="18" autocomplete="off"></label>
+</div>
+<section>
+<div class="row"><strong id="result"></strong><label><span id="precision"></span> <select id="digits"><option>0</option><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label></div>
+<output id="answer" for="a b digits"></output><p id="formula"></p>
+</section>
+<footer><span id="notice" role="status"></span><button id="copy"></button></footer>
+<p id="tip"></p>
+</main>
+</html>

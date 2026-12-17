@@ -11,7 +11,13 @@ document.documentElement.lang=lang==="zh"?"zh-TW":words[lang]?lang:"en";
 document.title=document.querySelector("h1").textContent=t[0];
 for(const [id,i] of Object.entries({sample:1,run:2,source:9,result:10,groups:11,copy:12}))$(id).textContent=t[i];
 document.querySelectorAll(".field").forEach((node,i)=>node.textContent=t[[3,7,8][i]]);
-document.querySelectorAll(".switches input+span").forEach((node,i)=>node.textContent="ims"[i]+" · "+t[4+i]);
+const [literalLabel,plainReplacement]=({
+  zh:["純文字","取代文字（留空會移除符合文字）"],
+  ja:["文字列検索","置換文字列（空欄で削除）"],
+  ko:["일반 텍스트","바꿀 텍스트 (비우면 삭제)"]
+})[lang]||["Plain text","Replacement text (empty removes matches)"];
+const flags=["i","m","s","l"];
+flags.forEach((id,i)=>$(id).nextElementSibling.textContent=id==="l"?literalLabel:id+" · "+t[4+i]);
 ["prev","next"].forEach((id,i)=>$(id).setAttribute("aria-label",t[13+i]));
 const [operationLabel,extract,split]=({
   zh:["操作","擷取群組為 JSON","切分為 JSON"],
@@ -25,7 +31,16 @@ const [keep,exclude,around,filtered,linesLabel,selected]=({
   ja:["一致する行を残す","一致する行を除外","前後の行数","絞り込み結果","元の行番号","選択行数"],
   ko:["일치하는 줄 유지","일치하는 줄 제외","앞뒤 줄 수","필터 결과","원본 줄 번호","선택한 줄 수"]
 })[lang]||["Keep matching lines","Exclude matching lines","Lines before and after","Filtered text","Source lines","Selected lines"];
-$("context-label").textContent=around;
+const [separateLabel,beforeLabel,afterLabel]=({
+  zh:["分開設定","前幾行","後幾行"],ja:["個別に設定","前の行数","後の行数"],
+  ko:["따로 설정","앞 줄 수","뒤 줄 수"]
+})[lang]||["Set separately","Lines before","Lines after"];
+$("separate-label").textContent=separateLabel;
+$("after-label").textContent=afterLabel;
+$("separate").onchange=()=>{
+  if($("separate").checked)$("after-context").value=$("context").value;
+  mode();
+};
 const lineMode=()=>operation.value==="keep"||operation.value==="exclude";
 const [specific,ordinal,chosen]=({
   zh:["指定筆次取代","全文比對筆次（從 1 起算）","已選"],
@@ -49,17 +64,24 @@ const [formatMode,formatLabel]=({
 operation.add(new Option(formatMode,"format"),1);
 function mode(){
   const formatting=operation.value==="format";
+  const literal=$("l").checked;
+  $("m").disabled=$("s").disabled=literal;
+  $("replacement").placeholder=literal&&!formatting?"":"$1 · ${name} · $$";
   $("replacement").required=formatting;
-  document.querySelector('label[for="replacement"]').textContent=formatting?formatLabel:t[8];
+  document.querySelector('label[for="replacement"]').textContent=formatting?formatLabel:literal?plainReplacement:t[8];
   $("frequency-box").hidden=$("frequency").disabled=!["frequency","values","unique"].includes(operation.value);
   const limited=operation.value==="only";
   $("selection").hidden=$("only").disabled=!limited;
   $("template").hidden=!formatting&&!limited&&operation.value!=="replace";
+  const separate=$("separate").checked;
   $("around").hidden=$("context").disabled=operation.value!=="keep";
+  $("separate-box").hidden=$("separate").disabled=$("context").disabled;
+  $("context-label").textContent=separate?beforeLabel:around;
+  $("after-box").hidden=$("after-context").disabled=$("context").disabled||!separate;
   $("groups").textContent=lineMode()?linesLabel:t[11];
   $("result").textContent=formatting?formatMode:lineMode()?filtered:limited?specific:operation.value==="replace"?t[10]:operation.value==="csv"?"CSV":"JSON";
 }
-operation.onchange=mode;
+operation.onchange=$("l").onchange=mode;
 const host=window.webkit?.messageHandlers?.documentEditor;
 let version=0,busy=false;
 function status(text,bad=false){$("status").textContent=text;$("status").className=bad?"error":"";}
@@ -130,13 +152,18 @@ async function run(offset=0){
   if(busy || !$("form").reportValidity())return;
   busy=true;$("run").disabled=true;invalidate();const generation=version;
   status(t[17]);
-  const options=lineMode()?{lines:operation.value,context:operation.value==="keep"?Number($("context").value):0}:
+  const options=lineMode()?{
+    lines:operation.value,
+    ...($("context").disabled?{}:$("separate").checked?
+      {before_context:$("context").valueAsNumber,after_context:$("after-context").valueAsNumber}:
+      {context:$("context").valueAsNumber})
+  }:
     !$("frequency").disabled?{[operation.value]:$("frequency").value.trim()}:
     operation.value==="format"?{format:$("replacement").value}:
     operation.value==="only"?{only:$("only").value,replacement:$("replacement").value}:
     operation.value==="replace"?{replacement:$("replacement").value}:{[operation.value]:true};
   const req={text:$("text").value,pattern:$("pattern").value,...options,
-    flags:["i","m","s"].filter(f=>$(f).checked).join(""),offset};
+    flags:flags.filter(f=>!$(f).disabled&&$(f).checked).join(""),offset};
   try{
     const raw=await host.postMessage("regex\n"+JSON.stringify(req));
     if(generation!==version)return;

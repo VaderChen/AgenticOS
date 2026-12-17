@@ -127,19 +127,34 @@ static void check_large(void) {
     data[2*i] = 4;
     data[2*i+1] = i * 977u;
   }
-  /* 一次送入多個解碼區塊，再刻意截在下一組色段的中間。 */
-  for (size_t offset = 0; offset < packet.bytes;) {
-    size_t n = packet.bytes - offset;
-    if (n > 24579) n = 24579;
-    deliver(peer, (const uint8_t *)data + offset, n);
-    offset += n;
+  /* 第二幀只改一個色段，跨解碼區塊分段送入時仍保留第一幀。 */
+  const unsigned changed_run = pairs / 2;
+  for (unsigned pass = 0; pass < 2; pass++) {
+    if (pass) {
+      data[changed_run*2+1] ^= 1;
+      deliver(peer, &packet, sizeof packet);
+    }
+    unsigned before = changes;
+    for (size_t offset = 0; offset < packet.bytes;) {
+      size_t n = packet.bytes - offset;
+      if (n > 24579) n = 24579;
+      deliver(peer, (const uint8_t *)data + offset, n);
+      offset += n;
+      if (offset < packet.bytes) {
+        assert(changes == before);
+        if (pass) assert(wc->front[changed_run*4] == changed_run*977u);
+      }
+    }
+    ack(peer);
+    unsigned width, height;
+    const uint32_t *pixels = webview_pixels(&width, &height);
+    assert(width == w && height == h && changes == before + 1);
+    for (unsigned i = 0; i < w*h; i++)
+      assert(pixels[i] == data[(i/4)*2+1]);
+    struct WebPixelSpan span = webview_frame_damage();
+    if (pass) assert(span.start == changed_run*4 && span.count == 4);
+    else assert(!span.count);
   }
-  ack(peer);
-  unsigned width, height;
-  const uint32_t *pixels = webview_pixels(&width, &height);
-  assert(width == w && height == h);
-  for (unsigned i = 0; i < w*h; i++)
-    assert(pixels[i] == i / 4 * 977u);
   free(data);
   close(peer);
   webview_close();
@@ -172,6 +187,45 @@ static void check_repeated(void) {
   deliver(peer, raw, sizeof raw);
   ack(peer);
   assert(changes == before+2 && webview_pixels(&w, &h)[31] == raw[31] && w == 4 && h == 8);
+  close(peer);
+  webview_close();
+}
+/* 完整畫格同樣可以縮小圖層更新，首尾跨越向量區塊時也要精確。 */
+static void check_full_frame_damage(void) {
+  int peer = connect_peer();
+  uint32_t raw[17*19] = {0};
+  struct WebPacket packet = {WEB_FRAME, 17, 19, sizeof raw};
+  deliver(peer, &packet, sizeof packet);
+  deliver(peer, raw, sizeof raw);
+  ack(peer);
+  assert(!webview_frame_damage().count);
+  const struct WebPixelSpan cases[] = {{0,1}, {63,2}, {127,65}, {322,1}, {0,323}, {64,1}, {64,1}};
+  for (unsigned i=0; i<sizeof cases/sizeof *cases; ++i) {
+    unsigned start=cases[i].start, end=start+cases[i].count;
+    raw[start] ^= 0x01000000;
+    if (end>start+1) raw[end-1] ^= 0x00000001;
+    packet.type=i%2 ? WEB_FRAME : WEB_FRAME_DMA;
+    unsigned before=changes;
+    deliver(peer,&packet,sizeof packet);
+    deliver(peer,raw,sizeof raw-1);
+    assert(changes==before && !webview_frame_damage().count);
+    deliver(peer,(const uint8_t *)raw+sizeof raw-1,1);
+    ack(peer);
+    struct WebPixelSpan span=webview_frame_damage();
+    assert(changes==before+1 && !memcmp(wc->front,raw,sizeof raw));
+    assert(span.start==start && span.count==cases[i].count);
+    deliver(peer,&packet,sizeof packet);
+    deliver(peer,raw,sizeof raw);
+    ack(peer);
+    assert(changes==before+1 && !webview_frame_damage().count);
+  }
+  unsigned before=changes;
+  packet.x=19;
+  packet.y=17;
+  deliver(peer,&packet,sizeof packet);
+  deliver(peer,raw,sizeof raw);
+  ack(peer);
+  assert(changes==before+1 && !webview_frame_damage().count);
   close(peer);
   webview_close();
 }
@@ -263,6 +317,62 @@ static void check_delta_updates(void) {
   deliver(peer, &packet, sizeof packet);
   deliver(peer, invalid, sizeof invalid);
   assert(wc->failed && wc->front[8] == 9 && wc->front[31] == 4 && !webview_frame_damage().count);
+  close(peer);
+  webview_close();
+}
+
+/* 同一個畫面可以有多種合法的色段切法。用逐像素參考值檢查繪製與通知範圍。 */
+static void check_run_damage(bool delta) {
+  enum { N=1024, BORDER=1 };
+  int peer=connect_peer();
+  wc->allow_delta=true;
+  uint32_t previous[N]={0}, next[N], packet[N];
+  struct WebPacket p={WEB_FRAME|WEB_RLE_FLAG, 32, 32, 0};
+  unsigned seed=29;
+  for (unsigned frame=0;frame<512;++frame) {
+    unsigned lo=delta ? BORDER : 0, hi=N-lo;
+    memcpy(next,previous,sizeof next);
+    seed=seed*1664525u+1013904223u;
+    unsigned start=lo+(seed>>10)%(hi-lo);
+    unsigned end=start+1+seed%(hi-start);
+    switch (frame%8) {
+      case 0: start=lo; end=hi; break;
+      case 1: end=start+1; break;
+      case 2: start=lo; end=lo+1; break;
+      case 3: start=hi-1; end=hi; break;
+      case 4: end=start; break;
+    }
+    for (unsigned i=start;i<end;++i) next[i]=(seed>>20)%5+1;
+    unsigned words=0;
+    if (delta) {
+      packet[words++]=frame ? 2 : 1;
+      packet[words++]=frame ? 2 : 0;
+      if (frame) p.type|=WEB_RLE_DELTA_FLAG;
+    }
+    for (unsigned i=lo;i<hi;) {
+      unsigned n=1;
+      while (i+n<hi && next[i+n]==next[i] && n<37+frame%71) ++n;
+      packet[words++]=n;
+      packet[words++]=next[i];
+      i+=n;
+    }
+    if (delta && !frame) { packet[words++]=1; packet[words++]=0; }
+    p.bytes=words*sizeof *packet;
+    assert(p.bytes<=N);
+    unsigned before=changes;
+    deliver(peer,&p,sizeof p);
+    deliver(peer,packet,p.bytes);
+    ack(peer);
+    assert(!wc->failed && !memcmp(next,wc->front,sizeof next));
+    unsigned left=0,right=N;
+    while (left<N && previous[left]==next[left]) ++left;
+    while (right>left && previous[right-1]==next[right-1]) --right;
+    struct WebPixelSpan span=webview_frame_damage();
+    assert(changes==before+(!frame || right>left));
+    if (!frame || left==right) assert(!span.count);
+    else assert(span.start==left && span.count==right-left);
+    memcpy(previous,next,sizeof next);
+  }
   close(peer);
   webview_close();
 }
@@ -558,9 +668,12 @@ int main(void) {
   reject(16, 1);
   check_large();
   check_repeated();
+  check_full_frame_damage();
   check_compact_updates();
   check_delta_updates();
   check_delta_splice();
+  check_run_damage(false);
+  check_run_damage(true);
   check_legacy_ready();
   check_raw_updates();
   reject_raw_update(false, true, 8, 1);

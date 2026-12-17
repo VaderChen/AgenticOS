@@ -519,13 +519,37 @@ static void check_layer_revision(void) {
 }
 
 /* 整層換幀時比對實際面板取樣，含被遮住、跳號、重複和越界的索引。 */
+static void check_layer_scans(void) {
+    const uint32_t limits[]={0,1,5,65536,GFX_LAYER_INDEX_COUNT};
+    for (unsigned k=0;k<sizeof limits/sizeof *limits;k++)
+    for (unsigned offset=0;offset<4;offset++)
+    for (unsigned width=0;width<=96;width++) {
+        uint32_t limit=limits[k];
+        uint32_t *storage=malloc((offset+width+1)*sizeof *storage);
+        assert(storage);
+        uint32_t *row=storage+1+offset;
+        for (unsigned x=0;x<width;x++)
+            row[x]=x%2 ? GFX_LAYER_TAG-1 : GFX_LAYER_TAG+limit;
+        for (unsigned pos=0;pos<=width;pos++) {
+            if (pos<width) row[pos]=GFX_LAYER_TAG+(limit ? limit-1 : 0);
+            unsigned left=pos/2, first=0, end=width;
+            while (first<width && row[first]-GFX_LAYER_TAG>=limit) first++;
+            while (end>left && row[end-1]-GFX_LAYER_TAG>=limit) end--;
+            assert(layer_prefix(row,width,limit)==first);
+            assert(layer_end(row,left,width,limit)==end);
+            if (pos<width) row[pos]=GFX_LAYER_TAG-1;
+        }
+        free(storage);
+    }
+}
+
 static void check_layer_visibility(void) {
-    enum { W=320, H=180, N=80*60 };
+    enum { W=320, H=320, N=80*60 };
     uint32_t pixels[W*H]={0}, layer[N], prior[N]={0};
     for (unsigned i=0;i<N;i++) layer[i]=0x118800+i;
     for (unsigned rotation=0;rotation<360;rotation+=90)
     for (unsigned scale=1;scale<=3;scale++)
-    for (unsigned mode=0;mode<4;mode++)
+    for (unsigned mode=0;mode<16;mode++)
     for (unsigned batch=0;batch<2;batch++) {
         unsigned w=scale==1?W:scale==2?2*W:W/2;
         unsigned h=scale==1?H:scale==2?2*H:H/2;
@@ -535,7 +559,27 @@ static void check_layer_visibility(void) {
         struct DamageRegions empty={0}, update={0};
         memset(pixels,0,sizeof pixels);
         pixels[0]=GFX_LAYER_TAG+N;
-        for(unsigned y=0;y<60;++y) for(unsigned x=0;x<80;++x) {
+        // 中央遮擋、左側遮擋、以及中央只露出一個像素寬的縫隙。
+        const unsigned width=mode>=10?318:240, left=mode>=10?1:40;
+        if (mode>=4) {
+            unsigned start=mode==5?12:68, end=start+104;
+            for(unsigned y=0;y<270;++y) for(unsigned x=0;x<width;++x) {
+                bool hidden=x>=start && x<end && !(mode==6 && x==120);
+                if (mode==7) hidden=(x>=20 && x<64) || (x>=100 && x<170);
+                if (mode==8) hidden=(x>=26 && x<58) || (x>=150 && x<182);
+                if (mode==9) hidden=hidden && (y<40 || (y<80 && x!=120));
+                // 兩段遮擋均落在八分點之間。末段測試靠近右緣的 32 像素。
+                if (mode>=10) hidden=(x>=3 && x<35) || (mode==11 && x>=81 && x<113);
+                if (mode==12) hidden=x>=282 && x<314;
+                // 三個遮擋、只剩一像素的縫隙，以及超過批次預算時保留最寬三段。
+                if (mode==13) hidden=(x>=3 && x<35)||(x>=81 && x<113)||(x>=282 && x<314);
+                if (mode==14) hidden=(x>=1 && x<33)||(x>=34 && x<66)||(x>=67 && x<99);
+                if (mode==15) hidden=(x>=10 && x<60)||(x>=70 && x<102)||
+                                     (x>=115 && x<175)||(x>=200 && x<270);
+                if (hidden) continue;
+                pixels[(30+y)*W+left+x]=GFX_LAYER_TAG+(y*width+x)%N;
+            }
+        } else for(unsigned y=0;y<60;++y) for(unsigned x=0;x<80;++x) {
             if (!mode || (mode==2 && x>=40)) continue;
             unsigned row=mode==3?(y<30?12+y:120+y):60+y;
             unsigned idx=mode==3?(x*39+y)%N:y*80+x;
@@ -548,6 +592,20 @@ static void check_layer_visibility(void) {
         check_regions(update,area);
         if (!mode) assert(!area.w && !update.count);
         if (scale==1 && (mode==1 || mode==2)) assert(area.w*area.h==N/mode);
+        if (mode>=4 && mode<=8 && batch && scale==1) {
+            const unsigned visible[]={136,136,137,126,176};
+            unsigned total=0;
+            assert(update.count==(mode<6?2:3));
+            for (unsigned i=0;i<update.count;i++)
+                total+=update.areas[i].w*update.areas[i].h;
+            assert(total==visible[mode-4]*270);
+        }
+        if (mode>=10 && batch && scale==1) {
+            unsigned total=0, gaps=mode>=13?3:mode==11?2:1;
+            assert(update.count==gaps+1);
+            for (unsigned i=0;i<update.count;i++) total+=update.areas[i].w*update.areas[i].h;
+            assert(total==(width-(mode==15?180:32*gaps))*270);
+        }
         if (mode==3 && batch && scale==1) {
             assert(update.count==2);
             if (!rotation) assert(contains(update.areas[0],95,0) && contains(update.areas[0],184,0));
@@ -561,9 +619,81 @@ static void check_layer_visibility(void) {
                 assert(covered);
             }
         }
-        assert(!graphics_damage_from(&d,&f,pixels,layer,&update,&empty,2).w && !update.count);
+        if(batch){
+            // 比對逐列計算與快取路徑。涵蓋完全遮擋、面板縮放及四種旋轉。
+            struct LayerCoverage cache={0};
+            struct DamageRegions actual={0};
+            graphics_frame_regions(&d,&f,pixels,prior,&actual,&empty,3,
+                (struct LayerUpdate){.base_revision=2,.end=N},&cache);
+            assert(cache.revision==3 && actual.count==update.count);
+            graphics_frame_regions(&d,&f,pixels,prior,&actual,&empty,3,(struct LayerUpdate){0},&cache);
+            assert(!actual.count && cache.revision==3);
+            graphics_frame_regions(&d,&f,pixels,layer,&actual,&empty,4,
+                (struct LayerUpdate){.base_revision=3,.end=N},&cache);
+            assert(actual.count==update.count && cache.revision==4 && d.layer_revision==4);
+            assert(!memcmp(actual.areas,update.areas,update.count*sizeof(struct Region)));
+            assert(!memcmp(d.layer,layer,sizeof layer));
+        }
+        uint64_t revision=d.layer_revision;
+        assert(!graphics_damage_from(&d,&f,pixels,layer,&update,&empty,revision).w && !update.count);
+        if (mode>=4) {
+            // 移走遮擋後，先前被隱藏的像素應立即可用，下一幀也要恢復完整範圍。
+            for(unsigned y=0;y<270;++y) for(unsigned x=0;x<width;++x)
+                pixels[(30+y)*W+left+x]=GFX_LAYER_TAG+(y*width+x)%N;
+            struct DamageRegions moved={.count=1,.areas={{left,30,width,270}}};
+            assert(graphics_damage_from(&d,&f,pixels,layer,&update,&moved,revision).w);
+            assert(!memcmp(d.screen,pixels,sizeof pixels));
+            area=graphics_damage_with_layer_update(&d,&f,pixels,prior,&update,&empty,revision+1,
+                (struct LayerUpdate){.base_revision=revision,.end=N});
+            check_regions(update,area);
+            assert(update.count==1 && update.areas[0].w*update.areas[0].h==area.w*area.h);
+        }
         free(d.screen);free(d.layer);
     }
+}
+
+static void check_layer_coverage_cache(void) {
+    enum {W=320,H=270,N=W*H};
+    static uint32_t screen[W*H], layer[N];
+    struct DamageHistory d={0};
+    struct LayerCoverage cache={0};
+    struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H,.layer_pixels=N};
+    struct DamageRegions empty={0}, out={0};
+    for(unsigned i=0;i<N;i++) screen[i]=i%W>=80 && i%W<200 ? 0 : GFX_LAYER_TAG+i;
+    graphics_damage_refresh(&d,&f,screen,layer,1,(struct LayerUpdate){0});
+    for(unsigned k=1;k<=3;k++){
+        layer[100]=k;
+        graphics_frame_regions(&d,&f,screen,layer,&out,&empty,k+1,
+            (struct LayerUpdate){.base_revision=k,.end=N},&cache);
+        assert(out.count==2 && cache.revision==k+1 && d.layer[100]==k);
+        out.count=0; // 後續合併或放大鏡修改本幀區域，不可改動下一幀。
+    }
+    // 空幀不提交，局部換幀只重繪變動位置，兩者都保留整層的可見範圍。
+    out.count=1;
+    graphics_frame_regions(&d,&f,screen,layer,&out,&empty,4,(struct LayerUpdate){0},&cache);
+    assert(!out.count && cache.revision==4 && cache.visible.count==2);
+    layer[10]=0x4321;
+    graphics_frame_regions(&d,&f,screen,layer,&out,&empty,5,
+        (struct LayerUpdate){.base_revision=4,.first=10,.end=11},&cache);
+    assert(out.count==1 && contains(out.areas[0],10,0) && !contains(out.areas[0],220,0));
+    assert(cache.revision==5 && cache.visible.count==2 && d.layer[10]==layer[10]);
+    layer[101]=0x1234;
+    graphics_frame_regions(&d,&f,screen,layer,&out,&empty,6,
+        (struct LayerUpdate){.base_revision=5,.end=N},&cache);
+    assert(out.count==2 && cache.revision==6 && !memcmp(d.layer,layer,sizeof layer));
+    for(unsigned i=0;i<out.count;i++) assert(!contains(out.areas[i],101,0));
+    screen[100]=GFX_LAYER_TAG+100;
+    graphics_frame_regions(&d,&f,screen,layer,&out,NULL,7,
+        (struct LayerUpdate){.base_revision=6,.end=N},&cache);
+    assert(!cache.revision && out.count && contains(out.areas[0],100,0));
+    graphics_frame_regions(&d,&f,screen,layer,&out,&empty,8,
+        (struct LayerUpdate){.base_revision=7,.end=N},&cache);
+    assert(cache.revision==8);
+    f.rotation=180;
+    graphics_frame_regions(&d,&f,screen,layer,&out,&empty,8,
+        (struct LayerUpdate){0},&cache);
+    assert(!cache.revision && out.count==1 && out.areas[0].w==W);
+    free(d.screen);free(d.layer);
 }
 
 static void check_layer_update_bounds(void) {
@@ -718,11 +848,20 @@ static void check_overlap_order(void) {
 }
 
 /* 交叉的兩條矩形需要三區才能精確覆蓋。另兩區已佔用時只補短端。 */
-static void check_crossing_bands(void) {
+static void check_crossing_bands(bool nearby) {
     for (unsigned rotation=0;rotation<4;++rotation) {
         for (unsigned order=0;order<2;++order) {
             struct Region a={40,200,325,16}, b={220,150,130,125};
             struct Region inputs[]={order?b:a,{850,450,24,30},{1250,650,32,36},order?a:b};
+            unsigned expected=180*16+145*125+24*30+32*36;
+            if (nearby) {
+                /* 兩枚狀態圖示間的空白略超過合併門檻，遠小於交叉區的空白。 */
+                inputs[order?3:0]=(struct Region){50,440,1340,8};
+                inputs[order?0:3]=(struct Region){718,60,8,800};
+                inputs[1]=(struct Region){24,8,24,24};
+                inputs[2]=(struct Region){460,8,24,24};
+                expected=1340*8+800*8-8*8+460*24;
+            }
             struct DamageRegions result={0};
             for (unsigned i=0;i<4;++i) {
                 struct Region r=inputs[i];
@@ -734,7 +873,7 @@ static void check_crossing_bands(void) {
             check_regions(result,(struct Region){0,0,1440,1440});
             unsigned pixels=0;
             for (unsigned i=0;i<result.count;++i) pixels+=result.areas[i].w*result.areas[i].h;
-            assert(result.count==4 && pixels==180*16+145*125+24*30+32*36);
+            assert(result.count==4 && pixels==expected);
             for (unsigned i=0;i<4;++i) {
                 struct DamageRegions wanted={.count=1,.areas={inputs[i]}};
                 assert(graphics_regions_cover(&result,&wanted));
@@ -919,6 +1058,32 @@ static void check_asymmetric_bands(void) {
     }
     free(layer);
     free(pixels);
+}
+
+/* 刻意偏移一個像素，逐點確認正反向分塊比對的邊界。 */
+static void check_scan_boundaries(void) {
+    const unsigned widths[]={31,32,33,63,64,65,127,128,129,255,256,257,383,384,385};
+    for (unsigned i=0; i<sizeof widths/sizeof widths[0]; ++i) {
+        unsigned w=widths[i];
+        struct FrameSpec f={.sw=w,.sh=3,.dw=w,.dh=3};
+        struct DamageHistory history={0};
+        struct DamageRegions parts, source={.count=1,.areas={{0,1,w,1}}};
+        uint32_t *storage=calloc(3*w+1,sizeof *storage);
+        assert(storage);
+        uint32_t *pixels=storage+1;
+        graphics_damage(&history,&f,pixels,NULL);
+        for (unsigned x=0; x<w; ++x) {
+            pixels[w+x]^=0xffffff;
+            struct Region r=graphics_damage_from(&history,&f,pixels,NULL,&parts,x%2?&source:NULL,0);
+            assert(r.x==x && r.y==1 && r.w==1 && r.h==1 && parts.count==1);
+            check_regions(parts,r);
+            assert(!memcmp(history.screen,pixels,3*w*sizeof *pixels));
+            assert(!graphics_damage_regions(&history,&f,pixels,NULL,&parts).w && !parts.count);
+        }
+        free(history.screen);
+        free(history.layer);
+        free(storage);
+    }
 }
 
 /* 同列跨越數個移動邊界，涵蓋整幀、已知來源與連續圖層索引。 */
@@ -1139,16 +1304,20 @@ int main(void){
     check_full_refresh();
     check_two_region_merge();
     check_overlap_order();
-    check_crossing_bands();
+    check_crossing_bands(false);
+    check_crossing_bands(true);
     check_crossing_obstacles();
     check_dense_tiles();
     check_asymmetric_bands();
     check_narrow_bands();
+    check_scan_boundaries();
     check_moving_strips();
     check_outline_bands();
     check_corner_bands();
     check_layer_revision();
     check_layer_update_bounds();
+    check_layer_coverage_cache();
+    check_layer_scans();
     check_layer_visibility();
     check_sparse_layer_rows();
     check_contiguous_layer_rows();

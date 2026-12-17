@@ -236,6 +236,8 @@ enum TextMode {
     Compact,
     Upper,
     Lower,
+    Proper,
+    Clean,
     Halfwidth,
     Fullwidth,
     Number,
@@ -294,6 +296,20 @@ impl TextTransform {
                     TextMode::Compact => text.split_whitespace().collect::<Vec<_>>().join(" "),
                     TextMode::Upper => text.to_uppercase(),
                     TextMode::Lower => text.to_lowercase(),
+                    TextMode::Clean => text.chars().filter(|&ch| ch >= ' ').collect(),
+                    TextMode::Proper => {
+                        let mut result = String::with_capacity(text.len());
+                        let mut initial = true;
+                        for ch in text.chars() {
+                            if initial {
+                                result.extend(ch.to_uppercase());
+                            } else {
+                                result.extend(ch.to_lowercase());
+                            }
+                            initial = !ch.is_alphabetic();
+                        }
+                        result
+                    }
                     TextMode::Halfwidth | TextMode::Fullwidth =>
                         crate::table_tools::alphanumeric_width(text, matches!(mode, TextMode::Halfwidth)),
                     TextMode::Number => match decimal_input(text) {

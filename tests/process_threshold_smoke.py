@@ -11,7 +11,7 @@ agent = root / "agenticos"
 monitor = root / "agenticos-monitor"
 pid = os.getpid()
 nice = os.getpriority(os.PRIO_PROCESS, pid)
-query = f"UID:{os.geteuid()} Nice>=-20 nice<=19 AGE>=0s age<=5M threads>=1 threads<=64 RSS>=1024KiB rss<=4GiB time>=0 time<=1d VIRT>=1MiB virt<=64gIb pid:{pid}"
+query = f"UID:{os.geteuid()} Nice>=-20 nice<=19 AGE>=0s age<=5M threads>=1 threads<=64 RSS>=1024KiB rss<=4GiB time>=0 time<=1d VIRT>=1MiB virt<=64gIb MINFLT>=0 majflt>=0 pid:{pid}"
 args = dict(query=query, filter="all", cursor="0")
 
 
@@ -45,8 +45,10 @@ for report in (search(query), json.loads(json.loads(run(agent, "--local-tool", "
     assert report["total"] == sum(report["counts"].values()) == 1
     row, = report["entries"]
     assert row["pid"] == pid
+    assert (row["pgid"], row["sid"]) == (os.getpgid(pid), os.getsid(pid))
     resources = row["resources"]
     assert resources["nice"] == nice
+    assert resources["minflt"] > 0 and resources["majflt"] >= 0
     assert resources["rss_kib"] >= 1024 and resources["virtual_kib"] >= 1024
     assert resources["cpu_seconds"] >= 0 and resources["threads"] >= 1
     assert "cpu_percent" not in resources
@@ -68,6 +70,15 @@ assert "age_seconds" not in search(f"time>=0 pid:{pid}")["entries"][0]["resource
 with subprocess.Popen(["sleep","15"]) as sleeping:
     try:
         time.sleep(1.1)
+        # 休眠程序在取樣期間不應繼續產生缺頁，用相同的核心統計核對精確邊界。
+        fields = Path(f"/proc/{sleeping.pid}/stat").read_text().rsplit(")",1)[1].split()
+        for key, index in [("minflt",7),("majflt",9)]:
+            value = int(fields[index])
+            exact = f"{key}>={value} {key}<={value} pid:{sleeping.pid}"
+            assert search(exact)["entries"][0]["resources"][key] == value
+            assert not search(f"{key}>={value+1} pid:{sleeping.pid}")["entries"]
+            assert search(f"{key}<=18446744073709551615 pid:{sleeping.pid}")["total"] == 1
+            assert key.upper() in run(monitor, "processes", "--state", "all", "--search", exact)
         query_age = f"age>=1 time<=0 pid:{sleeping.pid}"
         assert search(query_age)["entries"][0]["resources"]["age_seconds"] >= 1
         assert not search(f"age<=0 pid:{sleeping.pid}")["entries"]
@@ -84,7 +95,8 @@ assert search(f"cpu<=4294967295 pid:{pid}")["entries"][0]["resources"]["cpu_perc
 assert search(f"time<=24h age<=1d virt<=1TiB pid:{pid}")["total"] == 1
 assert search(f"age>=1h pid:{pid}")["total"] == 0
 assert search(f"rss>=4294967295TiB pid:{pid}")["total"] == 0
-for bad in ("nice<=-21","nice>=20","nice>=1s","nice>=0 nice<=-1","nice>=-",
+for bad in ("pid:1,", "pid:1,,2", "pid:,1", "sid:1, 2", "pgid:2,4294967296", "ppid:"+"1,"*16+"1", "pgid:-1", "sid:4294967296", "pgid:", "minflt>=-1","majflt>=1MiB","minflt>=1 minflt<=0","majflt>=18446744073709551616",
+            "majflt>=0 MAJFLT>=2","nice<=-21","nice>=20","nice>=1s","nice>=0 nice<=-1","nice>=-",
             "nice<=+","nice>=--1","nice>=0 NICE>=0","age>=1h age<=59m", "rss>=1GiB rss<=1023MiB", "time>=1ms", "age>=m",
             "threads<=4s", "cpu>=2%%", "virt>=1GB", "rss>=4294967296KiB", "age>=1h30m",
             "time>=1.5h", "cpu>=1GiB", "age>=2 age<=1", "age<=-1", "age>=1 AGE>=2", "threads>=-1", "cpu>=", "rss>=4294967296", "time>=0 TIME>=2", "virt>=2.5",
@@ -103,4 +115,36 @@ with subprocess.Popen([sys.executable, "-c", "import time; end=time.monotonic()+
         print("工作程序 CPU 使用率", match["resources"]["cpu_percent"], "%")
     finally:
         worker.terminate()
-print("七種資源門檻、數值驗證、CLI、本機工具與 MCP 篩選通過")
+print("九種資源門檻、數值驗證、CLI、本機工具與 MCP 篩選通過")
+
+# 建立同一工作階段下的兩個程序群組，確認查詢不會混淆兩者。
+leader_code = """
+import os, subprocess, sys
+with subprocess.Popen(["sleep", "30"], preexec_fn=os.setpgrp) as child:
+    print(child.pid, flush=True)
+    sys.stdin.readline()
+    child.terminate()
+"""
+with subprocess.Popen([sys.executable, "-c", leader_code], start_new_session=True,
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as leader:
+    try:
+        child = int(leader.stdout.readline())
+        args["query"] = f"uid:{os.geteuid()} threads>=1 SID:{leader.pid}"
+        local = json.loads(run(agent, "--local-tool", "process_search", json.dumps(args)))
+        for report in (search(args["query"]), json.loads(local["stdout"]), mcp(False), mcp(True)):
+            assert {(r["pid"], r["pgid"], r["sid"]) for r in report["entries"]} == {
+                (leader.pid, leader.pid, leader.pid), (child, child, leader.pid)}
+        for kind in ("pid","pgid"):
+            args["query"] = f"uid:{os.geteuid()} threads>=1 {kind}:{child},{leader.pid},{child}"
+            for report in (search(args["query"]), mcp(False), mcp(True)):
+                assert report["total"] == 2
+                assert {row["pid"] for row in report["entries"]} == {leader.pid, child}
+        args["query"] = f"sid:{leader.pid},{child}"
+        assert search(args["query"])["total"] == 2
+        assert search("pid:" + ",".join([str(pid)]*16))["total"] == 1
+        assert [r["pid"] for r in search(f"PGID:{child}")["entries"]] == [child]
+        assert not search(f"sid:{child}")["entries"]
+        assert "PGID\tSID" in run(monitor, "processes", "--state", "all", "--search", args["query"])
+    finally:
+        leader.stdin.close()
+print("程序群組與工作階段查詢通過")

@@ -56,12 +56,17 @@ section{margin:14px 0;padding:14px;border-radius:13px}
 #expenses fieldset,#payments fieldset{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 #expenses select,#expenses input,#payments select,#payments input{width:100%;display:block}
 #expenses button,#payments button{justify-self:end;align-self:end}
-@media(min-width:620px){#expenses fieldset{grid-template-columns:repeat(4,minmax(0,1fr)) auto}#payments fieldset{grid-template-columns:1fr 1fr 1fr auto}}
+@media(min-width:620px){#expenses fieldset{grid-template-columns:repeat(5,minmax(0,1fr)) auto}#payments fieldset{grid-template-columns:1fr 1fr 1fr auto}}
+#statement,#strategy{max-width:100%}
+#result>.actions:first-child{margin-top:0}
+#history{color:var(--aos-muted,#526779);font-size:.9rem;overflow-wrap:anywhere}
+#history p{margin-top:6px}
 </style></head>
 <body><main><header><h1></h1><select id="precision"></select><button id="reset"></button></header>
 <section id="entry"><select id="mode"></select><div class="row head" id="labels"></div><div id="people"></div>
 <div class="actions"><button id="add"></button><div><span id="sum"></span> <strong id="total"></strong></div></div><button id="addExpense"></button><div id="expenses"></div><div id="groups"></div><button id="addGroup"></button><button id="addPayment"></button><div id="payments"></div><p id="shared" hidden></p><p id="hint"></p></section>
 <p role="status" id="status"></p>
-<section id="result"><h2 id="detail"></h2><div id="breakdown"></div>
-<div class="actions"><h2 id="settle"></h2><select id="strategy"></select><button id="copy"></button></div><p id="saving" hidden></p><div id="plan"></div></section>
+<section id="result"><div class="actions"><h2 id="detail"></h2><select id="statement"></select><button id="copyTable"></button></div>
+<div id="breakdown"></div><div id="history"></div>
+<div class="actions"><h2 id="settle"></h2><select id="strategy"></select><button id="copyLedger"></button><button id="copy"></button></div><p id="saving" hidden></p><div id="plan"></div></section>
 </main></body></html>

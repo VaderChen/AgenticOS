@@ -122,8 +122,11 @@ pub(crate) fn local_file_inspection(name: &str) -> bool {
                 | "host_text_diff"
                 | "host_directory_compare"
                 | "host_archive_list"
+                | "host_archive_preview"
+                | "host_archive_search"
                 | "host_archive_verify"
                 | "host_font_info"
+                | "host_image_neighbors"
                 | "host_image_info"
                 | "host_name_search"
                 | "host_text_search"
@@ -148,22 +151,29 @@ fn interrupted_cli_read(record: &Observation) -> bool {
         })
 }
 
-pub(crate) struct Unresolved<'a> {
+pub(crate) struct ReviewEntry<'a> {
     index: usize,
     record: &'a Observation,
     status: ToolOutcome,
 }
 
-impl<'a> Unresolved<'a> {
+impl<'a> ReviewEntry<'a> {
     pub(crate) fn receipt(&self) -> (&'a Observation, ToolOutcome) {
         (self.record, self.status)
     }
 }
 
-pub(crate) fn unresolved<'a>(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Review {
+    Unresolved,
+    Recovered,
+}
+
+fn review_entries<'a>(
     records: impl Iterator<Item = &'a Observation>,
-) -> Vec<Unresolved<'a>> {
-    let mut pending = BTreeMap::<_, Unresolved<'_>>::new();
+    review: Review,
+) -> impl Iterator<Item = ReviewEntry<'a>> {
+    let mut pending = BTreeMap::<_, ReviewEntry<'_>>::new();
     for (index, record) in records.enumerate() {
         // arguments 含命名空間與正規化參數。不同目標的成功不能清除原操作的失敗。
         let status = ToolOutcome::of(record);
@@ -172,19 +182,24 @@ pub(crate) fn unresolved<'a>(
         }
         let key = (record.name.as_str(), record.arguments.as_str());
         match (status, pending.entry(key)) {
-            (ToolOutcome::Verified, Entry::Occupied(previous)) => {
-                previous.remove();
-            }
-            (ToolOutcome::Returned, Entry::Occupied(previous))
-                if matches!(previous.get().status, ToolOutcome::Failed | ToolOutcome::NotDispatched)
-                    || interrupted_cli_read(previous.get().record) =>
+            // 保留真正解除待確認狀態的第一筆證據。後續正常呼叫不覆蓋它，
+            // 同一操作再發生問題時，則由下方失敗分支取代。
+            (ToolOutcome::Verified | ToolOutcome::Returned, Entry::Occupied(mut previous))
+                if !matches!(previous.get().status, ToolOutcome::Returned | ToolOutcome::Verified)
+                    && (status == ToolOutcome::Verified
+                        || previous.get().status != ToolOutcome::Unknown
+                        || interrupted_cli_read(previous.get().record)) =>
             {
-                previous.remove();
+                if review == Review::Recovered {
+                    previous.insert(ReviewEntry { index, record, status });
+                } else {
+                    previous.remove();
+                }
             }
             (ToolOutcome::Failed | ToolOutcome::NotDispatched, Entry::Occupied(previous))
                 if matches!(
                     previous.get(),
-                    Unresolved {
+                    ReviewEntry {
                         status: ToolOutcome::Unknown,
                         ..
                     }
@@ -195,7 +210,7 @@ pub(crate) fn unresolved<'a>(
             (ToolOutcome::NotDispatched, Entry::Occupied(previous))
                 if previous.get().status == ToolOutcome::Failed => {}
             (ToolOutcome::Failed | ToolOutcome::Unknown | ToolOutcome::NotDispatched, entry) => {
-                entry.insert_entry(Unresolved {
+                entry.insert_entry(ReviewEntry {
                     index,
                     record,
                     status,
@@ -204,7 +219,16 @@ pub(crate) fn unresolved<'a>(
             _ => {}
         }
     }
-    let mut remaining: Vec<_> = pending.into_values().collect();
+    pending.into_values().filter(move |entry| {
+        let recovered = matches!(entry.status, ToolOutcome::Returned | ToolOutcome::Verified);
+        recovered == (review == Review::Recovered)
+    })
+}
+
+pub(crate) fn unresolved<'a>(
+    records: impl Iterator<Item = &'a Observation>,
+) -> Vec<ReviewEntry<'a>> {
+    let mut remaining: Vec<_> = review_entries(records, Review::Unresolved).collect();
     // 先確認可能已生效的操作，再檢查失敗與從未派送的項目。
     remaining.sort_unstable_by_key(|entry| {
         let priority = match entry.status {
@@ -220,10 +244,10 @@ pub(crate) fn unresolved<'a>(
 // 先用同一提問的完整紀錄消解重試，再套用狀態、文字與分頁篩選。
 // 只保留指向原紀錄的索引，避免複製可能很大的工具輸出或參數。
 pub(crate) fn review_filter<'a>(
+    review: Review,
     records: impl Iterator<Item = &'a Observation>,
 ) -> impl Fn(&Observation) -> bool + 'a {
-    let keys: std::collections::HashSet<_> = unresolved(records)
-        .into_iter()
+    let keys: std::collections::HashSet<_> = review_entries(records, review)
         .map(|entry| {
             let r = entry.record;
             (r.run.as_str(), r.call.as_str(), r.name.as_str())
@@ -232,7 +256,7 @@ pub(crate) fn review_filter<'a>(
     move |r| keys.contains(&(r.run.as_str(), r.call.as_str(), r.name.as_str()))
 }
 
-pub(crate) fn review_prompt(pending: &[Unresolved<'_>], current_run: &str) -> String {
+pub(crate) fn review_prompt(pending: &[ReviewEntry<'_>], current_run: &str) -> String {
     let evidence: Vec<_> = pending.iter().take(8).map(|entry| {
         let record = entry.record;
         let reference = if record.run == current_run {
@@ -285,7 +309,7 @@ pub(crate) fn safe_saved_ref(record: &Observation) -> Option<String> {
     (!run.contains(':')).then(|| record.result_ref())
 }
 
-pub(crate) fn review_note(pending: &[Unresolved<'_>], language: &str) -> String {
+pub(crate) fn review_note(pending: &[ReviewEntry<'_>], language: &str) -> String {
     let (title, failed, unknown, stopped) = match language {
         "zh-TW" => ("工具執行紀錄", "未成功", "結果尚未確認", "未派送"),
         "ja" => ("ツールの実行記録", "失敗", "結果未確認", "未実行"),

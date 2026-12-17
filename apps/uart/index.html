@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UART</title><script defer src="/app.js"></script>
+<style>
+:root{font:14px/1.45 system-ui,sans-serif;color:var(--aos-text,#203146);background:var(--aos-canvas,#f4f8fc);--line:var(--aos-border,#c9d8e6);--paper:var(--aos-surface,#fff);--accent:var(--aos-accent,#1968cb);color-scheme:var(--aos-color-scheme,light)}
+*{box-sizing:border-box}
+body{display:flex;flex-direction:column;margin:auto;padding:14px;gap:12px;max-width:1600px;height:100vh}
+header,nav,form,.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1{font-size:19px;margin:0 auto 0 0}h1 span{color:var(--accent);margin-right:6px}
+fieldset,button,input,select{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px;min-width:0;padding:6px 9px}
+button,select{cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.52;cursor:default}
+fieldset{margin:0;padding:12px;display:grid;grid-template-columns:2fr 1.3fr 1fr 1.2fr 1fr 1.3fr;gap:10px;border-radius:12px}
+label{font-size:13px;min-width:0}label select{width:100%;margin-top:5px;font-size:14px}
+.primary{color:white;background:var(--accent);border-color:transparent;min-width:82px}
+#link[data-on=true]{color:#057957;background:#ddf7eb}
+#link{border-radius:16px;background:var(--paper);padding:4px 12px;font-weight:600}
+#log{background:#152333;color:#dbeaff;overflow:auto;margin:0;border-radius:10px;flex:1 0 156px;padding:12px;font:14px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+#log:empty:before{content:attr(data-empty);color:#9ab2cb}
+time{color:#9db1c6}b{color:#62dac5}b.tx{color:#ffc381}
+#counter{margin-right:auto;font-variant-numeric:tabular-nums}#notice{font-size:13px;color:var(--accent);overflow-wrap:anywhere}
+#device{grid-column:1/-1;font-size:13px;overflow-wrap:anywhere;color:var(--accent)}
+#device[data-access=denied]{color:var(--aos-danger,#b43330)}
+#data{flex:1;min-width:130px;font-family:monospace}
+@media(max-width:760px){fieldset{grid-template-columns:repeat(3,1fr)}body{padding:8px;gap:8px}#counter{width:100%}}
+@media(max-width:480px){fieldset{grid-template-columns:repeat(2,1fr)}#data{order:-1;flex-basis:100%}h1{width:100%}}
+</style></head>
+<body>
+<header><h1><span>UART</span><strong data-i="0"></strong></h1><span id="link" role="status"></span><button id="selftest"></button><button id="refresh" data-i="1"></button><button class="primary" id="connect"></button></header>
+<fieldset id="settings">
+<label><span data-i="2"></span><select id="port"></select></label>
+<label><span data-i="3"></span><select id="baud"></select></label>
+<label><span data-i="4"></span><select id="bits"></select></label>
+<label><span data-i="5"></span><select id="parity"></select></label>
+<label><span data-i="6"></span><select id="stop"></select></label>
+<label><span data-i="7"></span><select id="flow"></select></label>
+<div id="device" role="status" hidden></div>
+</fieldset>
+<nav><span id="counter">RX 0 B　 TX 0 B</span><select id="view"></select><label><input type="checkbox" id="stamp" checked><span data-i="8"></span></label><button id="pause"></button><button id="copy" data-i="9"></button><button id="clear" data-i="10"></button></nav>
+<div id="log" tabindex="0"></div>
+<form><select id="format"></select><input id="data" autocomplete="off" spellcheck="false" maxlength="12288"><select id="ending"></select><button class="primary" id="send" data-i="11"></button></form>
+<div id="notice" role="status"></div>
+</body></html>

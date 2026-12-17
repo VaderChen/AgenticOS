@@ -1,0 +1,7 @@
+# MT7925 的雙頻實測設定。先用 iw 確認 P2P-GO 和 managed 可同時使用兩個頻道。
+[devices."14c3:7925"]
+status = "untested"
+mode = "concurrent"
+channels = [6]
+reconnect_after_monitor = true
+mt76_pm_off = true

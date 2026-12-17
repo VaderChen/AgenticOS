@@ -1,6 +1,8 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
+bool app_document_archive_drop(unsigned slot,const char *const *paths,size_t count,bool commit);
 bool app_document_busy(void);
 void app_document_request(unsigned id,const char *request);
 void app_document_spreadsheet_request(unsigned id,const char *request);
@@ -15,6 +17,8 @@ void app_document_spatial_request(unsigned id,const char *request);
 void app_document_mail_request(unsigned id,const char *request);
 enum DocumentKind { DOCUMENT_TEXT, DOCUMENT_IMAGE, DOCUMENT_TABLE };
 void app_document_open_path(unsigned id,const char *path,enum DocumentKind kind);
+void app_document_archive_request(unsigned id,const char *request,const char *path);
+void app_document_uart_request(unsigned id,const char *request);
 void app_document_poll(void);
 void app_document_reset(void);
 void app_document_mirror_clipboard(void);

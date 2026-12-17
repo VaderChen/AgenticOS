@@ -69,8 +69,12 @@ with tempfile.TemporaryDirectory() as temp:
     assert "provider_profile" in replies[1]["instructions"] or "desktop.find_tools" in replies[1]["instructions"]
     names = {tool["name"] for tool in replies[2]["tools"]}
     assert {"provider_profile", "desktop.find_tools", "calculate", "text_stats"} <= names
+    if sys.platform == "linux":
+        assert {"file_closed_tabs", "file_manager_tabs", "terminal_reopen_status"} <= names
+        assert not names.intersection({"file_close_tab", "file_reopen_tab", "file_duplicate_tab",
+                                       "file_focus_tab", "file_place_tab"})
     for tool in replies[2]["tools"]:
-        assert tool["annotations"]["readOnlyHint"] == (tool["name"] not in {"local_image_generate","host_file_present"})
+        assert tool["annotations"]["readOnlyHint"] == (tool["name"] not in {"local_image_generate", "host_file_present", "terminal_open", "terminal_focus_tab", "terminal_place_tab"})
         if tool["name"] == "host_file_present":
             assert tool["inputSchema"]["properties"]["action"]["enum"] == ["preview"]
     if "gpu_status" in names:

@@ -27,18 +27,21 @@ label input,label select{font-size:1.08em;font-weight:400;min-width:0;height:2.3
 #rows{border:1px solid var(--line);background:var(--paper);border-radius:.7em;overflow:auto;max-height:54vh}
 .row{display:grid;grid-template-columns:max-content minmax(0,1fr) auto;align-items:center;gap:.85em;padding:.68em .9em}
 .row+.row{border-top:1px solid var(--line)}
-.key{font-size:.87em;opacity:.72;min-width:2em;text-align:center;font-variant-numeric:tabular-nums}
+.key{max-width:7em;overflow-wrap:anywhere;font-size:.87em;opacity:.72;min-width:2em;text-align:center;font-variant-numeric:tabular-nums}
 .value{text-align:left;overflow-wrap:anywhere;user-select:text}
 button.value{border:0;padding:.22em .35em;color:var(--accent)}
 .row button:last-child{font-size:.87em}
 footer{justify-content:space-between;margin-top:.85em}
 #status{flex:1;overflow-wrap:anywhere}
 #status.error{color:var(--aos-danger,#b33c31)}
+#converter .source{flex:1 0 100%;min-width:0}
+#source{margin:0;padding:.6em;border:1px solid var(--line);border-radius:.5em;background:var(--paper);color:inherit;resize:vertical}
+@media(max-width:34em){nav button{padding:.4em .55em}nav{max-width:100%}}
 textarea{width:100%;height:6em;margin-top:.6em}
 @media(max-width:34em){body{padding:.8em}.row{gap:.42em;padding:.62em}.key{min-width:1em}.value{font-size:13px}#rows.details .value{grid-column:1/-1;grid-row:2}#rows.details .key{justify-self:start}.row button:last-child{grid-column:3}nav{margin-left:auto}}
 </style></head>
 <body><main>
-<header><h1 id="title"></h1><nav><button id="generate" aria-pressed="true"></button><button id="inspect" aria-pressed="false"></button></nav></header>
+<header><h1 id="title"></h1><nav><button id="generate" aria-pressed="true"></button><button id="inspect" aria-pressed="false"></button><button id="convert" aria-pressed="false"></button></nav></header>
 <section id="generator">
 <form id="batch">
 <label><span id="versionLabel"></span><select id="version"><option>v4</option><option>v7</option></select></label>
@@ -50,6 +53,12 @@ textarea{width:100%;height:6em;margin-top:.6em}
 </section>
 <form id="single" hidden><label><span id="inputLabel"></span><input id="input" required autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
 <button id="check" type="submit"></button></form>
+<form id="converter" hidden>
+<label class="source"><span id="listLabel"></span><textarea id="source" required spellcheck="false" autocapitalize="off"></textarea></label>
+<label><span id="filterLabel"></span><select id="filter"></select></label>
+<label><span id="targetLabel"></span><select id="target"></select></label>
+<button id="apply" type="submit"></button>
+</form>
 <div id="rows" hidden></div>
 <footer><output id="status" role="status"></output><button id="copyAll" disabled></button></footer>
 <textarea id="fallback" aria-labelledby="status" readonly hidden></textarea>

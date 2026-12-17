@@ -142,10 +142,17 @@ enum Service {
     Yourdesk,
     #[serde(rename = "local-ai-api")]
     LocalAiApi,
+    AirDrop,
 }
 
 impl Service {
-    const ALL: [Self; 5] = [Self::Ipmi, Self::Redfish, Self::Ssh, Self::Yourdesk, Self::LocalAiApi];
+    const ALL: [Self; 5] = [
+        Self::Ipmi,
+        Self::Redfish,
+        Self::Ssh,
+        Self::Yourdesk,
+        Self::LocalAiApi,
+    ];
 
     fn id(self) -> &'static str {
         match self {
@@ -154,6 +161,7 @@ impl Service {
             Self::Ssh => "ssh",
             Self::Yourdesk => "yourdesk",
             Self::LocalAiApi => "local-ai-api",
+            Self::AirDrop => "airdrop",
         }
     }
 }
@@ -301,10 +309,15 @@ fn managed_sockets(paused: &BTreeSet<Service>) -> Result<BTreeSet<Allowance>> {
         }
     }
 
-    let monitored = [Service::Ssh, Service::Yourdesk, Service::LocalAiApi]
-        .into_iter()
-        .filter(|service| !paused.contains(service))
-        .filter(|service| *service != Service::LocalAiApi || crate::local_ai_api::enabled());
+    let monitored = [
+        Service::Ssh,
+        Service::Yourdesk,
+        Service::LocalAiApi,
+        Service::AirDrop,
+    ]
+    .into_iter()
+    .filter(|service| !paused.contains(service))
+    .filter(|service| *service != Service::LocalAiApi || crate::local_ai_api::enabled());
     watched_sockets(namespace, &monitored.collect::<Vec<_>>(), &mut rows)?;
     Ok(rows)
 }
@@ -337,6 +350,7 @@ fn watched_sockets(
             continue;
         };
         let service = match comm.trim() {
+            "owly" if Path::new("/sys/class/net/awdl0").exists() => Service::AirDrop,
             "sshd" => Service::Ssh,
             "agenticos-yourd" => Service::Yourdesk,
             crate::local_ai_api::PROCESS_NAME => Service::LocalAiApi,
@@ -346,6 +360,7 @@ fn watched_sockets(
             continue;
         }
         let executable = match service {
+            Service::AirDrop => "/opt/agenticos/owly",
             Service::Ssh => "/usr/sbin/sshd",
             Service::Yourdesk => YOURDESK,
             Service::LocalAiApi => "/opt/agenticos/agenticos",
@@ -391,6 +406,24 @@ fn watched_sockets(
                     continue;
                 };
                 if service == Service::LocalAiApi && address != crate::local_ai_api::BIND {
+                    continue;
+                }
+                if service == Service::AirDrop {
+                    if address.port() == 8770
+                        && matches!(address.ip(), IpAddr::V6(v) if v.is_unicast_link_local())
+                    {
+                        for (protocol, port) in [(Transport::Tcp, 8770), (Transport::Udp, 5353)] {
+                            rows.insert(Allowance {
+                                service: service.id(),
+                                protocol,
+                                port,
+                                port_end: None,
+                                source: Some(Source::new("fe80::".parse()?, 10)?),
+                                destination: None,
+                                interface: Some("awdl0".into()),
+                            });
+                        }
+                    }
                     continue;
                 }
                 let destination = destination(address);
@@ -465,7 +498,9 @@ fn ruleset(enabled: bool, rules: &BTreeSet<Allowance>) -> String {
         writeln!(
             out,
             "{} dport {} accept comment \"{}\"",
-            rule.protocol, rule.ports('-'), rule.service
+            rule.protocol,
+            rule.ports('-'),
+            rule.service
         )
         .unwrap();
     }
@@ -602,7 +637,8 @@ impl KernelRules {
         match self {
             Self::Nftables(rules) => {
                 rules.has_drop_policy()
-                    && rules.rows
+                    && rules
+                        .rows
                         .iter()
                         .rev()
                         .find(|row| row["rule"]["chain"] == "input")
@@ -718,26 +754,34 @@ fn nft_rows(out: &[u8]) -> Result<Vec<serde_json::Value>> {
 }
 
 fn snapshot_nft(program: &Path) -> Result<NftRules> {
-    let out = match command_output(Command::new(program).args(["-j", "list", "table", "inet", TABLE])) {
-        Ok(out) => out,
-        Err(error) => {
-            let tables = command_output(Command::new(program).args(["-j", "list", "tables"]))?;
-            if nft_rows(&tables)?
-                .iter()
-                .any(|row| row["table"]["family"] == "inet" && row["table"]["name"] == TABLE)
-            {
-                return Err(error);
+    let out =
+        match command_output(Command::new(program).args(["-j", "list", "table", "inet", TABLE])) {
+            Ok(out) => out,
+            Err(error) => {
+                let tables = command_output(Command::new(program).args(["-j", "list", "tables"]))?;
+                if nft_rows(&tables)?
+                    .iter()
+                    .any(|row| row["table"]["family"] == "inet" && row["table"]["name"] == TABLE)
+                {
+                    return Err(error);
+                }
+                return Ok(NftRules {
+                    rows: Vec::new(),
+                    blocked: None,
+                });
             }
-            return Ok(NftRules { rows: Vec::new(), blocked: None });
-        }
-    };
+        };
     let mut rows = nft_rows(&out)?;
     rows.retain(|row| row.get("metainfo").is_none());
-    let blocked = rows.iter().rev()
+    let blocked = rows
+        .iter()
+        .rev()
         .find(|row| row["rule"]["chain"] == "input")
         .and_then(|row| {
             let expr = row["rule"]["expr"].as_array()?;
-            let [counter, drop] = expr.as_slice() else { return None };
+            let [counter, drop] = expr.as_slice() else {
+                return None;
+            };
             drop.get("drop")?;
             Some(Blocked {
                 packets: counter["counter"]["packets"].as_u64()?,
@@ -746,11 +790,16 @@ fn snapshot_nft(program: &Path) -> Result<NftRules> {
         });
     for row in &mut rows {
         // 保留計數器規則本身，流量變化不觸發防火牆重寫。
-        if let Some(expr) = row.get_mut("rule")
-            .and_then(|rule| rule.get_mut("expr")).and_then(serde_json::Value::as_array_mut)
+        if let Some(expr) = row
+            .get_mut("rule")
+            .and_then(|rule| rule.get_mut("expr"))
+            .and_then(serde_json::Value::as_array_mut)
         {
             for entry in expr {
-                if let Some(counter) = entry.get_mut("counter").and_then(serde_json::Value::as_object_mut) {
+                if let Some(counter) = entry
+                    .get_mut("counter")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
                     counter.remove("packets");
                     counter.remove("bytes");
                 }
@@ -836,7 +885,10 @@ fn update(change: impl FnOnce(&mut Config) -> Result<()>) -> Result<Config> {
         return Err(error).context("無法儲存防火牆設定");
     }
     let observed = match backend {
-        Some(backend) => backend.snapshot().ok().map(|kernel| kernel.observe(backend.kind())),
+        Some(backend) => backend
+            .snapshot()
+            .ok()
+            .map(|kernel| kernel.observe(backend.kind())),
         None => Backend::observe(next.current_engine()),
     };
     publish_state(&next, observed, Some(&next_rules));
@@ -844,11 +896,7 @@ fn update(change: impl FnOnce(&mut Config) -> Result<()>) -> Result<Config> {
     Ok(next)
 }
 
-fn publish_state(
-    config: &Config,
-    observed: Option<Observed>,
-    rules: Option<&BTreeSet<Allowance>>,
-) {
+fn publish_state(config: &Config, observed: Option<Observed>, rules: Option<&BTreeSet<Allowance>>) {
     if summary::publish(config, observed, rules).is_err() {
         summary::invalidate();
     }
@@ -917,8 +965,8 @@ fn synchronize(config: &Config, last: &mut Option<Applied>, check_at: &mut Insta
 
 pub(crate) fn restore() -> Result<()> {
     let _lock = lock()?;
-    let result = Config::read()
-        .and_then(|config| synchronize(&config, &mut None, &mut Instant::now()));
+    let result =
+        Config::read().and_then(|config| synchronize(&config, &mut None, &mut Instant::now()));
     if result.is_err() {
         summary::invalidate();
     }

@@ -69,6 +69,44 @@ static void check_layer_copy(void) {
   puts("單列裁切、圖層索引邊界、RGB 與 RGBA、狀態列及光球標記通過。");
 }
 
+/* 以逐像素結果比對整列、跨狀態列與左右裁切的混合來源。 */
+static void check_mixed_tiles(void) {
+  enum { WIDTH = 257, HEIGHT = 13, COLORS = 71 };
+  uint32_t input[WIDTH * HEIGHT], colors[COLORS], output[WIDTH * HEIGHT + 2];
+  for (unsigned i = 0; i < COLORS; ++i) colors[i] = i * 0x1030507u;
+  for (unsigned i = 0; i < WIDTH * HEIGHT; ++i) {
+    unsigned x = i % WIDTH, y = i / WIDTH;
+    input[i] = x == 10 ? GFX_ORB_PIXEL : x >= 90 && x <= 90 + y * 9 ?
+        GFX_LAYER_TAG + (i * 19 % (COLORS + 9)) : i;
+  }
+  for (unsigned mode = 0; mode < 3; ++mode) {
+    struct FrameSpec f = {.sw=WIDTH, .sh=HEIGHT, .bar_height=4,
+                          .layer_pixels=mode ? COLORS : 0, .layer_rgba=mode == 2};
+    for (unsigned top = 0; top < HEIGHT; ++top) {
+      for (unsigned h = 1; h <= HEIGHT - top; ++h) {
+        for (unsigned crop = 0; crop < 128; crop += 7) {
+          struct Region tile = {crop, top, WIDTH - 2 * crop, h};
+          unsigned n = tile.w * h;
+          output[0] = output[n+1] = 0x12345678;
+          copy_layer_tile(&f, &tile, input, mode ? colors : NULL, NULL, output + 1);
+          assert(output[0] == 0x12345678 && output[n+1] == 0x12345678);
+          for (unsigned i = 0; i < n; ++i) {
+            unsigned y = top + i / tile.w;
+            uint32_t pixel = input[y * WIDTH + crop + i % tile.w];
+            unsigned index = pixel - GFX_LAYER_TAG;
+            if (y >= f.bar_height && index < f.layer_pixels) {
+              uint32_t c = colors[index];
+              pixel = mode == 2 ? (c & 255) << 16 | (c & 0xff00) | (c >> 16 & 255) : c & 0xffffff;
+            }
+            assert(output[1+i] == pixel);
+          }
+        }
+      }
+    }
+  }
+  puts("整寬、左右裁切與跨狀態列圖層逐像素核對通過。");
+}
+
 static void open_worker(const char *path) {
   int memory = memfd_create("agenticos-frame-batch-test", MFD_CLOEXEC);
   assert(memory >= 0);
@@ -1017,10 +1055,53 @@ static void check_large_batch_declined(void) {
   puts("擴充配置被拒絕後，合成器仍可使用原有的小區域批次。");
 }
 
+/* 以逐組配置為基準，核對部分批次的優先順序及對齊邊界。 */
+static void check_batch_selection(void) {
+  for (unsigned rotation = 0; rotation < 360; rotation += 90)
+    for (unsigned scale = 0; scale < 2; ++scale) {
+      struct FrameSpec f = spec(rotation,scale,0);
+      for (unsigned count = 2; count <= GFX_DAMAGE_MAX_REGIONS; ++count) {
+        struct DamageRegions r = regions(&f,count);
+        for (unsigned i = 0; i < count; ++i) {
+          struct Region saved = r.areas[i];
+          r.areas[i] = (struct Region){80,80,400,400};
+          for (size_t limit = 511; limit <= GFX_BATCH_MAX_BYTES; limit = limit % 256 ? limit+1 : limit+255) {
+            struct Region selected[GFX_DAMAGE_MAX_REGIONS], expected[GFX_DAMAGE_MAX_REGIONS];
+            struct BatchLayout layout, reference;
+            unsigned best = 0, used = 1;
+            for (unsigned mask = 1; mask < (1u << count); ++mask) {
+              unsigned size = (unsigned)__builtin_popcount(mask);
+              if (size <= used) continue;
+              select_areas(r.areas,count,mask,expected);
+              size_t cap = size == count || limit < 128*1024 ? limit : 128*1024;
+              if (graphics_batch_layout(&f,expected,size,cap,&reference)) {
+                used = size;
+                best = mask;
+              }
+            }
+            assert(select_batch(&f,r.areas,count,limit,selected,&layout) == best);
+            if (!best) continue;
+            select_areas(r.areas,count,best,expected);
+            assert(!memcmp(selected,expected,used*sizeof *selected));
+            assert(graphics_batch_layout(&f,expected,used,limit,&reference));
+            assert(layout.input_bytes == reference.input_bytes && layout.output_bytes == reference.output_bytes);
+            for (unsigned j = 0; j < used; ++j) {
+              assert(layout.tiles[j].input_offset == reference.tiles[j].input_offset);
+              assert(layout.tiles[j].output_offset == reference.tiles[j].output_offset);
+            }
+          }
+          r.areas[i] = saved;
+        }
+      }
+    }
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 || (argc == 3 && (!strcmp(argv[2], "--legacy") || !strcmp(argv[2], "--packed-only") ||
                                     !strcmp(argv[2], "--large-only"))));
+  check_batch_selection();
   check_layer_copy();
+  check_mixed_tiles();
   check_scanout_packet();
   check_large_batch_declined();
   if (argc == 2 && !strcmp(argv[1],"--protocol-only")) return 0;

@@ -4,6 +4,20 @@
 
 查詢使用本機日期及時間，涵蓋所有分類。只填 `from` 就會搜尋當天 09:00 至 18:00 之間至少 30 分鐘的空檔。可用 `to` 指定最後一天，含首尾最多 31 天。全天行程預設占用整天，可設 `ignore_all_day` 為 `true` 略過。沒有結束時間的定時行程預設占用 30 分鐘，可用 `point_minutes` 調整。
 
+## 找時間改期
+
+開啟有開始時間的行程，按「找時間改期」。日曆會沿用編輯中的日期和時長。未指定結束時間時，使用空檔設定中的預設占用分鐘數。搜尋時只略過這筆行程及其前後緩衝，其他行程、休息時段與時區限制照常計算。
+
+例如將 09:00 至 10:15 的會議改到 09:30，在查詢中把開始時間設為 09:30，所需時長保留 75 分鐘。選取空檔後，編輯畫面會預填 09:30 至 10:45，保留原行程的識別碼和編輯中的標題與分類。按「儲存」才會套用。若日曆已變更，請取消編輯、重新整理後再查詢。
+
+Agent 可先用 `calendar_query` 取得行程識別碼及日曆版本，將下方範例的兩個占位文字換成查詢結果。MCP 的 `calendar_availability` 使用相同參數，移除 `op` 後將 JSON 編碼為 `request` 字串。
+
+```sh
+echo '{"op":"calendar_availability","from":"2028-02-29","start":"09:30","end":"12:00","minutes":75,"reschedule_id":"行程識別碼","revision":"日曆版本"}' | agenticos --calendar
+```
+
+續頁與產生邀約時須保留改期參數。確定後可用 `calendar_update` 更新原行程，帶入相同版本及選定的日期、開始時間與 `suggested_end` 作為結束時間。
+
 ## 依所需時間分段
 
 預設每段空檔顯示一次。勾選「依所需時間分段」後，日曆會從最早可用的時間起，依所需分鐘數列出不重疊的候選時段。例如 10:00 至 12:00 有空，所需時間是 30 分鐘，便能選 10:00、10:30、11:00 或 11:30。勾選多筆後，可一併複製成邀約。點選其中一筆可預填單筆行程。
@@ -95,17 +109,17 @@ agenticos --local-tool calendar_availability '{"request":"{\"from\":\"2028-02-29
 echo '{"op":"calendar_availability","from":"2028-02-29","to":"2028-03-06","minutes":45,"buffer_minutes":10,"align_minutes":30,"weekdays_only":true}' | agenticos --calendar
 ```
 
-## 每日排除時段
+## 按星期排除時段
 
-在「找空檔」按「＋ 每日排除時段」，預填午休 12:00 至 13:00。可修改時間、再加一段，或按 × 移除。這些時段只影響空檔查詢，不會寫入日曆。
+在「找空檔」按「＋ 排除時段」，預填午休 12:00 至 13:00。每段預設選取整週。點選星期按鈕可取消或重新選取，至少保留一天。可修改時間、再加一段，或按 × 移除。這些時段只影響空檔查詢，不會寫入日曆。
 
-例如要在工作日找一小時開會，避開午休與下午接送時間，可在 CLI 或 MCP 的 `calendar_availability` 要求中提供 `breaks`。
+例如要在工作日找一小時開會，避開每天午休與每週二、四下午接送時間，可在 CLI 或 MCP 的 `calendar_availability` 要求中提供 `breaks`。
 
 ```sh
-echo '{"op":"calendar_availability","from":"2028-02-29","to":"2028-03-06","weekdays_only":true,"minutes":60,"breaks":[{"start":"12:00","end":"13:00"},{"start":"16:00","end":"16:30"}]}' | agenticos --calendar
+echo '{"op":"calendar_availability","from":"2028-02-29","to":"2028-03-06","weekdays_only":true,"minutes":60,"breaks":[{"start":"12:00","end":"13:00"},{"start":"16:00","end":"16:30","weekdays":[2,4]}]}' | agenticos --calendar
 ```
 
-每天最多排除 8 段，結束時間須晚於同日開始時間。超出查詢時段的部分會略過，重疊時段會合併。行程緩衝只套用於日曆中的定時行程，排除時段結束後仍會依設定對齊開始時間。
+每次查詢最多設定 8 段。每段的 `weekdays` 採用日曆時區，週一至週日為 1 到 7，不可重複，省略時每天生效。最外層的 `weekdays` 仍決定查詢哪些日期。每段的結束時間須晚於同日開始時間。超出查詢時段的部分會略過，重疊時段會合併。行程緩衝只套用於日曆中的定時行程，排除時段結束後仍會依設定對齊開始時間。
 
 ## CLI 和本機 MCP
 
@@ -171,6 +185,20 @@ agenticos --local-tool calendar_availability '{"request":"{\"from\":\"2028-02-29
 ```
 
 MCP 使用 `calendar_query`，將移除 `op` 的 JSON 編碼成 `request` 字串。可跨頁選取同一查詢結果中的行程，整理時移除 `offset`。支援 `zh-TW`、`en`、`ja`、`ko`。回傳 `draft` 的收件者為空，另有主旨與完整內文。編碼後超過 4095 位元組時 `uri` 為 `null`。版本過期會回傳 `calendar_changed`，不會產生草稿。
+
+## 重複新增行程
+
+按「新增行程」或「複製行程」，在「重複」選擇每天、每週、每兩週或每月，再填寫包含首次在內的總次數（2 至 52）。預設不重複。各筆保留相同的本地時間、結束時間、分類與全天設定。每月從原始日期計算，例如 2028 年 1 月 31 日開始的三次行程依序落在 1 月 31 日、2 月 29 日和 3 月 31 日。
+
+按「儲存」後，每筆都有獨立識別碼。修改或刪除其中一筆不會影響其他日期。重疊的行程仍會排入，可用「只看重疊」檢查。若日曆已更新、日期超出範圍或新增後超過 2,048 筆，整批都不會寫入。
+
+先用 `calendar_query` 取得最新 `revision`，再以 `calendar_create` 建立行程。例如每兩週一次，共四次。
+
+```sh
+echo '{"op":"calendar_create","revision":"日曆版本","event":{"title":"進度會議","date":"2028-01-31","time":"09:00","end":"09:30","category":2},"repeat":{"frequency":"biweekly","count":4}}' | agenticos --calendar
+```
+
+本機 MCP 的 `calendar_create` 使用相同參數，移除 `op` 後編碼為 `request` 字串。`frequency` 可填 `daily`、`weekly`、`biweekly` 或 `monthly`。`repeat` 也可與 `copy_from` 搭配。成功時 `event` 是首筆，`created` 按日期列出每筆的 `id` 和 `date`，`revision` 是整批寫入後的版本。
 
 ## 複製行程
 

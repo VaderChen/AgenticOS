@@ -9,7 +9,41 @@ export HOME=/var/lib/agenticos-dev/home
 output_log=/var/log/agenticos.log
 error_log=/var/log/agenticos.log
 depend() { need localmount; after modules mdev udev-trigger; }
+# 僅供可重建的暫存檔使用。重啟桌面時沿用同一個掛載點。
+prepare_ram_cache() (
+    dir=/run/.agenticos-cache
+    config=/etc/agenticos/ram-cache-mib
+    mib=64
+    if [ -f "$config" ] && [ ! -L "$config" ]; then
+        value=$(cat "$config") || value=
+        case "$value" in
+            6[4-9]|[7-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-6]) mib=$value ;;
+        esac
+    fi
+    [ ! -L "$dir" ] || exit 1
+    if ! awk -v d="$dir" '$2==d {found=1} END {exit !found}' /proc/mounts; then
+        [ -d "$dir" ] || mkdir -m 0711 "$dir" || exit 1
+        [ "$(stat -c %u:%a "$dir")" = 0:711 ] && [ -z "$(ls -A "$dir")" ] || exit 1
+        opts=size=${mib}m,nr_inodes=16384,nosuid,nodev,noexec,mode=0711
+        mount -t tmpfs -o "$opts,noswap" agenticos-cache "$dir" 2>/dev/null ||
+            mount -t tmpfs -o "$opts" agenticos-cache "$dir" || exit 1
+    fi
+    awk -v d="$dir" -v size="size=$((mib*1024))k" '$2==d {ok=($1=="agenticos-cache" && $3=="tmpfs" &&
+        index("," $4 ",", "," size ",") && $4 ~ /,noexec,/ && $4 ~ /,nosuid,/ && $4 ~ /,nodev,/)}
+        END {exit !ok}' /proc/mounts || exit 1
+    [ "$(stat -c %u:%a "$dir")" = 0:711 ] || exit 1
+    for owner in root agenticos agenticos-browser; do
+        uid=$(id -u "$owner" 2>/dev/null) || continue
+        path="$dir/$owner"
+        [ ! -L "$path" ] || exit 1
+        if [ ! -d "$path" ]; then
+            mkdir -m 0700 "$path" && chown "$uid" "$path" || exit 1
+        fi
+        [ "$(stat -c %u:%a "$path")" = "$uid:700" ] || exit 1
+    done
+)
 start_pre() {
+    prepare_ram_cache || ewarn "記憶體快取無法啟用，沿用原有快取。"
     mkdir -p "$HOME"
     # 由核心依裝置別名綁定硬體驅動，桌面透過 evdev 接收事件。
     [ -d /sys/module/evdev ] || modprobe evdev 2>/dev/null || :

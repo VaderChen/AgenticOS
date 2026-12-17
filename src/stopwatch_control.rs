@@ -10,6 +10,7 @@ pub const ACTIONS: [&str; 6] = ["start", "pause", "resume", "lap", "reset", "und
 pub struct StopwatchLap {
     pub lap: usize,
     pub split_ms: u64,
+    pub delta_ms: Option<i64>,
     pub total_ms: u64,
 }
 
@@ -28,6 +29,12 @@ pub struct LapSummary {
     pub fastest_laps: Vec<usize>,
     pub slowest_laps: Vec<usize>,
     pub average_ms: u64,
+}
+
+/// 桌面單調時鐘讀值限於 i64 毫秒，差值可正可負。
+pub fn lap_delta(previous: Option<&StopwatchLap>, split_ms: u64) -> Option<i64> {
+    let prior = previous?.split_ms;
+    i64::try_from(i128::from(split_ms) - i128::from(prior)).ok()
 }
 
 pub fn lap_summary(laps: &[StopwatchLap]) -> Option<LapSummary> {
@@ -55,10 +62,13 @@ fn stopwatch_completed_laps_only() {
         total_ms += split_ms;
         laps.push(StopwatchLap {
             lap: laps.len() + 1,
+            delta_ms: lap_delta(laps.last(), split_ms),
             split_ms,
             total_ms,
         });
     }
+    assert_eq!(laps.iter().map(|l| l.delta_ms).collect::<Vec<_>>(),
+               [None, Some(-500), Some(501), Some(-501), Some(501)]);
     let summary = lap_summary(&laps).unwrap();
     assert_eq!(summary.fastest_laps, [2, 4]);
     assert_eq!(summary.slowest_laps, [3, 5]);
@@ -84,11 +94,12 @@ pub(crate) fn checked(data: &[u8], action: &str) -> Value {
     };
     let r = list.pop().unwrap();
     let mut previous = 0u64;
-    if r.laps.len() > 64
+    if r.elapsed_ms > i64::MAX as u64 || r.laps.len() > 64
         || !r.laps.iter().enumerate().all(|(i, lap)| {
             let valid = lap.lap == i + 1
                 && previous.checked_add(lap.split_ms) == Some(lap.total_ms)
-                && lap.total_ms <= r.elapsed_ms;
+                && lap.total_ms <= r.elapsed_ms
+                && lap.delta_ms == lap_delta(r.laps[..i].last(), lap.split_ms);
             previous = lap.total_ms;
             valid
         })
@@ -133,6 +144,9 @@ fn verify_lap_receipt() {
     for action in ["start", "pause", "reset"] {
         assert_eq!(check(&v, action), unknown());
     }
+    v["applied"][0]["laps"][0]["delta_ms"] = json!(0);
+    assert_eq!(check(&v, "lap"), unknown());
+    v["applied"][0]["laps"][0]["delta_ms"] = Value::Null;
     v["applied"][0]["elapsed_ms"] = json!(33);
     assert_eq!(check(&v, "lap"), unknown());
     v["applied"][0]["elapsed_ms"] = json!(32);

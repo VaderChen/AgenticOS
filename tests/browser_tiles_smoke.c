@@ -87,6 +87,22 @@ static void strided(unsigned encoding, const void *data, size_t bytes, unsigned 
 
 int main(void) {
   rre_smoke();
+  /* 在非連續列的右邊界驗證短橫線與一般填色的交界。 */
+  for (unsigned width = 1; width <= 5; width++) {
+    uint8_t line[] = {14, 0,0,0,0, 1,0,0,0, 1, (9 - width) * 16 + 1, (width - 1) * 16};
+    uint32_t rows[3 * 12];
+    memset(rows, 0xff, sizeof rows);
+    cursor = line;
+    left = sizeof line;
+    assert(decode(5, rows, 9, 3, 12) && !left);
+    for (unsigned y = 0; y < 3; y++)
+      for (unsigned x = 0; x < 12; x++)
+        assert(rows[y * 12 + x] == (x >= 9 ? UINT32_MAX : (unsigned)(y == 1 && x >= 9 - width)));
+    line[10] += 16;
+    cursor = line;
+    left = sizeof line;
+    assert(!decode(5, rows, 9, 3, 12));
+  }
   /* 四個邊緣格涵蓋背景沿用、雙色、獨立色彩與原始像素。 */
   const uint8_t data[] = {14, 3, 2,  1, 0, 12, 11, 10, 0, 1, 0x12, 0x12, 0,
                           24, 1, 99, 0, 0, 0,  0,  0,  1, 8, 0,    0,    0};

@@ -1,0 +1,55 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Archive</title><script defer src="/app.js"></script>
+<style>
+:root{font:14px/1.5 system-ui,sans-serif;color:var(--aos-text,#203146);background:var(--aos-canvas,#f4f8fc);--line:var(--aos-border,#ccd9e6);--paper:var(--aos-surface,#fff);--accent:var(--aos-accent,#1968cb);color-scheme:var(--aos-color-scheme,light)}
+*{box-sizing:border-box}body{height:100vh;display:flex;flex-direction:column;padding:14px;margin:0;gap:10px}
+header,nav,footer,.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+h1{font-size:19px;margin:0 auto 0 0;overflow-wrap:anywhere}
+button,input{font:inherit;color:inherit;padding:6px 11px;border:1px solid var(--line);background:var(--paper);border-radius:8px;max-width:100%}
+button{display:inline-flex;align-items:center;gap:6px;cursor:pointer}button:hover:enabled{border-color:var(--accent)}
+.primary{color:white;background:var(--accent);border-color:transparent}button:disabled{opacity:.5;cursor:default}
+svg{height:17px;width:17px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+section{display:flex;flex-direction:column;flex:1 0 210px;border:1px solid var(--line);background:var(--paper);border-radius:12px;overflow:hidden}
+.bar,footer{padding:10px 12px}.bar{border-bottom:1px solid var(--line)}
+#filename{margin-right:auto;overflow-wrap:anywhere}#filter{width:185px}
+.scroll{overflow:auto;flex:1}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+td,th{padding:8px 12px;border-bottom:1px solid var(--line)}th{background:var(--aos-canvas,#f1f6fb);position:sticky;top:0;z-index:1}
+td:first-child,th:first-child{text-align:left;width:100%}td:first-child{min-width:180px;max-width:45vw;white-space:normal;overflow-wrap:anywhere}
+td svg{color:var(--accent);vertical-align:middle;margin-right:8px}
+tbody tr{cursor:pointer}tbody tr:hover{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+tr[aria-selected=true]{background:color-mix(in srgb,var(--accent) 15%,transparent);box-shadow:inset 3px 0 var(--accent)}
+footer{border-top:1px solid var(--line)}#range{margin-right:auto}
+#empty{text-align:center;color:var(--aos-muted,#708299);padding:16px}
+#empty svg{width:56px;height:56px;display:block;margin:10px auto;color:var(--accent);stroke-width:1.1}
+#status{min-height:22px;overflow-wrap:anywhere;color:var(--accent);max-height:6em;overflow:auto}
+#status.error{color:var(--aos-danger,#ba4034)}
+@media(max-width:600px){body{padding:8px}button{padding:6px 8px}h1{width:100%}#filter{width:100%}td,th{padding:6px}#range{width:100%}}
+#confirm{padding:8px;background:var(--paper);border:1px solid var(--line);border-radius:8px}
+#remove:enabled,#apply{color:var(--aos-danger,#ba4034)}
+button[hidden]{display:none}
+#dropPanel{padding:10px 14px;border:1px solid var(--accent);border-radius:10px;background:var(--paper);overflow-wrap:anywhere}
+#dropNames{max-height:6em;overflow:auto;margin:5px 0;padding-left:22px}
+#dropNames li{white-space:pre-wrap}
+dialog{width:min(90vw,760px);padding:0;border:1px solid var(--line);border-radius:12px;background:var(--paper);color:inherit}
+dialog::backdrop{background:#15233a55}
+dialog header{padding:10px 14px;border-bottom:1px solid var(--line)}
+dialog strong{flex:1;overflow-wrap:anywhere}dialog pre{padding:14px;margin:0;max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;user-select:text}
+#partial{color:var(--accent)}
+</style></head>
+<body>
+<header><h1 data-i="0"></h1><button id="pack" data-i="1"></button><button id="folder" data-i="2"></button></header>
+<nav><button id="open" class="primary" data-i="3"></button><button id="extract" data-i="4"></button><button id="one" data-i="5"></button><button id="verify" data-i="6"></button><button id="add" data-i="28"></button><button id="remove" data-i="29"></button></nav>
+<div id="confirm" hidden><span data-i="31"></span> <strong id="amount"></strong> <button id="cancel" data-i="32"></button> <button id="apply" data-i="33"></button></div>
+<div id="dropPanel" hidden role="group" aria-labelledby="dropTitle">
+<strong id="dropTitle"></strong><ul id="dropNames"></ul>
+<button id="reject" data-i="32"></button> <button id="accept" class="primary" data-i="28"></button>
+</div>
+<section>
+<div class="bar"><strong id="filename"></strong><input id="filter" type="search" maxlength="256"></div>
+<div class="scroll"><table><thead><tr><th data-i="7"></th><th data-i="8"></th><th data-i="9"></th><th data-i="10"></th></tr></thead><tbody></tbody></table><div id="empty"></div></div>
+<footer><span id="range"></span><button id="preview"></button><button id="clear" data-i="30"></button><button id="prev" data-i="11"></button><button id="next" data-i="12"></button></footer>
+</section>
+<div id="status" role="status"></div>
+<dialog id="reader" aria-labelledby="entryName"><header><strong id="entryName"></strong><span id="partial"></span><button id="dismiss">×</button></header><pre id="plain" tabindex="0"></pre></dialog>
+</body></html>

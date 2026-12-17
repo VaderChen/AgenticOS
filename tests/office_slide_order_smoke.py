@@ -39,6 +39,19 @@ with TemporaryDirectory() as folder:
         except RuntimeError:
             continue
         raise AssertionError(invalid)
+    selected = dict(pages=[4, 2], direction="title_asc")
+    preview = mcp("office_read", path, revision=revision, slide_step=selected, part=2, preview=True, page=2)
+    assert preview["slide_order"] == [1,4,3,2,5] and preview["blocks"][0]["text"] == "章 2"
+    assert preview["preview"]["page"] == 2 and path.read_bytes() == original
+    back = office(sys.argv[1], "read", path, request=dict(revision=revision, slide_order=preview["slide_order"],
+                  slide_step=dict(pages=[2,4], direction="title_desc")))
+    assert back["slide_order"] == [1,2,3,4,5]
+    copy = path.with_name("selected.pptx")
+    assert office(sys.argv[1], "save", path, copy, request=dict(revision=revision, slide_step=selected))["saved"]
+    assert untouched(copy) == others and path.read_bytes() == original
+    assert office(sys.argv[1], "read", copy, request=dict(part=3))["blocks"][0]["text"] == "章 ２"
+    assert office(sys.argv[1], "read", copy, request=dict(part=4))["blocks"][0]["text"] == "章 10"
+    print("非連續標題排序、還原草稿、另存與保留未選頁通過")
     draft = mcp("office_read", path, revision=revision, slide_sort=span, part=2, preview=True, page=2)
     assert draft["slide_order"] == [1,3,4,2,5] and draft["blocks"][0]["text"] == "章 ２", draft.get("slide_order")
     assert draft["preview"]["page"] == 2 and path.read_bytes() == original
@@ -120,8 +133,9 @@ with TemporaryDirectory() as folder:
     original, others = path.read_bytes(), untouched(path)
     revision = mcp("office_read", path)["revision"]
     step = dict(pages=[5, 2, 1, 4], direction="up")
-    for bad in [dict(pages=[], direction="up"), dict(pages=[1, 1], direction="down"),
-                dict(pages=[7], direction="up"), dict(pages=[2], direction="left")]:
+    for bad in [dict(pages=[1], direction="title_asc"), dict(pages=[2,7], direction="title_desc"),
+                dict(pages=[], direction="up"), dict(pages=[1, 1], direction="down"),
+                dict(pages=[4], direction="reverse"), dict(pages=[7], direction="up"), dict(pages=[2], direction="left")]:
         try:
             office(sys.argv[1], "read", path, request=dict(revision=revision, slide_step=bad))
         except RuntimeError:
@@ -130,11 +144,46 @@ with TemporaryDirectory() as folder:
     draft = mcp("office_read", path, revision=revision, slide_step=step, part=3, preview=True, page=3)
     assert draft["slide_order"] == [1,2,4,5,3,6] and draft["blocks"][0]["text"] == "D"
     assert draft["preview"]["page"] == 3 and path.read_bytes() == original
+    # 重排草稿中不同位置的文字、物件座標、首批段落與圖像須逐頁一致。
+    common = dict(revision=revision, slide_order=draft["slide_order"], preview=True)
+    batch = mcp("office_read", path, part=3, page=3, preview_pages=[6, 1, 4], **common)
+    assert [row["part"] for row in batch["preview_pages"]] == [6, 1, 4]
+    for row in batch["preview_pages"]:
+        number = row["part"]
+        single = office(sys.argv[1], "read", path, request=dict(part=number, page=number, **common))
+        assert row == single, number
+    for invalid in ([3], [0], [1, 1], [1, 2, 4, 5]):
+        try:
+            office(sys.argv[1], "read", path, request=dict(part=3, page=3, preview_pages=invalid, **common))
+        except RuntimeError:
+            continue
+        raise AssertionError(invalid)
+    partial = mcp("office_read", path, part=2, page=2, preview_pages=[7, 3], **common)
+    assert partial["preview"]["page"] == 2 and [item["part"] for item in partial["preview_pages"]] == [3]
+    assert path.read_bytes() == original
+    print("批次預覽、草稿順序、逐頁核對與缺頁處理通過")
     next_step = dict(pages=[1, 3, 4, 6], direction="down")
     second = office(sys.argv[1], "read", path, request=dict(revision=revision,
                     slide_order=draft["slide_order"], slide_step=next_step))
     assert second["slide_order"] == [2,1,3,4,5,6]
+    swap = dict(pages=[5, 2], direction="reverse")
+    swapped = mcp("office_read", path, revision=revision, slide_order=second["slide_order"], slide_step=swap)
+    assert swapped["slide_order"] == [2,5,3,4,1,6] and path.read_bytes() == original
     assert mcp("office_update", path, revision=revision, slide_step=step)["saved"]
     assert untouched(path) == others
     assert mcp("office_read", path, part=3)["blocks"][0]["text"] == "D"
     print("不連續投影片逐段移動、首尾邊界、套用草稿、預覽與重新開啟通過")
+
+    revision = mcp("office_read", path)["revision"]
+    assert mcp("office_update", path, revision=revision, slide_step=swap)["saved"]
+    assert untouched(path) == others
+    for part, expected in enumerate("ACDEBF", 1):
+        assert mcp("office_read", path, part=part)["blocks"][0]["text"] == expected
+    print("反轉所選投影片、保留未選頁、草稿與存檔重開通過")
+
+    word = Path(folder) / "跨頁.docx"
+    office(sys.argv[1], "save", "docx", word, request=dict(append=[str(i) for i in range(100)]))
+    pages = mcp("office_read", word, part=1, preview=True, page=2, preview_pages=[1, 999])
+    assert [item["preview"]["page"] for item in pages["preview_pages"]] == [1]
+    assert pages["preview_pages"][0]["revision"] == pages["revision"]
+    print("Word MCP 反向預覽與略過缺頁通過")

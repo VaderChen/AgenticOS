@@ -21,6 +21,27 @@ x64 與 ARM64 優先採用可通過相容性測試的新版核心。兩種架構
 
 ARM64 與 x64 的 `6.18.66-0-lts` 測試 ISO 已在 QEMU 從 UEFI 開到圖形安裝精靈。ARM64 使用 HVF 與虛擬光碟，x64 從虛擬 USB 儲存裝置開機。兩版的模組映像均通過驗章並掛載，VirtIO 網卡取得 DHCP 租約，精靈辨識出空白 NVMe 磁碟。ARM64 映像比原版增加 64 KiB，x64 增加 1 MiB。
 
+### 在桌面開啟網頁
+
+在 Chrome 用滑鼠中鍵點選一般連結，可保留目前頁面並在背景開新分頁。左鍵拖曳期間不傳送中鍵，滾輪捲動維持原有操作。
+
+在已解鎖的 Linux 桌面執行 `agenticos --browser-open https://www.rust-lang.org/`。若網址包含查詢參數，可透過 `agenticos --browser-open --stdin` 從標準輸入讀取單一網址。僅接受 HTTP 或 HTTPS，網址正規化前後皆不得超過 4095 位元組，且不得包含帳密。
+
+本機 Agent 和 MCP 可呼叫 `desktop_browser_open`，參數為 `{"url":"https://www.rust-lang.org/"}`。工具以桌面帳號送出請求。回傳 `{"accepted":true}` 表示桌面已收下網址，網路連線與網頁載入仍由 Chrome 處理。若未收到確認，先查看桌面，避免重複開分頁。
+
+執行 `agenticos --browser-status` 查看工作階段，附加 `--json` 或呼叫無參數的 MCP 工具 `desktop_browser_status` 可取得相同資料。查詢不會啟動瀏覽器，也不會讀取網址、頁面標題或帳號。
+
+開啟網址後，可執行 `agenticos --browser-status --wait --json` 或呼叫無參數 MCP 工具 `desktop_browser_wait`。只在同一應用處於 `starting` 時等待首張畫面，約五秒後回報最後狀態。已關閉、失敗或切換應用時直接回傳當前應用與狀態。桌面鎖定會結束查詢並回報錯誤。請同時檢查 `app` 和 `state`，收到畫面仍無法確認個別網站已載入，請勿因等待超時自動重送網址。
+
+| 欄位 | 意義 |
+| --- | --- |
+| `app` | Chrome、Netflix 或 Spotify。工作階段關閉時為 `null`。 |
+| `state` | `closed` 已關閉、`starting` 啟動中、`streaming` 已收到畫面、`closing` 關閉中、`failed` 連線失敗。 |
+| `url_channel` | 目前的 Chrome 工作階段是否有開啟網址的通道。關閉狀態仍可透過開啟網址啟動 Chrome。 |
+| `width`、`height` | 桌面收到的畫面寬高，以像素為單位。未收到畫面時為 `null`。 |
+
+瀏覽器工具列也可能構成第一張畫面。判斷網站是否成功載入時，還要核對網頁回應和內容。
+
 ### WebView 與 Chrome 三平台實測
 
 測試用本機頁面核對首次可操作畫格，送出點擊後核對畫面變色。原生測試將套件內的 Debian 根檔案系統放進 Bubblewrap 沙箱，保留瀏覽器的內容沙箱。x64 使用 Local_NVidia 實機的 `6.18.66-0-lts`，ARM64 使用 HVF 虛擬機內的同版核心，兩者都直接啟動原生瀏覽器程序。P10 使用 eMMC 上的 3.18.120 板級核心及目前部署的 TCG 相容模式。
@@ -89,6 +110,14 @@ P10 從 eMMC 重新開機實測，Linux 核心啟動後第 1.95 秒顯示動畫�
 Linux 組譯輸入包含動畫資料的 SHA-256，資料更新時會重新組譯。桌面建置會比對嵌入資料與本次產物，播放器也會檢查動畫大小、畫格範圍、像素段長度和色碼。無效畫格會結束動畫並繼續進入桌面。ARM64 與 x64 已用共用快取驗證資源更新，P10 已從內部儲存開機核對開機動畫及桌面首幀。
 
 ## 桌面與應用程式
+
+### 暫存快取的開發規範
+
+系統的 [RAM Disk 暫存快取](docs/ram-cache.md) 僅供可重建的資料及短期交換使用。**OS 有權隨時清除快取內容，應用程式不得假設檔案會持續存在。** 每次開啟都必須處理檔案已消失的情況，必要時重新產生或向來源重新取得。交換雙方應約定接收完成的時點，避免依賴固定路徑或保留期限。
+
+建立者應在使用或交接完成後立即關閉並移除暫存檔，取消、逾時或發生錯誤時也應執行清理。只清理自己建立的項目，不得將使用者原始檔、未儲存的工作或唯一副本放進快取。
+
+Linux 桌面的[UART 串列埠工具](apps/uart/README.md)可連接串列裝置或建立虛擬迴路。Agent 可用 `uart_ports` 列舉裝置，終端機可用 `agenticos --uart session` 收發資料。
 
 桌面 Agent 的對話列「⋯」與滑鼠右鍵會開啟同一份選單。方向鍵可移動，Enter 執行，Esc 關閉。使用者與助理氣泡右下方可複製該則原文，包含 Markdown 標記。工具列的複製按鈕仍複製最近一則完整回覆。
 
@@ -230,7 +259,7 @@ CLI 與 Agent 每次查詢會共用同一張聲卡的控制節點。若熱插拔
 
 在「系統設定 → 螢幕 → 放大鏡」可選擇 2×、3× 或 4×。用滑鼠指向或觸碰想看的位置，放大的畫面會顯示在另一側，輸入位置維持原本的桌面座標。Ctrl+Super+M 切換放大鏡，Ctrl+Super+= 與 Ctrl+Super+− 調整倍率。設定在當次桌面工作階段保留，螢幕鎖定時暫時隱藏。[Windows 放大鏡檢視方式](https://support.microsoft.com/en-us/accessibility/windows/magnifier/chapter-2-choosing-view) · [macOS 螢幕縮放](https://support.apple.com/en-ae/guide/mac-help/mchl779716b8/mac)
 
-放大鏡取樣已合成的面板像素，因此瀏覽器、原生視窗、光球和色彩濾鏡都會出現在放大窗。相容的 Vulkan 工作程序執行雙線性放大。常見的 32 位元 RGB888 與 BGR888 面板可依列距直接填寫 Vulkan 的共享輸入，BGR888 在寫入時交換紅藍色頻。RGB565、24 位元與其他支援的真彩色配置，也會從有列距的面板讀取，在寫入共享輸入時轉成 RGB888。這些格式各省去一份每個來源像素四位元組的中間緩衝區。RGB565 與 BGR565 使用整數乘法和位移還原色頻，24 位元面板在 ARM64 可用 NEON 每批處理 16 個像素。軟體路徑採最近鄰取樣。放大窗和來源位於不同區域，暫存只需保留一列放大結果，重複的列直接複製。若無法配置暫存，會直接逐列寫入面板。繪圖服務恢復後，第一次直接上傳成功就會釋放軟體放大留下的取樣緩衝區。移動或關閉放大窗時，只補畫受影響的面板區域。
+放大鏡取樣已合成的面板像素，因此瀏覽器、原生視窗、光球和色彩濾鏡都會出現在放大窗。相容的 Vulkan 工作程序執行雙線性放大。常見的 32 位元 RGB888 與 BGR888 面板可依列距直接填寫 Vulkan 的共享輸入，BGR888 在寫入時交換紅藍色頻。RGB565、24 位元與其他支援的真彩色配置，也會從有列距的面板讀取，在寫入共享輸入時轉成 RGB888。這些格式各省去一份每個來源像素四位元組的中間緩衝區。RGB565 與 BGR565 使用整數乘法和位移還原色頻，在 ARM64 NEON 與 x86_64 每批平行轉換 8 個像素。24 位元面板在 ARM64 NEON 與支援 SSSE3 的 x86_64 每批讀取 48 位元組，轉為 16 個像素。未滿一批的尾端或沒有對應指令的處理器使用逐點轉換，不需在列尾填充。軟體路徑採最近鄰取樣。放大窗和來源位於不同區域，暫存只需保留一列放大結果，重複的列直接複製。若無法配置暫存，會直接逐列寫入面板。繪圖服務恢復後，第一次直接上傳成功就會釋放軟體放大留下的取樣緩衝區。移動或關閉放大窗時，只補畫受影響的面板區域。
 
 終端機支援 `agenticos --magnifier set 3`、`set off`、`toggle` 和 `--json`。Agent 可透過唯讀工具 `cli.display_magnifier` 查詢狀態與倍率。
 
@@ -459,6 +488,10 @@ agenticos --spreadsheet pdf "$HOME/budget.xlsx" "$HOME/budget.pdf"
 
 放映控制列預設為「手動」。選擇 3、5、10、15、30 或 60 秒即可自動換頁。倒數從該頁圖片載入後開始，按 P 暫停或繼續。黑屏或切到背景時會保留剩餘秒數，手動翻頁則重新計時。預設停在最後一頁，按 L 或點選 ↻ 可在末頁停留指定秒數後回到第一頁。只有一頁時不會重複載入。結束放映後，間隔與循環選項會重設，不寫入簡報檔。
 
+在簡報排序檢視中，多選至少兩張投影片後按「反轉所選」，只會反轉選取位置上的投影片。例如，選第 2、4 頁可互換兩頁，保留第 3 頁。CLI 和 MCP 可帶入目前的 `revision` 與 `"slide_step":{"pages":[2,4],"direction":"reverse"}`。若另有 `slide_order` 草稿，頁碼依草稿排列計算。
+
+多選後按「標題 ↑」或「標題 ↓」，可依標題自然排序 2 至 10000 個選取位置。CLI 及 MCP 沿用 `slide_step.pages`，方向為 `title_asc` 或 `title_desc`。與連續範圍排序共用標題擷取及數字比對，只讀取所選頁的標題。相同標題按目前排列保留先後，無文字頁固定排在所選位置末端。未選頁不移動，回傳的 `slide_order` 可直接作為下一次預覽或儲存的草稿。
+
 在簡報編輯器選擇起始頁，填入「從本頁起張數」後按「反轉順序」，即可倒排連續兩張以上的投影片。可以接著移動或反轉其他區段，按「還原順序」會取消本次尚未儲存的排序。若有文字修改或新增頁面，請先儲存再排序。
 
 用 `agenticos --office read 簡報.pptx` 取得 `revision`，再透過 `--stdin` 傳入該版本及 `"slide_reverse":{"start":2,"count":3}`，可將第 2 到 4 頁改為第 4、3、2 頁。CLI 和 MCP 的 `office_read`、`office_save` 與 `office_update` 共用這個參數。每次只能選擇反轉、移動或完整排列其中一種。排序只調整播放清單，保留各頁的媒體及備忘稿。
@@ -638,6 +671,36 @@ CLI 的 `--spreadsheet read` 和 Agent 的 `spreadsheet_read` 可指定 `{"copy_
 本機 CLI 的 `--spreadsheet read`、`save`、`update` 及對應 Agent 工具可在請求加入 `{"paste":{"sheet":0,"row":28,"column":12,"tsv":"12\t30\n合計\t=L28+M28"}}`。既有檔案請同時傳入 revision。先處理工作表操作，再套用 edits，最後貼上。讀取時會回傳 pasted 及變動前後的內容，頁面位置由外層 sheet、row、column 控制。每批最多 2048 格，與其他修改合計最多 2048 筆，請求與貼上前後文字大小各限 512 KiB。欄數不一致或範圍超界時整批拒絕。
 
 方向鍵移動，直接打字可取代儲存格內容，F2 編輯，Tab 切換儲存格。IronCalc 在本機解析活頁簿與計算公式。編輯既有檔案時，系統保留來源封裝，更新涉及的儲存格、支援的公式快取及重算設定。測試涵蓋跨工作表公式、日期、樣式、共用字串、內嵌圖表與 Excel 表格。受保護工作表、表格欄名或總計列等不能安全寫回的變更會顯示錯誤。[IronCalc 0.9.1](https://github.com/ironcalc/IronCalc/releases/tag/v0.9.1)
+
+桌面開啟或新增 DOCX、PPTX 時，`--office-ui read … --stdin` 收到空輸入會在同一次 LibreOffice 工作中讀取文字並產生首頁預覽。預覽轉換失敗仍可編輯文字。一般 CLI 及 MCP 仍由請求的 `preview` 決定是否產生預覽。
+
+試算表使用方向鍵或拖曳選取時，只更新加入或離開選區的可見儲存格和列欄標題。翻頁時若資料區尺寸相同，會沿用表格節點，依新座標更新標題和變動的儲存格。凍結窗格仍依目前可見範圍重新定位。
+
+試算表格線支援 Page Up、Page Down 上下移動 28 列，加 Alt 則左右移動 12 欄。按住 Shift 可跨頁擴選。Ctrl 或 Command 搭配 Page Up、Page Down 可切換至上一張或下一張可見工作表。到達邊界會停止。切換工作表與一般翻頁共用原有的八頁快取，版本、工作表、草稿或結構異動都會改變快取鍵。命名範圍與工作表清單沒有改變時，翻頁會沿用選單項目。
+
+試算表沿同一方向翻頁時，最多預讀三頁，共用一次活頁簿解析和公式計算。CLI 的 `--spreadsheet read` 與 MCP 的 `spreadsheet_read` 可傳 `{"row":29,"column":1,"adjacent_pages":[{"row":57,"column":1}]}`。回覆空間不足時只保留放得下的附加頁。編輯器以檔案版本、工作表、草稿和座標區分快照，重新計算或存檔時清除。只有凍結窗格且操作前沒有待寫入的編輯時，預覽通過保護檢查後直接套用檢視，儲存仍寫回原封裝。
+
+Word 與簡報每批預覽只呼叫一次 `pdfinfo`。引擎最多同時繪製並編碼兩頁，整批共用 10 秒的 PDF 繪製時限。若無法建立額外的執行緒，會依序處理。
+
+桌面開啟既有 DOCX 或 PPTX 時，每個視窗用獨立的匿名記憶體檔保留最近一次成功排版的 PDF，最多 16 MiB，另有 64 位元組的校驗資料。純翻頁仍會檢查原檔版本、封裝與內容摘要，並核對草稿和 PDF 摘要。相符時略過 LibreOffice 啟動與排版。若無法取得快取、資料損壞或超過上限，會沿用正常排版流程。新建、換檔、存檔或關閉視窗時釋放快取。一般 CLI 與 MCP 讀取不依賴桌面視窗。
+
+Word 編輯器會在切換段落批次時，沿用已載入的文件，順序預讀最多三批後續段落。首次開檔維持原有讀取範圍。CLI 的 `--office read` 與 MCP 的 `office_read` 可傳 `{"prefetch_blocks":true}`，主批和 `block_batches` 內各批最多 24 段，共用主回覆的版本與檔名。從最後使用的一批取 `next_offset` 接續讀取，值為 `null` 才代表結尾。引擎會依格式密度、時間與回覆容量縮減預讀。預讀只供 DOCX 段落讀取，請與預覽、搜尋、大綱及統計分開呼叫。
+
+簡報編輯器在切換投影片時，若目標頁尚未載入，會沿跳頁方向一併要求最多三張相鄰投影片的可編輯資料。已快取或正在讀取的頁面會略過。若引擎因回覆大小限制省略附加頁，切到該頁時再讀取。側欄縮圖和一般頁面各保留最多八筆，兩者共用原有的字串容量上限，超額時優先移除較早使用的縮圖。文件版本與草稿內容仍納入快取鍵。
+
+快速瀏覽 DOCX 或 PPTX 時，可在 `--office read` 或 `office_read` 的預覽請求加入 `"preview_max_edge":256`。主頁與附加頁會等比例輸出，最長邊可指定 96 至 920 的整數像素。省略時仍使用 920 × 740 的預覽範圍。縮圖能減少繪圖與傳輸量，首次讀取仍需轉換文件。桌面在同一視窗切換輸出尺寸時可沿用同一份 PDF 快取。簡報側欄會先重用完整頁。引擎支援縮圖時，距目前投影片超過三頁的缺頁以 256 像素載入，縮圖與編輯、放映使用不同快取鍵。遠頁純預覽先沿用已知標題或顯示頁碼，開啟編輯後再更新標題。編輯模式仍載入段落與物件，但快取命中時會略過 PDF 匯出。
+
+在允許 `office_read` 的 MCP 連線上，直接呼叫或透過 `agenticos.call` 都能取得圖片。使用絕對路徑 `path`，將 `{"preview":true,"part":1,"page":1,"preview_pages":[2,3]}` 編碼成 `request` 字串。第一個內容區塊提供文字 JSON，每個 `preview.image_index` 都是對應 PNG 在 `content` 陣列中的索引。主頁在前，附加頁依請求順序排列，請以 `preview.page` 確認實際頁碼。原有的 `structuredContent` 和 CLI 回覆仍包含 `preview.png`。未要求預覽的讀取維持純文字回覆。此功能沿用既有工具允許清單。
+
+Word 在連續翻頁時會沿翻頁方向預讀最多三頁，共用一次 PDF 匯出。CLI 和 MCP 的 `office_read` 可指定 `{"preview":true,"part":1,"page":2,"preview_pages":[3,4,5]}`。DOCX 的 `part` 固定為 1，附加頁僅回傳預覽與文件識別資料，文字段落沿用主回覆。超出頁數或容量時略過附加頁。
+
+桌面首次開啟既有 PPTX 且取得視窗快取時，會在同一次 LibreOffice 工作中預讀第 2 到 4 張投影片。回覆保留各頁的文字、物件與預覽，縮圖進入可見範圍時可直接顯示。若某頁缺少、讀取失敗或回覆超出容量，側欄沿用原本的延遲載入流程。修改草稿後用新的快取鍵讀取。
+
+簡報放映優先沿用已讀取的編輯頁。若桌面引擎支援 `pptx_preview_only`，既有簡報放映缺頁時只要求圖片，並將這些回覆和編輯資料分開快取。退出放映後，編輯和縮圖標題仍取自完整頁面。CLI 和 MCP 讀取既有簡報時可傳 `preview_only=true`、`preview=true`、原檔的 `revision` 及相同的 `part` 與 `page`，只取得預覽和識別資料。
+
+簡報排序檢視將可見區域附近的縮圖分批讀取，每批最多四張共用一次開檔與 PDF 匯出。順序放映時可預讀下一頁。CLI 及 MCP 的 `office_read` 也可傳 `{"preview":true,"part":2,"page":2,"preview_pages":[3,4,5]}`。主頁仍在回覆最外層，`preview_pages` 陣列包含其他成功讀取的投影片，依 `part` 核對。額外頁從首段開始，最多三頁且不可重複或包含主頁。超出頁數、無法渲染或超過回覆容量的額外頁會略過，必要時可改為單頁讀取。
+
+縮圖、放映與翻頁共用當前檔案的預覽。快取鍵含版本、頁碼、段落位置、文字、格式與物件草稿。每個編輯器最多保留 8 筆，鍵與回覆合計至多 4194304 個 JavaScript 字串碼元。開啟其他文件或存檔成功即清空。需要重讀時按「預覽」。寫入前仍由後端核對原件版本。
 
 文件與簡報提供頁面預覽、段落、文字方塊及表格文字編輯。簡報可依投影片編號跳頁。修改既有檔案時，系統在暫存副本定點更新對應的 OOXML 文字，並以 LibreOffice 重開核對。存檔前切頁或預覽也使用同一套讀寫流程，原檔會在按下儲存後才更新。無法安全定位的文字或含簽章的修改會回報錯誤。只修改一般段落文字的測試已比對註腳、頁首、註解、母片、圖表與內嵌檔案。LibreOffice 在獨立的本機工作階段載入檔案，停用文件巨集與外部內容更新，使用 Poppler 產生預覽。發行版將內建的 UNO 批次程式載入該次作業的暫存設定檔，在 LibreOffice 程序內列舉文字區塊，減少跨程序呼叫。以本版原始碼建置的安裝程式會在網路可用時補裝所需元件。使用 0612 安裝媒體或從舊版更新時，請依編輯器的提示補裝。元件備妥後可離線使用。[LibreOffice 的 Office 格式支援](https://help.libreoffice.org/latest/en-US/text/shared/guide/ms_import_export_limitations.html)
 
@@ -1222,6 +1285,10 @@ Chrome 與 WebView 的內容縮小或完全被遮住時，先收完已在傳送�
 
 以 Chrome 158.0.8127.107 與 TigerVNC 在 Linux 容器交錯測試 48 毫秒變色的本機頁面。每版測量六次，隱藏後先等 300 毫秒，再量 1.2 秒。ARM64 的畫面傳輸中位數由 41,880 位元組降到零，x64 由 41,892 位元組降到零。還原後收到下一個不同顏色的中位數分別由 29.83 降至 6.97 毫秒，以及由 25.48 降至 11.69 毫秒。兩種架構的 Chrome 均完成還原後的點擊，x64 兩輪點擊中位數由 60.01 變為 66.11 毫秒。P10 相容客體的 WebView 在同一量測區間由中位數 456 位元組降到零。x64、ARM64 與 P10 相容客體均通過 WebKit 還原、點擊和縮放，P10 實機耗時待驗證。
 
+同尺寸 WebView 畫面保有前一幀色段時，接收端會比對新舊色段的顏色與像素數，略過分割、合併後仍相同的前後綴。畫布寫入和圖層更新只涵蓋首個到末個不同的像素。兩處變動相距很遠時，中間範圍仍會一起處理。首次顯示與尺寸改變維持整層更新。
+
+`tests/webview_rle_benchmark.c` 透過 Linux 本機通訊端傳送 1920 × 1080 的單色背景與色塊，計算接收與回覆的程序 CPU 時間。ARM64 容器交錯測試五輪，每輪每種情境 256 幀。完整色段封包只改 3 個像素時，每幀回報的範圍由 2,073,600 縮至 3 個像素，耗時中位數由 265.79 降至 1.29 微秒。另以既有 P10 畫格回放七輪，計算機、卡片與控制項的增量套用時間中位數分別由 14.50、36.21、3.87 降至 14.02、33.18、3.77 微秒。兩種測試的計時範圍不同，均未包含實機 GPU 合成及顯示延遲。
+
 桌面收到增量後，從前一幀色段定位變動的像素範圍。替換色段驗證完成才寫入畫布並更新編碼基底。保留的首尾無需重新比對，只有尾端位置改變時才搬移該段，收包暫存僅容納本次增量。測試重播先前擷取的 P10 畫格並逐像素核對。每輪重播 12,000 次，前後版本各量測四至五輪，下表是每幀處理的執行緒 CPU 時間中位數，包含收包暫存配置、驗證與寫入畫布。
 
 | 重播環境 | 計算機 | 卡片 |
@@ -1402,15 +1469,16 @@ Chrome 會依 AgenticOS 視窗內容區的實際尺寸調整內部顯示。改�
 
 上方顯示選取筆數與合併後的 UTF-8 位元組數，含分隔換行。超過 16 KiB 時保留原剪貼簿，可取消部分項目後再複製。切換範圍或記錄清單變動時會取消選取，避免依舊位置取錯文字。合併僅供桌面操作，MCP 狀態查詢仍不會取得文字。
 
-按 F7 或點選「全部／已釘選」可切換範圍，切換時保留搜尋詞。沒有搜尋詞時，右側顯示目前範圍的筆數與記錄容量。搜尋時則顯示符合筆數與目前範圍的總筆數。取消釘選會把該筆移回一般記錄。若要批次清除，請切換至「全部」。
+點選「全部／已釘選／未釘選」可切換範圍，也可按 F7 順向切換或 Shift+F7 反向切換。切換時保留搜尋詞。沒有搜尋詞時，右側顯示目前範圍的筆數與記錄容量。搜尋時則顯示符合筆數與目前範圍的總筆數。取消釘選會把該筆移回一般記錄。若要批次清除，請切換至「全部」。
 
 ```sh
 agenticos --clipboard-history pinned
+agenticos --clipboard-history unpinned
 agenticos --clipboard-history all
 agenticos --clipboard-history status --json
 ```
 
-前兩條指令開啟對應的篩選頁。Agent 可透過本機工具或 MCP 呼叫 `desktop_open_clipboard_history`，指定 `view` 為 `all` 或 `pinned`。工具只回傳開啟結果與請求的檢視，不提供記錄內容或清除操作。記錄關閉時會顯示啟用提示。唯讀工具 `desktop_clipboard_history_status` 和 `status --json` 只會傳回開關 `enabled`、總筆數 `count`、釘選筆數 `pinned` 和容量 `limit`，不會取得文字、檔名、圖片或搜尋詞。這些操作均要求桌面已解鎖，且不會自動啟用記錄。
+前三條指令開啟對應的篩選頁。Agent 可透過本機工具或 MCP 呼叫 `desktop_open_clipboard_history`，指定 `view` 為 `all`、`pinned` 或 `unpinned`。工具只回傳開啟結果與請求的檢視，不提供記錄內容或清除操作。記錄關閉時會顯示啟用提示。唯讀工具 `desktop_clipboard_history_status` 和 `status --json` 只會傳回開關 `enabled`、總筆數 `count`、釘選筆數 `pinned` 和容量 `limit`，不會取得文字、檔名、圖片或搜尋詞。這些操作均要求桌面已解鎖，且不會自動啟用記錄。
 
 點項目右側的圖釘，或選取後按 F6，可釘選或取消釘選。釘選項目排在最前方，後續複製會優先淘汰最舊的未釘選項目。20 筆都已釘選時，新複製的文字仍可正常貼上，取消釘選即可讓後續複製加入記錄。可移除單筆、清除全部，或點工具列的時鐘圖示只清除未釘選項目。在已解鎖的桌面帳號可執行 `agenticos --clipboard-history clear` 或 `agenticos --clipboard-history clear-unpinned`，指令只回報操作狀態。所有記錄都暫存於記憶體，鎖定螢幕、關閉記錄或結束桌面工作階段時會一併清除。
 
@@ -1567,9 +1635,11 @@ CLI 與 Agent 的 JSON 包含整份差異的 `additions`、`deletions`、`hunk_c
 
 掛載於 `/media`、`/mnt` 或 `/run/media` 的一般磁碟區可從側欄圖示或右鍵選單卸載。確認視窗顯示掛載路徑，預設選項為「取消」。卸載時會核對掛載 ID，遇到使用中的磁碟區會顯示提示，已卸載的位置會從側欄移除，正在瀏覽該位置的分頁會回到個人資料夾。安裝套件媒體與平板韌體掛載位置受保護。管理員也可使用 `agenticos-monitor unmount-volume MOUNT_ID PATH` 卸載。[Linux 卸載介面](https://man7.org/linux/man-pages/man2/umount2.2.html)
 
-右側分頁列可同時開啟最多八個分頁。點新增圖示或按 Ctrl+T 可在新分頁開啟目前的資料夾。按 Ctrl+Tab 切換分頁，搭配 Shift 可反向切換。Ctrl+Page Up 和 Ctrl+Page Down 也可循環切換，Ctrl+Shift+1 至 Ctrl+Shift+8 可按目前順序直達指定分頁。編號超出已開啟的分頁數時維持原選取。按 Ctrl+W 或點分頁的關閉圖示可關閉分頁。每個分頁各自保留資料夾、捲動位置、搜尋結果和預覽，並共用左側目錄樹與檔案剪貼簿。資料夾讀取和搜尋可在分頁切換後繼續。
+按 Ctrl+Shift+0 可回到上次使用且仍開啟的檔案總管分頁，再按一次即可往返。重新排列分頁仍保留使用順序。尚未瀏覽其他分頁時，按鍵會保留目前畫面。
 
-可用滑鼠或觸控左右拖曳分頁標籤，藍色線會標出放置位置。拖曳時可把分頁放到左右箭頭，向該方向移到相鄰的隱藏分頁。按 Esc 可取消拖曳。用鍵盤時，按 Ctrl+Shift+Page Up／Page Down（也可用 Command）可左右移動目前分頁。移動會保留作用中分頁，以及各分頁的捲動位置、排序和已開啟的內容。終端機可用 `agenticos --file-tabs move 3 1` 將第 3 個分頁移到第 1 個位置。[macOS 分頁排列](https://support.apple.com/en-sg/guide/mac-help/mchla4695cce/mac)
+右側分頁列可同時開啟最多八個分頁。從檔案清單、搜尋結果或側欄選取一個資料夾後按 Ctrl+Enter 或 ⌘+Enter，即可在新分頁開啟並保留原分頁。也可在資料夾的右鍵選單選「在新分頁開啟」。點新增圖示或按 Ctrl+T 可在新分頁開啟目前的資料夾。按 Ctrl+Tab 切換分頁，搭配 Shift 可反向切換。Ctrl+Page Up 和 Ctrl+Page Down 也可循環切換，Ctrl+Shift+1 至 Ctrl+Shift+8 可按目前順序直達指定分頁。編號超出已開啟的分頁數時維持原選取。按 Ctrl+W 或點分頁的關閉圖示可關閉分頁。每個分頁各自保留資料夾、捲動位置、搜尋結果和預覽，並共用左側目錄樹與檔案剪貼簿。資料夾讀取和搜尋可在分頁切換後繼續。
+
+在檔案管理員的分頁上按右鍵，可將該分頁向左或向右移一格，也能移到最前或最後。到達邊界後，對應方向會停用。右鍵選單可按 Home 或 End 跳到第一個或最後一個可用項目。可用滑鼠或觸控左右拖曳分頁標籤，藍色線會標出放置位置。拖曳時可把分頁放到左右箭頭，向該方向移到相鄰的隱藏分頁。按 Esc 可取消拖曳。用鍵盤時，按 Ctrl+Shift+Page Up／Page Down（也可用 Command）可左右移動目前分頁。移動會保留作用中分頁，以及各分頁的捲動位置、排序和已開啟的內容。終端機可用 `agenticos --file-tabs move 3 1` 將第 3 個分頁移到第 1 個位置。[macOS 分頁排列](https://support.apple.com/en-sg/guide/mac-help/mchla4695cce/mac)
 
 關閉分頁後，點分頁列的復原圖示，或按 Ctrl+Shift+T（Command+Shift+T），可依關閉的反向順序重新開啟。系統保留最近八個分頁的資料夾或垃圾桶位置、捲動起點、排序與隱藏檔選項。關閉搜尋或預覽分頁後會回到它的資料夾。這份紀錄保留到關閉檔案管理員視窗為止。[Microsoft Edge 的分頁復原捷徑](https://support.microsoft.com/en-gb/edge/keyboard-shortcuts-in-microsoft-edge)
 
@@ -1583,13 +1653,23 @@ CLI 與 Agent 的 JSON 包含整份差異的 `additions`、`deletions`、`hunk_c
 
 在已解鎖的桌面執行 `agenticos --file-tabs --json`，可取得目前開啟的檔案管理員分頁、作用中的分頁、目錄、載入狀態和可重新開啟的數量。Agent 可用唯讀工具 `cli.file_manager_tabs` 查詢同樣資料，協助辨別使用者正在瀏覽的資料夾。非 UTF-8 路徑另附 `directory_hex` 以保留原始位元組。
 
+按一下還原按鈕可重開最後關閉的分頁。按右鍵會列出最近八筆可還原的位置，由新到舊排列，可用方向鍵選取後按 Enter。清單開啟期間若原項目已經還原或過期，該列會停用。
+
 支援分頁 ID 的桌面會在每個分頁附上 16 碼的 `tab_id`。重新排列或切換目錄時 ID 不變。同一路徑可以有多個不同 ID，關閉再重開或還原配置會分配新 ID。舊版桌面沒有這個欄位，請勿將位置編號當作 ID。
 
 | 操作 | 終端機指令 | 本機 MCP |
 | --- | --- | --- |
-| 在檔案視窗內選中分頁 | `agenticos --file-tabs focus ID` | `file_focus_tab` |
+| 在檔案視窗內選中分頁 | `agenticos --file-tabs focus ID`（也可填 `recent`、`previous`、`next`、`first`、`last`） | `file_focus_tab` |
+| 向左、向右、移到最前或最後 | `agenticos --file-tabs move-id ID left`，方向可換成 `right`、`first`、`last` | `file_place_tab` 的 `position` 使用相同方向，成功時附上 `previous_position` 及 `tab_count` |
 | 移到左起第二格，保留原選中分頁 | `agenticos --file-tabs move-id ID 2` | `file_place_tab` |
 | 在右側開啟同一位置並選中新分頁 | `agenticos --file-tabs duplicate-id ID` | `file_duplicate_tab` |
+| 關閉指定分頁，保留最後一頁 | `agenticos --file-tabs close-id ID` | `file_close_tab` |
+| 列出最近關閉的分頁 | `agenticos --file-tabs closed --json` | `file_closed_tabs` |
+| 從關閉紀錄還原指定位置並選中 | `agenticos --file-tabs reopen-id ID` | `file_reopen_tab` |
+
+唯讀查詢會在 `closed_tabs` 傳回分頁 ID、位置種類與資料夾。垃圾桶不提供原始目錄，非 UTF-8 路徑另附 `directory_hex`。查詢不會開啟視窗或消耗還原紀錄。可使用清單中的 `tab_id` 還原手動關閉的分頁。
+
+關閉後回傳的 `closed_tab_id` 可用於還原，`tab_id` 則是目前選中的分頁。還原時把 `closed_tab_id` 當作輸入參數 `tab_id`。還原成功後會取得新 ID，原 ID 不能重複使用。視窗保留最近八筆可還原位置，關閉視窗時清空。指定紀錄不存在時會拒絕操作，保留其他紀錄與目前分頁。
 
 將 ID 換成查到的 `tab_id`，指令末尾加 `--json` 可取得結果。MCP 使用 `tab_id` 字串，移動時另傳 `position` 字串。複製分頁會沿用檢視、排序與隱藏檔偏好，磁碟上的檔案維持原樣。成功回覆中的 `tab_id` 是新分頁，`source_tab_id` 是來源。若結果未確認，先查詢分頁清單，避免重複開啟。
 
@@ -1668,6 +1748,8 @@ Linux 檔案管理員以核心目錄通知追蹤開啟的資料夾。從終端�
 使用滑鼠或方向鍵選擇，按 Enter 執行，按 Esc 關閉。畫面較矮時可用滾輪、拖曳選單捲軸，或讓方向鍵帶動選單捲動。
 
 選取一般檔案或資料夾後，可用右鍵選單的「壓縮成 ZIP」或清單上方的 ZIP 按鈕建立壓縮檔。同一資料夾中的多選項目會合併為一份 `Archive.zip`，包含跨列表頁面選取的項目。選取單一項目時沿用來源名稱。有同名項目時會加上流水號。壓縮期間可查看已完成項目數與已讀取的資料量，並在公開結果前取消。終端機執行 `agenticos --files zip 路徑 [路徑…]` 可使用相同的打包規則，並輸出新 ZIP 的路徑。[macOS 壓縮與解壓縮](https://support.apple.com/guide/mac-help/zip-and-unzip-files-and-folders-on-mac-mchlp2528/mac)
+
+檔案總管雙擊支援的封存檔會開啟[壓縮檔管理員](apps/archive/README.md)，可指定解壓目的地。下列快速預覽操作可在檔案總管按空白鍵使用。
 
 開啟 ZIP、TAR、TAR.GZ、TGZ、TAR.ZST 或 TZST 時，可用捲軸或方向鍵瀏覽封存內容，也可按空白鍵快速預覽。清單顯示項目及原始大小，ZIP 還會顯示每個項目的壓縮後大小。按「解壓縮」將結果放到封存檔所在的目錄。只有一個可獨立放置的最外層檔案或資料夾時，會直接放出該項目。包含多個最外層項目時，以資料夾收納。
 
@@ -1805,6 +1887,8 @@ ARM64 與 x64 Linux 虛擬機均以含中文檔名的 TAR.ZST 核對桌面預覽
 
 選取一個有副檔名的一般檔案後，從右鍵選單的「更多」選「選取同類檔案」，或按 Ctrl+Shift+J（Command+Shift+J）。例如從 JPG 可一併選取同一資料夾的 PNG、WebP 等圖片。分類沿用檔案搜尋規則，未辨識的格式只選同副檔名。選取會跨頁並沿用排序與隱藏檔設定，排除目錄和符號連結。超過 1024 筆時保留原選取。
 
+在一般資料夾中，可直接從「更多操作」選取空檔案、無副檔名檔案或符號連結。對應的 `agenticos --file-selection` 與 MCP `desktop_file_selection` 動作依序為 `empty-files`、`no-extension`、`links`。三者都依目前分頁的排序和隱藏檔設定跨頁選取，不需先選基準檔。空檔只包含大小為零的一般檔案。無副檔名包含尾端為句點的檔名，以及顯示隱藏檔時的 `.env`。符號連結包含失效連結，選取時不會跟隨目標。
+
 終端機可用 `agenticos --file-selection same-category --json`，本機 MCP 使用 `desktop_file_selection` 的 `same-category` 動作。收到 `pending: true` 時，等 `info` 回報完成再以 `selected_files` 查閱結果。
 
 在資料夾或垃圾桶點工具列的勾選圖示，或按 F8，可開啟目前分頁的勾選模式。用手指或滑鼠點選整列可切換勾選，鍵盤也可用方向鍵移動焦點，再按空白鍵勾選。跨頁仍可累加選取，並沿用複製、移動或還原等批次操作。按 Esc 或再點一次工具列圖示會結束勾選模式，保留已選項目。從同一個已解鎖的桌面帳號可執行 `agenticos --file-selection --json` 查詢模式及選取數量，或傳入 `on`、`off` 切換。[Windows 檔案總管的項目核取方塊](https://support.microsoft.com/en-us/windows/experience/fileexplorer/file-explorer-in-windows)
@@ -1818,6 +1902,8 @@ ARM64 與 x64 Linux 虛擬機均以含中文檔名的 TAR.ZST 核對桌面預覽
 選取多個項目後，按 F2、點「批次更名」，或在右鍵選單選「更名」。可加入前綴、加入後綴或取代檔名中的文字。檔案副檔名會保留，資料夾則使用完整名稱。預覽表可捲動查看所有項目，名稱被占用或來源變更時，請調整規則並重新預覽。套用時，檔案系統若在操作期間拒絕個別項目，畫面會統計結果並保留失敗項目的選取。終端機可先執行 `agenticos --files rename-preview . suffix -備份 a.txt b.txt`，再以首列的預覽識別碼執行 `agenticos --files rename-apply . 識別碼 suffix -備份 a.txt b.txt`。[Finder 批次更名](https://support.apple.com/en-gb/guide/mac-help/mchlp1144/27/mac/27)
 
 選「連續編號」可指定共同名稱、起始編號、編號位置和分隔符號，依選取順序產生新名稱。共同名稱留空可保留每個項目的原名。分隔符號預設為 `-`，留空則直接相連。起始編號輸入 `001` 時會保留三位寬度，例如 `旅行-001.jpg`、`旅行-002.png`。預覽會列出實際順序，可沿用「復原更名」。終端機可用 `agenticos --files rename-preview . number 旅行 001 after a.jpg b.png`，再把同一組參數與預覽識別碼交給 `rename-apply`。將 `after` 換成 `before` 可在名稱前面加編號。[Finder 批次更名格式](https://support.apple.com/en-gb/guide/mac-help/mchlp1144/27/mac/27)
+
+可用 `agenticos --find-tools '只預覽批次更名，不要套用批次更名' --json` 查找 `host_rename_preview`。查詢「查看上次批次更名能否復原」會找到 `host_rename_undo_status`。一般與按需 MCP 搜尋也採用相同規則。若唯讀工具未獲授權，這些查詢會回傳空清單。明確點名的工具仍依權限查找。搜尋本身不會修改檔案。
 
 若要保留每張相片的名稱，可執行 `agenticos --files rename-preview . number-with '' 001 before _ 山景.jpg 夜景.png`，預覽結果為 `001_山景.jpg` 和 `002_夜景.png`。本機工具 `host_rename_preview` 的 `request` 可傳入 JSON 字串 `{"mode":"number","start":"001","position":"before","separator":"_","names":["山景.jpg","夜景.png"]}`。省略 `text` 會保留各自原名，省略 `separator` 則使用預設分隔符號。確認預覽後才能以相同請求及其 `token` 呼叫 `host_rename_apply`。
 
@@ -1842,6 +1928,8 @@ CLI 可用 `agenticos --files trash 路徑` 移入垃圾桶，透過 `agenticos 
 `agenticos --files trash-list-json [起始項目]` 與 Agent 的唯讀工具 `cli.host_trash_items` 可查項目名稱、原位置、種類、移入時間及識別碼。從 `start=0` 開始，依 `next_start` 續讀。原位置不明時可依清單名稱選擇還原資料夾。
 
 在垃圾桶點放大鏡或按 Ctrl+F／Command+F，可用檔名或原始路徑搜尋，不分大小寫。所有可存取的磁碟垃圾桶都納入查詢。跨頁選取、全選、反向選取和批次還原以符合條件的項目為範圍。點搜尋字詞旁的 × 可回到完整清單。清空垃圾桶可在完整清單中使用。終端機可執行 `agenticos --files trash-search '季報' --json`，將 `next_start` 放在關鍵字後、`--json` 前可續讀。省略 `--json` 會以終端機表格列出結果。[Windows 資源回收筒搜尋介面](https://cbseacademic.nic.in/web_material/Curriculum20/publication/secondary/emp-X.pdf#page=36)
+
+Agent 可使用唯讀工具 `cli.host_trash_search`，提供搜尋文字 `query` 和起始位置 `start`，沿用相同搜尋文字並以 `next_start` 續查。
 
 在垃圾桶按「清空垃圾桶」，確認永久刪除後會在背景處理目前可存取的垃圾桶。確認視窗預設選取「取消」，可按 Esc 離開。完成後顯示移除項目數及錯誤數，同時重新載入其他垃圾桶分頁。CLI 對應命令為 `agenticos --files trash-empty --yes`，出現錯誤時回傳非零狀態。刪除資料夾時會移除符號連結本身，並保留其指向的外部檔案。遇到子掛載點時會保留該掛載內容及仍未移除的垃圾桶項目。[macOS 垃圾桶操作](https://support.apple.com/en-ie/guide/mac-help/mchlp1093/27/mac/27)
 
@@ -1986,6 +2074,8 @@ agenticos --local-tool desktop_timers '{}'
 
 誤按分圈時，點複製按鈕左側的「撤銷上次分圈」，按 Ctrl+Z 或 Command+Z，或執行 `agenticos --stopwatch undo --json`。每次只移除最新一筆，保留總時間及計時或暫停狀態。下一圈從上一次保留的分圈時間起算。撤銷後統計與後續匯出會更新，已複製的剪貼簿內容維持原樣。
 
+加寬碼表視窗可查看「與前圈差距」。從第二圈開始，以當圈耗時減去前一圈耗時。負值代表變快，正值代表變慢。CLI 文字輸出顯示 `DELTA_MS`，JSON 及 MCP 的每筆分圈包含 `delta_ms`，單位為毫秒。第一圈無比較基準，JSON 回傳 `null`。尚在計時的圈次不列入比較。
+
 使用 `agenticos --stopwatch status --csv > laps.csv` 匯出。剪貼簿以定位字元分欄，CSV 以逗號分欄，兩者都從第一圈開始，依序列出圈次 `lap`、單圈毫秒數 `split_ms` 和累計毫秒數 `total_ms`。尚未記錄分圈時，CSV 只含標題列，介面不會覆蓋剪貼簿。
 
 `agenticos --stopwatch status --json` 回傳狀態、經過毫秒數和依紀錄順序排列的分圈。桌面帳號也可執行 `start`、`pause`、`resume`、`lap`、`undo` 或 `reset`。Agent 可透過 `cli.desktop_stopwatch` 查詢同一份狀態。
@@ -2049,9 +2139,13 @@ Agent 可透過本機 MCP 分別取得下列操作權限。只開放 `desktop_al
 
 從已解鎖桌面的使用者帳號執行 `agenticos --terminal-tabs --json`，可查詢分頁編號、自訂名稱、目前分頁與窗格，以及該分頁的 Shell 是否都已結束。Agent 可用唯讀工具 `cli.terminal_tabs` 查詢同樣的資料。
 
+在終端機按 Ctrl+Tab 可前往下一個分頁，Ctrl+Shift+Tab 回到上一個分頁，首尾循環。Ctrl+Shift+9 直接選取最右側分頁。單按 Tab 或 Shift+Tab 仍傳給目前的程式。
+
 在終端機按 Ctrl+Shift+1 至 Ctrl+Shift+8，可按畫面順序選取分頁，保留該頁上次使用的窗格。編號超出目前頁數時維持原選取。
 
-自動化操作請先用 `agenticos --terminal-tabs --json` 或本機工具 `terminal_tabs` 查詢固定編號。執行 `agenticos --terminal-tabs focus 7 2` 選取編號 7 的第二個窗格。最後一個參數可填 `keep` 保留原窗格，`1` 選左側或上方，`2` 選右側或下方。加上 `--json` 取得回執。MCP 工具 `terminal_focus_tab` 使用字串參數 `tab_id` 和 `pane`。此操作保留排序和窗格放大狀態，不會將背景視窗帶到前景。桌面鎖定、正在重新命名或目標不存在時不切換。回執遺失時，先查詢 `active` 與 `active_pane`。
+若要依目前排列切換，使用 `agenticos --terminal-tabs focus next keep` 或本機 MCP 工具 `terminal_focus_tab`。分頁參數 `tab_id` 可填 `first`、`last`、`previous`、`next`。桌面收到請求時依當下排列決定目標。`pane` 填 `keep` 保留該分頁最後使用的窗格，或填 `1`、`2` 指定窗格。指定窗格不存在時不切換。若回覆不明，先查詢目前分頁，避免重送後多移動一頁。
+
+指定固定分頁的自動化操作請先用 `agenticos --terminal-tabs --json` 或本機工具 `terminal_tabs` 查詢固定編號。執行 `agenticos --terminal-tabs focus 7 2` 選取編號 7 的第二個窗格。最後一個參數可填 `keep` 保留原窗格，`1` 選左側或上方，`2` 選右側或下方。加上 `--json` 取得回執。MCP 工具 `terminal_focus_tab` 使用字串參數 `tab_id` 和 `pane`。此操作保留排序和窗格放大狀態，不會將背景視窗帶到前景。桌面鎖定、正在重新命名或目標不存在時不切換。回執遺失時，先查詢 `active` 與 `active_pane`。
 
 在終端機分頁上按右鍵，選「分頁向左移」或「分頁向右移」可移動一格。到達邊界時，該方向的選項會停用。也可按 Ctrl+Shift+PageUp 或 Ctrl+Shift+PageDown 移動目前分頁。Ctrl+PageUp 與 Ctrl+PageDown 仍可循環切換分頁。從已解鎖桌面執行 `agenticos --terminal-tabs move-left 3` 或 `agenticos --terminal-tabs move-right 3` 可移動編號為 3 的分頁。請使用 `--terminal-tabs --json` 回傳的 `id`，分頁位置改變後編號保持不變。移動背景分頁不會切換輸入焦點，分割窗格與執行中的 Shell 會一起保留。分頁不存在、已在邊界或正在重新命名時，命令會回報失敗。
 
@@ -2209,10 +2303,14 @@ CLI 直接輸出一張卡的 JSON。本機工具與 MCP 的 `gpu_adapter_status`
 | `rss>=512` | 常駐記憶體至少 512 MiB |
 | `virt>=1024` | 虛擬記憶體至少 1024 MiB |
 | `threads>=8` | 至少有 8 個執行緒 |
+| `minflt>=1000` | 程序啟動後累計至少 1,000 次次要缺頁 |
+| `majflt>=1` | 程序啟動後累計至少 1 次主要缺頁 |
 | `nice>=5` | Nice 值至少為 5，找出一般排程下相對低優先權的程序 |
 | `age<=300` | 自程序啟動以來經過的完整秒數不超過 300，包含等待和系統休眠時間 |
 
-門檻可在整數後直接加單位，英文不分大小寫。記憶體支援 `KiB`、`MiB`、`GiB`、`TiB`，省略時使用 MiB。時間支援秒 `s`、分鐘 `m`、小時 `h`、天 `d`，省略時使用秒。CPU 使用率可加 `%`，執行緒數只接受整數。每個數字最大為 4294967295，每個門檻只使用一種單位。例如一個半小時可填 `90m`。上下限可以用不同單位，系統會先換算再檢查範圍。
+門檻可在整數後直接加單位，英文不分大小寫。記憶體支援 `KiB`、`MiB`、`GiB`、`TiB`，省略時使用 MiB。時間支援秒 `s`、分鐘 `m`、小時 `h`、天 `d`，省略時使用秒。CPU 使用率可加 `%`，執行緒數只接受整數。除缺頁次數外，每個數字最大為 4294967295，每個門檻只使用一種單位。例如一個半小時可填 `90m`。上下限可以用不同單位，系統會先換算再檢查範圍。
+
+活動監視器、`agenticos-monitor processes --state all --search 'majflt>=1 rss>=128MiB'` 與 MCP 的 `process_search` 均可組合缺頁和記憶體條件。缺頁取自程序自身的累計值，排除子程序，不代表當下的缺頁速率。次數使用無號 64 位元整數，不加單位。指定條件後會增加 `MINFLT` 或 `MAJFLT` 欄，JSON 和 MCP 則在 `entries[].resources` 下回傳同名小寫欄位。不提供計數的環境會略過該程序，零次則可用 `majflt<=0` 篩選。
 
 Nice 可填 −20 至 19 的整數，不加單位。搜尋 `nice>=-20 nice<=-1` 可找出 Nice 為負的程序。搜尋 `nice>=5 cpu>=20%` 可找出 Nice 較高且 CPU 用量達門檻的程序。指定 Nice 條件時，終端機增加 `NICE` 欄，JSON 與 MCP 在 `entries[].resources.nice` 回傳原始數值。搜尋不會改變排程。
 
@@ -3047,6 +3145,24 @@ Agent 根據目前與近期提問選出相關工具。需要其他能力時，�
 已知工具時可用完整識別碼，例如 `cli.ip_route`。搜尋也接受相容模型使用的 `cli__ip_route`。用 `cli:free` 可只找 Linux 工具，`system:` 可限定 AgenticFS 與客體核心，`desktop:` 則限定桌面工具。查無結果時會列出可用工具總數及最多 32 個完整識別碼，供模型縮小範圍。
 
 終端機執行 `agenticos --find-tools '網路介面'` 可查工具名稱、說明與參數。可傳入 `cli.current_identity` 等完整識別碼，或用 `cli:`、`desktop:`、`system:` 瀏覽分類。加上 `--json` 會輸出與 Agent 相同的參數定義，`--limit` 可調整結果筆數，預設六筆、最多 32 筆。主機工具依本機安裝與核心介面篩選。從已解鎖的 Linux 桌面帳號執行時，會讀取該桌面公布的核心工具。無法取得核心目錄時，仍可查主機工具和內建桌面工具。前景對話依該次工作階段額外提供的互動工具由 Agent 自行登錄。查找全程只讀取工具定義。
+
+當搜尋明確指向分頁清單、關閉紀錄或 Office 預覽時，系統會限制候選工具，避免用切換、還原或寫入代替查詢。查詢工具被排除時可回傳空清單。明列工具識別碼仍可搜尋，實際呼叫沿用原本的權限檢查。
+
+官方 Agent 的 `--desktop-agent` 連線可用 `file_manager_tabs`、`file_closed_tabs` 查詢已解鎖桌面的資料夾位置和分頁 ID，並用 `terminal_reopen_status` 查詢終端機可還原的分頁數。這組連線不提供檔案分頁的關閉、切換、複製、重排或還原操作。
+
+可用 `agenticos --find-tools 'app:壓縮檔管理員 multi:列出|搜尋|測試' --json` 一次取得清單、檔名搜尋與完整性檢查工具。使用 `agenticos --find-tools 'app:UART 串列埠工具 重新掃描'` 可查詢連接埠列舉工具。這些簡稱只在指定應用程式後生效，受限的 MCP 工作階段只會看到已授權的工具。
+
+指定單一套件後，可以省略工具名稱中第一個底線前的部分。例如 `agenticos --find-tools 'app:development.table join'` 會找到 `table_join`。既有用途詞組也可以省略獨立的套件關鍵字，例如 `app:JSON 工具 列出鍵名` 對應 `json_keys`。同一套件的多項操作可用 `agenticos --find-tools 'app:development.json multi:rank | list keys | compare records' --json` 一次查詢。完整名稱優先，其次是操作簡稱，最後是用途詞組。操作仍受命名空間、參數、工具清單和連線權限限制。若指定的操作已停用，查詢會排除該操作，避免誤選描述相近的工具。套件前綴萬用字元維持原有搜尋方式。
+
+需要先比較候選工具時，在整段查詢最前面加上 `brief:`。例如 `agenticos --find-tools 'brief:multi:app:development.json | cli.table_query' --json` 只回傳每個候選的完整識別碼 `id` 與參數名稱陣列 `params`，保留排名、分項位置和續頁資訊。省略 `--json` 時每行顯示一個工具及其參數。以 `agenticos --find-tools cli.json_tools --json` 取得選定工具的說明、參數限制與列舉選項。
+
+按需 MCP 的 `agenticos.search` 可傳 `{"query":"brief:","limit":12}` 一次比較 12 項工具摘要。省略 `limit` 時沿用服務設定，未設定時每頁三項。未指定 `--page-size` 的服務接受摘要每次最多 128 項、完整規格最多三項。指定 `--page-size` 時，兩種查詢都以該值為上限。請使用回覆中的 `next_offset` 續查，避免跳過被分頁上限截短的結果。筆數須為 1 到 128 的整數，搜尋範圍仍受允許與排除清單限制。
+
+內建 Agent 的 `find_tools` 用同一前綴預覽時，不會把候選加入下一輪模型的工具清單。傳入不含前綴的完整識別碼才載入該工具。若預覽有 `next_offset`，可用原查詢與該位置呼叫 `list_tools` 瀏覽後續名稱。內建 `list_tools` 和一般 MCP 的 `desktop.list_tools` 在 `brief:` 模式會附帶與 `tools` 索引對應的 `params`，每一項都是該工具的參數名稱陣列。一般 MCP 的 `desktop.find_tools` 摘要另附 `mcp_name`，按需 MCP 的 `agenticos.search` 摘要另附 `name`。兩種模式均遵守連線的允許與排除清單，調用前用 `id` 查回完整規格。
+
+單獨查詢以底線連接的工具名稱（例如 `office_read`）時，系統會忽略大小寫並精確比對。若該平台沒有此工具、權限不足或不符合篩選條件，分項的 `task_offsets` 會是 `null`。例如 `agenticos --find-tools 'brief:first:試算表統計 | 簡報預覽 | json_keys' --json` 會按各項用途查詢，缺少 Office 工具時仍可找到 JSON 工具。若需指定命名空間，可使用 `cli.json_keys`。
+
+若每項工作只需要一個工具，可執行 `agenticos --find-tools 'brief:first:app:development.json | cli.json_tools | app:development.table' --json`。每項只取權限與可用性篩選後的首選。前兩項共用同一工具時，結果只列兩筆，`task_offsets` 為 `[0,0,1]`。查無結果、未獲授權或已完成的項目保留原位置並標示 `null`。也可在待辦清單前單獨放一行 `first:`。需要更多候選時改用 `multi:`。兩種模式均支援 CLI、桌面 Agent、一般 MCP 和按需 MCP。
 
 多步工作可用 `agenticos --find-tools 'multi:app:development.json | app:development.table | cli.data_codec' --json`。桌面工具目錄、Agent 的 `find_tools` 和 `list_tools`、一般 MCP 及按需模式的 `agenticos.search` 共用此語法。每次最多六項，以 `|` 分隔。各項按用途、應用程式、參數或工具 ID 分開搜尋，每輪各取一個尚未出現的工具，再依合併結果分頁。`cli:multi:文字統計 | 計算機` 會將全部項目限制在 CLI。搜尋沿用各連線的權限與可用性檢查，不執行工具。空項目、超過六項或巢狀查詢不回傳工具。
 

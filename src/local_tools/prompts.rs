@@ -1,5 +1,5 @@
 //! 依本次連線可用的工具建立工作範本。展開範本只檢查參數，不執行工具。
-use super::{Service, catalog, checked_arguments, local_catalog};
+use super::{Service, catalog, checked_arguments};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
@@ -110,6 +110,20 @@ const WORKFLOWS: &[Workflow] = &[
         tools: &["cron_preview"],
         instructions: "列出下八次觸發日期與時刻，說明採用鐘面時間且未套用夏令時間。不要修改排程。",
     },
+    Workflow {
+        name: "image-layout",
+        title: "檢查投影片與列印版面",
+        description: "用同一張圖片的像素尺寸，核對投影片裁切範圍與紙張列印解析度。",
+        args: &[
+            ("source", "原圖像素，例如 4032x3024"),
+            ("target", "投影片像素，例如 1920x1080"),
+            ("anchor", "裁切對齊位置，例如 center"),
+            ("paper", "可印範圍的寬高，單位為毫米，例如 297x210"),
+            ("ppi", "目標列印解析度，例如 300"),
+        ],
+        tools: &["image_size_calc", "image_print_size"],
+        instructions: "投影片請分列完整放入的留白與填滿時原圖被裁掉的像素。列印以未裁切的原圖另算，分列 fit 與 fill 的 PPI、是否達標和所需像素。不要將投影片裁切套到紙張。",
+    },
 ];
 
 impl Workflow {
@@ -192,6 +206,10 @@ impl Workflow {
             "schedule-review" => {
                 vec![json!({"expression":args["expression"],"after":args["after"],"count":"8"})]
             }
+            "image-layout" => vec![
+                json!({"source":args["source"],"target":args["target"],"anchor":args["anchor"]}),
+                json!({"source":args["source"],"paper":args["paper"],"ppi":args["ppi"]}),
+            ],
             _ => anyhow::bail!("未知範本"),
         })
     }
@@ -199,7 +217,7 @@ impl Workflow {
 
 impl Service {
     fn workflows(&self) -> impl Iterator<Item = &'static Workflow> {
-        let tools = local_catalog(&[]);
+        let tools = self.catalog(&[]);
         let mut available = catalog::Availability::default();
         WORKFLOWS.iter().filter(move |w| {
             w.tools.iter().all(|key| {
@@ -232,7 +250,7 @@ impl Service {
             .context("未知或無法使用的範本")?;
         let inputs = w.arguments(args)?;
         ensure!(inputs.len() == w.tools.len(), "工具數量不符");
-        let tools = local_catalog(&[]);
+        let tools = self.catalog(&[]);
         let mut calls = Vec::new();
         for (name, arguments) in w.tools.iter().zip(inputs) {
             let tool = tools.get("cli", name).context("工具不可用")?;

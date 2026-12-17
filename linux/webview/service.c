@@ -68,7 +68,7 @@ static char *game_input;
 static WebKitScriptMessageReply *game_reply;
 static JSCContext *game_context;
 static guint game_timeout, game_id;
-static gboolean allow_editor, allow_editor_open, allow_hover, page_loaded, editor_open_waiting;
+static gboolean allow_drop_text, allow_editor, allow_editor_open, allow_hover, page_loaded, editor_open_waiting;
 static guint editor_id;
 static char *editor_input;
 static WebKitScriptMessageReply *editor_reply;
@@ -636,8 +636,8 @@ static gboolean announce(unsigned features) {
 #ifdef WPE_SETTING_REDUCED_MOTION
   features |= WEB_REDUCED_MOTION_SUPPORT;
 #endif
-  const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_NATIVE_SIZE_SUPPORT | WEB_KEY_CONTROL_SUPPORT | WEB_THEME_SUPPORT |
-                                   WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT | WEB_SLIDE_SUPPORT | WEB_SLIDE_JUMP_SUPPORT | WEB_SLIDE_RANGE_SUPPORT | WEB_SLIDE_POINTER_SUPPORT | WEB_SLIDE_INK_SUPPORT | WEB_SLIDE_COLOR_SUPPORT | WEB_SLIDE_HIGHLIGHT_SUPPORT | WEB_SLIDE_HISTORY_SUPPORT | WEB_SLIDE_SHUFFLE_SUPPORT | WEB_SLIDE_REDO_SUPPORT | WEB_SLIDE_BOOKMARK_SUPPORT};
+  const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_DROP_TEXT_SUPPORT | WEB_NATIVE_SIZE_SUPPORT | WEB_KEY_CONTROL_SUPPORT | WEB_THEME_SUPPORT |
+                                   WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT | WEB_SLIDE_SUPPORT | WEB_SLIDE_JUMP_SUPPORT | WEB_SLIDE_RANGE_SUPPORT | WEB_SLIDE_POINTER_SUPPORT | WEB_SLIDE_INK_SUPPORT | WEB_SLIDE_COLOR_SUPPORT | WEB_SLIDE_HIGHLIGHT_SUPPORT | WEB_SLIDE_HISTORY_SUPPORT | WEB_SLIDE_SHUFFLE_SUPPORT | WEB_SLIDE_REDO_SUPPORT | WEB_SLIDE_BOOKMARK_SUPPORT | WEB_SLIDE_REVERSE_SUPPORT};
   announced = send_packet(ready, NULL, NULL);
   return announced;
 }
@@ -866,6 +866,7 @@ static gboolean handle_input(struct WebPacket p, char *received) {
   guint32 t = (guint32)(g_get_monotonic_time() / 1000);
   switch (p.type) {
   case WEB_FEATURES:
+    allow_drop_text = !!(p.x & WEB_DROP_TEXT_SUPPORT);
     allow_runs = !!(p.x & WEB_RLE_SUPPORT);
     allow_delta = allow_runs && (p.x & WEB_RLE_DELTA_SUPPORT);
     allow_raw_delta = !!(p.x & WEB_RAW_DELTA_SUPPORT);
@@ -977,6 +978,30 @@ static gboolean handle_input(struct WebPacket p, char *received) {
         id == game_id && move >= -2 && move <= WEB_GAME_MAX_INDEX) finish_game(move);
     break;
   }
+  case WEB_DROP_TEXT:
+    if (allow_drop_text && body && html && page_loaded && p.x<width && p.y<height &&
+        !g_strcmp0(webkit_web_view_get_uri(web),PAGE)) {
+      // 只透過具名參數傳遞文字。隔離世界中的固定程式只寫入落點的可編輯欄位。
+      static const char insert[] =
+        "const el=document.elementFromPoint(x,y);"
+        "if(!el || el.matches(':disabled') || el.readOnly || el.closest('[inert]'))return;"
+        "if(!(el instanceof HTMLTextAreaElement) && !(el instanceof HTMLInputElement &&"
+        " ['text','search','url','tel'].includes(el.type) && !/[\\r\\n]/.test(text)))return;"
+        "const a=el.selectionStart,b=el.selectionEnd;"
+        "if(a===null || b===null || (el.maxLength>=0 && el.value.length-b+a+text.length>el.maxLength))return;"
+        "const opts={bubbles:true,inputType:'insertFromDrop',data:text};"
+        "if(!el.dispatchEvent(new InputEvent('beforeinput',{...opts,cancelable:true})))return;"
+        "el.setRangeText(text,a,b,'end');el.focus();"
+        "el.dispatchEvent(new InputEvent('input',opts));";
+      GVariantBuilder args;
+      g_variant_builder_init(&args,G_VARIANT_TYPE_VARDICT);
+      g_variant_builder_add(&args,"{sv}","x",g_variant_new_int32(p.x));
+      g_variant_builder_add(&args,"{sv}","y",g_variant_new_int32(p.y));
+      g_variant_builder_add(&args,"{sv}","text",g_variant_new_string(body));
+      g_autoptr(GVariant) params=g_variant_ref_sink(g_variant_builder_end(&args));
+      webkit_web_view_call_async_javascript_function(web,insert,-1,params,"agenticos-drop",NULL,NULL,NULL,NULL);
+    }
+    break;
   case WEB_EDITOR_REPLY:
     if (allow_editor && body && p.x == editor_id) finish_editor(body);
     break;

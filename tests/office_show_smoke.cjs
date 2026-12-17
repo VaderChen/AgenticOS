@@ -25,19 +25,19 @@ function read(body){
   return responses.get(body);
 }
 async function check(engine,locale) {
-  const browser=await engine.launch();
+  const browser=await engine.launch(engine===webkit && process.env.OFFICE_WEBKIT_PATH?{executablePath:process.env.OFFICE_WEBKIT_PATH}:{});
   try {
     const page=await browser.newPage({locale,viewport:{width:780,height:540}});
     page.setDefaultTimeout(30000);
     const errors=[],requests=[];
-    let delay=false;
+    let delay, resume;
     page.on("pageerror",e=>errors.push(e.message));
     await page.exposeFunction("bridge",async raw=>{
       const [cmd,body="{}"]=raw.split("\n");
       if(cmd==="status")return JSON.stringify({docx:true,pptx:true});
       assert.ok(["new-pptx","page"].includes(cmd));
       requests.push(JSON.parse(body));
-      if(delay)await new Promise(resolve=>setTimeout(resolve,300));
+      if(delay) await delay;
       return JSON.stringify(read(body));
     });
     await page.addInitScript(()=>{window.webkit={messageHandlers:{documentEditor:{postMessage:v=>window.bridge(v)}}};});
@@ -365,7 +365,9 @@ async function check(engine,locale) {
     await ready();
     assert.equal(await page.inputValue("#text"),"Unpublished draft");
     // 第一頁尚未回傳時跳到末頁，不能用較早的結果覆蓋最後的選擇。
-    delay=true;
+    // 更新草稿，確保這次不會命中上一次放映的快取。
+    await page.fill("#text","New draft");
+    delay=new Promise(resolve=>resume=resolve);
     await page.keyboard.press("F5");
     await page.waitForSelector("#slide-show[open]");
     assert.equal(await page.inputValue("#show-speed"),"0");
@@ -374,8 +376,13 @@ async function check(engine,locale) {
     await page.clock.fastForward(5000);
     assert.match(await page.textContent("#slide-show output"),/^1 \/ 2/);
     await page.keyboard.press("End");
+    resume();
     await showing(2);
-    assert.equal(await page.getAttribute("#slide-show img","src"),second);
+    const delayed=requests.at(-1);
+    assert.equal(delayed.append[0],"New draft");
+    const fresh=read(JSON.stringify({...delayed,preview_pages:undefined,part:2,page:2}));
+    assert.equal(await page.getAttribute("#slide-show img","src"),"data:image/png;base64,"+fresh.preview.png);
+    assert.notEqual(await page.getAttribute("#slide-show img","src"),second);
     assert(await page.isDisabled("#show-back"),"尚未顯示的頁面不能納入紀錄");
     await page.keyboard.press("Escape");
     await ready();
@@ -531,10 +538,41 @@ async function check(engine,locale) {
     await within(2);
     await command("end");
     await ready();
-    assert.deepEqual(requests.slice(initial).map(r=>r.page),[2,3]);
+    // 這兩張已在相同草稿的前次放映載入，重新指定範圍不需再開檔。
+    assert.deepEqual(requests.slice(initial),[]);
+    await command("2-4");
+    await visited(2);
+    await page.keyboard.press("d");
+    assert.equal(await page.getAttribute("#show-reverse","aria-pressed"),"true");
+    await page.keyboard.press("Home");
+    await visited(4);
+    await command("reverse");
+    await command("next");
+    await visited(3);
+    await command("back");
+    await visited(4);
+    await command("last");
+    await visited(2);
+    await command("loop");
+    await command("3s");
+    await page.clock.fastForward(3100);
+    await visited(4);
+    await command("manual");
+    await command("shuffle");
+    assert.equal(await page.getAttribute("#show-reverse","aria-pressed"),"false");
+    await command("reverse");
+    assert.equal(await page.getAttribute("#show-shuffle","aria-pressed"),"false");
+    await page.keyboard.press("End");
+    await visited(2);
+    await command("ordered");
+    await command("next");
+    await visited(3);
+    await command("end");
+    await ready();
     await command("3-3");
     await within(3);
     assert(await page.isDisabled("#show-shuffle"));
+    assert(await page.isDisabled("#show-reverse"));
     await command("loop");
     await command("3s");
     await page.clock.fastForward(6100);

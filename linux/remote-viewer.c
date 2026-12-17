@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "remote-viewer.h"
+#include "navigation-keys.h"
 #include "collection.h"
 #include "clipboard.h"
 #include "desktop-scans.h"
@@ -1235,23 +1236,9 @@ void remote_viewer_wheel(struct RemoteViewer *viewer, int x,int y,int w,int h,in
 }
 
 static uint32_t keysym(unsigned scan,bool shift) {
-  if (scan>=KEY_F1 && scan<=KEY_F10) return 0xffbeu+scan-KEY_F1;
-  if (scan==KEY_F11 || scan==KEY_F12) return 0xffc8u+scan-KEY_F11;
+  unsigned navigation = navigation_keysym(scan);
+  if (navigation) return navigation;
   switch (scan) {
-  case KEY_ESCAPE: return 0xff1b;
-  case KEY_BACKSPACE: return 0xff08;
-  case KEY_TAB: return 0xff09;
-  case KEY_ENTER: case KEY_KP_ENTER: return 0xff0d;
-  case KEY_HOME: return 0xff50;
-  case KEY_LEFT: return 0xff51;
-  case KEY_UP: return 0xff52;
-  case KEY_RIGHT: return 0xff53;
-  case KEY_DOWN: return 0xff54;
-  case KEY_PAGEUP: return 0xff55;
-  case KEY_PAGEDOWN: return 0xff56;
-  case KEY_END: return 0xff57;
-  case KEY_INSERT: return 0xff63;
-  case KEY_DELETE: return 0xffff;
   case KEY_LEFT_SHIFT: return 0xffe1;
   case KEY_RIGHT_SHIFT: return 0xffe2;
   case KEY_LEFT_CTRL: return 0xffe3;

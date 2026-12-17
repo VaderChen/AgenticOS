@@ -42,6 +42,9 @@ static unsigned hint, failures;
 static uint64_t retry_at;
 static struct {
     void (*run)(void);
+    void (*finish)(void *,bool);
+    void *context;
+    uint64_t expires;
     char target[120];
     unsigned action;
 } authorization;
@@ -134,14 +137,13 @@ void screen_guard_restore(void) {
     }
     clear_input();
 }
-bool screen_guard_active(void) { return locked || authorization.run; }
-bool screen_guard_authorizing(void) { return authorization.run != NULL; }
-bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)) {
-    if (!run || geteuid() || screen_guard_active() || power_waiting() ||
+bool screen_guard_authorizing(void) { return authorization.run || authorization.finish; }
+bool screen_guard_active(void) { return locked || screen_guard_authorizing(); }
+static bool begin_authorization(unsigned action,const char *target) {
+    if (!target || geteuid() || screen_guard_active() || power_waiting() ||
         !resolve_owner(owner) || !account_is_admin(owner)) return false;
     vnc_share_close();
     yourdesk_host_close();
-    authorization.run=run;
     authorization.action=action;
     snprintf(authorization.target,sizeof authorization.target,"%s",target);
     hint=hal.millis()<retry_at ? T_lock_retry : 0;
@@ -149,13 +151,35 @@ bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)
     desktop_invalidate();
     return true;
 }
-static void end_authorization(void) {
-    authorization.run=NULL;
+bool screen_guard_authorize(unsigned action,const char *target,void (*run)(void)) {
+    if (!run || !begin_authorization(action,target)) return false;
+    authorization.run=run;
+    return true;
+}
+bool screen_guard_request(unsigned action,const char *target,void *context,
+                          void (*finish)(void *,bool)) {
+    if (!context || !finish || !target || !*target || strlen(target)>=sizeof authorization.target ||
+        !begin_authorization(action,target)) return false;
+    authorization.context=context;
+    authorization.finish=finish;
+    authorization.expires=hal.millis()+90000;
+    return true;
+}
+static void end_authorization(bool accepted) {
+    void (*finish)(void *,bool)=authorization.finish;
+    void *context=authorization.context;
+    bool approved=accepted && (!authorization.expires || hal.millis()<authorization.expires);
+    memset(&authorization,0,sizeof authorization);
     hint=0;
     clear_input();
     desktop_invalidate();
+    if (finish) finish(context,approved);
+}
+void screen_guard_cancel_request(void *context) {
+    if (context && authorization.context==context) end_authorization(false);
 }
 void screen_guard_poll(uint64_t now) {
+    if (authorization.expires && now>=authorization.expires) end_authorization(false);
     if (screen_guard_active() && retry_at && now >= retry_at) {
         retry_at = 0;
         desktop_invalidate();
@@ -163,7 +187,7 @@ void screen_guard_poll(uint64_t now) {
 }
 enum ScreenLockResult screen_lock_session(void) {
     if (locked) return SCREEN_LOCK_OK;
-    if (authorization.run) return SCREEN_LOCK_FAILED;
+    if (screen_guard_authorizing()) return SCREEN_LOCK_FAILED;
     if (!resolve_owner(owner)) return SCREEN_LOCK_NEEDS_ACCOUNT;
     char tmp[]=SCREEN_ACCOUNT_DIR "/.lock.XXXXXX";
     int fd=mkstemp(tmp);
@@ -187,7 +211,7 @@ enum ScreenLockResult screen_lock_session(void) {
 }
 static void unlock(void) {
     if (!screen_guard_active() || hal.millis()<retry_at) return;
-    const bool admin=authorization.run != NULL;
+    const bool admin=screen_guard_authorizing();
     const char *stored=!admin || account_is_admin(owner) ? account_verifier(owner) : NULL;
     const char *digest=stored && *secret ? crypt(secret,stored) : NULL;
     bool ok=digest && digest[0]!='*' && strlen(digest)==strlen(stored);
@@ -200,8 +224,8 @@ static void unlock(void) {
     if (ok && admin) {
         void (*run)(void)=authorization.run;
         failures=0; retry_at=0;
-        end_authorization();
-        run();
+        end_authorization(true);
+        if (run) run();
         return;
     }
     if (ok && unlink(LOCK_MARK)==0) {
@@ -226,7 +250,7 @@ void screen_guard_key(unsigned key,bool down) {
     if (key==KEY_LEFT_SHIFT) { left_shift=down; return; }
     if (key==KEY_RIGHT_SHIFT) { right_shift=down; return; }
     if (!down) return;
-    if (authorization.run && key==KEY_ESCAPE) { end_authorization(); return; }
+    if (screen_guard_authorizing() && key==KEY_ESCAPE) { end_authorization(false); return; }
     if (key==KEY_CAPSLOCK) { caps=!caps; return; }
     if (key==KEY_ENTER || key==KEY_KP_ENTER) { unlock(); return; }
     char c=text_key(key,left_shift || right_shift);
@@ -234,10 +258,10 @@ void screen_guard_key(unsigned key,bool down) {
     if (c) password_char(c);
 }
 static int guard_top(int h) {
-    return (h-(keyboard_visible()?KEYBOARD_HEIGHT:0)-188-(authorization.run ? 28 : 0))/2;
+    return (h-(keyboard_visible()?KEYBOARD_HEIGHT:0)-188-(screen_guard_authorizing() ? 28 : 0))/2;
 }
 void screen_guard_draw(int w,int h) {
-    const bool admin=authorization.run != NULL;
+    const bool admin=screen_guard_authorizing();
     unsigned button=admin ? T_admin_authorize : T_unlock;
     int y=guard_top(h), x=(w-368)/2;
     rect(0,0,w,h,NAV);
@@ -273,12 +297,12 @@ void screen_guard_tap(int x,int y,int w,int h) {
         desktop_invalidate();
         return;
     }
-    bool admin=authorization.run != NULL;
+    bool admin=screen_guard_authorizing();
     int top=guard_top(h)+(admin ? 28 : 0), left=(w-368)/2;
     if (y>=top+143 && y<top+179) {
         int confirm=left+(admin ? 192 : 110);
         if (x>=confirm && x<confirm+148) unlock();
-        else if (admin && x>=left+28 && x<left+176) end_authorization();
+        else if (admin && x>=left+28 && x<left+176) end_authorization(false);
     } else input_caret_reset();
     desktop_invalidate();
 }

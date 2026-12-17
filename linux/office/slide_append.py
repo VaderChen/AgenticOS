@@ -165,12 +165,20 @@ def move_order(total, start, count, to):
 
 
 def step_order(total, order, pages, direction):
-    """選取頁碼以目前排列為準，從靠近目標的一端開始移動，保留各段內部順序。"""
+    """選取頁碼以目前排列為準，可逐段移動或在選取位置反轉。"""
     result = list(order or range(1, total + 1))
     selected = set(pages)
     if (len(result) != total or not selected or len(selected) != len(pages)
-            or min(selected) < 1 or max(selected) > total or direction not in ("up", "down")):
+            or min(selected) < 1 or max(selected) > total or direction not in ("up", "down", "reverse")):
         raise ValueError("invalid_part")
+    if direction == "reverse":
+        if len(selected) < 2:
+            raise ValueError("invalid_part")
+        positions = sorted(selected)
+        for index in range(len(positions) // 2):
+            left, right = positions[index] - 1, positions[-1-index] - 1
+            result[left], result[right] = result[right], result[left]
+        return result
     delta = -1 if direction == "up" else 1
     for page in sorted(pages, reverse=delta > 0):
         target = page + delta
@@ -191,12 +199,20 @@ def reverse_order(total, start, count):
     return order
 
 
-def title_order(archive, preserve, order, start, count, descending=False):
+def title_order(archive, preserve, order, start=None, count=None, descending=False, *, selected=None):
     """按標題自然排序，沒有標題時取首段，無文字的頁面固定排在範圍末尾。"""
     names = preserve.slide_names(archive)
     pages = list(range(1, len(names) + 1))
-    if not 2 <= count <= min(len(names), 10000) or not 1 <= start <= len(names) - count + 1:
-        raise ValueError("invalid_part")
+    if selected is None:
+        if not 2 <= count <= min(len(names), 10000) or not 1 <= start <= len(names) - count + 1:
+            raise ValueError("invalid_part")
+        positions = range(start - 1, start - 1 + count)
+    else:
+        # 使用草稿中的位置，讓同名標題及空白頁維持原有順序，不受點選順序影響。
+        if (not 2 <= len(selected) <= min(len(names), 10000) or len(set(selected)) != len(selected)
+                or min(selected) < 1 or max(selected) > len(names)):
+            raise ValueError("invalid_part")
+        positions = sorted(page - 1 for page in selected)
     if order and sorted(order) != pages:
         raise ValueError("invalid_part")
     result = list(order or pages)
@@ -218,16 +234,17 @@ def title_order(archive, preserve, order, start, count, descending=False):
                     break
         return fallback
 
-    first = start - 1
     rows, empty = [], []
-    for page in result[first:first + count]:
+    for position in positions:
+        page = result[position]
         text = title(names[page - 1])
         if text:
             rows.append((preserve.paragraph_key(text), page))
         else:
             empty.append(page)
     rows.sort(key=lambda row: row[0], reverse=descending)
-    result[first:first + count] = [page for _, page in rows] + empty
+    for position, page in zip(positions, [page for _, page in rows] + empty):
+        result[position] = page
     return result
 
 
@@ -388,20 +405,31 @@ def grid_positions(grid, bounds, objects):
     return {item["id"]: dict(item, x=x, y=y) for item, x, y in zip(items, xs, ys)}
 
 
-def mirror_positions(mirror, objects):
+def transform_positions(layout, objects, bounds, center):
     """依整組外框換算位置，原本的形狀、圖文與圖層都保留。"""
-    ids, axis = mirror["ids"], mirror["axis"]
-    if (axis not in ("x", "y", "both") or not 2 <= len(ids) <= 256
+    ids = layout["ids"]
+    if center and "anchor" in layout:
+        anchors = {"left": (0, None), "right": (2, None), "top": (None, 0), "bottom": (None, 2),
+                   "top-left": (0, 0), "top-right": (2, 0), "bottom-left": (0, 2),
+                   "bottom-right": (2, 2), "center": (1, 1)}
+        target = anchors.get(layout["anchor"])
+    else:
+        target = {"x": (1, None), "y": (None, 1), "both": (1, 1)}.get(layout.get("axis"))
+    if (target is None or not 2 <= len(ids) <= 256
             or len(set(ids)) != len(ids) or any(i not in objects for i in ids)):
         raise ValueError("invalid_edit")
     moves = {i: dict(objects[i][0]) for i in ids}
-    for coord, size in (("x", "w"), ("y", "h")):
-        if axis not in (coord, "both"):
+    for (coord, size), edge in zip((("x", "w"), ("y", "h")), target):
+        if edge is None:
             continue
         low = min(r[coord] for r in moves.values())
         high = max(r[coord] + r[size] for r in moves.values())
+        extent = bounds["width" if coord == "x" else "height"]
+        if high - low > extent:
+            raise ValueError("invalid_edit")
+        delta = ((extent - (high - low)) * edge + 1) // 2 - low
         for r in moves.values():
-            r[coord] = low + high - r[coord] - r[size]
+            r[coord] = r[coord] + delta if center else low + high - r[coord] - r[size]
     return moves
 
 
@@ -423,12 +451,12 @@ def spread_positions(spread, bounds, objects):
     return moves
 
 
-def position_objects(archive, moves, preserve, grid=None, mirror=None, spread=None):
+def position_objects(archive, moves, preserve, grid=None, mirror=None, spread=None, center=None):
     names = preserve.slide_names(archive)
     grouped = {}
-    layout = grid or mirror or spread
+    layout = grid or mirror or spread or center
     if layout:
-        if moves or sum(map(bool, (grid, mirror, spread))) > 1 or not 1 <= layout["part"] <= len(names):
+        if moves or sum(map(bool, (grid, mirror, spread, center))) > 1 or not 1 <= layout["part"] <= len(names):
             raise ValueError("invalid_edit")
         grouped[layout["part"]] = {}
     for item in moves:
@@ -443,8 +471,8 @@ def position_objects(archive, moves, preserve, grid=None, mirror=None, spread=No
         part, bounds, objects = slide_geometry(archive, name, preserve)
         if grid:
             bucket = grid_positions(grid, bounds, objects)
-        elif mirror:
-            bucket = mirror_positions(mirror, objects)
+        elif mirror or center:
+            bucket = transform_positions(layout, objects, bounds, bool(center))
         elif spread:
             bucket = spread_positions(spread, bounds, objects)
         tree = part.root.find(f"{{{P}}}cSld/{{{P}}}spTree")

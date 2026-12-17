@@ -20,11 +20,13 @@ static struct WebPacket receive(unsigned type,const char *text) {
     assert(p.bytes<=WEB_MAX_PIXELS*4);
     char *body=calloc(p.bytes+1,1);
     assert(body && (!p.bytes || recv(peer,body,p.bytes,MSG_WAITALL)==(ssize_t)p.bytes));
-    if (p.type==WEB_FRAME) {
+    if (p.type==WEB_FRAME || p.type==WEB_FRAME_DMA) {
+      assert(web_size(p.x,p.y) && p.bytes==p.x*p.y*4);
       free(body);
       send_command(WEB_ACK,0,0,NULL);
       continue;
     }
+    if (p.type!=type) fprintf(stderr,"預期封包 %u，收到 %u，長度 %u\n",type,p.type,p.bytes);
     assert(p.type==type && !strcmp(text,body));
     free(body);
     return p;
@@ -46,14 +48,25 @@ int main(int argc,char **argv) {
   close(pair[1]);
   peer=pair[0];
   unsigned support=receive(WEB_READY,"").x;
-  assert((support & WEB_SLIDE_SUPPORT) && (support & WEB_SLIDE_INK_SUPPORT) && (support & WEB_SLIDE_COLOR_SUPPORT) && (support & WEB_SLIDE_HIGHLIGHT_SUPPORT) && (support & WEB_SLIDE_HISTORY_SUPPORT) && (support & WEB_SLIDE_SHUFFLE_SUPPORT) && (support & WEB_SLIDE_BOOKMARK_SUPPORT) && (support & WEB_SLIDE_REDO_SUPPORT));
-  send_command(WEB_FEATURES,WEB_DIRECT_LOAD|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT,0,NULL);
+  assert((support & WEB_SLIDE_REVERSE_SUPPORT) && (support & WEB_SLIDE_SUPPORT) && (support & WEB_SLIDE_INK_SUPPORT) && (support & WEB_SLIDE_COLOR_SUPPORT) && (support & WEB_SLIDE_HIGHLIGHT_SUPPORT) && (support & WEB_SLIDE_HISTORY_SUPPORT) && (support & WEB_SLIDE_SHUFFLE_SUPPORT) && (support & WEB_SLIDE_BOOKMARK_SUPPORT) && (support & WEB_SLIDE_REDO_SUPPORT));
+  assert(support & WEB_DROP_TEXT_SUPPORT);
+  send_command(WEB_FEATURES,WEB_DROP_TEXT_SUPPORT|WEB_DIRECT_LOAD|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT,0,NULL);
   send_command(WEB_SCRIPT,0,0,"const report=s=>window.webkit.messageHandlers.documentEditor.postMessage(s);"
     "window.addEventListener('agenticos-editor-open',()=>report('ready'));"
+    "document.addEventListener('input',e=>report(e.inputType+'|'+e.target.value));"
     "window.addEventListener('agenticos-slide',e=>report(String(e.detail)));");
-  send_command(WEB_LOAD,320,200,"<!doctype html><script defer src='/app.js'></script><body>Slides</body>");
+  send_command(WEB_LOAD,320,200,"<!doctype html><script defer src='/app.js'></script><body style='margin:0'>"
+    "<style>input,textarea{display:block;height:32px;width:160px;box-sizing:border-box}</style>"
+    "<input type=password><input readonly><input disabled><input maxlength=3><textarea></textarea></body>");
   send_command(WEB_EDITOR_OPEN,0,0,NULL);
   send_command(WEB_EDITOR_REPLY,receive(WEB_EDITOR_REQUEST,"ready").x,0,"OK");
+  const char *sample="文字 ' \" <b> &\\n\n第二行";
+  for (unsigned y=16;y<128;y+=32) send_command(WEB_DROP_TEXT,20,y,"禁止寫入");
+  send_command(WEB_DROP_TEXT,20,144,sample);
+  char result[160];
+  snprintf(result,sizeof result,"insertFromDrop|%s",sample);
+  send_command(WEB_EDITOR_REPLY,receive(WEB_EDITOR_REQUEST,result).x,0,"OK");
+  puts("WebView 文字放下、特殊字元、密碼與唯讀欄位測試通過");
   send_command(WEB_SLIDE_ACTION,999,0,NULL);
   for (unsigned i=0;web_slide_action(i);++i) {
     send_command(WEB_SLIDE_ACTION,i,0,NULL);

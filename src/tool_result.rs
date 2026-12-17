@@ -65,6 +65,12 @@ pub(crate) struct FieldStats {
 }
 
 impl FieldStats {
+    // 一般資料列未必按時間排序，避免把首尾值標成最新或最舊。
+    pub(crate) fn summary(&self) -> Value {
+        json!({"count":self.count,"non_numeric":self.non_numeric,
+               "min":self.min,"max":self.max,"mean":self.mean})
+    }
+
     pub(crate) fn add(&mut self, value: Value) -> Result<()> {
         let Value::Number(number) = value else {
             self.non_numeric += 1;

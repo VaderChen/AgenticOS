@@ -28,6 +28,12 @@ const host = bridge && {postMessage(message,current){
 }};
 const input = $("input"), dialog = $("confirm"), grid = $("grid"), sheetPicker = $("sheet");
 const sheetTabs = $("sheet-tabs"), nameDialog = $("sheet-name-dialog"), sheetName = $("sheet-name");
+for(const [id,key] of [["up","PageUp"],["down","PageDown"],["left","Alt+PageUp"],["right","Alt+PageDown"]]){
+  const button=$(id);
+  button.title=button.textContent+" ("+key+")";
+  button.setAttribute("aria-keyshortcuts",key);
+}
+sheetTabs.title=sheetPicker.title=$("sheet-label").textContent+" (Ctrl+PageUp / Ctrl+PageDown)";
 let tabChange = null;
 const fillLabels = labels(
   "向下填滿|向右填滿|向上填滿|向左填滿|無法填滿，請檢查範圍與來源。",
@@ -74,16 +80,23 @@ for (const id of ["paste","values","transpose"]) {
   $(id).onclick=e=>clipboard("v",false,id==="values",id==="transpose",e.shiftKey);
 }
 const textTools = createElement("select");
-const textLabels = labels(
-  "文字整理|去除首尾空白|合併多餘空白|轉為大寫|轉為小寫|轉為數值|無法整理文字，請檢查選區及內容長度。",
-  "テキスト整形|前後の空白を削除|連続する空白をまとめる|大文字に変換|小文字に変換|数値に変換|選択範囲と文字数を確認してください。",
-  "텍스트 정리|앞뒤 공백 제거|연속 공백 줄이기|대문자로 변환|소문자로 변환|숫자로 변환|선택 범위와 텍스트 길이를 확인하세요.",
-  "Text cleanup|Trim outer whitespace|Collapse whitespace|Uppercase|Lowercase|Convert to number|Check the selection and text length."
-);
+const textModes = [
+  ["","文字整理","テキスト整形","텍스트 정리","Text cleanup"],
+  ["trim","去除首尾空白","前後の空白を削除","앞뒤 공백 제거","Trim outer whitespace"],
+  ["compact","合併多餘空白","連続する空白をまとめる","연속 공백 줄이기","Collapse whitespace"],
+  ["upper","轉為大寫","大文字に変換","대문자로 변환","Uppercase"],
+  ["lower","轉為小寫","小文字に変換","소문자로 변환","Lowercase"],
+  ["proper","單字首字母大寫","単語の先頭を大文字にする","단어 첫 글자를 대문자로","Capitalize words"],
+  ["clean","移除控制字元","制御文字を削除","제어 문자 제거","Remove control characters"],
+  ["number","轉為數值","数値に変換","숫자로 변환","Convert to number"],
+  ["halfwidth","英數轉半形","英数字を半角にする","영숫자 반각 변환","Halfwidth letters and digits"],
+  ["fullwidth","英數轉全形","英数字を全角にする","영숫자 전각 변환","Fullwidth letters and digits"]
+];
+const textError = ["無法整理文字，請檢查選區及內容長度。","選択範囲と文字数を確認してください。",
+  "선택 범위와 텍스트 길이를 확인하세요.","Check the selection and text length."][languageIndex];
 textTools.id = "text-transform";
-aria(textTools,"label",textLabels[0]);
-textLabels.push(...labels("英數轉半形|英數轉全形","英数字を半角にする|英数字を全角にする","영숫자 반각 변환|영숫자 전각 변환","Halfwidth letters and digits|Fullwidth letters and digits"));
-["","trim","compact","upper","lower","number","halfwidth","fullwidth"].forEach((key,i)=>textTools.add(new Option(textLabels[i],key)));
+for (const [key,...names] of textModes) textTools.add(new Option(names[languageIndex],key));
+aria(textTools,"label",textTools.options[0].text);
 textTools.options[0].disabled = true;
 textTools.onchange = () => {
   const mode = textTools.value;
@@ -346,7 +359,12 @@ function installRangeFilter(){
   const duplicates=button("filter-duplicate",duplicate,()=>byFrequency("duplicate"));
   const singles=button("filter-unique",unique,()=>byFrequency("unique"));
   frequencies.append(duplicates,singles);
-  menu.append(caption,orderButtons,frequencies,query,values,note,buttons);
+  const [excludeText]=labels("排除勾選值","選択した値を除外","선택한 값 제외","Exclude checked values");
+  const exclude=node("input","filter-exclude"),excludeLabel=node("label"),searchBar=node("div","filter-search-bar");
+  exclude.type="checkbox";
+  excludeLabel.append(exclude,excludeText);
+  searchBar.append(query,excludeLabel);
+  menu.append(caption,orderButtons,frequencies,searchBar,values,note,buttons);
   document.body.append(panel,menu);
   let area,rules,offset,following,column,chosen,debounce,version=0,sort=[];
   function orderBy(direction){
@@ -362,7 +380,7 @@ function installRangeFilter(){
     load(0,rules,order);
   }
   const read=(extra,filters=rules)=>findSheetPage({row:undefined,column:undefined,filter_range:{
-    ...area,criteria:[...filters].map(([column,values])=>({column,values})),...extra}});
+    ...area,criteria:[...filters.values()],...extra}});
   async function start(){
     if(!officeCanFind() || dialogOpen() || !commit()) return;
     area=selection?{...selection}:{sheet:view.sheet,row:1,column:1,bottom:view.used_rows,right:view.used_columns};
@@ -376,6 +394,7 @@ function installRangeFilter(){
     table.replaceChildren();
     count.textContent="";
     restore.disabled=back.disabled=forward.disabled=reset.disabled=true;
+    filterPages.clear();
     panel.showModal();
     await load(0,new Map(),[],null);
   }
@@ -401,7 +420,8 @@ function installRangeFilter(){
         const rank=sort.findIndex(key=>key.column===col);
         const selected=frequency?.column===col;
         const flag=(rank<0?"":(sort[rank].descending?" ↓":" ↑")+(rank+1))+
-          (selected?" · "+(frequency.mode==="duplicate"?duplicate:unique):"");
+          (selected?" · "+(frequency.mode==="duplicate"?duplicate:unique):"")+
+          (rules.get(col)?.exclude?" · "+excludeText:"");
         if(rank===0) aria(cell,"sort",sort[rank].descending?"descending":"ascending");
         const b=button("filter-col-"+col,label+flag+(rules.has(col)?" ●":" ▾"),()=>options(col,label));
         aria(b,"pressed",rules.has(col)||selected);
@@ -430,6 +450,7 @@ function installRangeFilter(){
   }
   function options(col,label){
     if(busy) return;
+    complete=null;
     column=col;
     const key=sort.find(item=>item.column===col);
     aria(asc,"pressed",!!key && !key.descending);
@@ -437,7 +458,9 @@ function installRangeFilter(){
     remove.hidden=!key;
     aria(duplicates,"pressed",frequency?.column===col && frequency.mode==="duplicate");
     aria(singles,"pressed",frequency?.column===col && frequency.mode==="unique");
-    chosen=new Set(rules.get(col)||[]);
+    const criterion=rules.get(col);
+    chosen=new Set(criterion?.values||[]);
+    exclude.checked=!!criterion?.exclude;
     caption.textContent=label;
     aria(menu,"label",label);
     query.value="";
@@ -464,15 +487,28 @@ function installRangeFilter(){
     const box=menu.getBoundingClientRect();
     if(event.clientX<box.left || event.clientX>box.right || event.clientY<box.top || event.clientY>box.bottom) menu.close();
   };
+  let complete=null;
   async function choices(ticket){
     if(!menu.open || ticket!==version) return;
     if(busy){debounce=setTimeout(()=>choices(ticket),100);return;}
     accept.disabled=true;
     duplicates.disabled=singles.disabled=asc.disabled=desc.disabled=remove.disabled=true;
     try{
+      // 完整清單才能在本機搜尋。被截斷的欄位仍交給引擎比對全部資料。
+      const term=query.value.toLowerCase();
+      if(complete){
+        const matching=[];
+        for(const [label,text] of complete) if(text.includes(term)) matching.push(label);
+        values.replaceChildren(...matching);
+        note.textContent=matching.length?"":none;
+        positionMenu();
+        accept.disabled=!chosen.size || chosen.size>256;
+        return;
+      }
       const page=await read({choices:column,query:query.value});
       if(!menu.open || ticket!==version) return;
-      values.replaceChildren();
+      if(!term && page.clipped===false) complete=[];
+      const fragment=document.createDocumentFragment();
       for(const [text,n] of page.choices){
         const label=node("label"),check=node("input");
         check.type="checkbox";
@@ -483,25 +519,30 @@ function installRangeFilter(){
           accept.disabled=!chosen.size || chosen.size>256;
         };
         label.append(check,node("span","",text||blank),node("small","",String(n)));
-        values.append(label);
+        fragment.append(label);
+        if(complete) complete.push([label,text.toLowerCase()]);
       }
+      values.replaceChildren(fragment);
       note.textContent=page.clipped?more:page.choices.length?"":none;
       positionMenu();
       accept.disabled=!chosen.size || chosen.size>256;
-    }catch(error){note.textContent=error.message;}
-    finally{duplicates.disabled=singles.disabled=asc.disabled=desc.disabled=remove.disabled=false;}
+    }catch(error){if(ticket===version) note.textContent=error.message;}
+    finally{if(ticket===version) duplicates.disabled=singles.disabled=asc.disabled=desc.disabled=remove.disabled=false;}
   }
   query.oninput=()=>{
     clearTimeout(debounce);
     const ticket=++version;
-    debounce=setTimeout(()=>choices(ticket),220);
+    if(complete) choices(ticket);
+    else debounce=setTimeout(()=>choices(ticket),220);
   };
-  menu.onclose=()=>{version++;clearTimeout(debounce);};
+  // 前一個選單的關閉事件可能晚於下一個欄位開啟。
+  menu.onclose=()=>{if(!menu.open){version++;complete=null;clearTimeout(debounce);}};
+  panel.onclose=()=>{if(!panel.open) filterPages.clear();};
   function finish(remove){
     if(busy) return;
     const filters=new Map(rules);
     if(remove) filters.delete(column);
-    else filters.set(column,[...chosen]);
+    else filters.set(column,{column,values:[...chosen],exclude:exclude.checked});
     menu.close();
     load(0,filters);
   }
@@ -588,41 +629,46 @@ paneObserver.observe(grid);
 document.addEventListener("input",event=>{if(event.target.id==="zoom-slider") layoutPanes();});
 
 const selectCell = (cell, selected = true) => aria(cell,"selected",selected);
-function choose(r, c, focus, extend = null) {
+// 只記錄畫面上選取的儲存格與標題，全欄選取也不會配置整欄資料。
+let highlighted = new Set();
+const pastedCells = new Set();
+function choose(r, c, focus, extend = null, bounds = null) {
   undoneDraft = null;
-  for (const cell of grid.querySelectorAll(".pasted,[aria-selected=true]")) {
-    cell.classList.remove("pasted");
-    selectCell(cell,false);
-  }
+  for (const node of pastedCells) node.classList.remove("pasted");
+  pastedCells.clear();
   const old = dataCell(...active);
-  if (old) { old.tabIndex = -1; selectCell(old,false); }
   active = [r,c];
   updateFreeze();
   const cell = dataCell(r,c);
-  cell.tabIndex = 0;
-  selectCell(cell);
+  if (old && old!==cell) old.tabIndex = -1;
+  if (cell.tabIndex!==0) cell.tabIndex = 0;
+  const nextHighlight = new Set([cell]);
   const end = sheetLocation();
   anchor = extend || end;
   selection = null;
   const {axis}=anchor;
-  if (axis || anchor.row!==end.row || anchor.column!==end.column) {
+  if (bounds || axis || anchor.row!==end.row || anchor.column!==end.column) {
     let row = Math.min(anchor.row,end.row), column = Math.min(anchor.column,end.column);
     let bottom = Math.max(anchor.row,end.row), right = Math.max(anchor.column,end.column);
+    if (bounds) ({row,column,bottom,right}=bounds);
     if (axis&1) { column=1; right=columnLimit; }
     if (axis&2) { row=1; bottom=rowLimit; }
     selection = {sheet:view.sheet,row,column,bottom,right};
     for (let i=Math.max(view.row,row);i<=Math.min(bottom,view.row+view.cells.length-1);i++)
       for (let j=Math.max(view.column,column);j<=Math.min(right,view.column+view.cells[0].length-1);j++)
-        selectCell(dataCell(i-view.row,j-view.column));
+        nextHighlight.add(dataCell(i-view.row,j-view.column));
     const rows=column===1 && right===columnLimit, cols=row===1 && bottom===rowLimit;
     if (rows || cols) anchor={...anchor,axis:(rows?1:0)+(cols?2:0)};
     if (rows || cols) for (const th of grid.querySelectorAll("th:not(.pane-extra)")) {
       const i=th.parentNode.sectionRowIndex+view.row, j=th.cellIndex-extraColumns+view.column-1;
       if (th.scope==="row" ? rows && i>=row && i<=bottom : cols && j>=column && j<=right)
-        selectCell(th);
+        nextHighlight.add(th);
     }
     address.value = address.defaultValue = rows && !cols ? row+":"+bottom : cols && !rows ? columnName(column)+":"+columnName(right) : columnName(column)+row+":"+columnName(right)+bottom;
   } else address.value = address.defaultValue = position(r,c);
+  for (const node of highlighted) if (!nextHighlight.has(node)) selectCell(node,false);
+  for (const node of nextHighlight) if (!highlighted.has(node)) selectCell(node);
+  highlighted = nextHighlight;
   updateSummary();
   const data = view.cells[r][c];
   const pending = changes.get(cellKey(view.sheet,view.row+r,view.column+c));
@@ -648,23 +694,24 @@ function render(next, focus, selected) {
   const old = view;
   const same = old && old.sheet === next.sheet && old.row === next.row && old.column === next.column;
   view = next;
+  const sheetsChanged=!old || JSON.stringify(old.sheets)!==JSON.stringify(view.sheets);
   const ranges=view.named_ranges || [];
   names.hidden=!ranges.length;
-  if (!names.hidden) {
+  if (!names.hidden && (sheetsChanged || old.more_names!==view.more_names ||
+      JSON.stringify(old.named_ranges)!==JSON.stringify(ranges))) {
     names.replaceChildren(new Option(namesTitle+(view.more_names?"…":""),""),
       ...ranges.map(({name,selection:s})=>new Option(name+" · "+view.sheets[s.sheet].name+"!"+columnName(s.column)+s.row+
         (s.bottom===s.row && s.right===s.column ? "" : ":"+columnName(s.right)+s.bottom),name)));
   }
   needsRecalc = false;
-  const sheets = view.sheets.filter((item) => item.state === "visible");
-  if (!old || JSON.stringify(old.sheets) !== JSON.stringify(view.sheets)) {
+  if (sheetsChanged) {
     sheetPicker.replaceChildren(...view.sheets.flatMap((item, index) => {
-      if (!sheets.includes(item)) return [];
+      if (item.state!=="visible") return [];
       const option = new Option(item.name, index);
       return [option];
     }));
     sheetTabs.replaceChildren(...view.sheets.flatMap((item,index) => {
-      if (!sheets.includes(item)) return [];
+      if (item.state!=="visible") return [];
       const tab = createElement("button");
       tab.type = "button";
       tab.dataset.sheet = index;
@@ -684,13 +731,27 @@ function render(next, focus, selected) {
     }));
   }
   sheetPicker.value = view.sheet;
-  for (const tab of sheetTabs.children) {
+  if (sheetsChanged || old.sheet!==view.sheet) for (const tab of sheetTabs.children) {
     const selected = Number(tab.dataset.sheet) === view.sheet;
     aria(tab,"pressed",selected);
     if (selected && old?.sheet !== view.sheet) tab.scrollIntoView({block:"nearest",inline:"nearest"});
   }
-  if (same) {
-    view.cells.forEach((row,r) => row.forEach((data,c) => writeCell(dataCell(r,c),data)));
+  // 同尺寸資料頁沿用表格節點，列欄座標由頁面起點換算。
+  const reuse = old && old.cells.length===view.cells.length &&
+    old.cells[0].length===view.cells[0].length;
+  if (reuse) {
+    if (old.row!==view.row) for (let r=0;r<gridRows.length;r++)
+      gridRows[r].cells[0].textContent=view.row+r;
+    if (old.column!==view.column) {
+      const cells=$("columns").rows[0].cells;
+      for (let c=1;c<cells.length;c++) cells[c].textContent=columnName(view.column+c-1);
+    }
+    // 重算可能改變其他儲存格的公式結果，只重繪畫面有變動的項目。
+    view.cells.forEach((row,r) => row.forEach((data,c) => {
+      const prior=old.cells[r][c];
+      if(prior.display!==data.display || prior.input!==data.input || prior.formula!==data.formula)
+        writeCell(dataCell(r,c),data);
+    }));
   } else {
     const heading = createElement("tr");
     for (let c=-1;c<view.cells[0].length;c++) {
@@ -717,12 +778,15 @@ function render(next, focus, selected) {
       rows.append(tr);
     });
     $("rows").replaceChildren(rows);
+    highlighted.clear();
+    pastedCells.clear();
     active = [0,0];
-    if (old) $("scroller").scrollTo(0,0);
   }
+  if (!same && old) $("scroller").scrollTo(0,0);
   renderPanes();
-  if (selected) choose(selected.row-view.row,selected.column-view.column,focus,selected.anchor);
-  else choose(active[0],active[1],focus,same ? anchor : null);
+  if (selected) choose(selected.row-view.row,selected.column-view.column,focus,selected.anchor,selected.bounds);
+  else if (same && reuse) choose(...active,focus,anchor,selection);
+  else choose(0,0,focus);
   updateTitle();
 }
 function enable() {
@@ -772,6 +836,64 @@ function request(extra, pending = changes, steps = sheetSteps) {
     capture_rich:true, ...extra,
     sheet_ops:steps.length ? steps.map(step => ({...step.operation,edits:wireEdits(step.priorChanges)})) : undefined,
     edits:wireEdits(pending)});
+}
+// 保留最近翻閱的頁面。鍵包含版本、工作表、草稿和結構操作，以字串長度限制總量。
+const pendingPages = new Map(), filterPages = new Map();
+function rememberPage(key,text,cache=pendingPages) {
+  if (key.length+text.length > 4*1024*1024) return;
+  cache.delete(key);
+  cache.set(key,text);
+  let units=0;
+  for (const [k,v] of cache) units+=k.length+v.length;
+  while (cache.size>8 || units>4*1024*1024) {
+    const oldest=cache.keys().next().value;
+    units-=oldest.length+cache.get(oldest).length;
+    cache.delete(oldest);
+  }
+}
+async function readSheetPage(extra) {
+  const row = extra.row ?? view.row, column = extra.column ?? view.column;
+  const dr = row-view.row, dc = column-view.column;
+  const turn = view.revision && Object.keys(extra).every(k=>k==="row" || k==="column")
+    && ((Math.abs(dr)===pageRows && !dc) || (Math.abs(dc)===pageColumns && !dr));
+  const sheet=extra.sheet ?? view.sheet;
+  const switchTab=view.revision && sheet!==view.sheet && row===1 && column===1 &&
+    Object.keys(extra).every(k=>k==="sheet" || k==="row" || k==="column");
+  if (!turn && !switchTab) {
+    pendingPages.clear();
+    return host.postMessage("sheet-page\n"+request(extra));
+  }
+  const key = request({sheet,row,column});
+  if (pendingPages.has(key)) {
+    const text = pendingPages.get(key);
+    pendingPages.delete(key);
+    pendingPages.set(key,text);
+    return text;
+  }
+  const adjacent_pages = [];
+  for (let i=1;turn && i<=3;i++) {
+    const r=row+i*dr, c=column+i*dc;
+    if (r<1 || r>rowLimit || c<1 || c>columnLimit) break;
+    if (!pendingPages.has(request({row:r,column:c}))) adjacent_pages.push({row:r,column:c});
+  }
+  const batch = {row,column,adjacent_pages};
+  const body = adjacent_pages.length && fitsRequest(batch,changes,sheetSteps) ? request(batch) : key;
+  const reply = JSON.parse(await host.postMessage("sheet-page\n"+body));
+  const pages = reply.adjacent_pages;
+  delete reply.adjacent_pages;
+  const text = JSON.stringify(reply);
+  if (!reply.error && reply.revision===view.revision && reply.sheet===sheet &&
+      reply.row===row && reply.column===column && key===request({sheet,row,column})) {
+    if (Array.isArray(pages)) {
+      for (const item of pages) {
+        if (item.revision===view.revision && item.sheet===view.sheet &&
+            adjacent_pages.some(p=>p.row===item.row && p.column===item.column))
+          rememberPage(request({row:item.row,column:item.column}),JSON.stringify(item));
+      }
+    }
+    rememberPage(key,text);
+  }
+  return text;
 }
 function changedCells(entry, backwards) {
   const pending = new Map(changes);
@@ -858,12 +980,14 @@ async function operation(action, extra = {}, replay = null) {
   enable();
   if (action === "pdf" || action === "save" || action === "update") status(t[14]);
   try {
-    const payload = handoff ? "selected" : replacing ? "sheet-" + action : "sheet-" + action + "\n" + request(extra,replay?.changes,replay?.steps);
-    const text = await host.postMessage(payload);
+    const turn = action==="page" && !replay;
+    const payload = turn ? null : handoff ? "selected" : replacing ? "sheet-" + action : "sheet-" + action + "\n" + request(extra,replay?.changes,replay?.steps);
+    if (!turn) pendingPages.clear();
+    const text = turn ? await readSheetPage(extra) : await host.postMessage(payload);
     if (text === "C") { status(dirty() ? t[18] : ""); return; }
     const reply = JSON.parse(text);
     if (reply.error) {
-      status(locale==="zh" ? reply.error : extra.text_transform ? textLabels[6] : extra.fill ? fillLabels[4] : extra.paste ? t[36] : reply.error);
+      status(locale==="zh" ? reply.error : extra.text_transform ? textError : extra.fill ? fillLabels[4] : extra.paste ? t[36] : reply.error);
       sheetPicker.value = view?.sheet ?? "";
       return;
     }
@@ -933,11 +1057,17 @@ async function operation(action, extra = {}, replay = null) {
         if (replay.record && !replay.steps) pruneFormats();
       }
       render(reply, !!replay || !!document.activeElement?.matches("td"), replacing ? reply : replay?.selected ?? replay?.entry);
+      // 開啟或重新計算後的頁面也可在返回時重用，避開尚未更新公式的草稿。
+      if (view.revision && (replacing || (turn && !Object.keys(extra).length)))
+        rememberPage(request({}),text);
       const range = replay?.entry;
       if (range?.cells && !range.batchSize && !range.anchor && !replay.backwards) {
         for (let r=range.row;r<=Math.min(range.bottom,view.row+view.cells.length-1);r++)
-          for (let c=range.column;c<=Math.min(range.right,view.column+view.cells[0].length-1);c++)
-            dataCell(r-view.row,c-view.column).classList.add("pasted");
+          for (let c=range.column;c<=Math.min(range.right,view.column+view.cells[0].length-1);c++){
+            const node=dataCell(r-view.row,c-view.column);
+            node.classList.add("pasted");
+            pastedCells.add(node);
+          }
         status((dirty() ? t[18]+" · " : "")+position(...active)+":"+columnName(range.right)+range.bottom);
       } else status(dirty() ? t[18] : "");
     }
@@ -955,7 +1085,13 @@ async function findSheetPage(extra, selected) {
   busy = true;
   enable();
   try {
-    const result = JSON.parse(await host.postMessage("sheet-page\n" + request(extra)));
+    // 篩選只在本次面板內重用，避免清除工作表翻頁快取。
+    const key=extra.filter_range && view.revision ? request(extra) : null;
+    const cached=key && filterPages.get(key);
+    const text=key ? cached ?? await host.postMessage("sheet-page\n"+key) : await readSheetPage(extra);
+    const result=JSON.parse(text);
+    if(key && !cached && !result.error && result.revision===view.revision &&
+        result.sheet===view.sheet && $("filter-panel").open) rememberPage(key,text,filterPages);
     if (result.error) throw Error(result.error);
     if (selected) render(result,true,selected);
     return result;
@@ -1390,10 +1526,10 @@ $("right").onclick = () => operation("page",{column:view.column+pageColumns});
 $("apply").onclick = () => { if (commit()) { choose(...active,true); operation("page"); } };
 input.oninput = () => { undoneDraft = null; updateTitle(); };
 input.addEventListener("keydown", event => {
-  if (event.isComposing) return;
+  if (event.isComposing || walkSelection(event)) return;
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
-    if (commit()) { choose(...active,true); operation("page"); }
+    if (commit()) { choose(...active,true); if(needsRecalc) operation("page"); }
   } else if (event.key === "Escape" && view && !dialog.open) {
     event.stopPropagation();
     choose(...active,true);
@@ -1432,11 +1568,28 @@ grid.addEventListener("click",event=>{
   if (!event.detail || dragging==="tap" || event.pointerType==="touch") pickCell(event,event.shiftKey);
   dragging=null;
 });
-async function moveCell(row,column,extend) {
+// 保留矩形選區，讓焦點依填寫方向循環，跨頁時一併帶入選區邊界。
+function walkSelection(event) {
+  if (!selection || anchor.axis || event.ctrlKey || event.metaKey || event.altKey ||
+      (event.key!=="Tab" && event.key!=="Enter")) return false;
+  event.preventDefault();
+  if (busy || event.isComposing) return true;
+  const {row,column,bottom,right}=selection;
+  const point=sheetLocation(), vertical=event.key==="Enter";
+  const stride=vertical ? bottom-row+1 : right-column+1;
+  const count=(bottom-row+1)*(right-column+1);
+  const y=point.row-row, x=point.column-column;
+  const offset=vertical ? x*stride+y : y*stride+x;
+  const next=(offset+count+(event.shiftKey ? -1 : 1))%count;
+  const major=Math.floor(next/stride), minor=next%stride;
+  moveCell(row+(vertical ? minor : major),column+(vertical ? major : minor),true,selection);
+  return true;
+}
+async function moveCell(row,column,extend,bounds=null) {
   if (row<1 || row>rowLimit || column<1 || column>columnLimit || !commit()) return;
-  const point={row,column,anchor:extend ? anchor : null};
+  const point={row,column,anchor:extend ? anchor : null,bounds};
   if (view.cells[row-view.row]?.[column-view.column]) {
-    choose(row-view.row,column-view.column,true,point.anchor);
+    choose(row-view.row,column-view.column,true,point.anchor,point.bounds);
     return;
   }
   try {
@@ -1458,8 +1611,25 @@ grid.addEventListener("dblclick", event => {
   if (event.target.closest("td[data-row]") && !input.readOnly) { input.focus(); input.select(); }
 });
 grid.addEventListener("keydown", async event => {
-  if (busy || !view || event.altKey || event.isComposing || !event.target.matches("td")) return;
+  if (busy || !view || event.isComposing || !event.target.matches("td")) return;
   const ctrl=event.ctrlKey || event.metaKey;
+  if (event.key==="PageUp" || event.key==="PageDown") {
+    const step=event.key==="PageUp" ? -1 : 1;
+    if (ctrl && (event.shiftKey || event.altKey)) return;
+    event.preventDefault();
+    if (ctrl) {
+      let index=view.sheet+step;
+      while (view.sheets[index] && view.sheets[index].state!=="visible") index+=step;
+      if (view.sheets[index]) await changeSheet(index);
+    } else {
+      const {row,column}=sheetLocation();
+      const clamp=(n,max)=>Math.max(1,Math.min(n,max));
+      await moveCell(event.altKey ? row : clamp(row+step*pageRows,rowLimit),
+        event.altKey ? clamp(column+step*pageColumns,columnLimit) : column,event.shiftKey);
+    }
+    return;
+  }
+  if (event.altKey) return;
   const axis=ctrl && event.key.toLowerCase()==="a"?3:event.key===" "?(ctrl?2:0)+(event.shiftKey?1:0):0;
   if (axis) {
     event.preventDefault();
@@ -1476,6 +1646,7 @@ grid.addEventListener("keydown", async event => {
     }
     return;
   }
+  if (walkSelection(event)) return;
   if (event.key==="Escape" && selection) {
     event.preventDefault(); choose(...active,true); return;
   }
@@ -1483,7 +1654,7 @@ grid.addEventListener("keydown", async event => {
     event.preventDefault();
     if (selection) { clearRange(selection); return; }
     input.value = "";
-    if (commit()) operation("page");
+    if (commit() && needsRecalc) operation("page");
     return;
   }
   if (!input.readOnly && [...event.key].length === 1) {

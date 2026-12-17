@@ -30,6 +30,19 @@
 
 例如 `storage:compact size:1GiB.. sort:size:desc` 依檔案長度從大到小排列至少 1 GiB 的實佔較小檔案。
 
+### 指定磁碟佔用範圍
+
+在條件搜尋或內容搜尋中按磁碟圖示，點「邏輯大小」切換為「已配置空間」。兩組容量條件會各自保留，再次點選同一個容量可取消該條件。「已配置空間」的 0 B 也可能包含長度大於零的稀疏檔案。
+
+`allocated:` 和 `size:` 使用相同的單位與範圍語法。搜尋只列出一般檔案。兩個條件同時使用時須全部符合，`sort:size:desc` 仍依邏輯大小排序。
+
+```sh
+agenticos --files search-filtered "$HOME" 'allocated:100MiB..'
+agenticos --files search-filtered "$HOME" 'size:1GiB.. allocated:<10MiB'
+```
+
+MCP 的 `host_filtered_search` 可在 `query` 填入相同條件，`host_filtered_text_search` 則在 `filter` 填入條件，保留 `query` 給要搜尋的文字。
+
 ## 終端機與本機 MCP
 
 找出有執行位元的 Shell 腳本，再查詢其中含有指定文字的檔案。
@@ -40,3 +53,25 @@ agenticos --files search-content-json "$HOME" 'export PATH' --filter 'perm:execu
 ```
 
 使用本機工具時，將 `path` 設為要搜尋的絕對目錄。`host_filtered_search` 的 `query` 接受上述條件，`host_filtered_text_search` 則用 `filter` 帶入條件、`query` 指定文字、`mode` 選 `literal`。將條件放在檔名片段之前，儲存搜尋後可重複使用。
+
+## 依磁碟配置空間排序
+
+在檔案管理員搜尋結果的工具列，按時間旁的「已配置空間」圖示，先顯示配置空間最大的檔案，再按一次切換為由小到大。視窗寬度至少 310 像素時顯示搜尋排序按鈕。
+
+```sh
+agenticos --files search-filtered-json "$HOME" 'kind:file sort:allocated:desc'
+agenticos --files --sort allocated:asc search "$HOME" '報表'
+```
+
+在 MCP 的 `host_filtered_search` 將排序條件放進 `query`，或在 `host_filtered_text_search` 放進 `filter`。按配置量排序時，JSON 結果會附上 `allocated_bytes`。同值依完整路徑排列，資料夾、符號連結或無法取得配置量的項目排在最後，欄位為 `null`。硬連結可能指向相同資料，請勿將各路徑的數值加總當作可回收空間。
+
+## 在搜尋結果與最近使用的檔案中移動
+
+| 按鍵 | 操作 |
+| --- | --- |
+| Home、End | 選取第一筆、最後一筆已列出的結果 |
+| ↑、↓ | 移動一筆。用滑鼠捲動後若已沒有選取，↑ 從畫面最下方開始，↓ 從最上方開始 |
+| Page Up、Page Down | 依目前視窗可見筆數翻頁，盡量保持選取列的位置。到達首尾時停在第一筆或最後一筆 |
+| Enter、空白鍵 | 開啟或預覽選取的檔案 |
+
+在文字預覽中，Home 和 End 會移到預覽內容的開頭或結尾。Page Up、Page Down 與畫面上的上下翻頁按鈕會依視窗高度調整翻頁距離，保留部分文字方便接續閱讀。若預覽只載入檔案的一部分，End 只會移到已載入內容的結尾。按 Esc 返回清單。

@@ -14,6 +14,8 @@ struct Request {
     items: Vec<Item>,
     #[serde(default)]
     target: String,
+    #[serde(default)]
+    scenarios: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,13 +61,30 @@ fn parse(input: &str) -> Result<Request> {
         return Ok(serde_json::from_str(input)?);
     }
     let mut items = Vec::new();
+    let mut columns = None;
+    const HEADERS: [&str; 4] = [
+        "項目名稱\t權重\t分數\t貢獻分數",
+        "Name\tWeight\tScore\tPoints",
+        "名前\t重み\t得点\t寄与点",
+        "이름\t가중치\t점수\t기여 점수",
+    ];
     for (i, row) in input.lines().enumerate() {
         if row.trim().is_empty() {
             continue;
         }
+        let row = row.trim_start_matches('\u{feff}');
+        if items.is_empty()
+            && columns.is_none()
+            && HEADERS
+                .iter()
+                .any(|header| row == *header || row == header.rsplit_once('\t').unwrap().0)
+        {
+            columns = Some(row.split('\t').count());
+            continue;
+        }
         let fields: Vec<_> = row.split('\t').collect();
         ensure!(
-            (2..=3).contains(&fields.len()),
+            (2..=3).contains(&fields.len()) || (columns == Some(4) && fields.len() == 4),
             "第 {} 列請依序填名稱、權重、分數",
             i + 1
         );
@@ -78,11 +97,16 @@ fn parse(input: &str) -> Result<Request> {
     Ok(Request {
         items,
         target: String::new(),
+        scenarios: Vec::new(),
     })
 }
 
 pub(crate) fn calculate(input: &str) -> Result<Value> {
-    let Request { items, target } = parse(input)?;
+    let Request {
+        items,
+        target,
+        scenarios,
+    } = parse(input)?;
     ensure!((1..=100).contains(&items.len()), "請提供 1 至 100 項");
     let target = (!target.trim().is_empty())
         .then(|| number(&target, MAX))
@@ -134,17 +158,32 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
             })
         })
         .collect();
-    Ok(
-        json!({"items":rows,"weight":fixed(total),"completed_percent":ratio(done*MAX,total),
+    let mut output = json!({"items":rows,"weight":fixed(total),"completed_percent":ratio(done*MAX,total),
         "average":(done>0).then(||ratio(sum,done)), "minimum":ratio(sum,total),"maximum":ratio(upper,total),
-        "target":target.map(fixed),"status":status,"required_average":needed}),
-    )
+        "target":target.map(fixed),"status":status,"required_average":needed});
+    if !scenarios.is_empty() {
+        ensure!(scenarios.len() <= 10, "最多試算 10 組分數");
+        ensure!(remaining > 0, "已全部評分，沒有待評項目");
+        let mut projections = Vec::new();
+        for (index, value) in scenarios.iter().enumerate() {
+            let assumed =
+                number(value, MAX).with_context(|| format!("第 {} 組待評平均", index + 1))?;
+            let projected = sum + remaining * assumed;
+            projections.push(json!({
+                "pending_average": fixed(assumed),
+                "final_average": ratio(projected, total),
+                "meets_target": target.map(|goal| projected >= goal * total)
+            }));
+        }
+        output["scenarios"] = Value::Array(projections);
+    }
+    Ok(output)
 }
 
 pub fn cli(args: &[String]) -> Result<()> {
     if matches!(args,[arg] if arg=="--help" || arg=="-h") {
         println!(
-            "agenticos --weighted-average [JSON|TSV|-]\n每列依序為名稱、權重、分數。分數留空代表待評。JSON 可加 target，數值使用字串。"
+            "agenticos --weighted-average [JSON|TSV|-]\n每列依序為名稱、權重、分數。分數留空代表待評。可貼入工具複製的表格。JSON 可加 target 和 scenarios（最多 10 組待評平均），數值使用字串。"
         );
         return Ok(());
     }

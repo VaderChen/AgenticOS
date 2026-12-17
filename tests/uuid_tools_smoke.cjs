@@ -8,11 +8,11 @@ function run(args,input){
   assert.equal(result.status,0,result.stderr);
   return JSON.parse(result.stdout);
 }
-function mcp(name,args){
+function mcp(name,args,deferred=false){
   const messages=[{method:"initialize",id:1,params:{protocolVersion:"2025-11-25"}},
-    {method:"notifications/initialized"},{method:"tools/call",id:2,params:{name,arguments:args}}];
+    {method:"notifications/initialized"},{method:"tools/call",id:2,params:deferred?{name:"agenticos.call",arguments:{name,arguments:args}}:{name,arguments:args}}];
   const input=messages.map(m=>JSON.stringify({jsonrpc:"2.0",...m})).join("\n")+"\n";
-  const r=spawnSync(binary,["--mcp","--allow","uuid_generate,uuid_inspect"],{input,encoding:"utf8"});
+  const r=spawnSync(binary,["--mcp","--allow","uuid_generate,uuid_inspect,uuid_convert,uuid_filter",...(deferred?["--defer-tools"]:[])],{input,encoding:"utf8"});
   assert.equal(r.status,0,r.stderr);
   return JSON.parse(r.stdout.trim().split("\n").at(-1)).result;
 }
@@ -28,7 +28,12 @@ const inspect=text=>run(["--uuid","inspect",text,"--json"]);
 const reference=inspect(vector);
 assert.equal(reference.guid_le,"guid-le:e2227f01b079c37c98c4dc0c0c07398f");
 assert.equal(reference.base64url,Buffer.from(reference.compact,"hex").toString("base64url"));
-for(const text of [reference.guid_le,reference.base64url]){
+assert.equal(reference.braced,"{"+vector+"}");
+assert.equal(reference.decimal,"dec:"+BigInt("0x"+reference.compact));
+const badDecimal=["dec:","dec:-1","dec:+1","dec:1.2","dec:1e2","dec:"+(1n<<128n),"dec:"+"0".repeat(40),"dec:1"];
+for(const text of badDecimal)assert(mcp("uuid_inspect",{text}).isError);
+assert.equal(inspect("DEC:000").version,"nil");
+for(const text of [reference.guid_le,reference.base64url,reference.braced,reference.decimal]){
   assert.deepEqual(inspect(text),reference);
   assert.deepEqual(mcp("uuid_inspect",{text}).structuredContent,reference);
 }
@@ -60,9 +65,42 @@ for(const version of ["v4","v7"]){
 }
 for(const count of ["0","101","1.5"])assert.ok(mcp("uuid_generate",{version:"v4",count,format:"standard"}).isError);
 assert.ok(mcp("uuid_inspect",{text:"not-an-id"}).isError);
+const samples=[reference.guid_le,v1,reference.decimal,reference.braced,timed[2].compact];
+const source=samples.join("\r\n")+"\r\n";
+const formats=["standard","upper","compact","urn","guid_le","braced","decimal","base64url"];
+const groups={unique:[[1,3,4],[2],[5]],duplicates:[[1,3,4]],singletons:[[2],[5]]};
+for(const query of ["UUID 去重","find duplicate UUIDs","重複 UUID を検索","중복 UUID 찾기"])
+  assert.equal(run(["--find-tools",query,"--limit","1","--json"]).matches[0].tool.name,"uuid_filter");
+const expected={};
+for(const format of formats){
+  const values=[reference,timed[0],reference,reference,timed[2]].map(id=>id[format]);
+  expected[format]=values;
+  for(const [mode,lines] of Object.entries(groups)){
+    const selected=lines.map(group=>values[group[0]-1]);
+    const result={mode,format,input_count:5,count:lines.length,values:selected,lines};
+    assert.deepEqual(run(["--uuid","filter",mode,format,"-","--json"],source),result);
+    for(const deferred of [false,true])
+      assert.deepEqual(mcp("uuid_filter",{text:source,format,mode},deferred).structuredContent,result);
+  }
+  const result={format,count:samples.length,values};
+  assert.deepEqual(run(["--uuid","convert",format,"-","--json"],source),result);
+  assert.deepEqual(run(["--local-tool","uuid_convert",JSON.stringify({format,text:source})]),result);
+  for(const deferred of [false,true])
+    assert.deepEqual(mcp("uuid_convert",{format,text:source},deferred).structuredContent,result);
+}
+assert.equal(run(["--uuid","convert","standard","--json"],(vector+"\n").repeat(100)).count,100);
+for(const text of ["",(vector+"\n").repeat(101),vector+"\n\n"+v1,vector+"\ninvalid"," ".repeat(8192)+vector]){
+  const bad=spawnSync(binary,["--uuid","convert","compact"],{input:text,encoding:"utf8"});
+  assert.notEqual(bad.status,0);
+  assert.equal(bad.stdout,"");
+  if(text.startsWith(vector)&&text.length<200)assert.match(bad.stderr,/第 2 行/);
+  assert(mcp("uuid_convert",{text,format:"compact"},true).isError);
+  assert(mcp("uuid_filter",{text,format:"compact",mode:"unique"},true).isError);
+}
+assert.equal(run(["--find-tools","批次轉換 UUID","--json","--limit","1"]).matches[0].tool.name,"uuid_convert");
 (async()=>{
   for(const engine of [webkit,chromium]){
-    const browser=await engine.launch();
+    const browser=await engine.launch(engine===webkit?{executablePath:process.env.GAMES_WEBKIT_BIN}:{});
     try{
       for(const [locale,width] of [["zh-TW",720],["en",360],["ja",375],["ko",540]]){
         const page=await browser.newPage({locale,viewport:{width,height:540}});
@@ -90,7 +128,7 @@ assert.ok(mcp("uuid_inspect",{text:"not-an-id"}).isError);
         assert.deepEqual(mcp("uuid_inspect",{text:values[0]}).structuredContent,parsed);
         await page.click("#copyAll");
         assert.equal(await page.evaluate(()=>window.copied),"clip\n"+values.join("\n"));
-        for(const format of ["upper","compact","urn"]){
+        for(const format of ["guid_le","base64url","decimal","braced","upper","compact","urn"]){
           await page.selectOption("#format",format);
           assert.equal(await ids.first().textContent(),parsed[format]);
         }
@@ -98,9 +136,9 @@ assert.ok(mcp("uuid_inspect",{text:"not-an-id"}).isError);
         assert.equal(await page.inputValue("#input"),parsed.urn);
         await page.fill("#input",vector);
         await page.press("#input","Enter");
-        assert.deepEqual(await ids.allTextContents(),["v7",reference.utc,String(reference.milliseconds),reference.standard,reference.compact,vector,reference.urn,reference.guid_le,reference.base64url]);
+        assert.deepEqual(await ids.allTextContents(),["v7",reference.utc,String(reference.milliseconds),reference.standard,reference.compact,vector,reference.urn,reference.guid_le,reference.base64url,reference.braced,reference.decimal]);
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector("#rows").scrollWidth<=document.querySelector("#rows").clientWidth+1));
-        for(const text of [reference.base64url,reference.guid_le]){
+        for(const text of [reference.base64url,reference.guid_le,reference.braced,reference.decimal]){
           await page.fill("#input",text);
           await page.press("#input","Enter");
           assert.equal(await ids.nth(3).textContent(),reference.standard);
@@ -110,7 +148,7 @@ assert.ok(mcp("uuid_inspect",{text:"not-an-id"}).isError);
           await page.fill("#input",data.urn);
           await page.press("#input","Enter");
           assert.deepEqual(await ids.allTextContents(),[data.version,data.utc,String(data.milliseconds),
-            data.gregorian_100ns,target,data.standard,data.compact,data.upper,data.urn,data.guid_le,data.base64url]);
+            data.gregorian_100ns,target,data.standard,data.compact,data.upper,data.urn,data.guid_le,data.base64url,data.braced,data.decimal]);
           assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector("#rows").scrollWidth<=document.querySelector("#rows").clientWidth+1));
           await page.locator("#rows .row").nth(4).locator("button").last().click();
           assert.equal(await page.evaluate(()=>window.copied),"clip\n"+target);
@@ -119,10 +157,50 @@ assert.ok(mcp("uuid_inspect",{text:"not-an-id"}).isError);
           assert.equal(await ids.nth(4).textContent(),data.standard);
           assert.equal(await ids.nth(1).textContent(),data.utc);
         }
+        for(const text of badDecimal){
+          await page.fill("#input",text);
+          await page.press("#input","Enter");
+          assert.equal(await ids.count(),0);
+          assert.ok(await page.isVisible("#status.error"));
+        }
         await page.fill("#input","<img src=x>");
         await page.click("#check");
         assert.equal(await ids.count(),0);
         assert.ok(await page.isVisible("#status.error"));
+        await page.click("#generate");
+        assert.equal(await ids.first().textContent(),parsed.urn);
+        await page.click("#convert");
+        await page.fill("#source",samples.join("\n")+"\n");
+        await page.click("#apply");
+        for(const format of formats){
+          await page.selectOption("#target",format);
+          assert.deepEqual(await ids.allTextContents(),expected[format]);
+          await page.click("#copyAll");
+          assert.equal(await page.evaluate(()=>window.copied),"clip\n"+expected[format].join("\n"));
+          assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        }
+        for(const [mode,groupsOfLines] of Object.entries(groups)){
+          await page.selectOption("#filter",mode);
+          const values=groupsOfLines.map(group=>expected.base64url[group[0]-1]);
+          assert.deepEqual(await ids.allTextContents(),values);
+          assert.deepEqual(await page.locator("#rows .key").allTextContents(),groupsOfLines.map(g=>g.join(", ")));
+          await page.click("#copyAll");
+          assert.equal(await page.evaluate(()=>window.copied),"clip\n"+values.join("\n"));
+        }
+        await page.fill("#source",(vector+"\n").repeat(100));
+        await page.click("#apply");
+        assert.equal(await ids.count(),0);
+        assert.ok(await page.isDisabled("#copyAll"));
+        await page.selectOption("#filter","duplicates");
+        assert.equal(await ids.count(),1);
+        assert.equal(await page.textContent("#rows .key"),Array.from({length:100},(_,i)=>i+1).join(", "));
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        await page.fill("#source",vector+"\ninvalid\n"+v1);
+        await page.click("#apply");
+        assert.equal(await ids.count(),0);
+        assert.ok(await page.isDisabled("#copyAll"));
+        assert.match(await page.textContent("#status.error"),/2/);
+        assert.equal(await page.locator("#source").evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd)),"invalid");
         await page.click("#generate");
         assert.equal(await ids.first().textContent(),parsed.urn);
         await page.fill("#count","101");

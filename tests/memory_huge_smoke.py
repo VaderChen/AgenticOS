@@ -1,12 +1,13 @@
 """在 Linux 核對大頁面資訊，前後採樣不同時不假設記憶體用量固定。"""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 
 root = Path(sys.argv[1]).resolve()
 agent = root / "agenticos"
-monitor = root / "agenticos-monitor"
+monitor = Path(sys.argv[2]) if len(sys.argv)>2 else root / "agenticos-monitor"
 fields = {
     "AnonHugePages": "anon_huge_bytes",
     "FileHugePages": "file_huge_bytes",
@@ -51,6 +52,17 @@ for mode, read in [
     before = meminfo()
     report = read()
     after = meminfo()
+    directory = "/run/.agenticos-cache"
+    if any(line.split()[:3] == ["agenticos-cache", directory, "tmpfs"]
+           for line in Path("/proc/self/mounts").read_text().splitlines()):
+        stat = os.statvfs(directory)
+        cache = report["ram_cache"]
+        assert cache["total_bytes"] == stat.f_blocks * stat.f_frsize
+        assert cache["used_bytes"] + cache["available_bytes"] == cache["total_bytes"]
+        assert type(cache["noswap"]) is bool
+        print(mode, cache)
+    else:
+        assert "ram_cache" not in report
     for key, name in fields.items():
         value = report[name]
         if key in before:

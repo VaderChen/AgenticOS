@@ -1,5 +1,6 @@
 //! 小型文字的正規表示式測試。桌面、CLI 及 MCP 共用 Rust 引擎與字元座標。
 use anyhow::{Context, Result, bail, ensure};
+use crate::transform::{InvalidSetting, setting};
 use regex::RegexBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -39,6 +40,8 @@ struct Request {
     lines: Option<LineMode>,
     #[serde(default)]
     context: usize,
+    before_context: Option<usize>,
+    after_context: Option<usize>,
     #[serde(default)]
     offset: usize,
 }
@@ -80,11 +83,11 @@ fn filter_lines(
         starts[line % starts.len()] = start;
         let text = &req.text[start..end];
         if re.is_match(text) == matches!(mode, LineMode::Keep) {
-            let before = line.saturating_sub(req.context);
+            let before = line.saturating_sub(req.before_context.unwrap_or(req.context));
             let from = starts[before % starts.len()].max(copied);
             preview.push_str(&req.text[from..cursor]);
             copied = cursor;
-            through = line + req.context + 1;
+            through = line + req.after_context.unwrap_or(req.context) + 1;
             if !indices.is_empty() && count >= req.offset && matches.len() < PAGE {
                 matches.push(
                     json!({"line":line+1,"text":text,"spans":[[indices[start],indices[end]]]}),
@@ -134,34 +137,25 @@ fn selection(raw: &str) -> Result<Vec<bool>> {
     Ok(selected)
 }
 
-fn evaluate(
-    req: Request,
-    stop: Option<&AtomicBool>,
-    until: Option<Instant>,
-    details: bool,
-) -> Result<Value> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let deadline = until.map_or(deadline, |end| end.min(deadline));
-    let check = || -> Result<()> {
-        ensure!(
-            !stop.is_some_and(|flag| flag.load(Ordering::Acquire)),
-            "已取消"
-        );
-        ensure!(Instant::now() < deadline, "比對逾時，請縮小範圍");
-        Ok(())
-    };
-    check()?;
+struct Compiled {
+    re: regex::Regex,
+    group: Option<usize>,
+    selected: Option<Vec<bool>>,
+    literal: bool,
+}
+
+fn compile(req: &Request) -> Result<Compiled> {
     ensure!(
-        req.text.len() <= 32768 && (1..=1024).contains(&req.pattern.len()),
-        "文字上限 32 KiB，模式須為 1 至 1024 位元組"
+        (1..=1024).contains(&req.pattern.len()),
+        InvalidSetting("pattern", "模式須為 1 至 1024 位元組".into())
     );
     ensure!(
-        req.flags.bytes().all(|b| b"ims".contains(&b)),
-        "旗標僅接受 i、m、s"
+        req.flags.bytes().all(|b| b"imsl".contains(&b)),
+        InvalidSetting("flags", "旗標僅接受 i、m、s、l".into())
     );
     ensure!(
         req.replacement.iter().chain(&req.format).all(|s| s.len() <= 512),
-        "範本上限 512 位元組"
+        InvalidSetting(if req.format.is_some() { "template" } else { "replacement" }, "範本上限 512 位元組".into())
     );
     ensure!(
         u8::from(req.records)
@@ -178,20 +172,30 @@ fn evaluate(
     );
     ensure!(
         req.context <= MAX_CONTEXT
-            && (req.context == 0 || matches!(req.lines, Some(LineMode::Keep))),
+            && req.before_context.into_iter().chain(req.after_context).all(|n| n <= MAX_CONTEXT)
+            && (matches!(req.lines, Some(LineMode::Keep))
+                || (req.context == 0 && req.before_context.is_none() && req.after_context.is_none())),
         "僅保留符合行可指定前後文，最多 20 行"
     );
     ensure!(req.only.is_none() || req.replacement.is_some(), "指定筆次需要取代範本");
-    ensure!(req.format.as_deref() != Some(""), "請輸入擷取範本");
-    let selected = req.only.as_deref().map(selection).transpose()?;
-    let re = RegexBuilder::new(&req.pattern)
+    ensure!(req.format.as_deref() != Some(""), InvalidSetting("template", "請輸入擷取範本".into()));
+    let selected = setting("only", req.only.as_deref().map(selection).transpose())?;
+    let literal = req.flags.contains('l');
+    let escaped;
+    let pattern = if literal {
+        escaped = regex::escape(&req.pattern);
+        escaped.as_str()
+    } else {
+        req.pattern.as_str()
+    };
+    let re = RegexBuilder::new(pattern)
         .case_insensitive(req.flags.contains('i'))
         .multi_line(req.flags.contains('m'))
         .dot_matches_new_line(req.flags.contains('s'))
         .size_limit(1024 * 1024)
         .dfa_size_limit(1024 * 1024)
         .build()?;
-    ensure!(re.captures_len() <= 33, "捕獲群組上限 32 個");
+    ensure!(re.captures_len() <= 33, InvalidSetting("pattern", "捕獲群組上限 32 個".into()));
     let group = req.frequency.as_ref().or(req.values.as_ref()).or(req.unique.as_ref()).map(|key| {
         let key = key.as_str();
         let index = if !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit()) {
@@ -199,8 +203,35 @@ fn evaluate(
         } else {
             re.capture_names().position(|name| name == Some(key))
         };
-        index.context("捕獲群組無效，請輸入 0、群組編號或名稱")
+        setting("group", index.context("捕獲群組無效，請輸入 0、群組編號或名稱"))
     }).transpose()?;
+    Ok(Compiled { re, group, selected, literal })
+}
+
+fn evaluate(
+    req: Request,
+    stop: Option<&AtomicBool>,
+    until: Option<Instant>,
+    details: bool,
+    prepared: Option<Compiled>,
+) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = until.map_or(deadline, |end| end.min(deadline));
+    let check = || -> Result<()> {
+        ensure!(
+            !stop.is_some_and(|flag| flag.load(Ordering::Acquire)),
+            "已取消"
+        );
+        ensure!(Instant::now() < deadline, "比對逾時，請縮小範圍");
+        Ok(())
+    };
+    check()?;
+    ensure!(req.text.len() <= 32768, "文字上限 32 KiB");
+    let Compiled { re, group, selected, literal } = match prepared {
+        Some(compiled) => compiled,
+        None => compile(&req)?,
+    };
+    check()?;
     // 借用原文，未參與的群組與空字串分開計數。保留首次出現的順序以處理同票。
     let mut values = Vec::new();
     let mut counts = std::collections::HashMap::new();
@@ -301,7 +332,11 @@ fn evaluate(
         }
         if let Some(template) = req.replacement.as_ref().filter(|_| chosen) {
             preview.push_str(&req.text[tail..m.start()]);
-            cap.expand(template, &mut preview);
+            if literal {
+                preview.push_str(template);
+            } else {
+                cap.expand(template, &mut preview);
+            }
             ensure!(preview.len() <= 65536, "取代結果超過 64 KiB");
             tail = m.end();
         }
@@ -356,18 +391,21 @@ pub(crate) enum Transform {
     Split,
     Format(String),
     Replace(String, Option<String>),
-    Lines(LineMode, usize),
+    Lines(LineMode, usize, Option<usize>, Option<usize>),
 }
 
-pub(crate) fn transform(
-    text: &str,
+pub(crate) struct Prepared {
+    request: Request,
+    compiled: Compiled,
+    key: &'static str,
+}
+
+pub(crate) fn prepare(
     pattern: String,
     flags: String,
     mode: Transform,
-    stop: Option<&AtomicBool>,
-) -> Result<String> {
+) -> Result<Prepared> {
     let mut request = Request {
-        text: text.to_owned(),
         pattern,
         flags,
         ..Default::default()
@@ -397,9 +435,11 @@ pub(crate) fn transform(
             request.split = true;
             "parts"
         }
-        Transform::Lines(mode, context) => {
+        Transform::Lines(mode, context, before, after) => {
             request.lines = Some(mode);
             request.context = context;
+            request.before_context = before;
+            request.after_context = after;
             "preview"
         }
         Transform::Format(template) => {
@@ -412,15 +452,31 @@ pub(crate) fn transform(
             "preview"
         }
     };
-    match evaluate(request, stop, None, false)?[key].take() {
-        Value::String(text) => Ok(text),
-        array => Ok(serde_json::to_string(&array)?),
+    // 解析器錯誤可能帶有原始模式，工具預檢只回報錯誤類別。
+    let compiled = compile(&request).map_err(|err| {
+        if err.is::<regex::Error>() {
+            anyhow::Error::new(InvalidSetting("pattern", "正規表示式語法錯誤或編譯超過上限".into()))
+        } else {
+            err
+        }
+    })?;
+    Ok(Prepared { request, compiled, key })
+}
+
+impl Prepared {
+    pub(crate) fn apply(mut self, text: &str, stop: Option<&AtomicBool>) -> Result<String> {
+        ensure!(text.len() <= 32768, "文字上限 32 KiB");
+        self.request.text.push_str(text);
+        match evaluate(self.request, stop, None, false, Some(self.compiled))?[self.key].take() {
+            Value::String(text) => Ok(text),
+            array => Ok(serde_json::to_string(&array)?),
+        }
     }
 }
 
 pub(crate) fn tool(raw: &str, stop: Option<&AtomicBool>, until: Option<Instant>) -> Result<Value> {
     ensure!(raw.len() <= 256 * 1024, "參數過長");
-    evaluate(serde_json::from_str(raw)?, stop, until, true)
+    evaluate(serde_json::from_str(raw)?, stop, until, true, None)
 }
 
 fn input() -> Result<String> {
@@ -433,7 +489,7 @@ fn input() -> Result<String> {
 pub fn cli(args: &[String]) -> Result<()> {
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "agenticos --regex 模式 [--flags ims] [--replace 取代範本 [--only 2,4-6] | --format 擷取範本 | --values 群組 | --unique 群組 | --frequency 群組 | --records | --csv | --split | --lines keep|exclude] [--context 行數] [--offset 起始筆數]\n從標準輸入讀取 UTF-8 文字，輸出 JSON。省略全部參數時從標準輸入讀取 JSON 要求。\ni 忽略大小寫，m 多行，s 讓點號比對換行。--values 依序擷取群組至 values，--unique 僅保留首次出現的值。--frequency 用 0 統計完整比對或指定群組編號、名稱，依次數遞減回傳 frequencies。--records 將所有比對的捕獲群組輸出為 records 物件陣列。--csv 將群組依模式順序輸出為含欄名的 CSV，結果在 preview。--split 依比對切分為 parts 字串陣列，保留空欄。--lines keep 保留符合行，可加 --context 0 至 20。--lines exclude 排除符合行。逐行比對，preview 保留原換行。--only 依全文比對順序指定筆次，從 1 起算。--format 僅輸出各筆符合的範本展開結果，以換行分隔。範本可用 $1、${{name}}、$$。"
+            "agenticos --regex 模式 [--flags imsl] [--replace 取代範本 [--only 2,4-6] | --format 擷取範本 | --values 群組 | --unique 群組 | --frequency 群組 | --records | --csv | --split | --lines keep|exclude] [--context 行數] [--before-context 行數] [--after-context 行數] [--offset 起始筆數]\n從標準輸入讀取 UTF-8 文字，輸出 JSON。省略全部參數時從標準輸入讀取 JSON 要求。\ni 忽略大小寫，m 多行，s 讓點號比對換行，l 以純文字搜尋和取代（--format 仍展開範本）。--values 依序擷取群組至 values，--unique 僅保留首次出現的值。--frequency 用 0 統計完整比對或指定群組編號、名稱，依次數遞減回傳 frequencies。--records 將所有比對的捕獲群組輸出為 records 物件陣列。--csv 將群組依模式順序輸出為含欄名的 CSV，結果在 preview。--split 依比對切分為 parts 字串陣列，保留空欄。--lines keep 保留符合行，可加 --context 設定前後行數，--before-context 與 --after-context 分別覆寫前文、後文，各限 0 至 20。--lines exclude 排除符合行。逐行比對，preview 保留原換行。--only 依全文比對順序指定筆次，從 1 起算。--format 僅輸出各筆符合的範本展開結果，以換行分隔。範本可用 $1、${{name}}、$$。"
         );
         return Ok(());
     }
@@ -469,6 +525,8 @@ pub fn cli(args: &[String]) -> Result<()> {
                         _ => bail!("--lines 請選 keep 或 exclude"),
                     });
                 }
+                "--before-context" => req.before_context = Some(value.parse().context("前文行數無效")?),
+                "--after-context" => req.after_context = Some(value.parse().context("後文行數無效")?),
                 "--context" => req.context = value.parse().context("前後文行數無效")?,
                 "--flags" => req.flags = value.clone(),
                 "--only" if req.only.is_none() => req.only = Some(value.clone()),
@@ -479,7 +537,7 @@ pub fn cli(args: &[String]) -> Result<()> {
             }
         }
         req.text = input()?;
-        evaluate(req, None, None, true)?
+        evaluate(req, None, None, true, None)?
     } else {
         tool(&input()?, None, None)?
     };

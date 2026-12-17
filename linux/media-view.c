@@ -2057,3 +2057,19 @@ void media_widget_action(bool advance) {
   else if (!advance && (player.status & MEDIA_READY)) command(MEDIA_TOGGLE,0);
   else if (!advance) media_view_open();
 }
+
+const char *media_share_source(void) {
+  return queue.current<queue.count ? queue.paths[queue.current] : NULL;
+}
+
+bool media_share_receive(const char *const *paths,size_t count,bool drop) {
+  if (!count || count>FILE_PICKER_CHOICE_LIMIT-queue.count || !media_view_can_open()) return false;
+  char *items[FILE_PICKER_CHOICE_LIMIT]={0};
+  for (size_t i=0;i<count;i++) {
+    if (strlen(paths[i])>=MEDIA_TEXT_LIMIT || (drop && !(items[i]=strdup(paths[i])))) goto failed;
+  }
+  if (!drop || commit_items(items,count,true)) return true;
+failed:
+  for (size_t i=0;i<count;i++) free(items[i]);
+  return false;
+}

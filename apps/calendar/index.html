@@ -100,7 +100,7 @@ footer{flex-wrap:wrap}#status{flex:1;min-width:6em;overflow-wrap:anywhere}
 #date-exceptions .free-pair{margin-top:6px;row-gap:4px}
 #date-exceptions [hidden]{display:none}
 #date-exceptions input:not([type=checkbox]){width:100%;padding-inline:4px}
-@media(max-width:400px){#daily-breaks>div{grid-template-columns:minmax(0,1fr) auto}#daily-breaks label{grid-column:1}#daily-breaks button{grid-column:2;grid-row:1/3;align-self:center}}
+@media(max-width:400px){#daily-breaks>div{grid-template-columns:minmax(0,1fr) auto}#daily-breaks label{grid-column:1}#daily-breaks>div>button{grid-column:2;grid-row:1/3;align-self:center}}
 #slots{display:grid;gap:6px;margin-top:8px}
 #slots>div{display:grid;grid-template-columns:28px minmax(0,1fr);align-items:center;gap:4px}
 #slots input{width:18px;height:18px;margin:4px;accent-color:var(--accent)}
@@ -109,9 +109,12 @@ footer{flex-wrap:wrap}#status{flex:1;min-width:6em;overflow-wrap:anywhere}
 #proposal small{color:var(--dim)}
 #agenda-body,#proposal-text{width:100%;resize:vertical;background:var(--surface);color:inherit;font:inherit;border:1px solid var(--line);border-radius:7px;padding:8px}
 #slots button{min-width:0;display:flex;justify-content:space-between;flex-wrap:wrap;gap:5px}
-#free-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:8px 0}
-#free-days button{min-width:0;padding:3px 0;font-size:.85em}
-#free-days [aria-pressed=true]{background:var(--tint);color:var(--accent);border-color:var(--accent)}
+.break-label,.break-days{grid-column:1/-1}
+.break-label{font-size:.88em;color:var(--muted)}
+#daily-breaks .break-days{margin:0 0 4px}
+#free-days,.break-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:8px 0}
+#free-days button,.break-days button{min-width:0;padding:3px 0;font-size:.85em}
+#free-days [aria-pressed=true],.break-days [aria-pressed=true]{background:var(--tint);color:var(--accent);border-color:var(--accent)}
 #free-note{font-size:.88em;overflow-wrap:anywhere}
 </style>
 <div class="app"><header><h1 id="title"></h1><div class="controls"><nav class="nav"><button id="prev">‹</button><strong id="period"></strong><button id="next">›</button><button class="outline" id="today"></button></nav><div class="segment" id="views"></div><input type="search" id="search" maxlength="120"><button class="primary" id="add"></button></div></header>
@@ -144,4 +147,10 @@ footer{flex-wrap:wrap}#status{flex:1;min-width:6em;overflow-wrap:anywhere}
 </fieldset></form>
 <p id="free-note" role="status"></p><label id="common-picker" hidden><span id="common-date-label"></span><select id="common-date"></select></label><div id="slots"></div><button hidden class="outline" id="more-free"></button>
 <div id="proposal" hidden><small id="proposal-label"></small><button type="button" class="outline" id="proposal-copy"></button><textarea id="proposal-text" readonly rows="5" hidden></textarea><small role="status" id="proposal-status"></small></div></dialog>
-<dialog id="editor"><form id="form"><h2 id="edit-title"></h2><label><span id="name-label"></span><input id="name" maxlength="120" required></label><label class="all-day"><input id="all-day" type="checkbox"><span id="all-day-label"></span></label><label><span id="date-label"></span><input id="when" type="date" required></label><label id="end-field" hidden><span id="end-label"></span><input id="end" type="time"></label><label><span id="category-label"></span><select id="category"></select></label><div class="controls"><button type="button" id="remove" class="danger"></button><button type="button" id="duplicate" class="outline" hidden></button><button type="button" id="cancel" class="outline"></button><button class="primary" id="save"></button></div></form></dialog></html>
+<dialog id="editor"><form id="form"><h2 id="edit-title"></h2><label><span id="name-label"></span><input id="name" maxlength="120" required></label><label class="all-day"><input id="all-day" type="checkbox"><span id="all-day-label"></span></label><label><span id="date-label"></span><input id="when" type="date" required></label><label id="end-field" hidden><span id="end-label"></span><input id="end" type="time"></label><label><span id="category-label"></span><select id="category"></select></label>
+<button type="button" class="outline" id="reschedule" hidden></button>
+<div id="repeat-fields" hidden>
+<label><span id="repeat-label"></span><select id="repeat"></select></label>
+<label id="repeat-total" hidden><span id="repeat-count-label"></span><input id="repeat-count" type="number" min="2" step="1" required disabled></label>
+<small id="repeat-note" class="dim" hidden></small>
+</div><div class="controls"><button type="button" id="remove" class="danger"></button><button type="button" id="duplicate" class="outline" hidden></button><button type="button" id="cancel" class="outline"></button><button class="primary" id="save"></button></div></form></dialog></html>

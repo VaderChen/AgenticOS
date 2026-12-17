@@ -35,4 +35,15 @@ with ZipFile(BytesIO(), "w") as archive:
                      f'<Relationships xmlns="{PKG}">{"".join(links)}</Relationships>')
     assert title_order(archive, preserve, None, 2, 5) == [1, 4, 5, 2, 3, 6, 7]
     assert title_order(archive, preserve, None, 2, 5, True) == [1, 2, 4, 5, 3, 6, 7]
+    # 同值按目前頁序，無標題者只移至最後一個選取位置。
+    draft = [1, 5, 3, 2, 4, 6, 7]
+    assert title_order(archive, preserve, draft, selected=[5, 2, 4, 3]) == [1, 5, 4, 2, 3, 6, 7]
+    assert title_order(archive, preserve, draft, selected=[5, 2, 4], descending=True) == [1, 2, 3, 5, 4, 6, 7]
+    assert draft == [1, 5, 3, 2, 4, 6, 7]
+    for bad in [[], [1], [2, 2], [0, 1], [1, 8]]:
+        try:
+            title_order(archive, preserve, None, selected=bad)
+        except ValueError:
+            continue
+        raise AssertionError(bad)
 print("標題優先、分段文字、頁尾與頁碼排除、同值與空白頁順序通過")

@@ -903,17 +903,42 @@ bool linux_visit_edge_rect(unsigned x, unsigned y, unsigned right, unsigned bott
     return true;
 }
 struct ImageClip { int left, top, right, bottom; };
-static struct ImageClip image_occlusion;
-void linux_image_occlusion(int left, int top, int right, int bottom) {
-    image_occlusion = (struct ImageClip){left, top, right, bottom};
+/* 優先扣除較大的遮擋區，限制單次縮放的分段數，避免零碎區域過多。 */
+enum { IMAGE_COVERS = 4, IMAGE_CLIPS = 16 };
+static struct ImageClip image_covers[IMAGE_COVERS];
+static unsigned image_cover_count;
+
+static uint64_t image_area(struct ImageClip r) {
+    return (uint64_t)((int64_t)r.right-r.left) * (uint64_t)((int64_t)r.bottom-r.top);
 }
-static unsigned visible_image_clips(struct ImageClip bounds, struct ImageClip visible[4]) {
-    if (bounds.left >= bounds.right || bounds.top >= bounds.bottom) return 0;
+
+void linux_image_add_occlusion(int left, int top, int right, int bottom) {
+    if (left >= right || top >= bottom) return;
+    struct ImageClip next = {left,top,right,bottom};
+    unsigned pos = 0;
+    for (unsigned i=0;i<image_cover_count;i++) {
+        struct ImageClip old = image_covers[i];
+        if (left >= old.left && top >= old.top && right <= old.right && bottom <= old.bottom) return;
+        if (image_area(old) >= image_area(next)) ++pos;
+    }
+    if (pos == IMAGE_COVERS) return;
+    if (image_cover_count < IMAGE_COVERS) ++image_cover_count;
+    for (unsigned i=image_cover_count-1;i>pos;i--) image_covers[i]=image_covers[i-1];
+    image_covers[pos]=next;
+}
+
+void linux_image_occlusion(int left, int top, int right, int bottom) {
+    image_cover_count=0;
+    linux_image_add_occlusion(left,top,right,bottom);
+}
+
+static unsigned subtract_image_cover(struct ImageClip bounds, struct ImageClip mask,
+                                     struct ImageClip visible[4]) {
     struct ImageClip cover = {
-        clamp(image_occlusion.left, bounds.left, bounds.right),
-        clamp(image_occlusion.top, bounds.top, bounds.bottom),
-        clamp(image_occlusion.right, bounds.left, bounds.right),
-        clamp(image_occlusion.bottom, bounds.top, bounds.bottom),
+        clamp(mask.left, bounds.left, bounds.right),
+        clamp(mask.top, bounds.top, bounds.bottom),
+        clamp(mask.right, bounds.left, bounds.right),
+        clamp(mask.bottom, bounds.top, bounds.bottom),
     };
     if (cover.left >= cover.right || cover.top >= cover.bottom) {
         visible[0] = bounds;
@@ -928,6 +953,26 @@ static unsigned visible_image_clips(struct ImageClip bounds, struct ImageClip vi
         visible[count++] = (struct ImageClip){cover.right, cover.top, bounds.right, cover.bottom};
     if (cover.bottom < bounds.bottom)
         visible[count++] = (struct ImageClip){bounds.left, cover.bottom, bounds.right, bounds.bottom};
+    return count;
+}
+static unsigned visible_image_clips(struct ImageClip bounds, struct ImageClip visible[IMAGE_CLIPS]) {
+    if (bounds.left >= bounds.right || bounds.top >= bounds.bottom) return 0;
+    if (!image_cover_count) {
+        visible[0]=bounds;
+        return 1;
+    }
+    unsigned count=subtract_image_cover(bounds,image_covers[0],visible);
+    for (unsigned i=1;i<image_cover_count && count;i++) {
+        struct ImageClip next[IMAGE_CLIPS+3];
+        unsigned used=0;
+        for (unsigned j=0;j<count;j++) {
+            used+=subtract_image_cover(visible[j],image_covers[i],next+used);
+            // 保留前一輪的完整區域，超過上限只多畫被遮住的像素。
+            if (used>IMAGE_CLIPS) return count;
+        }
+        for (unsigned j=0;j<used;j++) visible[j]=next[j];
+        count=used;
+    }
     return count;
 }
 static bool try_scale_bitmap(const uint32_t *source,unsigned sw,unsigned sh,
@@ -1019,13 +1064,48 @@ static __attribute__((noinline)) void blit_rgb_rows(int x, int y, int w, int h, 
         for (; i < n; ++i) out[i] = row[columns[i]] & 0xffffffu;
     }
 }
+/* 水平二倍縮放不需要索引表。放大時若裁切自同一對的後半開始，先補單點再成對輸出。 */
+static __attribute__((noinline)) void blit_rgb_pairs(int x, int y, bool half, int h, const uint32_t *src,
+                                                     unsigned sw, unsigned sh, struct ImageClip clip) {
+    int left = clip.left, top = clip.top, bottom = clip.bottom;
+    unsigned n = (unsigned)(clip.right - left);
+    forget_edges(left, top, clip.right, bottom);
+    struct ImageSamples rows = image_samples(top - y, sh, (unsigned)h);
+    unsigned origin = (unsigned)(left - x);
+    unsigned previous = ~0u;
+    for (int yy = top; yy < bottom; ++yy) {
+        unsigned sy = next_image_sample(&rows);
+        uint32_t *out = canvas + (size_t)yy * width + left;
+        if (sy == previous) {
+            memcpy(out, out - width, n * sizeof *out);
+            continue;
+        }
+        previous = sy;
+        const uint32_t *row = src + (size_t)sy * sw;
+        if (half) {
+            row += origin * 2;
+            for (unsigned i = 0; i < n; ++i) out[i] = row[2*i] & 0xffffffu;
+        } else {
+            row += origin / 2;
+            unsigned i = origin & 1;
+            if (i) out[0] = *row++ & 0xffffffu;
+            for (; i+1 < n; i += 2) out[i] = out[i+1] = *row++ & 0xffffffu;
+            if (i < n) out[i] = *row & 0xffffffu;
+        }
+    }
+}
+
 static void blit_rgb_clip(int x,int y,int w,int h,const uint32_t *src,unsigned sw,
                           unsigned sh,struct ImageClip clip) {
     if (try_scale_bitmap(src,sw,sh,x,y,w,h,clip)) {
         forget_edges(clip.left,clip.top,clip.right,clip.bottom);
         return;
     }
-    blit_rgb_rows(x,y,w,h,src,sw,sh,clip);
+    bool half = (uint64_t)(unsigned)w * 2 == sw;
+    if (half || (uint64_t)sw * 2 == (unsigned)w)
+        blit_rgb_pairs(x,y,half,h,src,sw,sh,clip);
+    else
+        blit_rgb_rows(x,y,w,h,src,sw,sh,clip);
 }
 static struct ImageClip rgb_bounds(int x, int y, int w, int h) {
     return (struct ImageClip){clamp(clamp(x, cx, cx + cw), 0, width),
@@ -1037,7 +1117,7 @@ void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *src, unsigned sw
     if (w <= 0 || h <= 0 || !sw || !sh) return;
     x += tx;
     y += ty;
-    struct ImageClip visible[4];
+    struct ImageClip visible[IMAGE_CLIPS];
     unsigned count = visible_image_clips(rgb_bounds(x, y, w, h), visible);
     for (unsigned i = 0; i < count; ++i)
         blit_rgb_clip(x, y, w, h, src, sw, sh, visible[i]);
@@ -1209,7 +1289,7 @@ static void image_blit_region(int x,int y,int w,int h,const uint32_t *pixels,uin
     if (w <= 0 || h <= 0 || !pixels || (unsigned)w > stride) return;
     x += tx;
     y += ty;
-    struct ImageClip visible[4];
+    struct ImageClip visible[IMAGE_CLIPS];
     unsigned count = visible_image_clips(rgb_bounds(x,y,w,h),visible);
     if (!count) return;
     bool indexed = retain && retain_image(pixels,pixels_count,rgba);
@@ -1250,7 +1330,7 @@ static bool image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,uns
     }
     x += tx;
     y += ty;
-    struct ImageClip clips[4];
+    struct ImageClip clips[IMAGE_CLIPS];
     unsigned count = visible_image_clips(rgb_bounds(x,y,w,h),clips);
     if (!count) return true;
     if (dma && layer && !linux_layer_dma()) {
@@ -1290,6 +1370,17 @@ static bool image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,uns
         graphics_scale_bitmap(out,columns,&scale,NULL);
     }
     return true;
+}
+void linux_image_blit_clipped(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh,
+                              int left,int top,int width_px,int height_px,bool retain) {
+    struct ImageClip bounds = rgb_bounds(tx+left,ty+top,width_px,height_px);
+    if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
+    int old_x = cx, old_y = cy, old_w = cw, old_h = ch;
+    cx = bounds.left; cy = bounds.top;
+    cw = bounds.right-cx; ch = bounds.bottom-cy;
+    if (retain) linux_image_blit_scaled(x,y,w,h,pixels,sw,sh);
+    else linux_blit_rgb(x,y,w,h,pixels,sw,sh);
+    cx = old_x; cy = old_y; cw = old_w; ch = old_h;
 }
 void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh) {
     (void)image_blit_scaled(x,y,w,h,pixels,sw,sh);
@@ -5796,6 +5887,40 @@ static bool chat_attach_file(const char *path,const char *thread) {
 static void chat_file_chosen(const char *path,void *thread) {
     chat_attach_file(path,thread);
 }
+static bool desktop_share_area(int x,int y) {
+    struct DockWorkspace area=desktop_chat_workspace(width,height);
+    if (!desktop_agent() || apps || console || details || *deleting_id || *composing ||
+        windows_desktop_showing() || screen_guard_active() || power_waiting() ||
+        x<area.x+agent_sidebar_width(area.w) || x>=area.x+area.w ||
+        y<area.y+chat_header_height(area.w) || y>=area.y+area.h) return false;
+    return true;
+}
+bool desktop_share_text(int x,int y,const char *text,bool drop) {
+    if (!desktop_share_area(x,y) || !*text) return false;
+    bool official=desktop_official_agent();
+    if (!official && (!chat_mode_enabled() || strlen(text)>=DRAFT-strlen(draft))) return false;
+    if (drop) {
+        windows_reveal_conversation();
+        if (official) terminal_agent_text(text,true);
+        else {
+            clipboard_append(draft,DRAFT,text);
+            draft_focused=true;
+            dirty=true;
+        }
+    }
+    return true;
+}
+bool desktop_share_attach(int x,int y,const char *path,bool drop) {
+    if (!desktop_share_area(x,y)) return false;
+    if (desktop_official_agent()) return !drop;
+    if (busy || recording || !online || chat_branch.pending || chat_paging.pending) return false;
+    bool image=chat_image_prompt(draft);
+    if (image && !chat_image_extension(path)) return false;
+    if (!drop) return true;
+    bool accepted=image ? chat_attach_image(path,active) : chat_attach_file(path,active);
+    if (accepted) windows_reveal_conversation();
+    return accepted;
+}
 bool desktop_chat_can_paste_file(void) {
     return (clipboard_image(NULL) || *clipboard_files.path) && chat_mode_enabled() &&
            desktop_conversation_search_allowed() && desktop_clipboard_editor()==draft &&
@@ -7077,6 +7202,20 @@ bool desktop_edit_hit(int x, int y) {
     if (hit) draft_focused = true;
     return hit;
 }
+void linux_pointer_middle(void) {
+    bool asleep = screen_saver_active();
+    screen_idle_activity(hal.millis());
+    int x = pointer_x, y = pointer_y - LINUX_STATUS_HEIGHT;
+    if (asleep || held || power_waiting() || screen_guard_active() || *deleting_id ||
+        mode_menu || screenshot_selecting() || color_meter_selecting() || y < 0 ||
+        window_fullscreen_id()!=WIN_NONE || windows_switcher_active() || windows_adjusting() ||
+        shell_menu_active() || linux_context_menu_active() || screenshot_overlay_hit(x,y,width,NULL) ||
+        smart_panel_hit(x,y,false) || linux_control_hints_blocked(x,y,width,height) ||
+        windows_minimized_at(x,y,NULL)!=WIN_NONE || window_at(x,y)!=WIN_BROWSER ||
+        file_picker_belongs_to(WIN_BROWSER)) return;
+    const struct Window *p = window_get(WIN_BROWSER);
+    browser_pointer_middle(x-p->x-2,y-p->y-36,p->w-4,p->h-40);
+}
 void linux_pointer_context(void) {
     if(screen_saver_active()){screen_idle_activity(hal.millis());return;}
     if (color_meter_selecting()) { color_meter_cancel(true); return; }
@@ -7194,6 +7333,7 @@ void desktop_release_pointer(void){
     shell_settings_cancel_scroll();
     shell_dock_drag_cancel();
     windows_cancel_move();
+    linux_share_cancel();
     files_drag_cancel();
     if (screenshot_selecting()) screenshot_cancel();
     color_meter_cancel(true);
@@ -7282,7 +7422,7 @@ void on_mouse(int dx, int dy, bool pressed) {
     }
 #ifdef AGENTICOS_LINUX
     // 前一次放開事件可能由覆蓋層接收，不能讓殘留拖曳吃掉下一次標題列按下。
-    if (click) app_view_release_pointer();
+    if (click) { linux_share_cancel(); app_view_release_pointer(); }
     if (linux_window_motion(mx, my, pressed, width, height) ||
         (click && linux_dock_drag_press(mx,my,width,height))) {
         held = pressed;
@@ -8057,6 +8197,11 @@ edit_draft:
 }
 void on_frame(char type, const char *text) {
 #ifdef AGENTICOS_LINUX
+    if (type == (char)HOST_SHARE_FRAME) {
+        if (linux_host_fullscreen_supported() && !screen_guard_active() && !screen_guard_authorizing())
+            clipboard_share_snapshot(text);
+        return;
+    }
     if (type == (char)HOST_DISPLAY_VISIBILITY_FRAME) {
         if (linux_host_fullscreen_supported()) {
             if (same(text,"hidden")) host_display_visible = false;

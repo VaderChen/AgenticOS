@@ -2633,6 +2633,30 @@ int main(int argc,char **argv) {
   draw(HEIGHT,NULL);
   window_close(WIN_WIFI);
   assert(!windows_switcher_available());
+  if (getenv("AOS_RAM_CACHE_SMOKE")) {
+    draw(800,NULL);
+    assert(shell_settings_open_page("ram-cache") && cache_page);
+    const struct Window *win = window_get(WIN_SETTINGS);
+    int width = win->w-4;
+    key(KEY_HOME);
+    key(KEY_LEFT);
+    assert(cache_choice==64);
+    for (int i=0;i<4;i++) {
+      struct ControlRect r = cache_button(width,i);
+      shell_settings_tap(r.x+5,r.y+5,width,win->h-40);
+      assert(cache_choice==(unsigned)(i+1)*64);
+    }
+    key(KEY_RIGHT);
+    assert(cache_choice==256);
+    key(KEY_LEFT);
+    assert(cache_choice==255);
+    draw(800,getenv("AOS_RAM_CACHE_SHOT"));
+    key(KEY_ESCAPE);
+    assert(!cache_page && win->open);
+    struct SettingsMatch found[4];
+    assert(shell_settings_find("ramdisk",found,4) && !strcmp(found[0].id,"ram-cache"));
+    return 0;
+  }
   if (getenv("AOS_SETTINGS_OVERVIEW_SMOKE")) {
     draw(800,NULL);
     window_open(WIN_SETTINGS);

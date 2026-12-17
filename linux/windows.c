@@ -2008,27 +2008,19 @@ bool window_content_visible(enum WinId id) {
 int windows_width(void) { return sw; }
 int windows_height(void) { return sh; }
 static void cover_window_image(const enum WinId *layers,int index,int x,int y,int w,int h) {
-  struct RectBounds largest = {0};
-  int largest_area = 0;
+  linux_image_occlusion(0,0,0,0);
+  int solid_top = theme_effect(THEME_TRANSLUCENCY) ? WINDOW_TITLE_DIVIDER+1 : WINDOW_RADIUS;
   for (int i = index + 1; i < WIN_COUNT; ++i) {
     const struct Window *front = &windows[layers[i]];
     if (!window_visible(layers[i]))
       continue;
     /* 窗框上下緣可能會混入下層色彩。只取實心視窗底色的中央帶。 */
-    int solid_top = theme_effect(THEME_TRANSLUCENCY) ? WINDOW_TITLE_DIVIDER+1 : WINDOW_RADIUS;
     struct RectBounds cover = {bound(front->x, x, x + w),
       bound(front->y + solid_top, y, y + h),
       bound(front->x + front->w, x, x + w),
       bound(front->y + front->h - WINDOW_RADIUS, y, y + h)};
-    if (cover.left >= cover.right || cover.top >= cover.bottom)
-      continue;
-    int area = (cover.right - cover.left) * (cover.bottom - cover.top);
-    if (area > largest_area) {
-      largest = cover;
-      largest_area = area;
-    }
+    linux_image_add_occlusion(cover.left,cover.top,cover.right,cover.bottom);
   }
-  linux_image_occlusion(largest.left, largest.top, largest.right, largest.bottom);
 }
 static struct ControlRect pin_button(const struct Window *p) {
   return (struct ControlRect){p->w-150,4,32,27};

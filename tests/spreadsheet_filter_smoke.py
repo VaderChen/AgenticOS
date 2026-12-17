@@ -14,12 +14,27 @@ with TemporaryDirectory() as folder:
     area = dict(sheet=0,row=1,column=1,bottom=61,right=3)
     north = dict(column=1,values=["北區"])
     blank = dict(column=2,values=[""])
+    nonblank = dict(blank,exclude=True)
+    excluded = mcp("spreadsheet_read",book,dict(filter_range=dict(area,criteria=[north,nonblank])))
+    assert [r["row"] for r in excluded["rows"]]==[i for i in range(3,62,2) if i%3]
     first = mcp("spreadsheet_read",book,dict(filter_range=dict(area,criteria=[north])))
     assert first["matches"]==30 and first["next_offset"]==28
     assert first["headers"]==["區域","狀態","業績"]
     assert first["rows"][0]==dict(row=3,cells=["北區","","6"])
     def read(**kw):
         return command("read",book,revision=revision,filter_range=dict(area,**kw))
+    assert read(criteria=[nonblank])["matches"]==40
+    assert read(criteria=[nonblank],choices=2)["choices"]==[["",20],["完成",40]]
+    assert read(criteria=[dict(nonblank,values=["","完成"])])["matches"]==0
+    assert read(criteria=[dict(blank,exclude=False)])["matches"]==20
+    command("read",book,fail=True,filter_range=dict(area,criteria=[dict(blank,exclude="true")]))
+    # 候選清單最多列出 256 項，仍應納入未列出的值。
+    extra = [dict(sheet=0,row=i,column=3,input=str(i)) for i in range(62,305)]
+    def extended(**kw):
+        return command("read",book,revision=revision,edits=extra,filter_range=dict(area,bottom=304,**kw))
+    assert extended(choices=3)["clipped"]
+    last_row = extended(criteria=[dict(column=3,values=["4","6"],exclude=True)],offset=300)
+    assert last_row["matches"]==301 and last_row["rows"][0]["row"]==304
     last = read(offset=first["next_offset"],criteria=[north])
     assert [r["row"] for r in last["rows"]]==[59,61] and last["next_offset"] is None
     assert read(criteria=[north,blank])["matches"]==10
@@ -68,6 +83,19 @@ with TemporaryDirectory() as folder:
     assert [r["row"] for r in subset("unique",criteria=[north])]==[3,5]
     for invalid in [dict(column=4,mode="unique"),dict(column=2,mode="all"),dict(column=1)]:
         command("read",book,fail=True,filter_range=dict(area,frequency=invalid))
+    # 以十萬列檢查無條件末頁與超出結果的位移。
+    large = dict(area, right=1, bottom=100001, offset=99998)
+    tail = command("read",book,revision=revision,filter_range=large)
+    assert tail["matches"]==100000 and tail["next_offset"] is None
+    assert [r["row"] for r in tail["rows"]]==[100000,100001]
+    assert not read(criteria=[north],sort=[desc],offset=31)["rows"]
+    # 主欄同值時須保留次要欄和原始列順序，包括頁面交界。
+    keys = [dict(column=1),dict(column=2,descending=True)]
+    expected = sorted(range(2,62),key=lambda i:(i%2==0,i%3==0))
+    for offset in [0,1,27,28,29,32,55,56,60]:
+        page=read(sort=keys,offset=offset)
+        assert [r["row"] for r in page["rows"]]==expected[offset:offset+28]
+    assert read(criteria=[north],frequency=dict(column=1,mode="duplicate"))["matches"]==30
     assert original==book.read_bytes()
     print("次數篩選、首筆保留、條件交集、空字串及跨頁排序通過")
     print("多欄排序、跨頁、日期、公式草稿、同值穩定與空白置後通過")

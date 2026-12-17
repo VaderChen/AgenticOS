@@ -41,4 +41,32 @@ with socket.socket(socket.AF_UNIX) as listener:
                 assert report["preferred_presentation"] == "small-icons"
             else:
                 assert "sidebar_width" not in report and "preferred_presentation" not in report
+    # 不得把舊版或不完整的回覆誤報為成功，尤其不可自動重送相對移動。
+    tab = "1234567890abcdef"
+    for direction, code, reply, valid in [
+        ("left", "L", f"v2\t{tab}\t1\t0\t2\t3", True),
+        ("right", "R", f"v2\t{tab}\t3\t1\t2\t3", True),
+        ("first", "F", f"v2\t{tab}\t1\t1\t3\t3", True),
+        ("last", "E", f"v2\t{tab}\t3\t0\t1\t3", True),
+        ("last", "E", f"v1\t{tab}\t3\t0", False),
+        ("last", "E", f"v2\t{tab}\t2\t0\t1\t3", False),
+        ("first", "F", f"v2\t{tab}\t1\t0\t1\t3", False),
+        ("left", "L", f"v2\t{tab}\t1\t0\t3\t3", False),
+        ("right", "R", f"v2\t{tab}\t3\t0\t2\t2", False),
+        ("right", "R", "v2\tfedcba0987654321\t3\t0\t2\t3", False),
+    ]:
+        args = [sys.argv[1], "--file-tabs", "move-id", tab, direction, "--json"]
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as cli:
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(5)
+                with conn.makefile("rb") as stream:
+                    assert stream.read(32) == f"Bi{code}0{tab}".encode()
+                conn.sendall(f"\0{reply}\n".encode())
+            output, error = cli.communicate(timeout=5)
+            assert (cli.returncode == 0) == valid, (direction, reply, output, error)
+            if valid:
+                assert json.loads(output)["execution_state"] == "state_verified"
+            else:
+                assert not output
 print("檔案分頁 v1、v2、v3、v4 相容性測試通過")

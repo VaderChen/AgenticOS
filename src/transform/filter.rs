@@ -28,17 +28,23 @@ pub(super) struct Predicate {
     number: Option<Decimal>,
 }
 
-impl Predicate {
-    pub(super) fn new(pointer: &str, test: Test, value: String) -> Result<Self> {
+impl Test {
+    pub(super) fn number(&self, value: &str) -> Result<Option<Decimal>> {
         use Test::*;
-        let number = match test {
+        Ok(match self {
             Eq | Ne => None,
             Contains | StartsWith | EndsWith => {
                 ensure!(!value.is_empty(), "搜尋文字不可為空");
                 None
             }
-            _ => Some(decimal(&value).context("篩選值須為十進位數字，不支援指數")?),
-        };
+            _ => Some(decimal(value).context("篩選值須為十進位數字，不支援指數")?),
+        })
+    }
+}
+
+impl Predicate {
+    pub(super) fn new(pointer: &str, test: Test, value: String) -> Result<Self> {
+        let number = test.number(&value)?;
         Ok(Self {
             path: pointer_path(pointer)?,
             test,

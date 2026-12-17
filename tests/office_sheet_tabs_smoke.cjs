@@ -135,8 +135,97 @@ async function test(browser, directory, locale) {
     await page.addScriptTag({content:await load("apps/spreadsheet/sheet.bundle.js")});
     await page.addScriptTag({content:await load("linux/webview/controls.js")});
     await ready();
+    if (process.env.OFFICE_TEST_WALK) {
+      async function jump(area) {
+        await page.fill("#address",area);
+        await page.press("#address","Enter"); await ready();
+        assert.equal(await page.inputValue("#address"),area);
+      }
+      async function step(key,r,c,area="A1:B2") {
+        await page.keyboard.press(key); await ready();
+        assert.equal(await page.inputValue("#address"),area,key);
+        assert(await cell(r,c).evaluate(el=>el===document.activeElement),key+" "+r+","+c);
+      }
+      await jump("A1:B2");
+      await step("Shift+Tab",1,1);
+      await step("Tab",0,0);
+      await step("Enter",1,0);
+      await step("Enter",0,1);
+      await step("Shift+Enter",1,0);
+      await step("Shift+Enter",0,0);
+      await page.keyboard.press("F2");
+      await page.fill("#input","=6*7");
+      await step("Tab",0,1);
+      await page.waitForFunction(()=>document.querySelector('td[data-row="0"][data-column="0"]').textContent==="42");
+      await ready();
+      assert.equal(await page.inputValue("#address"),"A1:B2");
+      await step("Tab",1,0);
+      await step("Escape",1,0,"A2");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(0,0).textContent(),"");
+      await jump("A28:B29");
+      await step("Enter",0,0,"A28:B29");
+      await step("Shift+Enter",27,0,"A28:B29");
+      await step("Escape",27,0,"A28");
+      await step("Tab",27,1,"B28");
+      assert.deepEqual(errors,[]);
+      assert.equal(await digest(source),originalHash);
+      console.log(locale+" 選區循環、編輯重算、復原、跨頁與退出選區通過");
+      return;
+    }
+    if (process.env.OFFICE_TEST_NAV) {
+      await page.click("#open");
+      await activeSheet(original);
+      await cell(2,2).click();
+      const press=async (key,value)=>{
+        await page.keyboard.press(key);
+        await ready();
+        assert.equal(await page.inputValue("#address"),value,key);
+        assert.equal(await page.evaluate(()=>document.activeElement.tagName),"TD");
+      };
+      await page.evaluate(()=>window.firstName=document.querySelector("#names option"));
+      const count=requests.length;
+      await press("PageDown","C31");
+      await press("Shift+PageDown","C31:C59");
+      await press("Shift+PageUp","C31");
+      await press("PageUp","C3");
+      assert.equal(requests.length,count+1);
+      await press("Alt+PageDown","O3");
+      await press("Alt+Shift+PageDown","O3:AA3");
+      await press("Alt+PageUp","O3");
+      await press("Alt+PageUp","C3");
+      assert.equal(requests.length,count+2);
+      assert(await page.evaluate(()=>window.firstName===document.querySelector("#names option")));
+      await page.fill("#address","XFD1048576");
+      await page.press("#address","Enter"); await ready();
+      const far=requests.length;
+      await press("PageDown","XFD1048576");
+      await press("Alt+PageDown","XFD1048576");
+      assert.equal(requests.length,far);
+      await page.keyboard.press("Shift+F11"); await activeSheet(added);
+      await cell(0,0).click();
+      await page.keyboard.press("Control+PageUp"); await activeSheet(original);
+      await page.keyboard.press("Control+PageDown"); await activeSheet(added);
+      const reads=requests.length;
+      await page.keyboard.press("Control+PageUp"); await activeSheet(original);
+      await page.keyboard.press("Control+PageDown"); await activeSheet(added);
+      assert.equal(requests.length,reads);
+      await edit(0,0,"新草稿");
+      await cell(0,0).click();
+      await page.keyboard.press("Control+PageUp"); await activeSheet(original);
+      await page.keyboard.press("Control+PageDown"); await activeSheet(added);
+      assert.equal(await cell(0,0).textContent(),"新草稿");
+      assert.deepEqual(errors,[]);
+      assert.equal(await digest(source),originalHash);
+      console.log("試算表八次翻頁兩次讀取，命名選單重用、跨頁擴選、切換工作表與草稿隔離通過");
+      return;
+    }
     if (process.env.OFFICE_TEST_TEXT) {
       await page.click("#home-tab");
+      const widths = {"zh-TW":["英數轉半形","英數轉全形"],en:["Halfwidth letters and digits","Fullwidth letters and digits"],
+        ja:["英数字を半角にする","英数字を全角にする"],ko:["영숫자 반각 변환","영숫자 전각 변환"]};
+      for (const [i,key] of ["halfwidth","fullwidth"].entries())
+        assert.equal(await page.locator("#text-transform option[value="+key+"]").textContent(),widths[locale][i]);
       await edit(0,0,"ab  Cd");
       await edit(1,0,"=1+2");
       await edit(2,0,"Straße");
@@ -158,6 +247,13 @@ async function test(browser, directory, locale) {
       await page.keyboard.press("Control+y"); await ready();
       assert.equal(await cell(2,0).textContent(),"STRASSE");
       await page.selectOption("#text-transform","compact"); await ready();
+      assert.equal(await cell(0,0).textContent(),"AB CD");
+      await page.selectOption("#text-transform","proper"); await ready();
+      assert.equal(await cell(0,0).textContent(),"Ab Cd");
+      assert.equal(await cell(1,0).textContent(),"3");
+      await page.keyboard.press("Control+z"); await ready();
+      assert.equal(await cell(0,0).textContent(),"AB CD");
+      await page.selectOption("#text-transform","clean"); await ready();
       assert.equal(await cell(0,0).textContent(),"AB CD");
       await edit(0,1,"'42");
       await edit(1,1,"=SUM(B1:B1)");

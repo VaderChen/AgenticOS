@@ -120,6 +120,7 @@ static const struct {
   [SETTINGS_CONNECTIONS] = {"connectivity", T_settings_connectivity, SETTING_ROWS(
     SETTING(WIN_WIFI,IC_WIFI,"wifi wi-fi wlan ethernet dns 無線 有線 網路基地台 無線LAN ネットワーク 와이파이 이더넷"),
     SETTING(WIN_BLUETOOTH,IC_BLUETOOTH,"bluetooth pair devices 藍芽 配對 ペアリング 페어링"),
+    {{WIN_NONE,IC_SEND},0,"airdrop",NULL,"AirDrop drop share 分享 傳送 接收 藍牙 共有 공유"},
     SETTING(WIN_PROVIDER,IC_CHAT,"ai api llm model openai claude 模型 金鑰 プロバイダー 모델 공급자"),
     {{WIN_NONE,IC_MONITOR},T_settings_ipmi,"ipmi",NULL,"bmc sensor server management 伺服器 遠端管理"},
     {{WIN_NONE,IC_MONITOR},T_settings_redfish,"redfish",NULL,"bmc sensor server management 伺服器 遠端管理"})},
@@ -145,6 +146,7 @@ static const struct {
     SETTING(WIN_VAULT,IC_LOCK,"vault credential password ssh 憑證 密碼 金庫 資格情報 자격 증명"),
     SETTING(WIN_USAGE,IC_USAGE,"usage tokens quota 用量 額度 トークン 사용량"),
     SETTING(WIN_MEMORY,IC_BOOKMARK,"global memory remember notes preferences 全局記憶 全域記憶 共通メモリ 전역 기억"),
+    {{WIN_NONE,IC_DISK},T_settings_ram_cache,"ram-cache",NULL,"ram disk ramdisk tmpfs cache 暫存快取 記憶體磁碟 ラムディスク 램디스크"},
     SETTING(WIN_TIME,IC_TIME,"date time clock timezone timer 時區 時鐘 計時器 タイムゾーン 시간대"),
     SETTING(WIN_DEVELOPMENT,IC_CONSOLE,"developer sdk gcc rust cargo compiler 編譯器 開發套件 コンパイラ 컴파일러"),
     SETTING(WIN_STARTUP_APPS,IC_APPS,"startup apps login items open at login 登入項目 開機啟動 自動開啟 ログイン項目 시작 앱"),
@@ -797,10 +799,12 @@ bool shell_menu_hover(int x,int y,int height) {
   return true;
 }
 
+#include "airdrop-settings.inc"
 static void bmc_health_tick(uint64_t now);
 static void settings_scroll_tick(uint64_t now);
 void shell_menu_tick(uint64_t now) {
   if (menu.open && scroll_bar_tick(&menu.scroll,now)) desktop_invalidate();
+  drop_tick(now);
   settings_scroll_tick(now);
   bmc_health_tick(now);
 }
@@ -1146,6 +1150,7 @@ static void bmc_toggle(const struct SettingsEntry *entry,const char *flag) {
 }
 
 static const char *setting_title(const struct SettingsEntry *entry) {
+  if (entry->key && !strcmp(entry->key,"airdrop")) return "AirDrop";
   return entry->title ? tr(entry->title) : window_title(entry->panel.id);
 }
 static const char *setting_key(const struct SettingsEntry *entry) {
@@ -1396,10 +1401,18 @@ static void about_draw(int w,int h) {
   }
 }
 static const char *settings_dock_name(void);
+#include "ram-cache-view.inc"
 static const char *settings_summary(const struct SettingsEntry *entry,int policy,struct DesktopIndicators state,
                                     char *out,size_t cap) {
   switch (entry->panel.id) {
   case WIN_NONE: {
+    if (entry->key && !strcmp(entry->key,"airdrop")) return drop_text(drop.mode);
+    if (entry->title==T_settings_ram_cache) {
+      unsigned limit = ram_usage().limit;
+      if (!limit) return tr(T_ram_cache_missing);
+      snprintf(out,cap,"%u MiB",limit);
+      return out;
+    }
     unsigned port = bmc_requested_port(policy,entry);
     if (!port) return tr(T_settings_listener_invalid);
     snprintf(out,cap,tr(T_settings_port_detail),port);
@@ -1483,6 +1496,8 @@ static void settings_footer(int w,int h,struct DesktopIndicators state) {
 }
 void shell_settings_draw(enum WinId id,int w,int h) {
   if (id==WIN_ABOUT) { about_draw(w,h); return; }
+  if (drop.page) {drop_draw(w);return;}
+  if (cache_page) { cache_draw(w); return; }
   if (port_entry) {
     control_detail_title(12,w-12,setting_title(port_entry),T_back);
     struct SettingsLayout layout = bmc_detail_layout(w,h);
@@ -1605,9 +1620,23 @@ void shell_settings_draw(enum WinId id,int w,int h) {
 }
 static bool open_setting(int group,int row) {
   port_entry = NULL;
+  drop.page=false;
+  cache_page = false;
   settings_focus_group = group;
   settings_focus_row = row < settings[group].count ? row : 0;
   const struct SettingsEntry *entry = setting_entry(group,row);
+  if(entry->key && !strcmp(entry->key,"airdrop")) {
+    linux_open_panel(WIN_SETTINGS);shell_settings_cancel_scroll();
+    drop.page=true;drop.choice=drop.mode;desktop_invalidate();return true;
+  }
+  if (entry->title==T_settings_ram_cache) {
+    linux_open_panel(WIN_SETTINGS);
+    shell_settings_cancel_scroll();
+    settings_reveal_focus();
+    cache_page=true;
+    cache_choose(ram_usage().limit);
+    return true;
+  }
   if (group == SETTINGS_INTERACTION && entry->panel.id == WIN_INPUT) {
     int page = row-settings[group].count;
     return linux_open_keyboard(page < 0 ? KEYBOARD_INPUT : (enum KeyboardPage)page);
@@ -1655,6 +1684,8 @@ static void bmc_activate_point(struct SettingsLayout layout,int x,int y) {
   desktop_invalidate();
 }
 void shell_settings_tap(int x,int y,int w,int h) {
+  if (drop.page) {drop_tap(x,y,w);return;}
+  if (cache_page) { cache_tap(x,y,w); return; }
   if (port_entry) {
     if (control_contains(control_detail_back(12),x,y)) {
       shell_settings_cancel_scroll();
@@ -1714,6 +1745,7 @@ bool shell_settings_motion(int x,int y,int w,int h,bool down) {
   return true;
 }
 void shell_settings_scroll(int x,int y,int w,int h,int lines) {
+  if (cache_page || drop.page) return;
   if (settings_press.active || settings_scroll.dragging) return;
   struct SettingsLayout layout = port_entry ? bmc_detail_layout(w,h) : settings_layout(w,h);
   size_t first = port_entry ? port_scope_offset : settings_offset;
@@ -1721,6 +1753,7 @@ void shell_settings_scroll(int x,int y,int w,int h,int lines) {
     settings_scroll_to(scroll_step(first,layout.bar.last,lines*layout.grid.row));
 }
 void shell_settings_hover(int x,int y,int w,int h) {
+  if (cache_page || drop.page) return;
   struct SettingsLayout layout = port_entry ? bmc_detail_layout(w,h) : settings_layout(w,h);
   if (scroll_bar_hover(layout.bar,&settings_scroll,x,y,hal.millis()))
     desktop_invalidate();
@@ -1732,6 +1765,17 @@ static void settings_scroll_tick(uint64_t now) {
     desktop_invalidate();
 }
 bool shell_settings_key(unsigned key,bool down,bool reverse) {
+  if (drop.page) {
+    if (!down) return true;
+    if (key==KEY_ESCAPE) {drop_answer(false,hal.millis());drop.page=false;}
+    else if (!drop.question) {
+      if (key==KEY_LEFT && drop.choice>0) --drop.choice;
+      if (key==KEY_RIGHT && drop.choice<2) ++drop.choice;
+      if (key==KEY_ENTER) drop_mode(drop.choice,hal.millis());
+    }
+    desktop_invalidate();return true;
+  }
+  if (cache_page) { if (down) cache_key(key); return true; }
   if (port_entry) {
     if (!down) return true;
     static const unsigned pad[] = {KEY_KP_0,KEY_KP_1,KEY_KP_2,KEY_KP_3,KEY_KP_4,
@@ -1808,6 +1852,8 @@ bool shell_settings_key(unsigned key,bool down,bool reverse) {
 
 static const char *open_setting_page(const char *id) {
   if (!strcmp(id,window_key(WIN_SETTINGS))) {
+    drop.page=false;
+    cache_page=false;
     port_entry = NULL;
     linux_open_panel(WIN_SETTINGS);
     return "ok\n";

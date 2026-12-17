@@ -58,3 +58,40 @@ for deferred in (False, True):
     for key in hidden:
         assert replies["read:"+key]["error"]["code"] == -32002
 print(f"通過直接與按需查詢、權限篩選及管線測試。{len(tools)} 項工具，完整目錄 {len(catalog)} 位元組，名稱清單 {len(names)} 位元組。")
+
+# 同一次查詢重複工具與 CLI 別名只需傳送一份規格，不回顯拒絕的名稱。
+method = "agenticos/describeTools"
+secret = "hidden-private-query"
+requested = ["cli.text_stats", "calculate", "desktop.local_time", secret, "text_stats",
+             "cli.calculate", "text_lines", "agenticos.call", "system.offline"]
+expected = dict(next_offset=None,indexes=[0, None, 1, None, 0, None, None, None, None],
+                tools=[tools["text_stats"], tools["desktop.local_time"]],
+                transformable=["text_stats"])
+invalid = [{"names":[]}, {"names": ["text_stats"]*17}, {"names": [""]},
+           {"names": ["a"*65]}, {"names": [False]}, {"names": ["text_stats"], "execute":True}]
+for deferred in (False, True):
+    flags = ["--allow", "text_stats,calculate,desktop.local_time,system.offline", "--deny", "calculate"]
+    if deferred:
+        flags.append("--defer-tools")
+    command = [*cli, "--describe-batch", *flags]
+    payload = dict(names=requested)
+    assert json.loads(subprocess.check_output(command, input=json.dumps(payload).encode())) == expected
+    for params in invalid:
+        failure = subprocess.run(command, input=json.dumps(params).encode(), capture_output=True)
+        assert failure.returncode and not failure.stdout
+    for parallel in (False, True):
+        options = flags + (["--parallel-queries"] if parallel else [])
+        messages = [dict(id=1,method="initialize",params={"protocolVersion":"2025-11-25"}),
+                    dict(method="notifications/initialized")]
+        groups = [payload, dict(names=["text_stats"]*16), *invalid]
+        messages.extend(dict(id=i,method=method,params=p) for i,p in enumerate(groups,2))
+        wire = "".join(json.dumps(dict(m,jsonrpc="2.0"))+"\n" for m in messages)
+        raw = subprocess.check_output([binary,"--mcp",*options],input=wire,text=True,timeout=15)
+        assert secret not in raw
+        answers = {r["id"]:r for r in map(json.loads,raw.splitlines())}
+        assert answers[1]["result"]["capabilities"]["experimental"][method]["maxNames"]==16
+        assert answers[2]["result"]==expected
+        assert answers[3]["result"]==dict(next_offset=None,tools=[tools["text_stats"]], indexes=[0]*16,
+                                          transformable=["text_stats"])
+        assert all(answers[i]["error"]["code"]==-32602 for i in range(4,4+len(invalid)))
+print("批次規格查詢、重複索引、未授權與離線工具、筆數限制及平行模式通過。")

@@ -349,7 +349,7 @@ static bool add_helper_group(gid_t gpu) {
   return ok;
 }
 static pid_t start_helper_group(const char *path, char *const args[], int *output,
-                               bool merge_errors, bool system,int input,gid_t gpu,int channel) {
+                               bool merge_errors, bool system,int input,gid_t gpu,int channel,int cache) {
   // 監視器以獨立環境執行，只繼承並行設定，不傳遞其他桌面環境變數。
   char dispatch_limit[64];
   char *dispatch_env = NULL;
@@ -381,6 +381,10 @@ static pid_t start_helper_group(const char *path, char *const args[], int *outpu
     if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() == 1 || chdir(system ? "/" : u->pw_dir))
       _exit(126);
     char home[512];
+    if (cache >= 3 && !fcntl(cache,F_SETFD,0)) {
+      snprintf(dispatch_limit,sizeof dispatch_limit,"AGENTICOS_OFFICE_CACHE_FD=%d",cache);
+      dispatch_env = dispatch_limit;
+    }
     snprintf(home, sizeof home, "HOME=%s", u->pw_dir);
     char *env[] = {home, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
                    dispatch_env, NULL};
@@ -398,19 +402,22 @@ static pid_t start_helper_group(const char *path, char *const args[], int *outpu
 }
 static pid_t start_helper(const char *path,char *const args[],int *output,
                           bool merge_errors,bool system,int input) {
-  return start_helper_group(path,args,output,merge_errors,system,input,0,-1);
+  return start_helper_group(path,args,output,merge_errors,system,input,0,-1,-1);
 }
 pid_t desktop_start_helper(const char *path, char *const args[], int *output, bool merge_errors) {
   return start_helper(path,args,output,merge_errors,false,-1);
 }
+pid_t desktop_start_office_read(char *const args[],int *output,int cache) {
+  return start_helper_group("/opt/agenticos/agenticos",args,output,false,false,-1,0,-1,cache);
+}
 pid_t desktop_start_reply_follower(char *const args[],int channel) {
-  return start_helper_group("/opt/agenticos/agenticos",args,NULL,false,true,-1,0,channel);
+  return start_helper_group("/opt/agenticos/agenticos",args,NULL,false,true,-1,0,channel,-1);
 }
 pid_t desktop_start_wallpaper_nvdec(char *const args[],int *output) {
   struct stat device;
   if (lstat("/dev/nvidiactl",&device) || !S_ISCHR(device.st_mode) || !device.st_gid) return -1;
   return start_helper_group("/usr/local/libexec/agenticos-wallpaper-nvidia",args,output,
-                            false,false,-1,device.st_gid,-1);
+                            false,false,-1,device.st_gid,-1,-1);
 }
 pid_t desktop_set_power_profile(const char *source,const char *mode,int *output) {
   char *args[] = {"agenticos-monitor","power-profile","set",(char *)source,(char *)mode,"--ui",NULL};
@@ -488,7 +495,7 @@ pid_t monitor_start_cli(char *const args[], int *output) {
   struct stat device;
   if (gpu_query && !lstat("/dev/nvidiactl",&device) && S_ISCHR(device.st_mode) &&
       device.st_uid==0 && device.st_gid)
-    return start_helper_group(MONITOR_CLI_PATH,args,output,true,false,-1,device.st_gid,-1);
+    return start_helper_group(MONITOR_CLI_PATH,args,output,true,false,-1,device.st_gid,-1,-1);
   return desktop_start_helper(MONITOR_CLI_PATH, args, output, true);
 }
 bool monitor_local_snapshot(char *out, size_t cap) {

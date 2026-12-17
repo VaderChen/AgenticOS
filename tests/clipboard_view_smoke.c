@@ -25,6 +25,10 @@ static void check_join(void) {
   clipboard_view_key(KEY_UP,true,false,h);
   clipboard_view_key(KEY_F8,true,false,h);
   assert(view.picked==2 && view.bytes==strlen("筆記 C\n筆記 B"));
+  struct ControlRect line=list_view_row(rows(w,h),1);
+  assert(clipboard_view_share(line.x+42,line.y+10,w,h,buffer) && !strcmp(buffer,"筆記 C\n筆記 B"));
+  assert(clipboard_paste(buffer) && !strcmp(buffer,"筆記 C"));
+  assert(!clipboard_view_share(pick.x+10,pick.y+10,w,h,buffer));
   clipboard_view_key(KEY_F8,true,false,h);
   assert(view.picked==1 && view.bytes==strlen("筆記 C"));
   strcpy(view.query,"A");
@@ -57,6 +61,7 @@ static void check_join(void) {
   clipboard_view_key(KEY_DOWN,true,false,h);
   clipboard_view_key(KEY_F8,true,false,h);
   assert(view.bytes==CLIPBOARD_CAPACITY+3);
+  assert(!clipboard_view_share(line.x+42,line.y+10,w,h,buffer));
   clipboard_view_key(KEY_ENTER,true,false,h);
   clipboard_view_draw(320,h);
   assert(view.copy_failed && view.picked==2 && clipboard_paste(buffer) && !strcmp(buffer,"字"));
@@ -79,14 +84,14 @@ static void check_join(void) {
 }
 static void check_filter(void) {
   const int w=480,h=370;
-  clipboard_view_filter(true);
-  assert(!clipboard_history_enabled() && !view.pinned_only);
+  clipboard_view_filter(CLIP_PINNED);
+  assert(!clipboard_history_enabled() && view.scope==CLIP_ALL);
   sample();
   clipboard_view_draw(w,h);
-  assert(view.count==3 && !view.pinned_only);
+  assert(view.count==3 && view.scope==CLIP_ALL);
   strcpy(view.query,"筆記");
   assert(clipboard_view_key(KEY_F7,true,false,h));
-  assert(view.count==2 && view.pinned_only && !strcmp(view.query,"筆記"));
+  assert(view.count==2 && view.scope==CLIP_PINNED && !strcmp(view.query,"筆記"));
   clipboard_view_draw(w,h);
   assert(!can_clear_unpinned());
   struct ControlRect clear=history_action(w,CLEAR_HISTORY);
@@ -95,13 +100,22 @@ static void check_filter(void) {
   strcpy(view.query,"C");
   update_results();
   assert(!view.count);
-  struct ControlRect all=control_segment(scope_bar(w),0,2);
+  struct ControlRect loose=control_segment(scope_bar(w),CLIP_UNPINNED,CLIP_SCOPE_COUNT);
+  clipboard_view_tap(loose.x+2,loose.y+2,w,h);
+  assert(view.scope==CLIP_UNPINNED && view.count==1 && view.matches[0].index==2);
+  assert(!strcmp(view.query,"C") && !can_clear_unpinned());
+  clipboard_view_draw(360,h);
+  clipboard_view_tap(clear.x+4,clear.y+4,w,h);
+  assert(clipboard_history_count()==3);
+  assert(clipboard_view_key(KEY_F7,true,true,h));
+  assert(view.scope==CLIP_PINNED && !view.count);
+  struct ControlRect all=control_segment(scope_bar(w),CLIP_ALL,CLIP_SCOPE_COUNT);
   clipboard_view_tap(all.x+2,all.y+2,w,h);
-  assert(!view.pinned_only && view.count==1 && view.matches[0].index==2);
+  assert(view.scope==CLIP_ALL && view.count==1 && view.matches[0].index==2);
   view.query[0]=0;
-  struct ControlRect pins=control_segment(scope_bar(w),1,2);
+  struct ControlRect pins=control_segment(scope_bar(w),CLIP_PINNED,CLIP_SCOPE_COUNT);
   clipboard_view_tap(pins.x+2,pins.y+2,w,h);
-  assert(view.count==2 && view.pinned_only);
+  assert(view.count==2 && view.scope==CLIP_PINNED);
   clipboard_view_key(KEY_DOWN,true,false,h);
   clipboard_view_key(KEY_F6,true,false,h);
   assert(view.count==1 && view.selected==0 && clipboard_history_count()==3);
@@ -111,9 +125,13 @@ static void check_filter(void) {
   clipboard_view_key(KEY_DELETE,true,false,h);
   assert(clipboard_history_count()==3);
   clipboard_view_key(KEY_F7,true,false,h);
-  assert(view.count==3);
+  assert(view.scope==CLIP_UNPINNED && view.count==3);
+  clipboard_view_key(KEY_F6,true,false,h);
+  assert(view.count==2 && view.matches[0].index==1 && clipboard_history_pinned_count()==1);
+  clipboard_view_key(KEY_F7,true,false,h);
+  assert(view.scope==CLIP_ALL && view.count==3);
   clipboard_view_close();
-  assert(!view.pinned_only && !view.query[0]);
+  assert(view.scope==CLIP_ALL && !view.query[0]);
   clipboard_history_enable(false);
 }
 int main(int argc,char **argv) {
@@ -137,10 +155,10 @@ int main(int argc,char **argv) {
   for (;;) {
     desktop_open_waiters(fds);
     assert(poll(fds,DESKTOP_OPEN_FDS,30000)>0);
-    bool before=view.pinned_only;
+    enum ClipboardScope before=view.scope;
     desktop_open_poll(fds,hal.millis(),strcmp(argv[1],"locked")!=0);
-    if (before!=view.pinned_only) {
-      puts(view.pinned_only?"pinned":"all");
+    if (before!=view.scope) {
+      puts(view.scope==CLIP_PINNED?"pinned":view.scope==CLIP_UNPINNED?"unpinned":"all");
       fflush(stdout);
     }
   }

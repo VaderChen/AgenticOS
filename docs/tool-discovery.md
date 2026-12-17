@@ -2,6 +2,8 @@
 
 在工具目錄、`agenticos --find-tools`、本機 Agent 的 `find_tools` 和 `list_tools`，以及延遲載入的 MCP 入口 `agenticos.search`，都能用相同查詢篩選工具。工具是否可用仍取決於目前的系統、桌面狀態與連線權限。
 
+輸入法停在全形模式時，工具搜尋也接受全形英數、空格與查詢符號。例如 `ｂｒｉｅｆ：ｆｉｒｓｔ：ｃｌｉ．ｊｓｏｎ＿ｋｅｙｓ｜計算機` 和 `brief:first:cli.json_keys|計算機` 會依序查找 JSON 鍵名和計算機工具。分頁保留原查詢。實際呼叫請使用結果中的工具名稱，參數內容與權限清單會保留原值。
+
 | 想做的事 | 查詢 |
 |---|---|
 | 查看 JSON 工具的所有操作 | `app:development.json` |
@@ -49,6 +51,15 @@ agenticos --find-tools 'desktop:is:core' --json
 
 ## 依工具名稱或多語描述搜尋
 
+若想改試其他工具，使用 `exclude:` 排除已嘗試的短名稱。它與 `name:` 共用下列格式，兩者各可使用一次，排除條件優先。排除只影響這次搜尋與候選提示，不會更動呼叫權限。先篩選再排名與分頁，`task_offsets` 也會依剩餘候選重新計算。
+
+```sh
+agenticos --find-tools 'app:development.json exclude:json_tools,json_pointer' --limit 3
+agenticos --find-tools 'exclude:json_tools multi:app:development.json | app:development.table exclude:table_join' --json
+```
+
+第一行從 JSON 工具中略過兩個已試過的操作。第二行對所有分項排除 `json_tools`，另對表格分項排除 `table_join`。
+
 用 `name:json_*` 找出短名稱以 `json_` 開頭的工具。可省略星號做完整比對，也能用一個星號表示零個以上的字元，如 `name:*_total`、`name:json_*keys`。命名空間另放在最前面，例如 `cli:name:json_* app:JSON 工具 param:mode=sort`。一次可在同一個 `name:` 後列出最多 16 個條件，以逗號分隔，中間不加空白。每項最多一個星號，不能只填星號。若有空項或格式錯誤，整次查詢回傳空清單。
 
 例如 Agent 要讀取 JSON 鍵名和查詢指定欄位，可一次取得兩個工具的參數。
@@ -73,6 +84,19 @@ agenticos --find-tools '- [x] 計算機
 ```
 
 上述查詢的 `task_offsets` 為 `[null, 0, 1, 0]`。已勾選的 `[x]` 或 `[X]` 會略過搜尋並保留位置。兩個文字統計項目指向同一個工具。MCP 的 `desktop.find_tools`、`desktop.list_tools` 和按需模式的 `agenticos.search` 可以把同樣的多行字串放進 `query`。每項仍受該連線的工具權限限制。
+
+多行清單也可以先指定命名空間、套件及篩選條件。使用 `first:` 只取每個項目的首選，使用 `multi:` 或省略模式則交錯列出候選。例如只搜尋 JSON 工具的操作。
+
+```sh
+agenticos --find-tools 'cli:app:development.json first:
+- [x] cli.json_pointer
+- [ ] list keys
+- cli.table_join
+- cli.json_tools
+- cli.json_keys' --json
+```
+
+這份清單的 `task_offsets` 是 `[null, 0, null, 1, 0]`。第一項已完成，第三項屬於其他套件。第二項與第五項都指向 `json_keys`。翻頁時每個位置都以完整結果為準。
 
 單行輸入可用 `multi:` 加上最多六個分項，以 `|` 分隔。每個分項可指定自己的應用程式、參數或工具名稱。放在 `multi:` 前面的篩選條件對整批生效。
 
@@ -121,3 +145,21 @@ MCP 用戶端可用 `resources/templates/list` 找到 `agenticos://mcp/tools/{na
 ```
 
 將回覆的 `result.contents[0].text` 解析成 JSON，即可取得和 `tools/list` 相同的名稱、說明及輸入結構。按需模式只列出 `agenticos.search` 和 `agenticos.call`，也可按名稱讀取搜尋結果中允許的工具定義。服務會重新確認工具是否可用，未授權、已離線或不存在的工具一律回傳 `-32002`。
+
+## 一次取得多個工具定義
+
+已知多步任務要用哪些工具時，可以一次查詢 1 至 16 個名稱。每個名稱限 1 至 64 個位元組。CLI 工具可省略 `cli.`，桌面與系統工具須保留 `desktop.` 或 `system.`。
+
+```sh
+printf '%s\n' '{"names":["json_tools","cli.json_tools","calculate","text_stats"]}' | agenticos --local-tool --describe-batch --allow json_tools,text_stats
+```
+
+這次會收到兩份工具定義，`indexes` 為 `[0,0,null,1]`。依輸入順序讀取索引即可找到當頁 `tools` 中對應的定義。重複名稱共用一份定義，未授權、不存在或目前不可用的項目回傳 `null`。`transformable` 列出可套用轉換步驟的工具。查詢沿用現有權限，只讀取定義。執行前可再用 [批次預檢](mcp-preflight.md) 核對參數。
+
+MCP 用戶端可從 `initialize` 回覆的 `result.capabilities.experimental["agenticos/describeTools"].maxNames` 確認支援程度，再呼叫 `agenticos/describeTools`，將上述 JSON 放入 `params`。使用按需模式的標準 MCP 用戶端也可以直接呼叫搜尋工具。
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"agenticos.search","arguments":{"query":"","names":["json_tools","cli.json_tools","text_stats"]}}}
+```
+
+按需搜尋預設每頁三筆，可由伺服器的 `--page-size` 調整，請求的 `limit` 可再縮小頁面。保留原始名稱陣列，將回覆的 `next_offset` 傳入下一次的 `offset`，直到收到 `null`。分頁依輸入位置計算，每頁索引從零開始。

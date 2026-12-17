@@ -3,7 +3,11 @@ use super::{pointer_path, scalar};
 use crate::table_tools::{Decimal, decimal};
 use anyhow::{Context, Result, ensure};
 use serde_json::value::RawValue;
-use std::{borrow::Cow, cmp::Reverse, collections::BinaryHeap};
+use std::{
+    borrow::Cow,
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+};
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Key<'a> {
@@ -17,6 +21,16 @@ enum Order<'a> {
     Desc(Reverse<Key<'a>>),
 }
 
+type Heap<'a> = BinaryHeap<(Order<'a>, usize, &'a str)>;
+
+#[derive(Default)]
+struct Partitions<'a> {
+    path: Vec<String>,
+    indices: HashMap<Cow<'a, str>, usize>,
+    heaps: Vec<Heap<'a>>,
+    retained: usize,
+}
+
 pub(super) struct Rank<'a> {
     path: Vec<String>,
     limit: usize,
@@ -24,12 +38,18 @@ pub(super) struct Rank<'a> {
     text: bool,
     seen: usize,
     // 堆頂是最先淘汰的列。只反轉排序鍵，跨 JSONL 陣列的同分列也依抵達順序保留。
-    heap: BinaryHeap<(Order<'a>, usize, &'a str)>,
+    heap: Heap<'a>,
+    partitions: Option<Box<Partitions<'a>>>,
 }
 
 impl<'a> Rank<'a> {
-    pub(super) fn new(pointer: &str, limit: usize, ascending: bool, text: bool) -> Result<Self> {
-        ensure!((1..=4096).contains(&limit), "排名筆數須介於 1 到 4096");
+    pub(super) fn new(
+        pointer: &str,
+        limit: usize,
+        ascending: bool,
+        text: bool,
+        group_pointer: Option<&str>,
+    ) -> Result<Self> {
         Ok(Self {
             path: pointer_path(pointer)?,
             limit,
@@ -37,6 +57,13 @@ impl<'a> Rank<'a> {
             text,
             seen: 0,
             heap: BinaryHeap::new(),
+            partitions: match group_pointer {
+                Some(path) => Some(Box::new(Partitions {
+                    path: pointer_path(path)?,
+                    ..Default::default()
+                })),
+                None => None,
+            },
         })
     }
 
@@ -54,9 +81,26 @@ impl<'a> Rank<'a> {
         };
         let candidate = (order, self.seen, row.get());
         self.seen += 1;
-        if self.heap.len() < self.limit {
-            self.heap.push(candidate);
-        } else if let Some(mut worst) = self.heap.peek_mut() {
+        let heap = if let Some(groups) = &mut self.partitions {
+            let raw = super::lookup(row, &groups.path)?;
+            ensure!(!raw.starts_with(['{', '[']), "排名分組欄位須為純量");
+            let key = super::group::scalar_key(raw)?;
+            let index = *groups.indices.entry(key).or_insert_with(|| {
+                groups.heaps.push(Heap::new());
+                groups.heaps.len() - 1
+            });
+            let heap = &mut groups.heaps[index];
+            if heap.len() < self.limit {
+                ensure!(groups.retained < 4096, "分組排名合計超過 4096 筆");
+                groups.retained += 1;
+            }
+            heap
+        } else {
+            &mut self.heap
+        };
+        if heap.len() < self.limit {
+            heap.push(candidate);
+        } else if let Some(mut worst) = heap.peek_mut() {
             if candidate < *worst {
                 *worst = candidate;
             }
@@ -65,7 +109,17 @@ impl<'a> Rank<'a> {
     }
 
     pub(super) fn write(self, out: &mut String) {
-        for (_, _, row) in self.heap.into_sorted_vec() {
+        if let Some(groups) = self.partitions {
+            for heap in groups.heaps {
+                Self::write_heap(heap, out);
+            }
+        } else {
+            Self::write_heap(self.heap, out);
+        }
+    }
+
+    fn write_heap(heap: Heap<'a>, out: &mut String) {
+        for (_, _, row) in heap.into_sorted_vec() {
             if out.len() > 1 {
                 out.push(',');
             }

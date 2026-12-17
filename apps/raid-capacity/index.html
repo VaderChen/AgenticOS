@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>磁碟陣列容量</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:14px/1.45 system-ui,sans-serif;--blue:var(--aos-accent,#1769c8);--line:var(--aos-border,#ccd8e4);--paper:var(--aos-surface,#fff);--muted:var(--aos-secondary,#506379);color:var(--aos-text,#172c40);background:var(--aos-canvas,#f4f8fc);font-variant-numeric:tabular-nums}
+*{box-sizing:border-box;min-width:0}body,h1,p{margin:0}main{max-width:960px;margin:auto;padding:16px}
+header,footer,#legend,#total{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1{font-size:21px;margin-right:auto}
+button,input,select,textarea{font:inherit;background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+input,select,textarea{width:100%}button,select{cursor:pointer}button:hover{border-color:var(--blue)}:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+section{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
+#inputs{display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr;gap:12px;align-items:end}
+label{display:grid;gap:4px}label,small,footer,#legend,#hint{color:var(--muted)}
+#total{justify-content:space-between;padding-bottom:12px}#total strong{font-size:17px}
+#legend span:before{content:"";display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:3px;background:var(--c)}
+.data{--c:var(--blue)}.mirror{--c:#218878}.reserve{--c:#9daec2}
+article{border-top:1px solid var(--line);display:grid;grid-template-columns:85px 1fr minmax(130px,auto);gap:12px;align-items:center;padding:8px 0}
+article>div:last-child{text-align:right;overflow-wrap:anywhere}article small{display:block;font-size:13px}
+.track{display:flex;overflow:hidden;height:12px;border-radius:5px}.track span{background:var(--c)}
+.reason{grid-column:2/-1;text-align:right;color:var(--muted)}
+#hint{font-size:13px;border-top:1px solid var(--line);padding-top:9px}#copy{background:var(--blue);color:white;border-color:transparent;margin-left:auto}button:disabled{opacity:.5;cursor:default}
+[aria-invalid=true]{border-color:#ce5142}[hidden]{display:none}
+@media(min-width:581px) and (max-height:660px){section{padding:12px;margin:9px 0}article{padding:6px 0}}
+@media(max-width:580px){main{padding:10px}#inputs{grid-template-columns:1fr 1fr}article{grid-template-columns:72px 1fr;gap:6px}.track{grid-row:2;grid-column:1/-1}#legend{gap:7px;font-size:13px}}
+#groups{display:contents}.group{display:grid;grid-column:1/-1;grid-template-columns:1.4fr 1fr 1fr 1fr;gap:12px;align-items:center}
+.group button{color:var(--muted)}.unused{--c:#dc912d}#allocation{font-size:13px;padding:0 0 8px;color:var(--muted)}
+#allocation,#total strong{overflow-wrap:anywhere}
+@media(max-width:580px){.group{grid-template-columns:1fr 1fr;border-top:1px solid var(--line);padding-top:10px}.group button{grid-column:2;grid-row:2}.group label{display:grid}.group output{display:none}header{gap:6px}}
+@media(min-width:581px){
+ #inputs:has(.group),.group{grid-template-columns:1.4fr 1fr 1fr 1fr 36px}
+ .group label>span{display:none}.group output{color:var(--muted);padding-left:10px}
+ .group button{padding:5px 0;font-size:18px}
+}
+@media(min-width:581px) and (max-height:680px){main{padding:10px 14px}article{padding:4px 0}#inputs{row-gap:6px}#total{padding-bottom:5px}}
+#parity{width:auto;max-width:100%}
+</style></head>
+<body><main><header><h1></h1><select id="parity"></select><button id="add"></button><button id="reset"></button></header>
+<section id="inputs">
+<label><span></span><input id="size" inputmode="decimal" value="4"></label>
+<label><span></span><select id="unit"><option>GB</option><option selected>TB</option><option>GiB</option><option>TiB</option></select></label>
+<label><span></span><input id="drives" inputmode="numeric" value="5"></label>
+<label><span></span><input id="spares" inputmode="numeric" value="1"></label>
+<div id="groups"></div></section>
+<section id="panel"><div id="total"><strong></strong><div id="legend"><span class="data"></span><span class="mirror"></span><span class="reserve"></span><span class="unused" hidden></span></div></div>
+<p id="allocation" hidden></p><div id="rows"></div><p id="hint"></p></section>
+<footer><span id="status" role="status"></span><button id="copy"></button></footer>
+<textarea id="fallback" hidden readonly rows="6"></textarea></main></body></html>

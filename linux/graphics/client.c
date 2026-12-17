@@ -301,7 +301,14 @@ static void launch(char *const args[], int socket, int memory) {
     close(nullfd);
   if (fcntl(socket, F_SETFD, 0) || fcntl(memory, F_SETFD, 0))
     _exit(2);
-  char *env[] = {"PATH=/usr/bin:/bin", NULL};
+  char *env[] = {"PATH=/usr/bin:/bin", NULL, NULL, NULL};
+  struct statfs fs;
+  const char *cache = "/run/.agenticos-cache/root";
+  if (!statfs(cache, &fs) && fs.f_type == TMPFS_MAGIC && fs.f_bavail * fs.f_bsize >= 8ULL * 1024 * 1024 &&
+      !access(cache, W_OK | X_OK)) {
+    env[1] = "MESA_SHADER_CACHE_DIR=/run/.agenticos-cache/root";
+    env[2] = "MESA_SHADER_CACHE_MAX_SIZE=8M";
+  }
   execve(args[0], args, env);
   _exit(127);
 }
@@ -727,42 +734,63 @@ static bool copy_known_layer_row(const struct FrameSpec *f, const struct Region 
 }
 
 /* 視窗中的相鄰畫素通常連續引用圖層。核對整列才可順序讀取及轉色。 */
-static bool copy_layer_row(const struct FrameSpec *f, const uint32_t *row, unsigned width,
+static void copy_layer_row(const struct FrameSpec *f, const uint32_t *row, unsigned width,
                            const uint32_t *layer, uint32_t *dest) {
-  if (width < 16)
-    return false;
-  unsigned left = row[0] - GFX_LAYER_TAG < f->layer_pixels ? 0 : layer_prefix(row, width, f->layer_pixels);
-  if (left == width) {
-    memcpy(dest, row, width * sizeof *dest);
-    return true;
+  unsigned left = 0, right = width;
+  if (width >= 16) {
+    if (row[0] - GFX_LAYER_TAG >= f->layer_pixels)
+      left = layer_prefix(row, width, f->layer_pixels);
+    if (left == width) {
+      memcpy(dest, row, width * sizeof *dest);
+      return;
+    }
+    if (row[width - 1] - GFX_LAYER_TAG >= f->layer_pixels)
+      right = layer_end(row, left, width, f->layer_pixels);
+    uint32_t index = row[left] - GFX_LAYER_TAG;
+    unsigned span = right - left;
+    if (span >= 16 && span <= f->layer_pixels - index && sequential_layer_refs(row + left, span)) {
+      copy_layer_span(f, row, width, left, right, layer + index, dest);
+      return;
+    }
+    /* 兩端已確認不含圖層。混合索引只需逐像素解析中間的範圍。 */
+    if (left < 16) left = 0;
+    if (width - right < 16) right = width;
+    copy_layer_border(row, width, left, right, dest);
   }
-  unsigned right = row[width - 1] - GFX_LAYER_TAG < f->layer_pixels ? width :
-                   layer_end(row, left, width, f->layer_pixels);
-  uint32_t index = row[left] - GFX_LAYER_TAG;
-  unsigned span = right - left;
-  if (span < 16 || span > f->layer_pixels - index || !sequential_layer_refs(row + left, span))
-    return false;
-  copy_layer_span(f, row, width, left, right, layer + index, dest);
-  return true;
+  /* 避免為不足一個快取列的邊界額外呼叫 memcpy。交錯索引分組讀取。 */
+  const uint32_t limit = f->layer_pixels;
+  const bool rgba = (f->layer_rgba & GFX_LAYER_RGBA) != 0;
+#ifdef __clang__
+#pragma clang loop unroll_count(4)
+#endif
+  for (unsigned x = left; x < right; ++x) {
+    uint32_t pixel = row[x], index = pixel - GFX_LAYER_TAG;
+    if (index < limit) {
+      uint32_t color = layer[index];
+      pixel = rgba ? __builtin_bswap32(color) >> 8 : color & 0xffffffu;
+    }
+    dest[x] = pixel;
+  }
 }
 /* 狀態列保留帶透明度的原始值。其他列只解析有效圖層引用，並保留原生光球標記。 */
 static void copy_layer_tile(const struct FrameSpec *f, const struct Region *tile,
                             const uint32_t *source, const uint32_t *layer,
                             const struct LayerRow *rows, uint32_t *dest) {
-  for (unsigned y = tile->y; y < tile->y + tile->h; ++y) {
+  unsigned y = tile->y, end = y + tile->h;
+  if (tile->w == f->sw && (!f->layer_pixels || y < f->bar_height)) {
+    /* 整寬且無須解析的連續列一次複製，包含跨越狀態列的區塊。 */
+    unsigned stop = f->layer_pixels && f->bar_height < end ? f->bar_height : end;
+    size_t count = (size_t)(stop - y) * tile->w;
+    memcpy(dest, source + (size_t)y * f->sw, count * sizeof *dest);
+    dest += count;
+    y = stop;
+  }
+  for (; y < end; ++y) {
     const uint32_t *row = source + (size_t)y * f->sw + tile->x;
     if (!f->layer_pixels || y < f->bar_height) {
       memcpy(dest, row, tile->w * sizeof *dest);
-    } else if ((!rows || !copy_known_layer_row(f, tile, &rows[y], row, layer, dest)) &&
-               !copy_layer_row(f, row, tile->w, layer, dest)) {
-      for (unsigned x = 0; x < tile->w; ++x) {
-        uint32_t pixel = row[x], index = pixel - GFX_LAYER_TAG;
-        if (index < f->layer_pixels) {
-          uint32_t color = layer[index];
-          pixel = (f->layer_rgba & GFX_LAYER_RGBA) ? __builtin_bswap32(color) >> 8 : color & 0xffffffu;
-        }
-        dest[x] = pixel;
-      }
+    } else if (!rows || !copy_known_layer_row(f, tile, &rows[y], row, layer, dest)) {
+      copy_layer_row(f, row, tile->w, layer, dest);
     }
     dest += tile->w;
   }
@@ -973,23 +1001,37 @@ static unsigned select_batch(const struct FrameSpec *base, const struct Region *
   enum { PARTIAL_BATCH_MAX_BYTES = 128 * 1024 };
   const size_t partial_limit = limit < PARTIAL_BATCH_MAX_BYTES ? limit : PARTIAL_BATCH_MAX_BYTES;
   const unsigned all = (1u << count) - 1;
-  if (graphics_batch_layout(base, areas, count, limit, layout)) return all;
+  if (!graphics_batch_layout(base, areas, count, SIZE_MAX, layout)) return 0;
+  if (layout->input_bytes + layout->output_bytes <= limit) return all;
   if (count == 2) return 0;
+
+  /* 所有批次的標頭都佔一個對齊單位。從相鄰偏移取得各區的實際配置成本，
+     只替選中的子集重新排列，避免逐組重算旋轉、縮放與取樣邊界。 */
+  size_t cost[GFX_DAMAGE_MAX_REGIONS];
+  unsigned eligible = 0;
   for (unsigned i = 0; i < count; ++i) {
-    struct FrameSpec region = *base;
-    region.x = areas[i].x; region.y = areas[i].y;
-    region.w = areas[i].w; region.h = areas[i].h;
-    if (!graphics_region(&region)) return 0;
+    const struct BatchTile *tile = &layout->tiles[i];
+    size_t input_end = i+1 < count ? tile[1].input_offset : layout->input_bytes;
+    size_t output_end = i+1 < count ? tile[1].output_offset : layout->output_bytes;
+    cost[i] = (input_end - tile->input_offset) + (output_end - tile->output_offset);
+    if (GFX_BATCH_ALIGNMENT + cost[i] <= partial_limit) eligible |= 1u << i;
   }
-  for (unsigned size = count - 1; size >= 2; --size) {
-    for (unsigned bits = 1; bits < all; ++bits) {
-      if ((unsigned)__builtin_popcount(bits) != size) continue;
-      select_areas(areas, count, bits, selected);
-      if (graphics_batch_layout(base, selected, size, partial_limit, layout))
-        return bits;
+  unsigned best = 0, used = 1;
+  for (unsigned bits = 1; bits <= eligible; ++bits) {
+    if (bits & ~eligible) continue;
+    unsigned size = (unsigned)__builtin_popcount(bits);
+    if (size <= used) continue;
+    size_t bytes = GFX_BATCH_ALIGNMENT;
+    for (unsigned mask = bits; mask; mask &= mask - 1)
+      bytes += cost[__builtin_ctz(mask)];
+    if (bytes <= partial_limit) {
+      best = bits;
+      used = size;
     }
   }
-  return 0;
+  if (!best) return 0;
+  select_areas(areas, count, best, selected);
+  return graphics_batch_layout(base, selected, used, partial_limit, layout) ? best : 0;
 }
 
 static bool collect_batch_edges(const struct FrameSpec *base, const struct Region *areas,

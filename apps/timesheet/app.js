@@ -15,6 +15,8 @@
   copy.textContent=words[1];
   document.querySelectorAll("#summary span").forEach((el,i)=>el.textContent=words[i+2]);
   $("#add").textContent=words[11];
+  const weekCopy=$("#weekCopy");
+  weekCopy.textContent=({zh:"複製最近 7 天到下週",en:"Repeat last 7 days",ja:"直近7日間を翌週に複製",ko:"최근 7일을 다음 주에 복사"})[document.documentElement.lang];
   $("#next").textContent=words[12];
   $("main>p").textContent=words[13];
   const period=$("#period"), labels=({
@@ -25,6 +27,11 @@
   })[document.documentElement.lang];
   period.setAttribute("aria-label",labels[0]);
   ["shifts","day","week","month"].forEach((v,i)=>period.add(new Option(labels[i+1],v)));
+  const [quarter,year]=({
+    zh:["季報","年報"],en:["Quarterly","Yearly"],ja:["四半期報","年報"],ko:["분기별","연별"]
+  })[document.documentElement.lang];
+  period.add(new Option(quarter,"quarter"));
+  period.add(new Option(year,"year"));
   const [custom,firstDay,anchorLabel,lengthLabel,invalidPeriod]=({
     en:["Custom cycle","Week starts on","Cycle start","Days per cycle","Check the period start and cycle length (1–31 days)."],
     zh:["自訂週期","每週首日","週期起日","每期天數","請確認期間起日及週期天數（1 至 31 天）。"],
@@ -61,15 +68,29 @@
     ja:["期間ごとの目標","時間:分（任意）","差分","有効な目標時間を入力してください。上限"],
     ko:["기간별 목표","시간:분 (선택)","차이","목표 시간을 확인하세요. 최대"]
   })[document.documentElement.lang];
+  const breakdown=$("#breakdown"),breakdownBox=$("#breakdownBox"),detailLabels=({
+    zh:["分列超出與不足","超出目標","未達目標"],
+    en:["Separate over and under","Over target","Shortfall"],
+    ja:["超過と不足を分ける","目標超過","目標不足"],
+    ko:["초과 및 미달 구분","목표 초과","목표 미달"]
+  })[document.documentElement.lang];
+  breakdownBox.querySelector("span").textContent=detailLabels[0];
+  breakdown.onchange=update;
   $("#targetBox label").textContent=goal[0];
   $("#targetHint").textContent=goal[1];
   target.oninput=()=>{targets.set(period.value,target.value);update()};
   const night=$("#nightMode");
+  const [beforeLabel,estimate]=({
+    zh:["午夜前休息（分）","按比例估算"],
+    en:["Break before midnight (min)","Proportional"],
+    ja:["午前0時前の休憩（分）","比例配分"],
+    ko:["자정 전 휴식(분)","비례 배분"]
+  })[document.documentElement.lang];
   const nightLabels=({
-    zh:["夜班歸屬","按上班日","按午夜拆分","跨期班次在兩期各計一次，合計只算一班。休息分鐘按兩段時長比例估算。"],
-    en:["Overnight shifts","By start date","Split at midnight","A shift spanning periods counts in each, once overall. Breaks are estimated in proportion to time."],
-    ja:["夜勤の集計","開始日で集計","午前0時で分割","期間をまたぐ勤務は各期間に1回、合計では1回と数えます。休憩は時間に比例して按分します。"],
-    ko:["야간 근무","시작일 기준","자정에 분할","기간을 넘는 근무는 각 기간에 한 번, 합계에서는 한 번만 계산합니다. 휴식은 시간에 비례해 추정합니다."]
+    zh:["夜班歸屬","按上班日","按午夜拆分","跨期班次在兩期各計一次，合計只算一班。未填午夜前休息時，按兩段時長比例估算。"],
+    en:["Overnight shifts","By start date","Split at midnight","A shift spanning periods counts in each, once overall. Leave the pre-midnight break blank for a proportional estimate."],
+    ja:["夜勤の集計","開始日で集計","午前0時で分割","期間をまたぐ勤務は各期間に1回、合計では1回と数えます。空欄の場合、休憩は時間に比例して按分します。"],
+    ko:["야간 근무","시작일 기준","자정에 분할","기간을 넘는 근무는 각 기간에 한 번, 합계에서는 한 번만 계산합니다. 빈칸이면 휴식을 시간에 비례해 추정합니다."]
   })[document.documentElement.lang];
   night.setAttribute("aria-label",nightLabels[0]);
   night.add(new Option(nightLabels[1],"start"));
@@ -89,9 +110,10 @@
     for(const el of $("#targetBox").children) if(el!==night) el.hidden=period.value==="streaks";
     $("#targetBox label").textContent=period.value==="gaps"?gapLabels[1]:goal[0];
     target.value=targets.get(period.value)||"";
-    target.placeholder=({day:"8:00",week:"40:00",month:"160:00"})[period.value]||"";
+    target.placeholder=({day:"8:00",week:"40:00",month:"160:00",quarter:"480:00",year:"1920:00"})[period.value]||"";
     update();
   };
+  const maxShifts=366;
   const pad=n=>String(n).padStart(2,"0");
   const duration=n=>Math.floor(n/60)+":"+pad(n%60);
   const now=new Date();
@@ -100,6 +122,11 @@
   const minutes=time=>Number(time.slice(0,2))*60+Number(time.slice(3));
   const signed=n=>(n>0?"+":n<0?"-":"")+duration(Math.abs(n));
   function periodStart(date){
+    if(period.value==="year")return date.slice(0,5)+"01-01";
+    if(period.value==="quarter"){
+      const month=Number(date.slice(5,7));
+      return date.slice(0,5)+pad(Math.floor((month-1)/3)*3+1)+"-01";
+    }
     if(period.value==="month")return date.slice(0,8)+"01";
     if(period.value!=="week" && period.value!=="cycle")return date;
     const d=new Date(date+"T00:00:00Z");
@@ -121,14 +148,14 @@
       totals.set(key,g);
     }
     const split=night.value==="split";
-    for(const {line:[date,start,finish,end,pause],worked} of list){
+    for(const {line:[date,start,finish,end,pause],worked,early} of list){
       const first=periodStart(date);
       const last=split && date!==finish && end!=="00:00"?periodStart(finish):first;
       if(first===last){
         add(first,pause,worked);
       }else{
         const before=1440-minutes(start);
-        const restBefore=Math.round(before*pause/(worked+pause));
+        const restBefore=early??Math.round(before*pause/(worked+pause));
         add(first,restBefore,before-restBefore);
         add(last,pause-restBefore,worked-before+restBefore,period.value==="streaks"?0:1);
       }
@@ -143,6 +170,19 @@
       for(const line of lines)line.push(duration(plan),signed(totals.get(line[0]).work-plan));
       total.push(duration(planned),signed(net-planned));
       balance.textContent=goal[2]+" "+signed(net-planned);
+      breakdownBox.hidden=false;
+      if(breakdown.checked){
+        let over=0,under=0;
+        header.push(...detailLabels.slice(1));
+        for(const line of lines){
+          const delta=totals.get(line[0]).work-plan;
+          const extra=Math.max(0,delta),missing=Math.max(0,-delta);
+          over+=extra;under+=missing;
+          line.push(duration(extra),duration(missing));
+        }
+        total.push(duration(over),duration(under));
+        breakdownBox.querySelector("output").textContent=detailLabels[1]+" "+duration(over)+" · "+detailLabels[2]+" "+duration(under);
+      }
     }
     $("#note").textContent=split?nightLabels[3]:labels[7];
     drawTable(header,lines,(tr,index)=>{
@@ -151,6 +191,11 @@
       bar.max=plan;bar.value=Math.min(plan,totals.get(values[0]).work);
       bar.setAttribute("aria-label",values[0]+" · "+words[9]+" "+values[3]+" / "+values[4]);
       tr.cells[3].append(bar);
+      if(breakdown.checked){
+        const work=totals.get(values[0]).work;
+        tr.cells[6].className=work>plan?"over":"zero";
+        tr.cells[7].className=work<plan?"under":"zero";
+      }
     });
     return [header,...lines,total];
   }
@@ -205,6 +250,13 @@
     $("tbody").replaceChildren(...lines.map((line,i)=>{const tr=row(line,"td");decorate(tr,i);return tr}));
     $("#groups").hidden=false;
   }
+  const format=$("#format");
+  format.setAttribute("aria-label",({zh:"複製格式",en:"Copy format",ja:"コピー形式",ko:"복사 형식"})[document.documentElement.lang]);
+  format.onchange=()=>update();
+  function csvField(value){
+    const s=String(value??"");
+    return /[,"\r\n]/.test(s)?'"'+s.replaceAll('"','""')+'"':s;
+  }
   let report="";
   function update(){
     report="";
@@ -214,10 +266,15 @@
     let gross=0,rest=0,error="";
     const list=[];
     [...rows.children].forEach((row,i)=>{
-      const [day,from,to,pause]=row.querySelectorAll("input");
+      const [day,from,to,pause,part]=row.querySelectorAll("input");
       const start=from.value,end=to.value,date=day.value,b=pause.valueAsNumber;
       const span=(1440+minutes(end)-minutes(start))%1440;
-      const valid=[day,from,to,pause].every(el=>el.validity.valid) && span>b && !(date==="9999-12-31" && end<start);
+      const overnight=end && end<start && end!=="00:00";
+      const early=part.value===""?null:part.valueAsNumber;
+      part.parentElement.hidden=!(overnight && b>0) && early===null && !part.validity.badInput;
+      part.min=String(Math.max(0,b-minutes(end))||0);
+      part.max=String(Math.min(b,1440-minutes(start))||0);
+      const valid=(early===null || overnight) && [day,from,to,pause,part].every(el=>el.validity.valid) && span>b && !(date==="9999-12-31" && end<start);
       row.classList.toggle("invalid",!valid);
       row.querySelector("button").disabled=rows.children.length===1;
       row.querySelector("small").textContent=valid && end<start?words[16]:"";
@@ -225,7 +282,7 @@
       if(!valid){error=words[14];return;}
       gross+=span;rest+=b;
       const finish=end<start?tomorrow(date):date;
-      list.push({row,i,worked:span-b,begin:date+start,finish:finish+end,line:[date,start,finish,end,b,duration(span-b)]});
+      list.push({row,i,early,worked:span-b,begin:date+start,finish:finish+end,line:[date,start,finish,end,b,duration(span-b)]});
     });
     list.sort((a,b)=>a.begin<b.begin?-1:a.begin>b.begin?1:0);
     let last;
@@ -240,18 +297,40 @@
     status.className=error?"error":"";
     status.textContent=error;
     [gross,rest,gross-rest].forEach((n,i)=>document.querySelectorAll("strong")[i].textContent=error?"—":duration(n));
-    $("#next").disabled=$("#add").disabled=rows.children.length>=62;
+    $("#next").disabled=$("#add").disabled=rows.children.length>=maxShifts;
     const date=rows.lastElementChild.querySelector("input");
     if(!date.validity.valid || date.value==="9999-12-31")$("#next").disabled=true;
+    weekCopy.disabled=!!error || !list.length || rows.children.length>=maxShifts;
+    weekCopy.onclick=()=>{
+      const last=list[list.length-1], latest=Date.parse(last.line[0]);
+      const copies=list.filter(item=>latest-Date.parse(item.line[0])<7*86400000);
+      if(list.length+copies.length>maxShifts || last.line[2]>"9999-12-24"){
+        status.className="error";
+        status.textContent=({zh:"複製後超過 366 筆或日期範圍。",en:"Copy exceeds 366 shifts or date range.",ja:"複製後に366件または日付範囲を超えます。",ko:"복사 시 366개 또는 날짜 범위를 초과합니다."})[document.documentElement.lang];
+        return;
+      }
+      const batch=copies.map(({row})=>{
+        const [day,...rest]=[...row.querySelectorAll("input")].map(el=>el.value);
+        return makeRow([new Date(Date.parse(day)+7*86400000).toISOString().slice(0,10),...rest]);
+      });
+      const first=batch[0].querySelectorAll("input");
+      if(first[0].value+first[1].value<last.finish){
+        status.className="error";
+        status.textContent=words[15]+" "+(last.i+1)+" / "+(list.length+1);
+        return;
+      }
+      rows.append(...batch);update();first[0].focus();
+    };
     balance.textContent="";
+    breakdownBox.hidden=true;breakdownBox.querySelector("output").textContent="";
     const cycle=period.value==="cycle";
     const invalidCycle=cycle && !(anchor.validity.valid && length.validity.valid);
     if(!error && (invalidCycle || !periodStart(list[0].line[0]))){
       status.className="error";
       status.textContent=error=invalidPeriod;
     }
-    const value=target.value.trim(),limit=({gaps:10080,day:1440,week:10080,month:44640,cycle:invalidCycle?0:1440*length.valueAsNumber})[period.value];
-    const plan=/^[0-9]{1,3}:[0-5][0-9]$/.test(value)?Number(value.split(":")[0])*60+Number(value.slice(-2)):0;
+    const value=target.value.trim(),limit=({gaps:10080,day:1440,week:10080,month:44640,quarter:92*1440,year:366*1440,cycle:invalidCycle?0:1440*length.valueAsNumber})[period.value];
+    const plan=/^[0-9]{1,4}:[0-5][0-9]$/.test(value)?Number(value.split(":")[0])*60+Number(value.slice(-2)):0;
     const bad=!!(limit && value && (!plan || plan>limit));
     target.setAttribute("aria-invalid",String(bad));
     if(bad&&!error){
@@ -259,7 +338,16 @@
       status.textContent=error=goal[3]+" "+duration(limit);
     }
     copy.disabled=!!error;
-    if(!error)report=(period.value==="shifts"?[[5,6,19,7,8,9].map(i=>words[i]),...list.map(item=>item.line),[words[4],"","","",rest,duration(gross-rest)]]:period.value==="gaps"?gaps(list,plan):grouped(list,rest,gross-rest,plan)).map(line=>line.join("\t")).join("\n");
+    if(error)return;
+    let table;
+    if(period.value==="shifts"){
+      const exact=list.some(item=>item.early!==null);
+      const detail=(line,extra)=>exact?[...line,extra]:line;
+      table=[detail([5,6,19,7,8,9].map(i=>words[i]),beforeLabel),
+        ...list.map(item=>detail(item.line,item.early)),
+        detail([words[4],"","","",rest,duration(gross-rest)],"")];
+    }else table=period.value==="gaps"?gaps(list,plan):grouped(list,rest,gross-rest,plan);
+    report=table.map(line=>format.value==="CSV"?line.map(csvField).join(","):line.join("\t")).join("\n");
   }
   function makeRow(values){
     const row=document.createElement("div");
@@ -279,7 +367,11 @@
     summary.append(document.createElement("small"),document.createElement("output"));
     remove.className="remove";remove.textContent="×";remove.title=words[10];remove.setAttribute("aria-label",words[10]);
     remove.onclick=()=>{row.remove();update();};
-    row.append(summary,remove);return row;
+    const extra=document.createElement("label"),part=document.createElement("input");
+    extra.className="earlyBreak";extra.textContent=beforeLabel;
+    part.type="number";part.placeholder=estimate;part.value=values[4]??"";
+    extra.append(part);
+    row.append(summary,remove,extra);return row;
   }
   function append(values){
     const row=makeRow(values);
@@ -288,12 +380,13 @@
   }
   const paste=$("#paste"),box=$("#pasteBox"),data=$("#data"),alert=$("#pasteBox [role=alert]");
   const hints=({
-    zh:["貼上班次","從試算表貼上日期、開始、結束、休息分鐘（選填），或貼上班次明細。","取消","取代全部","追加","請檢查貼上的第","筆資料","請保留 1 至 62 筆班次。"],
-    en:["Paste shifts","Paste date, start, end and optional break minutes from a spreadsheet, or paste a copied shift table.","Cancel","Replace all","Append","Check pasted row","","Use 1 to 62 shifts."],
-    ja:["勤務を貼り付け","表から日付、開始、終了、休憩分（任意）、または勤務明細を貼り付けます。","キャンセル","すべて置換","追加","貼り付けた","行目を確認してください","勤務は1～62件です。"],
-    ko:["근무 붙여넣기","스프레드시트에서 날짜, 시작, 종료, 휴식 분(선택) 또는 근무 내역을 붙여넣으세요.","취소","모두 교체","추가","붙여넣은","번째 행을 확인하세요","근무 내역은 1~62개여야 합니다."]
+    zh:["貼上班次","從試算表貼上日期、開始、結束、休息分鐘（選填），或貼上班次明細。","取消","取代全部","追加","請檢查貼上的第","筆資料","請保留 1 至 366 筆班次。"],
+    en:["Paste shifts","Paste date, start, end and optional break minutes from a spreadsheet, or paste a copied shift table.","Cancel","Replace all","Append","Check pasted row","","Use 1 to 366 shifts."],
+    ja:["勤務を貼り付け","表から日付、開始、終了、休憩分（任意）、または勤務明細を貼り付けます。","キャンセル","すべて置換","追加","貼り付けた","行目を確認してください","勤務は1～366件です。"],
+    ko:["근무 붙여넣기","스프레드시트에서 날짜, 시작, 종료, 휴식 분(선택) 또는 근무 내역을 붙여넣으세요.","취소","모두 교체","추가","붙여넣은","번째 행을 확인하세요","근무 내역은 1~366개여야 합니다."]
   })[document.documentElement.lang];
   [paste,$("#pasteBox label"),$("#cancel"),$("#replace"),$("#merge")].forEach((el,i)=>el.textContent=hints[i]);
+  $("#pasteBox label").textContent+=" (TSV / CSV)";
   data.placeholder="2026-12-15\t09:00\t18:00\t60";
   function toggle(open){
     box.hidden=!open;paste.setAttribute("aria-expanded",String(open));
@@ -304,25 +397,39 @@
   $("#cancel").onclick=()=>toggle(false);
   box.onkeydown=e=>{if(e.key==="Escape")toggle(false);};
   data.oninput=()=>alert.textContent="";
+  // 單行 CSV，支援雙引號欄位、逗號、連續兩個雙引號及末尾空欄。
+  function csvFields(line){
+    if(line.includes("\t"))return null;
+    const cells=[],field=/(?:"((?:[^"]|"")*)"|([^",]*))(,|$)/y;
+    for(;;){
+      const match=field.exec(line);
+      if(!match || cells.length===7)return null;
+      cells.push((match[2]??match[1].replaceAll('""','"')).trim());
+      if(!match[3])return cells;
+    }
+  }
   function importRows(merge){
     const previous=[...rows.children],added=[];
     const lines=data.value.replace(/^\uFEFF/,"").split(/\r?\n/).map((line,i)=>[line,i+1]).filter(([s])=>s.trim());
-    if(!lines.length || lines.length>64){alert.textContent=hints[7];return;}
+    if(!lines.length || lines.length>maxShifts+2){alert.textContent=hints[7];return;}
+    const csv=!lines[0][0].includes("\t")&&lines[0][0].includes(",");
     for(const [line,n] of lines){
-      const fields=line.split("\t").map(x=>x.trim());
+      const fields=csv?csvFields(line):line.split("\t").map(x=>x.trim());
+      if(!fields){alert.textContent=hints[5]+" "+n+" "+hints[6];return;}
       if(n===lines[0][1] && ["日期","Date","date","日付","날짜"].includes(fields[0]))continue;
-      if(n===lines.at(-1)[1] && fields.length===6 && ["實際工時","Worked","実働時間","근무 시간"].includes(fields[0]) && fields.slice(1,4).every(x=>!x))break;
+      const early=[5,7].includes(fields.length)?fields.pop():"";
+      if(!early && n===lines.at(-1)[1] && fields.length===6 && ["實際工時","Worked","実働時間","근무 시간"].includes(fields[0]) && fields.slice(1,4).every(x=>!x))break;
       const [day,start,end,rest=""]=fields.length===6?[fields[0],fields[1],fields[3],fields[4]]:fields;
       const invalid=()=>{alert.textContent=hints[5]+" "+n+" "+hints[6];};
       if(![3,4,6].includes(fields.length) || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
-         ![start,end].every(x=>/^\d\d:\d\d$/.test(x)) || !/^\d*$/.test(rest))return invalid();
-      const row=makeRow([day,start,end,rest||0]);
+         ![start,end].every(x=>/^\d\d:\d\d$/.test(x)) || !/^\d*$/.test(rest) || !/^\d*$/.test(early) || early.length>0 && Number(early)>1439)return invalid();
+      const row=makeRow([day,start,end,rest||0,early]);
       if(![...row.querySelectorAll("input")].every(x=>x.validity.valid) ||
          (1440+minutes(end)-minutes(start))%1440<=Number(rest) || (end<start && day==="9999-12-31") ||
          (fields.length===6 && fields[2]!== (end<start?tomorrow(day):day)))return invalid();
       added.push(row);
     }
-    if(!added.length || added.length+(merge?previous.length:0)>62){alert.textContent=hints[7];return;}
+    if(!added.length || added.length+(merge?previous.length:0)>maxShifts){alert.textContent=hints[7];return;}
     if(merge)rows.append(...added);else rows.replaceChildren(...added);
     update();
     if(copy.disabled){

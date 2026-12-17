@@ -60,7 +60,7 @@ enum {
 };
 enum { PREVIEW_TOP = 52, PREVIEW_EDGE = 18, PREVIEW_FOOT = 56, IMAGE_W = 1600, IMAGE_H = 1200 };
 enum { HEX_BYTES = 256, HEX_ROW = 22, HEX_TOP = 112 };
-enum Request { LIST, REVEAL_ITEM, PREFIX_ITEM, RESOLVE_LINK_TARGET, TAG_READ, TAG_CHANGE, TAG_BATCH_READ, TAG_BATCH_CHANGE, MOUNT_LOCATION, NETWORK_LOCATION, MOUNT_VOLUME, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, ADJACENT_PAGE, CHANGE, CREATE_FILE, PASTE_IMAGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
+enum Request { LIST, REVEAL_ITEM, PREFIX_ITEM, RESOLVE_LINK_TARGET, TAG_READ, TAG_CHANGE, TAG_BATCH_READ, TAG_BATCH_CHANGE, MOUNT_LOCATION, NETWORK_LOCATION, MOUNT_VOLUME, UNMOUNT_VOLUME, FOLDERS, PREVIEW, PREVIEW_MATCH, OPEN_ITEM, OPEN_HANDLERS, SAVE_DEFAULT_APP, IMAGE_NEIGHBOR, ADJACENT_PAGE, CHANGE, CREATE_FILE, PASTE_IMAGE, COPY_ITEM, MOVE_ITEM, TRASH_LIST,
                TRASH_LIST_FOR_EMPTY, TRASH_FILTER, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_SELECTION, INFO_ACL, INFO_XATTRS, INFO_MODE_CHANGE, INFO_GROUP_CHOICES, INFO_GROUP_CHANGE, INFO_USAGE, INFO_DUPLICATES, INFO_CHECKSUM, INFO_COMPARE, INFO_TEXT_DIFF, INFO_USERS, INFO_VOLUME_USERS, ZIP_LIST, ZIP_PACK, ZIP_UNPACK, ZIP_MEMBER, ZIP_VERIFY,
                FAVORITES, RECENT_TOUCH, RECENT_CLEAR, SAVED_SEARCH_LIST, SAVED_SEARCH_ADD, SAVED_SEARCH_REMOVE,
                SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_RESTORE, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK, BATCH_GROUP,
@@ -99,13 +99,13 @@ struct ImageExportView {
   enum ImageExportChoice format, size, focus;
   uint64_t width, height;
 };
-enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT, CONFIRM_MOUNT, CONFIRM_RENAME_UNDO };
+enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT, CONFIRM_MOUNT, CONFIRM_RENAME_UNDO, CONFIRM_DROP_FILES, CONFIRM_DROP_CLIP };
 enum ConfirmationFocus { CONFIRM_CANCEL_BUTTON, CONFIRM_READ_ONLY, CONFIRM_ACCEPT_BUTTON };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_EDIT_CONTENT, SEARCH_OPEN, SEARCH_OPEN_WITH, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO, SEARCH_LINK_TARGET };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
 enum { DROP_SCROLL_EDGE = ROW/3, DROP_SCROLL_DELAY_MS = 280, DROP_SCROLL_STEP_MS = 100 };
-enum SortColumn { SORT_NAME, SORT_KIND, SORT_SIZE, SORT_MODIFIED, SORT_COLUMNS };
-static const char *const file_sort_fields[SORT_COLUMNS] = {"name","kind","size","modified"};
+enum SortColumn { SORT_NAME, SORT_KIND, SORT_SIZE, SORT_MODIFIED, SORT_COLUMNS, SORT_ALLOCATED };
+static const char *const file_sort_fields[] = {"name","kind","size","modified",[SORT_ALLOCATED]="allocated"};
 enum NavigationButton { NAV_BACK, NAV_FORWARD, NAV_PARENT, NAV_BUTTONS };
 enum ListFormat { LIST_LEGACY, LIST_DETAILS, LIST_BADGES, LIST_TRASH };
 enum ListingAPI { LISTING_UNCHECKED, LISTING_LEGACY, LISTING_SORTED, LISTING_VISIBILITY, LISTING_TAGS };
@@ -169,6 +169,8 @@ struct ImagePreview {
   struct {
     unsigned number, count;
     char revision[128];
+    uint32_t *filtered;
+    unsigned filtered_w, filtered_h;
   } pdf;
 };
 struct HexPreview {
@@ -320,7 +322,9 @@ struct TablePreview {
   char data[];
 };
 struct Files {
+  bool airdrop;
   char tab_id[17];
+  uint64_t last_visit;
   struct Files *closed_next;
   pid_t child;
   int stream;
@@ -331,7 +335,7 @@ struct Files {
   char *search_filter, *search_filter_input;
   bool search_filter_focused;
   int date_preset_index, type_preset_index;
-  bool access_dates;
+  bool access_dates, allocated_sizes;
   enum { PRESET_DATE, PRESET_SIZE, PRESET_TYPE } preset_page;
   char saved_search_name[SAVED_SEARCH_NAME];
   char preview_label[NAME * 3];
@@ -366,8 +370,15 @@ struct Files {
   size_t bytes, start, total;
   size_t list_offset, search_return_top;
   uint64_t last_pick, transfer_revision, trash_revision, recent_revision, trash_removed, trash_errors, editor_session;
-  int count, selection, selection_cursor, top, visible, icon_columns, text_scroll, text_end, preview_w, preview_h;
-  size_t icon_pick;
+  int reader_zoom, pan_x, pan_y;
+  bool turn_failed;
+  bool page_edit, zoom_menu;
+  int zoom_cursor;
+  uint64_t page_target;
+  int count, selection, selection_cursor, top, visible, icon_columns, text_scroll, text_end, text_page_lines, preview_w, preview_h;
+  size_t pending_pick;
+  bool pending_extend;
+  int range_endpoint;
   bool selection_mode;
   enum FilePresentation icon_view;
   unsigned notice, list_notice, preview_line;
@@ -435,6 +446,7 @@ static struct {
   bool save;
 } layout_job = {.stream=-1};
 struct ClosedFileTab {
+  char tab_id[17];
   char *directory;
   size_t top;
   struct FileOrder order;
@@ -443,6 +455,9 @@ struct ClosedFileTab {
 };
 static struct ClosedFileTab closed_locations[FILE_TABS];
 static size_t closed_count;
+// 選單以開啟時的 ID 為準。其他操作改動清單時，不可用原列號還原不同位置。
+static char history_ids[FILE_TABS][17];
+static int history_rows;
 static int directory_events = -1;
 enum { COLUMN_FRACTION = 10000, COLUMN_GRAB = 6 };
 static int column_fractions[SORT_COLUMNS-1];
@@ -763,7 +778,15 @@ static void apply_directory_selection(void) {
   free_picks(&watch->replaced);
   watch->reset_selection = false;
 }
+static void discard_pdf_filter(struct ImagePreview *image) {
+  linux_image_detach(image->pdf.filtered);
+  free(image->pdf.filtered);
+  image->pdf.filtered = NULL;
+  image->pdf.filtered_w = image->pdf.filtered_h = 0;
+}
+
 static void clear_image(void) {
+  discard_pdf_filter(&files->image);
   linux_image_detach(files->image.pixels);
   free(files->image.pixels);
   files->image = (struct ImagePreview){0};
@@ -1029,6 +1052,7 @@ static bool start_ordered(enum Request request, const char *op, const char *firs
 static void prepare_selection_request(void) {
   free_picks(&files->pending_picks);
   files->expected_picks = -1;
+  files->range_endpoint = -1;
   files->last_pick = 0;
   files->batch_report = false;
 }
@@ -1243,8 +1267,10 @@ static void select_tab(int index) {
     files_drag_cancel();
     desktop_discard_input();
   }
+  static uint64_t visits;
   active_tab = index;
   files = tabs[index];
+  files->last_visit = ++visits;
   sync_tree_visibility();
   files->main_scroll.dragging = workspace.tree_scroll.dragging = false;
   files->scroll_target = SCROLL_NONE;
@@ -1472,7 +1498,7 @@ static void dispose_tab(void) {
     case MOUNT_LOCATION: case NETWORK_LOCATION: case TRASH_LIST: case TRASH_LIST_FOR_EMPTY: case TRASH_FILTER:
     case SEARCH_FILES: case SELECT_NAMES:
     case PREVIEW: case OPEN_ITEM: case OPEN_HANDLERS: case RENAME_PLAN:
-    case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_SELECTION: case INFO_ACL: case INFO_USAGE: case INFO_DUPLICATES: case INFO_CHECKSUM: case INFO_COMPARE:
+    case IMAGE_NEIGHBOR: case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_SELECTION: case INFO_ACL: case INFO_USAGE: case INFO_DUPLICATES: case INFO_CHECKSUM: case INFO_COMPARE:
     case INFO_TEXT_DIFF: case INFO_USERS: case INFO_VOLUME_USERS: case INFO_XATTRS: case INFO_GROUP_CHOICES: case ZIP_LIST: case ZIP_VERIFY:
     case SAVED_SEARCH_LIST: case HEX_PAGE: case TABLE_PREVIEW: case RENAME_UNDO_STATUS: case DEFAULT_APP_QUERY:
       kill(files->child,SIGTERM);
@@ -1529,21 +1555,23 @@ static size_t tab_location_top(const struct Files *tab,bool trash) {
   return tab->start+(size_t)tab->top;
 }
 
-static void remember_closed_tab(void) {
-  bool trash = tab_location_is_trash(files);
-  if (!trash && files->dir[0] != '/') return;
-  char *directory = strdup(files->dir);
-  if (!directory) return;
-  size_t top = tab_location_top(files,trash);
+static bool remember_closed_tab(const struct Files *tab) {
+  bool trash = tab_location_is_trash(tab);
+  if (!trash && tab->dir[0] != '/') return false;
+  char *directory = strdup(tab->dir);
+  if (!directory) return false;
+  size_t top = tab_location_top(tab,trash);
   if (closed_count == FILE_TABS) {
     free(closed_locations[0].directory);
     --closed_count;
     memmove(closed_locations,closed_locations+1,closed_count*sizeof closed_locations[0]);
   }
   closed_locations[closed_count++] = (struct ClosedFileTab){
-    .directory=directory,.top=top,.order=files->order,.show_hidden=files->show_hidden,
-    .trash=trash,.icon_view=files->icon_view
+    .directory=directory,.top=top,.order=tab->order,.show_hidden=tab->show_hidden,
+    .trash=trash,.icon_view=tab->icon_view
   };
+  memcpy(closed_locations[closed_count-1].tab_id,tab->tab_id,sizeof tab->tab_id);
+  return true;
 }
 
 static void load_tab_location(const struct ClosedFileTab *location) {
@@ -1557,13 +1585,20 @@ static void load_tab_location(const struct ClosedFileTab *location) {
   } else list(location->directory,location->top);
 }
 
-static bool reopen_closed_tab(void) {
-  if (!closed_count || !append_tab()) return false;
-  struct ClosedFileTab location = closed_locations[--closed_count];
+static bool reopen_closed_at(size_t index) {
+  if (index >= closed_count || !append_tab()) return false;
+  struct ClosedFileTab location = closed_locations[index];
+  --closed_count;
+  memmove(closed_locations+index,closed_locations+index+1,
+          (closed_count-index)*sizeof closed_locations[0]);
   closed_locations[closed_count] = (struct ClosedFileTab){0};
   load_tab_location(&location);
   free(location.directory);
   return true;
+}
+
+static bool reopen_closed_tab(void) {
+  return closed_count && reopen_closed_at(closed_count-1);
 }
 
 static bool tab_location_ready(const struct Files *tab) {
@@ -1651,7 +1686,7 @@ unsigned char files_layout_restore(const unsigned char *data,size_t size) {
   for (int i = 0; i < tab_count; ++i) {
     files = tabs[i];
     tabs[i] = NULL;
-    remember_closed_tab();
+    remember_closed_tab(files);
     dispose_tab();
   }
   memcpy(tabs,staged,sizeof tabs);
@@ -1725,13 +1760,12 @@ void files_layout_poll(void) {
   desktop_invalidate();
 }
 
-static void close_tab(int index) {
+static void remove_tab(int index) {
   files_drag_cancel();
   if (tab_count == 1) { window_close(WIN_FILES); return; }
   int next = active_tab == index ? (index ? index-1 : 0) : active_tab-(active_tab>index);
   if (index == active_tab) desktop_discard_input();
   files = tabs[index];
-  remember_closed_tab();
   dispose_tab();
   memmove(tabs+index,tabs+index+1,(size_t)(tab_count-index-1)*sizeof *tabs);
   --tab_count;
@@ -1739,11 +1773,31 @@ static void close_tab(int index) {
   select_tab(next);
 }
 
+static void close_tab(int index) {
+  if (tab_count > 1) remember_closed_tab(tabs[index]);
+  remove_tab(index);
+}
+
+static int tab_move_target(enum FileTabAction action,int index) {
+  switch (action) {
+  case FILE_TAB_MOVE_LEFT: return index-1;
+  case FILE_TAB_MOVE_RIGHT: return index+1;
+  case FILE_TAB_MOVE_FIRST: return 0;
+  case FILE_TAB_MOVE_LAST: return tab_count-1;
+  default: return -1;
+  }
+}
+
 static bool tab_action_can(enum FileTabAction action,int index) {
   if (!files || !window_get(WIN_FILES)->open || files->confirmation || files_layout_pending() ||
       index < 0 || index >= tab_count) return false;
   switch (action) {
   case FILE_TAB_DUPLICATE: return tab_count < FILE_TABS && tab_location_ready(tabs[index]);
+  case FILE_TAB_MOVE_LEFT: case FILE_TAB_MOVE_RIGHT:
+  case FILE_TAB_MOVE_FIRST: case FILE_TAB_MOVE_LAST: {
+    int target=tab_move_target(action,index);
+    return target>=0 && target<tab_count && target!=index;
+  }
   case FILE_TAB_CLOSE: return true;
   case FILE_TAB_CLOSE_OTHERS: return tab_count > 1;
   case FILE_TAB_CLOSE_LEFT: return index > 0;
@@ -1757,6 +1811,8 @@ bool files_apply_tab_action(enum FileTabAction action,int index) {
   if (index == -1) index = active_tab;
   if (!tab_action_can(action,index)) return false;
   if (action == FILE_TAB_REOPEN) return reopen_closed_tab();
+  int target=tab_move_target(action,index);
+  if (target>=0) return files_reorder_tab(index,target);
   if (action == FILE_TAB_DUPLICATE) {
     struct Files *source = tabs[index];
     bool trash = tab_location_is_trash(source);
@@ -1784,11 +1840,36 @@ static int context_tab_index(void) {
   return -1;
 }
 
+int files_tab_history_rows(void) { return history_rows; }
+
+static size_t history_index(int row) {
+  if (row>=0 && row<history_rows)
+    for (size_t i=0;i<closed_count;++i)
+      if (!strcmp(history_ids[row],closed_locations[i].tab_id)) return i;
+  return closed_count;
+}
+
+const char *files_tab_history_label(int row) {
+  static char label[PATH_MAX+32];
+  size_t index=history_index(row);
+  if (index==closed_count) return "—";
+  const struct ClosedFileTab *entry=&closed_locations[index];
+  snprintf(label,sizeof label,"%d   %s",row+1,entry->trash ? tr(T_files_trash) : entry->directory);
+  for (unsigned char *p=(unsigned char *)label; *p; ++p)
+    if (*p<32 || *p==127) *p=' ';
+  return label;
+}
+
 bool files_tab_context_can(enum FileTabAction action) {
+  if (history_rows) return history_index(action)<closed_count && tab_action_can(FILE_TAB_REOPEN,active_tab);
   return tab_action_can(action, context_tab_index());
 }
 
 void files_tab_context_run(enum FileTabAction action) {
+  if (history_rows) {
+    if (files_tab_context_can(action)) reopen_closed_at(history_index(action));
+    return;
+  }
   int index = context_tab_index();
   if (index >= 0) files_apply_tab_action(action,index);
 }
@@ -2337,11 +2418,38 @@ static void pick_named_row(const char *name) {
   notify(T_files_missing);
 }
 
-static void pick_icon_row(int index) {
+// 起點在本頁時直接使用畫面上的排序。跨頁才請檔案服務解析兩端之間的完整清單。
+static void extend_file_range(int index) {
+  int origin = 0;
+  while (origin < files->count && strcmp(files->entries[origin].name,files->anchor)) ++origin;
+  if (origin == files->count) {
+    select_names(files->anchor,files->entries[index].name);
+    if (files->child > 0) files->range_endpoint = index;
+    return;
+  }
+  struct Picked next = {0};
+  int first = origin < index ? origin : index;
+  int last = origin > index ? origin : index;
+  for (int i = first; i <= last; ++i) {
+    if (!add_pick(&next,files->entries[i].name)) {
+      free_picks(&next);
+      notify(T_files_io);
+      return;
+    }
+  }
+  free_picks(&files->picked);
+  files->picked = next;
+  files->batch_report = false;
+  select_row(index);
+  notify(0);
+}
+
+static void focus_file_row(int index, bool extend) {
   if (files->selection_mode) {
     files->selection_cursor = index;
     show_row(index);
-  } else pick_row(index,false);
+  } else if (extend && *files->anchor) extend_file_range(index);
+  else pick_row(index,false);
 }
 
 static void prefix_response(char *header,char *body) {
@@ -3629,12 +3737,13 @@ static void response(void) {
   } else if (files->request == ZIP_VERIFY) {
     uint64_t totals[2];
     bool valid = files->zip && strlen(header) > 4 && !strncmp(header,"V\t",2) &&
-                 strchr("ZGTS",header[2]) && header[3] == '\t' &&
+                 strchr("ZGTS7XB",header[2]) && header[3] == '\t' &&
                  file_wire_numbers(header+4,totals,2) && totals[0] == files->zip->total;
     unsigned message = T_files_io;
     if (valid) {
       switch (header[2]) {
       case 'T': message = T_files_archive_verify_tar; break;
+      case '7': case 'X': case 'B': message = T_files_archive_verify_stream; break;
       case 'S': message = T_files_archive_verify_zstd; break;
       default: message = T_files_archive_verify_crc; break;
       }
@@ -3668,6 +3777,17 @@ static void response(void) {
       queue_folder_refresh(directory,files);
       if (files->view == BROWSER && !strcmp(files->dir,directory)) page(files->start+(size_t)files->top);
     }
+  } else if (files->request == IMAGE_NEIGHBOR) {
+    if (!strcmp(header,"N")) return;
+    char path[PATH_MAX];
+    if (!body || *body || strncmp(header,"I\t",2) ||
+        !file_wire_decode_path(header+2,path,sizeof path) || path[0]!='/' ||
+        !reader_image_suffix(path)) {
+      notify(T_files_io);
+      return;
+    }
+    if (start_preview(path,strrchr(path,'/')+1,'f',true))
+      files->reader_zoom = files->pan_x = files->pan_y = 0;
   } else if (files->request == ADJACENT_PAGE) {
     if (!strcmp(header, "N")) {
       notify(T_files_preview_end);
@@ -3700,7 +3820,11 @@ static void response(void) {
     if (preview_view()) files->view = files->search_preview ? SEARCH_RESULTS : BROWSER;
     clear_preview();
     notify(valid ? 0 : T_files_io);
-    if (valid && header[2] == 'z') open_zip(path,files->preview_label,files->request == PREVIEW);
+    if (valid && header[2] == 'z') {
+      bool preview = files->request == PREVIEW;
+      if (preview || files != tabs[active_tab] || window_focus() != WIN_FILES || desktop_open_file('z',path))
+        open_zip(path,files->preview_label,preview);
+    }
     else if (valid && files == tabs[active_tab] && window_focus() == WIN_FILES) {
       if (header[2] == 'm') media_view_open_file(path);
       else if (desktop_open_file((unsigned char)header[2],path)) notify(T_files_io);
@@ -3765,6 +3889,7 @@ static void response(void) {
     files->text = text;
     files->text_scroll = 0;
     files->text_end = 0;
+    files->text_page_lines = 1;
     files->truncated = position[1] != 0;
     files->preview_line = (unsigned)position[0];
     if (files->preview_line && files->selection >= 0 && files->selection < files->match_count) {
@@ -3847,8 +3972,8 @@ static bool search_record(char *record) {
   if (!strcmp(type,"O")) {
     char *field = strsep(&record,":");
     if (!record || (strcmp(record,"asc") && strcmp(record,"desc"))) return false;
-    for (enum SortColumn column = SORT_NAME; column < SORT_COLUMNS; ++column) {
-      if (column == SORT_KIND || strcmp(field,file_sort_fields[column])) continue;
+    for (enum SortColumn column = SORT_NAME; column <= SORT_ALLOCATED; ++column) {
+      if (column == SORT_KIND || !file_sort_fields[column] || strcmp(field,file_sort_fields[column])) continue;
       files->search_sort = (struct FileOrder){column,!strcmp(record,"desc")};
       return true;
     }
@@ -4348,7 +4473,10 @@ static void poll_tab(void) {
       free_picks(&files->picked);
       files->picked = files->pending_picks;
       files->pending_picks = (struct Picked){0};
-      find_picked_row();
+      int end = files->range_endpoint;
+      if (end >= 0 && end < files->count && pick_index(&files->picked,files->entries[end].name) >= 0)
+        select_row(end);
+      else find_picked_row();
     } else if (!files->notice) notify(T_files_io);
     free_picks(&files->pending_picks);
     desktop_invalidate();
@@ -4399,12 +4527,14 @@ static void poll_tab(void) {
     files->scroll_pending = false;
     if (!files->notice) scroll_to(files->scroll_goal);
   }
-  if (!files->child && files->icon_pick) {
-    size_t index = files->icon_pick-1;
-    files->icon_pick = 0;
-    if (!files->notice && files->view == BROWSER && index >= files->start &&
+  if (!files->child && files->pending_pick) {
+    size_t index = files->pending_pick-1;
+    files->pending_pick = 0;
+    bool extend = files->pending_extend;
+    files->pending_extend = false;
+    if (!files->notice && (files->view == BROWSER || files->view == TRASH) && index >= files->start &&
         index-files->start < (size_t)files->count)
-      pick_icon_row((int)(index-files->start));
+      focus_file_row((int)(index-files->start),extend);
   }
 }
 
@@ -4616,7 +4746,9 @@ static bool has_suffix(const char *name, const char *suffix) {
 
 static bool tar_name(const char *name) {
   return has_suffix(name,".tar") || has_suffix(name,".tar.gz") || has_suffix(name,".tgz") ||
-         has_suffix(name,".tar.zst") || has_suffix(name,".tzst");
+         has_suffix(name,".tar.zst") || has_suffix(name,".tzst") ||
+         has_suffix(name,".7z") || has_suffix(name,".tar.xz") || has_suffix(name,".txz") ||
+         has_suffix(name,".tar.bz2") || has_suffix(name,".tbz") || has_suffix(name,".tbz2");
 }
 
 static bool archive_name(const char *name) {
@@ -5188,6 +5320,7 @@ static bool start_preview(const char *path, const char *label, char kind, bool p
   char fit[32];
   snprintf(fit, sizeof fit, "%dx%d", files->preview_w > 0 ? files->preview_w : 800,
            files->preview_h > 0 ? files->preview_h : 480);
+  if (!preview_only && has_suffix(path,".pdf")) snprintf(fit,sizeof fit,"%dx%d",IMAGE_W,IMAGE_H);
   const char *operation = !preview_only ? "open" : kind == 'l' ? "preview-link" : "preview";
   bool started = match ? start_text_query(PREVIEW_MATCH,"preview-match",path,files->search_query,files->result_options,NULL) :
                  preview_only ? start(PREVIEW,operation,path,fit) :
@@ -5240,20 +5373,33 @@ static bool can_step_preview_page(int step) {
   return image->font.count && (step < 0 ? image->font.index > 0 : image->font.index+1 < image->font.count);
 }
 
-static void step_preview_page(int step) {
-  if (!can_step_preview_page(step)) return;
+static void load_preview_page(unsigned target) {
   const struct ImagePreview *image = &files->image;
   bool pdf = image->pdf.count != 0;
-  unsigned index = pdf ? image->pdf.number : image->font.index;
+  if (files->view != IMAGE || files->child > 0 || !files->preview_path) return;
+  if (pdf ? (!target || target > image->pdf.count || target == image->pdf.number)
+          : (target >= image->font.count || target == image->font.index)) return;
   char fit[32], position[16];
-  snprintf(position,sizeof position,"%u",step < 0 ? index-1 : index+1);
+  snprintf(position,sizeof position,"%u",target);
   snprintf(fit,sizeof fit,"%dx%d",files->preview_w > 0 ? files->preview_w : 800,
            files->preview_h > 0 ? files->preview_h : 480);
+  if (pdf && files == readers[0]) snprintf(fit,sizeof fit,"%dx%d",IMAGE_W,IMAGE_H);
   char *args[] = {"agenticos","--files","--ui",pdf ? "pdf-page" : "font-preview",
                   files->preview_path,position,fit,pdf ? files->image.pdf.revision : NULL,NULL};
   if (!run_request(PREVIEW,"/opt/agenticos/agenticos",args)) return;
+  if (pdf && files == readers[0]) {
+    files->pan_x = 0;
+    files->pan_y = files->reader_zoom ? -5000 : 0;
+  }
   clear_image();
   files->view = PREVIEW_ITEM;
+}
+
+static void step_preview_page(int step) {
+  if (!can_step_preview_page(step)) return;
+  const struct ImagePreview *image = &files->image;
+  unsigned index = image->pdf.count ? image->pdf.number : image->font.index;
+  load_preview_page(step < 0 ? index-1 : index+1);
 }
 
 static void begin_hex_offset(void) {
@@ -5541,7 +5687,7 @@ static void search_form(const char *path, const char *folder) {
     remember_position();
   }
   files->search_edit_results = editing;
-  if (!editing) { files->access_dates=false; files->date_preset_index = files->type_preset_index = 0; files->preset_page = PRESET_DATE; }
+  if (!editing) { files->access_dates=files->allocated_sizes=false; files->date_preset_index = files->type_preset_index = 0; files->preset_page = PRESET_DATE; }
   files->search_mode = editing ? files->result_mode : SEARCH_NAMES;
   files->search_options = editing && files->result_mode == SEARCH_TEXT ? files->result_options : 0;
   files->search_filter_focused = false;
@@ -5914,6 +6060,11 @@ static struct PathEnd path_level(size_t index) {
 }
 
 bool files_navigation_key(unsigned key, bool down, bool alt, bool command) {
+  if (alt && key == KEY_HOME && files && !files->confirmation &&
+      (files->view == BROWSER || files->view == TRASH)) {
+    if (down && files->child <= 0) list(".",0);
+    return true;
+  }
   if (!files || files->confirmation || files->view != BROWSER) return false;
   if (alt && key == KEY_DOWN) {
     if (down) open_path_levels();
@@ -6385,11 +6536,12 @@ static const struct { const char *modified, *accessed; unsigned title, compact; 
 #undef DATE_PRESET
 enum { SEARCH_DATES = sizeof search_dates / sizeof *search_dates, SEARCH_DATES_WIDTH = 280+66*SEARCH_DATES };
 
-// 容量用既有範圍語法，讓已存搜尋也能在舊版執行。
-static const struct { const char *filter, *label, *compact; } search_sizes[] = {
-  {"size:0B","0 B","0 B"},{"size:1MB..","1 MB+","1M+"},
-  {"size:100MB..","100 MB+","100M+"},{"size:1GB..","1 GB+","1G+"}
+#define SIZE_PRESET(range,label,compact) {"size:" range,"allocated:" range,label,compact}
+static const struct { const char *filter, *allocated, *label, *compact; } search_sizes[] = {
+  SIZE_PRESET("0B","0 B","0 B"),SIZE_PRESET("1MB..","1 MB+","1M+"),
+  SIZE_PRESET("100MB..","100 MB+","100M+"),SIZE_PRESET("1GB..","1 GB+","1G+")
 };
+#undef SIZE_PRESET
 enum { SEARCH_SIZES = sizeof search_sizes / sizeof *search_sizes };
 static const struct SearchPreset search_types[] = {
   {"type:images",T_files_usage_images,T_files_short_images},
@@ -6427,7 +6579,7 @@ static struct ControlRect search_access_switch(int w) {
 }
 static const char *search_preset(int i) {
   if (files->preset_page==PRESET_TYPE) return search_types[i].filter;
-  if (files->preset_page==PRESET_SIZE) return search_sizes[i].filter;
+  if (files->preset_page==PRESET_SIZE) return files->allocated_sizes ? search_sizes[i].allocated : search_sizes[i].filter;
   return files->access_dates ? search_dates[i].accessed : search_dates[i].modified;
 }
 
@@ -6463,7 +6615,7 @@ static struct ControlRect search_preset_button(int w,int i) {
 
 static const char *search_preset_label(int width,int i) {
   if (files->preset_page==PRESET_SIZE) {
-    const char *label=i ? search_sizes[i].label : tr(T_files_empty_filter);
+    const char *label=(i || files->allocated_sizes) ? search_sizes[i].label : tr(T_files_empty_filter);
     return text_width(label)+8<=width ? label : search_sizes[i].compact;
   }
   bool type=files->preset_page==PRESET_TYPE;
@@ -6474,8 +6626,8 @@ static const char *search_preset_label(int width,int i) {
 // 只檢查起始的條件串，名稱片段中的 modified: 是要搜尋的文字。
 static const char *search_preset_token(const char *query,size_t *length,int index) {
   bool category=files->preset_page==PRESET_TYPE;
-  const char *key=category ? search_preset(index) : files->preset_page==PRESET_SIZE ? "size:" : files->access_dates ? "accessed:" : "modified:";
-  static const char *const keys[] = {"kind:","type:","perm:","storage:","suffix:","ext:","-ext:","dir:","-dir:","glob:","-glob:","scope:","depth:","size:","modified:","accessed:","sort:"};
+  const char *key=category ? search_preset(index) : files->preset_page==PRESET_SIZE ? (files->allocated_sizes ? "allocated:" : "size:") : files->access_dates ? "accessed:" : "modified:";
+  static const char *const keys[] = {"kind:","type:","perm:","storage:","suffix:","ext:","-ext:","dir:","-dir:","glob:","-glob:","scope:","depth:","size:","allocated:","modified:","accessed:","sort:"};
   // 副檔名有無只能擇一，切換時就地替換，保留其餘搜尋條件。
   if (category && !strncmp(key,"suffix:",7)) { key="suffix:"; category=false; }
   const char *space=" \t\r\n";
@@ -6508,6 +6660,11 @@ static bool search_preset_active(const char *token,size_t length,int i) {
 
 static bool search_preset_tap(int x,int y,int w) {
   if (files->view!=SEARCH_FORM || files->search_mode==SEARCH_NAMES) return false;
+  if (files->preset_page==PRESET_SIZE && control_contains(search_access_switch(w),x,y)) {
+    files->allocated_sizes=!files->allocated_sizes;
+    desktop_invalidate();
+    return true;
+  }
   if (files->preset_page==PRESET_DATE && control_contains(search_access_switch(w),x,y)) {
     files->access_dates=!files->access_dates;
     desktop_invalidate();
@@ -6834,6 +6991,63 @@ static int selection_toolbar_y(void) {
 static struct ControlRect selection_button(int x,int slot) {
   return control_quick_button(x+slot*BROWSER_TOOLBAR_PITCH,selection_toolbar_y());
 }
+static struct ControlRect airdrop_button(int left,int w) {
+  struct ControlRect r=selection_button(left,6);
+  int space=selection_button(w-52,-1).x-r.x-6;
+  r.w=space>=102 ? 102 : space>=40 ? 40 : 0;
+  return r;
+}
+// 展開後暫時借用選取工具列，避免覆蓋清單或把按下事件傳入刪除鍵。
+static struct ControlRect airdrop_option(int left,int w,int i) {
+  int width=(w-left-70)/4;
+  if (width>156) width=156;
+  return (struct ControlRect){left+i*(width+4),selection_toolbar_y(),width,36};
+}
+static bool airdrop_tap(int left,int w,int x,int y) {
+  if (files->view!=BROWSER || files->child>0) return false;
+  if (!files->airdrop) {
+    if (!control_contains(airdrop_button(left,w),x,y)) return false;
+    files->airdrop=true;
+  } else {
+    files->airdrop=false;
+    bool ok=true;
+    if (control_contains(airdrop_option(left,w,0),x,y)) {
+      if (files->picked.count>0 || one_selected()) {
+        files->confirmation=CONFIRM_DROP_FILES;
+        files->confirm_focus=CONFIRM_CANCEL_BUTTON;
+      }
+    } else if (control_contains(airdrop_option(left,w,1),x,y)) {
+      files->confirmation=CONFIRM_DROP_CLIP;
+      files->confirm_focus=CONFIRM_CANCEL_BUTTON;
+    }
+    else if (control_contains(airdrop_option(left,w,2),x,y)) ok=shell_settings_open_page("airdrop");
+    else if (control_contains(airdrop_option(left,w,3),x,y)) ok=terminal_airdrop(NULL,NULL,0,DROP_CHECK);
+    if (!ok) notify(T_app_error);
+  }
+  desktop_invalidate();
+  return true;
+}
+static void airdrop_draw(int left,int w) {
+  if (!files->airdrop) {
+    struct ControlRect r=airdrop_button(left,w);
+    if (r.w==40) control_icon_action(r,IC_SEND,T_send,false);
+    else if (r.w) control_action(r.x,r.y,r.w,IC_SEND,"AirDrop",false);
+    return;
+  }
+  static const char *const receive[]={"Receive","接收","受信","받기"};
+  static const char *const check[]={"Status","診斷","診断","진단"};
+  unsigned lang=desktop_locale();
+  const char *labels[]={tr(T_send),tr(T_workbench_clipboard),receive[lang<4?lang:0],check[lang<4?lang:0]};
+  const enum Icon icons[]={IC_SEND,IC_PASTE,IC_INSTALL,IC_INFO};
+  rect(left,selection_toolbar_y(),w-left,36,ROW_SURFACE);
+  for (int i=0;i<4;++i) {
+    struct ControlRect r=airdrop_option(left,w,i);
+    if (i || one_selected() || files->picked.count)
+      control_action(r.x,r.y,r.w,icons[i],labels[i],false);
+    else row_label(r.x,r.y,r.w,r.h,labels[i],DIM,1,true);
+  }
+  control_icon_action(selection_button(w-52,0),IC_CLOSE,T_cancel_action,false);
+}
 static struct ControlRect selection_info_button(int w,bool archive) {
   return selection_button(w-52,archive ? -1 : 0);
 }
@@ -6885,8 +7099,10 @@ static const struct SearchSortButton {
   {SORT_NAME,IC_FILE,T_files_name},
   {SORT_SIZE,IC_DISK,T_files_size},
   {SORT_MODIFIED,IC_TIME,T_files_info_modified},
+  {SORT_ALLOCATED,IC_USAGE,T_files_info_allocated},
 };
-static struct ControlRect search_sort_button(size_t index) {
+static struct ControlRect search_sort_button(size_t index,int w) {
+  if (w < 356) return (struct ControlRect){56+(int)index*38,8,34,36};
   return (struct ControlRect){64+(int)index*48,8,40,36};
 }
 static bool can_sort_search(int w) {
@@ -7568,6 +7784,16 @@ size_t files_selection_request(const char *action,char *reply,size_t capacity) {
     else if (!strcmp(action,"stem")) op = FILE_SELECT_STEM;
     else if (!strcmp(action,"files")) op = FILE_SELECT_FILES;
     else if (!strcmp(action,"dirs")) op = FILE_SELECT_FOLDERS;
+    else if (!strcmp(action,"today")) op = FILE_SELECT_TODAY;
+    else if (!strcmp(action,"yday")) op = FILE_SELECT_YESTERDAY;
+    else if (!strcmp(action,"week")) op = FILE_SELECT_THIS_WEEK;
+    else if (!strcmp(action,"pweek")) op = FILE_SELECT_LAST_WEEK;
+    else if (!strcmp(action,"mon")) op = FILE_SELECT_THIS_MONTH;
+    else if (!strcmp(action,"pmon")) op = FILE_SELECT_LAST_MONTH;
+    else if (!strcmp(action,"empty")) op = FILE_SELECT_EMPTY;
+    else if (!strcmp(action,"hidden")) op = FILE_SELECT_HIDDEN;
+    else if (!strcmp(action,"noext")) op = FILE_SELECT_NOEXT;
+    else if (!strcmp(action,"links")) op = FILE_SELECT_LINKS;
     else if (!strcmp(action,"all")) op = FILE_SELECT_ALL;
     else if (!strcmp(action,"invert")) op = FILE_SELECT_INVERT;
     else if (!strcmp(action,"clear")) op = FILE_SELECT_NONE;
@@ -7612,7 +7838,17 @@ static void ask_empty_trash(void) {
 static void finish_confirmation(bool accept) {
   enum FileConfirmation pending = files->confirmation;
   files->confirmation = CONFIRM_NONE;
-  if (accept && pending == CONFIRM_UNMOUNT && files->child <= 0) {
+  if (accept && (pending==CONFIRM_DROP_FILES || pending==CONFIRM_DROP_CLIP)) {
+    bool ok=false;
+    if (pending==CONFIRM_DROP_CLIP) ok=terminal_airdrop(NULL,NULL,0,DROP_CLIPBOARD);
+    else if (files->picked.count>0)
+      ok=terminal_airdrop(files->dir,(const char *const *)files->picked.names,files->picked.count,DROP_FILES);
+    else if (one_selected()) {
+      const char *name=files->entries[files->selection].name;
+      ok=terminal_airdrop(files->dir,&name,1,DROP_FILES);
+    }
+    if (!ok) notify(T_app_error);
+  } else if (accept && pending == CONFIRM_UNMOUNT && files->child <= 0) {
     const char *path = files->selected_path;
     if (!files->unmount_from_monitor && !find_volume(volumes.items,volumes.count,files->unmount_id,path)) {
       notify(T_io_gone);
@@ -7722,7 +7958,7 @@ bool files_selection_tap(int x, int y, int w, int h, bool toggle, bool range) {
   workspace.sidebar.kind = SIDEBAR_NONE;
   if (files->selection_mode) files->selection_cursor = index;
   if (range && *files->anchor)
-    select_names(files->anchor,files->entries[index].name);
+    extend_file_range(index);
   else
     pick_row(index,toggle || files->selection_mode);
   files->last_pick = 0;
@@ -7804,6 +8040,13 @@ static bool selected_folder_path(char path[PATH_MAX]) {
   int bytes = snprintf(path,PATH_MAX,"%s/%s",strcmp(files->dir,"/") ? files->dir : "",files->entries[index].name);
   return bytes > 0 && bytes < PATH_MAX;
 }
+bool files_open_folder_tab(bool down) {
+  char path[PATH_MAX];
+  if (!files || files->confirmation || files->child > 0 || !selected_folder_path(path)) return false;
+  if (down) new_tab(path);
+  return true;
+}
+
 unsigned files_favorite_caption(bool folder) {
   char path[PATH_MAX];
   bool saved = folder ? workspace.menu_shortcut || favorite_index(workspace.menu_path) >= 0 :
@@ -8261,6 +8504,24 @@ static bool metadata_selection(enum FileAction action) {
   return action == FILE_SELECT_SIZE || action == FILE_SELECT_LARGER || action == FILE_SELECT_SMALLER;
 }
 
+static const char *kind_selection(enum FileAction action) {
+  switch (action) {
+    case FILE_SELECT_FILES: return "select-files";
+    case FILE_SELECT_FOLDERS: return "select-folders";
+    case FILE_SELECT_TODAY: return "select-today";
+    case FILE_SELECT_YESTERDAY: return "select-yesterday";
+    case FILE_SELECT_THIS_WEEK: return "select-thisweek";
+    case FILE_SELECT_LAST_WEEK: return "select-lastweek";
+    case FILE_SELECT_THIS_MONTH: return "select-thismonth";
+    case FILE_SELECT_LAST_MONTH: return "select-lastmonth";
+    case FILE_SELECT_EMPTY: return "select-empty";
+    case FILE_SELECT_HIDDEN: return "select-hidden";
+    case FILE_SELECT_NOEXT: return "select-noext";
+    case FILE_SELECT_LINKS: return "select-links";
+    default: return NULL;
+  }
+}
+
 static bool related_selection(enum FileAction action) {
   return action == FILE_SELECT_EXTENSION || action == FILE_SELECT_CATEGORY ||
          metadata_selection(action) || action == FILE_SELECT_STEM;
@@ -8268,6 +8529,7 @@ static bool related_selection(enum FileAction action) {
 
 bool files_can_transfer(enum FileAction action) {
   if (!files || files->confirmation || files->view == OPEN_WITH) return false;
+  if (action == FILE_OPEN_FOLDER_TAB) return tab_count < FILE_TABS && files_open_folder_tab(false);
   if (action == FILE_OPEN_ENTRY || action == FILE_PREVIEW_ENTRY)
     return files->child <= 0 && one_selected() &&
            ((files->view == BROWSER && files->selection < files->count) ||
@@ -8315,7 +8577,8 @@ bool files_can_transfer(enum FileAction action) {
     return one_selected() && files->selection < files->match_count &&
            (files->child <= 0 || files->request == SEARCH_FILES);
   if (action == FILE_NEW_FILE) return files->view == BROWSER && files->child <= 0 && *files->dir;
-  if (action == FILE_SELECT_FILES || action == FILE_SELECT_FOLDERS)
+  if (action == FILE_SELECT_HIDDEN && !files->show_hidden) return false;
+  if (kind_selection(action))
     return files->view == BROWSER && files->child <= 0 && files->total;
   if (related_selection(action)) {
     if (files->view != BROWSER || files->child > 0 || !one_selected() || files->selection >= files->count)
@@ -8389,6 +8652,10 @@ void files_clear_transfer(void) {
 
 void files_transfer(enum FileAction action) {
   if (!files_can_transfer(action)) return;
+  if (action == FILE_OPEN_FOLDER_TAB) {
+    files_open_folder_tab(true);
+    return;
+  }
   if (action == FILE_OPEN_ENTRY || action == FILE_PREVIEW_ENTRY) {
     if (files->view == SEARCH_RESULTS) open_match(action == FILE_PREVIEW_ENTRY ? SEARCH_PEEK : SEARCH_OPEN);
     else open_entry_at(files->selection,action == FILE_PREVIEW_ENTRY);
@@ -8495,7 +8762,7 @@ void files_transfer(enum FileAction action) {
   }
   if (action == FILE_NEW_FILE) { begin_form(NEW_FILE); return; }
   if (related_selection(action) ||
-      action == FILE_SELECT_FILES || action == FILE_SELECT_FOLDERS) {
+      kind_selection(action)) {
     const char *operation = action == FILE_SELECT_EXTENSION ? "select-extension" :
                             action == FILE_SELECT_CATEGORY ? "select-category" :
                             action == FILE_SELECT_NEWER ? "select-newer" :
@@ -8505,7 +8772,7 @@ void files_transfer(enum FileAction action) {
                             action == FILE_SELECT_SMALLER ? "select-smaller" :
                             action == FILE_SELECT_SIZE ? "select-size" :
                             action == FILE_SELECT_STEM ? "select-stem" :
-                            action == FILE_SELECT_FILES ? "select-files" : "select-folders";
+                            kind_selection(action);
     const char *anchor = (related_selection(action))
                          ? files->entries[files->selection].name : NULL;
     if (start_ordered(SELECT_NAMES,operation,files->dir,anchor,NULL,listing_options(files->order)))
@@ -9160,7 +9427,7 @@ static void selected_zip_action(void) {
 static void search_tap(int x, int y, int w, int h) {
   if (can_sort_search(w)) {
     for (size_t i = 0; i < sizeof search_sort_buttons/sizeof *search_sort_buttons; ++i) {
-      if (!control_contains(search_sort_button(i),x,y)) continue;
+      if (!control_contains(search_sort_button(i,w),x,y)) continue;
       if (start_sorted_search(search_sort_buttons[i].column)) show_matches(false);
       return;
     }
@@ -9761,6 +10028,7 @@ void files_tap(int x, int y, int w, int h) {
     }
   }
   struct ControlRect trash_target = trash_navigation(w,h);
+  if (airdrop_tap(left,w,x,y)) return;
   struct ControlRect move_to_trash = selection_button(left,2);
   if (trash && control_contains(trash_search_button(w),x,y)) { files_find(); return; }
   if (trash && *files->trash_query && control_contains(trash_clear_search_button(w),x,y)) {
@@ -9956,7 +10224,75 @@ static void table_key(unsigned key) {
   else desktop_invalidate();
 }
 
+/* 翻頁後保持選取列在視窗中的位置。滑鼠捲動會清除選取，從可見頁重新定位。 */
+static void navigate_matches(unsigned key) {
+  if (!files->match_count) return;
+  int visible = files->visible > 0 ? files->visible : 1;
+  int last = files->match_count - 1;
+  int index = files->selection;
+  bool selected = index >= files->top && index < files->top + visible && index <= last;
+  switch (key) {
+  case KEY_HOME: index = 0; break;
+  case KEY_END: index = last; break;
+  case KEY_UP: index = selected ? index - 1 : files->top + visible - 1; break;
+  case KEY_DOWN: index = selected ? index + 1 : files->top; break;
+  case KEY_PAGEUP:
+  case KEY_PAGEDOWN: {
+    int delta = key == KEY_PAGEUP ? -visible : visible;
+    index = (selected ? index : files->top) + delta;
+    scroll_to(scroll_step(files->top,max_top(files->match_count,visible),delta));
+    break;
+  }
+  default: return;
+  }
+  select_row(index < 0 ? 0 : index > last ? last : index);
+}
+
+// 用整個目錄的索引定位，跨批次時等清單載入才移動焦點。
+static void navigate_file_rows(unsigned key, bool selection_mode, bool extend) {
+  if (!files->count || !files->total) return;
+  int columns = file_column_step();
+  int visible = files->visible > 0 ? files->visible : columns;
+  int cursor = selection_mode ? visible_selection_cursor() : files->selection;
+  size_t top = files->start + (size_t)files->top;
+  size_t last = files->total - 1;
+  size_t target = top;
+  bool focused = cursor >= files->top && cursor < files->count && cursor-files->top < visible;
+  if (key == KEY_HOME || key == KEY_END) {
+    target = key == KEY_HOME ? 0 : last;
+    scroll_to(key == KEY_HOME ? 0 : scroll_last(files->total,(size_t)visible));
+  } else if (key == KEY_PAGEUP || key == KEY_PAGEDOWN) {
+    int delta = key == KEY_PAGEUP ? -visible : visible;
+    if (focused)
+      target += (size_t)(cursor-files->top);
+    target = scroll_step(target,last,delta);
+    scroll_to(scroll_step(top,scroll_last(files->total,(size_t)visible),delta));
+  } else if (!focused) {
+    if (key == KEY_UP || key == KEY_LEFT)
+      target = scroll_step(top,last,visible-1);
+  } else {
+    int delta = key == KEY_LEFT ? -1 : key == KEY_RIGHT ? 1 : key == KEY_UP ? -columns : columns;
+    size_t current = files->start + (size_t)cursor;
+    target = scroll_step(current,last,delta);
+    if (current == target || (key == KEY_UP && current < (size_t)columns)) return;
+    if (target < files->start || target-files->start >= (size_t)files->count) {
+      size_t overlap = target < files->start && visible > columns ? (size_t)(visible-columns) : 0;
+      page(target > overlap ? target-overlap : 0);
+    }
+  }
+  files->last_pick = 0;
+  if (files->child > 0) {
+    files->pending_pick = target+1;
+    files->pending_extend = extend;
+  } else if (target >= files->start && target-files->start < (size_t)files->count)
+    focus_file_row((int)(target-files->start),extend);
+}
+
 bool files_key(unsigned key, bool down) {
+  return files_key_modified(key,down,false);
+}
+
+bool files_key_modified(unsigned key, bool down, bool extend) {
   if (key == KEY_F6 && transfer_active() && files->progress.pausable) {
     if (down) toggle_transfer_pause(files);
     return true;
@@ -10227,8 +10563,12 @@ bool files_key(unsigned key, bool down) {
     else if (files->view == IMAGE && (key == KEY_PAGEUP || key == KEY_PAGEDOWN))
       step_preview_page(key == KEY_PAGEUP ? -1 : 1);
     else if (files->view == TEXT) {
-      if (key == KEY_UP || key == KEY_PAGEUP) files_scroll(key == KEY_UP ? -1 : -11);
-      if (key == KEY_DOWN || key == KEY_PAGEDOWN) files_scroll(key == KEY_DOWN ? 1 : 11);
+      if (key == KEY_HOME || key == KEY_END) {
+        files->text_scroll = key == KEY_HOME ? 0 : files->text_end;
+        desktop_invalidate();
+      } else if (key == KEY_UP || key == KEY_DOWN) files_scroll(key == KEY_UP ? -1 : 1);
+      else if (key == KEY_PAGEUP || key == KEY_PAGEDOWN)
+        files_scroll(key == KEY_PAGEUP ? -files->text_page_lines : files->text_page_lines);
     }
     return true;
   }
@@ -10239,11 +10579,7 @@ bool files_key(unsigned key, bool down) {
     else if (key == KEY_F5 && *files->saved_search_name) run_saved_search(files->saved_search_name);
     else if (key == KEY_ENTER || key == KEY_KP_ENTER) open_match(SEARCH_OPEN);
     else if (key == KEY_SPACE) open_match(SEARCH_PEEK);
-    else if (key == KEY_PAGEUP || key == KEY_PAGEDOWN) files_scroll(key==KEY_PAGEUP?-files->visible:files->visible);
-    else if (key == KEY_UP || key == KEY_DOWN) {
-      int index = files->selection + (key==KEY_DOWN?1:-1);
-      if (index >= 0 && index < files->match_count) select_row(index);
-    }
+    else navigate_matches(key);
     desktop_invalidate();
     return true;
   }
@@ -10294,37 +10630,161 @@ bool files_key(unsigned key, bool down) {
     else if (!trash && key == KEY_F7) sort_files_by(SORT_KIND);
     else if (key == KEY_F5) refresh_folder_view();
     else if (key == KEY_BACKSPACE) { if (trash) list(*files->dir ? files->dir : ".", 0); else open_parent(files->dir); }
-    else if (key == KEY_HOME) list(".", 0);
-    else if (key == KEY_PAGEUP) files_scroll(-files->visible);
-    else if (key == KEY_PAGEDOWN) files_scroll(files->visible);
-    else if (!trash && files->icon_view &&
-             (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_UP || key == KEY_DOWN)) {
-      int columns = file_column_step();
-      int current = selection_mode ? visible_selection_cursor() : files->selection;
-      int delta = key == KEY_LEFT ? -1 : key == KEY_RIGHT ? 1 : key == KEY_UP ? -columns : columns;
-      int index = current < 0 ? files->top : current+delta;
-      if (index >= 0 && index < files->count) pick_icon_row(index);
-      else if (files->count && (index >= 0 || (size_t)-index <= files->start)) {
-        size_t target = index < 0 ? files->start-(size_t)-index : files->start+(size_t)index;
-        if (target < files->total) {
-          int visible = files->visible > 0 ? files->visible : columns;
-          size_t overlap = index < 0 ? (size_t)(visible-columns) : 0;
-          page(target > overlap ? target-overlap : 0);
-          if (files->child > 0) files->icon_pick = target+1;
-        }
-      }
-    }
-    else if (key == KEY_UP || key == KEY_DOWN) {
-      int current = selection_mode ? visible_selection_cursor() : files->selection;
-      int index = current + (key == KEY_DOWN ? 1 : -1);
-      if (index >= 0 && index < files->count) {
-        if (selection_mode) { files->selection_cursor = index; show_row(index); }
-        else pick_row(index,false);
-      }
-    }
+    else if (key == KEY_HOME || key == KEY_END || key == KEY_PAGEUP || key == KEY_PAGEDOWN ||
+             key == KEY_UP || key == KEY_DOWN ||
+             (!trash && files->icon_view && (key == KEY_LEFT || key == KEY_RIGHT)))
+      navigate_file_rows(key,selection_mode,extend && supports_selection_mode());
   } else return false;
   desktop_invalidate();
   return true;
+}
+
+/* 以符合視窗的尺寸為基準，平移量用溢出區域的萬分比保存。 */
+static const int reader_scales[] = {100,125,150,200,300,400,600,800};
+
+/* PDF 的百分比固定對應解碼尺寸，符合模式則隨可視區域重新計算。 */
+enum { PDF_FIT_PAGE, PDF_FIT_WIDTH, PDF_FIXED };
+static const int pdf_scales[] = {0,0,25,33,50,67,75,90,100,125,150,200,300,400,600,800};
+enum { PDF_SCALE_COUNT = sizeof pdf_scales/sizeof *pdf_scales };
+
+/* 分母用目標寬高，讓每個來源像素依實際覆蓋面積分攤到相鄰格。
+   PDF 解碼最多 1600 × 1200，單色通道累加值不超過 255 × 1600 × 1200。 */
+static const uint32_t *pdf_reduction(struct ImagePreview *image,unsigned w,unsigned h) {
+  unsigned sw=image->width, sh=image->height;
+  if (image->pdf.filtered && image->pdf.filtered_w==w && image->pdf.filtered_h==h)
+    return image->pdf.filtered;
+  if (image->pdf.filtered) discard_pdf_filter(image);
+  if (!image->pdf.count || !w || !h || w>sw || h>sh || (w==sw && h==sh) ||
+      sw>IMAGE_W || sh>IMAGE_H || w*h>1024*1024) return NULL;
+  uint32_t *out=malloc((size_t)w*h*sizeof *out);
+  if (!out) return NULL;
+  unsigned area=sw*sh;
+  /* 先沿直向合併一列，橫向只分配一次權重。暫存空間上限 18.75 KiB。
+     用向上取整的倒數做整數除法。area <= 1920000，最大分子 < 256*area，
+     乘積不超過 2^61，倒數誤差 < 256*area/2^52 < 1/area，故商不變。 */
+  const uint64_t reciprocal=((UINT64_C(1)<<52)+area-1)/area;
+  unsigned red[IMAGE_W], green[IMAGE_W], blue[IMAGE_W];
+  for (unsigned y=0;y<h;y++) {
+    unsigned y0=y*sh, y1=y0+sh;
+    unsigned first=y0/h;
+    for (unsigned j=first;j*h<y1;j++) {
+      unsigned dy=((j+1)*h<y1 ? (j+1)*h : y1)-(j*h>y0 ? j*h : y0);
+      const uint32_t *row=image->pixels+j*sw;
+      for (unsigned i=0;i<sw;i++) {
+        unsigned pixel=row[i];
+        red[i]=(j==first ? 0 : red[i])+((pixel>>16)&255)*dy;
+        green[i]=(j==first ? 0 : green[i])+((pixel>>8)&255)*dy;
+        blue[i]=(j==first ? 0 : blue[i])+(pixel&255)*dy;
+      }
+    }
+    unsigned i=0, available=w;
+    for (unsigned x=0;x<w;x++) {
+      unsigned r=area/2, g=area/2, b=area/2, needed=sw;
+      while (needed) {
+        unsigned dx=available<needed ? available : needed;
+        r+=red[i]*dx;
+        g+=green[i]*dx;
+        b+=blue[i]*dx;
+        needed-=dx;
+        available-=dx;
+        if (!available) { i++; available=w; }
+      }
+      out[y*w+x]=(uint32_t)(((r*reciprocal>>52)<<16)|((g*reciprocal>>52)<<8)|(b*reciprocal>>52));
+    }
+  }
+  image->pdf.filtered_w=w;
+  image->pdf.filtered_h=h;
+  image->pdf.filtered=out;
+  return out;
+}
+
+static int reader_axis(int span,int scaled,int pan) {
+  int extra = scaled-span;
+  return extra <= 0 ? -extra/2 : -(int)((long long)extra*(5000+pan)/10000);
+}
+
+static void reader_dimensions(const struct Files *tab,int *width,int *height) {
+  int w = tab->image.width, h = tab->image.height;
+  if (tab->image.pdf.count && w && h && tab->preview_w > 0 && tab->preview_h > 0) {
+    if (tab->reader_zoom >= PDF_FIXED) {
+      int scale = pdf_scales[tab->reader_zoom];
+      w = (w*scale+50)/100;
+      h = (h*scale+50)/100;
+    } else if (tab->reader_zoom == PDF_FIT_WIDTH || (int64_t)tab->preview_w*h <= (int64_t)tab->preview_h*w) {
+      h = (int)((int64_t)tab->preview_w*h/w);
+      w = tab->preview_w;
+    } else {
+      w = (int)((int64_t)tab->preview_h*w/h);
+      h = tab->preview_h;
+    }
+    *width = w ? w : 1;
+    *height = h ? h : 1;
+    return;
+  }
+  if (w > tab->preview_w) { h = h*tab->preview_w/w; w = tab->preview_w; }
+  if (h > tab->preview_h) { w = w*tab->preview_h/h; h = tab->preview_h; }
+  int scale = reader_scales[tab->reader_zoom];
+  *width = (w ? w : 1)*scale/100;
+  *height = (h ? h : 1)*scale/100;
+}
+
+static struct ControlRect reader_page_box(int w,int h) {
+  return (struct ControlRect){112,h-45,w > 350 ? 220 : w-128,36};
+}
+
+/* 觸控鍵盤與實體鍵盤共用同一個頁碼編輯狀態，僅確認後啟動解碼。 */
+static struct ControlRect page_pad(int w,int h) {
+  int width = w < 264 ? w-16 : 248;
+  int height = h < 326 ? h-16 : 310;
+  return (struct ControlRect){(w-width)/2,(h-height)/2,width,height};
+}
+
+static struct ControlRect page_pad_key(struct ControlRect pad,int i) {
+  if (i == 12) return (struct ControlRect){pad.x+pad.w-44,pad.y+6,36,32};
+  int cell = (pad.w-16)/3, line = (pad.h-86)/4;
+  return (struct ControlRect){pad.x+10+i%3*cell,pad.y+76+i/3*line,cell-4,line-4};
+}
+
+static const unsigned page_keys[] = {
+  KEY_1,KEY_2,KEY_3,KEY_4,KEY_5,KEY_6,KEY_7,KEY_8,KEY_9,KEY_BACKSPACE,KEY_0,KEY_ENTER,KEY_ESCAPE
+};
+
+static void draw_page_pad(int w,int h) {
+  struct ControlRect pad = page_pad(w,h);
+  control_card(pad.x,pad.y,pad.w,pad.h);
+  control_fit_caption((struct ControlRect){pad.x+10,pad.y+6,pad.w-58,32},tr(T_reader_jump),INK,15,false);
+  char value[80];
+  bool invalid = files->page_target > files->image.pdf.count;
+  if (!files->page_target || invalid)
+    snprintf(value,sizeof value,tr(T_reader_range),files->image.pdf.count);
+  else snprintf(value,sizeof value,"%" PRIu64 " / %u",files->page_target,files->image.pdf.count);
+  control_fit_caption((struct ControlRect){pad.x+8,pad.y+40,pad.w-16,32},value,
+                      invalid ? DANGER_INK : ACCENT,16,true);
+  for (int i=0;i<13;++i) {
+    struct ControlRect r = page_pad_key(pad,i);
+    if (i == 12) control_icon_action(r,IC_CLOSE,T_cancel_action,false);
+    else if (i == 11) control_icon_action(r,IC_CHECK,T_files_hex_jump,files->page_target && !invalid);
+    else if (i == 9) control_icon_action(r,IC_BACK,T_backspace,false);
+    else {
+      char text[] = {"123456789 0"[i],0};
+      control_face(r.x,r.y,r.w,r.h,false);
+      control_fit_caption(r,text,INK,16,true);
+    }
+  }
+}
+
+static const struct {
+  enum Icon icon;
+  unsigned key, hint;
+} reader_actions[] = {
+  {IC_TURN_LEFT,KEY_L,T_reader_turn_left},
+  {IC_TURN_RIGHT,KEY_R,T_reader_turn_right},
+  {IC_MIRROR,KEY_H,T_reader_mirror},
+};
+enum { READER_ACTIONS = sizeof reader_actions / sizeof *reader_actions };
+
+static struct ControlRect reader_action_box(int w,int h,int i) {
+  return (struct ControlRect){w-12-44*(READER_ACTIONS-i),h-45,40,36};
 }
 
 static void draw_image(int w, int h) {
@@ -10341,7 +10801,18 @@ static void draw_image(int w, int h) {
     if (!image->font.outlines)
       row_label(24,PREVIEW_TOP+inset,w-48,36,tr(T_files_font_no_outline),DIM,1,false);
   }
-  if (files->preview_w > 0 && room > 0 && (!font || image->font.outlines)) {
+  if ((files->reader_zoom || files == readers[0]) && files->preview_w > 0 && room > 0 && !font) {
+    int dw, dh;
+    reader_dimensions(files,&dw,&dh);
+    int left = PREVIEW_EDGE, top = PREVIEW_TOP + PREVIEW_EDGE/3;
+    int x = left+reader_axis(files->preview_w,dw,files->pan_x);
+    int y = top+reader_axis(room,dh,files->pan_y);
+    const uint32_t *filtered = image->pdf.count ? pdf_reduction(&files->image,dw,dh) : NULL;
+    linux_image_blit_clipped(x,y,dw,dh,filtered ? filtered : image->pixels,
+                             filtered ? (unsigned)dw : image->width,filtered ? (unsigned)dh : image->height,
+                             left,top,files->preview_w,room,
+                             window_focus() == (files==readers[0] ? WIN_PDF_READER : WIN_IMAGE_VIEWER));
+  } else if (files->preview_w > 0 && room > 0 && (!font || image->font.outlines)) {
     int dw = (int)image->width, dh = (int)image->height;
     if (dw > files->preview_w) {
       dh = dh * files->preview_w / dw;
@@ -10376,7 +10847,13 @@ static void draw_image(int w, int h) {
       snprintf(count,sizeof count,tr(T_files_pdf_page),image->pdf.number,image->pdf.count);
     else
       snprintf(count,sizeof count,"%u / %u",image->font.index+1,image->font.count);
-    row_label(114,h-45,pdf ? w-172 : 96,36,count,DIM,1,false);
+    if (pdf && files == readers[0] && w >= 200) {
+      struct ControlRect box = reader_page_box(w,h);
+      control_face(box.x,box.y,box.w,box.h,files->page_edit);
+      if (box.w < 180) snprintf(count,sizeof count,"%u / %u",image->pdf.number,image->pdf.count);
+      control_fit_caption(box,count,files->page_edit ? PAPER : INK,15,true);
+      control_hint(box,T_reader_jump);
+    } else row_label(114,h-45,pdf ? w-172 : 96,36,count,DIM,1,false);
   }
   if (font) {
     char glyphs[64];
@@ -10387,8 +10864,28 @@ static void draw_image(int w, int h) {
     char dimensions[40];
     snprintf(dimensions,sizeof dimensions,"%u × %u",image->source_width,image->source_height);
     const char *caption = tr(T_files_image_dimensions);
-    label(18,h-36,caption,DIM,1,w-110);
-    label(30+text_width(caption),h-36,dimensions,INK,1,w-110);
+    int end = w-12;
+    if (files == readers[1] && w >= 164) {
+      end = reader_action_box(w,h,0).x-8;
+      for (int i=0;i<READER_ACTIONS;i++)
+        control_icon_action(reader_action_box(w,h,i),reader_actions[i].icon,reader_actions[i].hint,false);
+    }
+    int start = 18;
+    if (files == readers[1] && end >= 110) {
+      for (int step=-1;step<=1;step+=2)
+        control_icon_action(preview_page_button(h,step),step < 0 ? IC_BACK : IC_FORWARD,
+                            step < 0 ? T_files_preview_previous : T_files_preview_next,false);
+      start = 110;
+    }
+    if (files->turn_failed) {
+      if (end > start) label(start,h-36,tr(T_out_of_memory),DIM,1,end-start);
+      return;
+    }
+    if (end >= start+12+text_width(caption)+text_width(dimensions)) {
+      label(start,h-36,caption,DIM,1,end-start);
+      start += 12+text_width(caption);
+    }
+    if (end > start) label(start,h-36,dimensions,INK,1,end-start);
   }
 }
 
@@ -10574,6 +11071,8 @@ static void draw_preview(int w, int h) {
         if (files->truncated)
           label(34+text_width(line),60,tr(T_files_search_excerpt),DIM,1,w-22);
       } else if (files->truncated) label(22,60,tr(T_files_truncated),DIM,1,w-22);
+      /* 換頁時保留一段重疊，便於接續閱讀。 */
+      files->text_page_lines = bottom-top >= 40 ? (bottom-top)/20-1 : 1;
       int height = wrap(22,top-files->text_scroll,w-22,files->text,top,bottom,INK) + files->text_scroll;
       files->text_end = height > bottom ? height-bottom : 0;
       struct ControlRect previous = text_page_button(w,h,-1), next = text_page_button(w,h,1);
@@ -12153,6 +12652,13 @@ static void files_draw_body(int w, int h, bool folder_menu) {
   if (files->view == OPEN_WITH) { draw_open_with(w,h); return; }
   if (files->view == DEFAULT_APPS) { draw_default_apps(w); return; }
   if (files->view == RENAME_FORM || files->view == RENAME_RESULTS) { draw_batch_rename(w,h); return; }
+  /* 文字重新換行或可見高度增加時，舊的捲動位置可能已經超出文末。 */
+  if (files->view == TEXT && files->text_scroll > 0 &&
+      (files->preview_w != w - 2 * PREVIEW_EDGE || files->preview_h != h - PREVIEW_TOP - PREVIEW_FOOT - 12)) {
+    int top = files->truncated || files->preview_line ? 88 : 62;
+    int end = wrap(22,top,w-22,files->text,1,0,INK) - (h-58);
+    if (files->text_scroll > end) files->text_scroll = end > 0 ? end : 0;
+  }
   files->preview_w = w - 2 * PREVIEW_EDGE;
   files->preview_h = h - PREVIEW_TOP - PREVIEW_FOOT - 12;
   bool busy = files->child > 0;
@@ -12179,7 +12685,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         control_icon_action(save_search_button(w),IC_BOOKMARK,T_files_save_search,false);
       if (can_sort_search(w)) {
         for (size_t i = 0; i < sizeof search_sort_buttons/sizeof *search_sort_buttons; ++i) {
-          struct ControlRect button = search_sort_button(i);
+          struct ControlRect button = search_sort_button(i,w);
           const struct SearchSortButton *sort = &search_sort_buttons[i];
           bool selected = sort->column == files->search_sort.column;
           control_icon_action(button,sort->icon,sort->hint,selected);
@@ -12263,8 +12769,15 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     bool presets=search && !busy && files->search_mode!=SEARCH_NAMES;
     bool switch_presets=presets && search_preset_count(w)<search_preset_total();
     bool dates=presets && files->preset_page==PRESET_DATE;
+    bool sizes=presets && files->preset_page==PRESET_SIZE;
     struct ControlRect field=search_access_switch(w);
-    row_label(18,16,dates ? field.x-26 : presets ? search_type_switch(w).x-26 : w-36,34,title,INK,1,false);
+    if (sizes) {
+      unsigned label=files->allocated_sizes ? T_files_info_allocated : T_files_info_size;
+      control_face(field.x,field.y,field.w,field.h,files->allocated_sizes);
+      row_label(field.x,field.y,field.w,field.h,tr(label),files->allocated_sizes ? PAPER : INK,1,true);
+      control_hint(field,files->allocated_sizes ? T_files_info_size : T_files_info_allocated);
+    }
+    row_label(18,16,(dates || sizes) ? field.x-26 : presets ? search_type_switch(w).x-26 : w-36,34,title,INK,1,false);
     if (dates) control_action(field.x,field.y,field.w,IC_TIME,
         tr(files->access_dates ? T_files_info_accessed : T_files_info_modified),files->access_dates);
     if (presets) control_icon_action(search_type_switch(w),files->preset_page==PRESET_TYPE ? IC_CALENDAR : IC_FILE,
@@ -12301,7 +12814,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
             row_label(box.x,box.y,box.w,box.h,search_preset_label(box.w,i),active ? PAPER : INK,1,true);
             if (files->preset_page==PRESET_DATE) control_hint(box,search_dates[i].title);
             else if (files->preset_page==PRESET_TYPE) control_hint(box,search_types[i].title);
-            else if (!i) control_hint(box,T_files_empty_filter);
+            else if (!i && !files->allocated_sizes) control_hint(box,T_files_empty_filter);
           }
         }
         control_icon_action(saved_searches_button(),IC_BOOKMARK,T_files_saved_searches,false);
@@ -12487,11 +13000,13 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       struct ControlRect r = file_item_rect(items,row);
       const struct Entry *entry = &files->entries[index];
       bool selected = pick_index(&files->picked,entry->name) >= 0;
-      if (!trash && files->icon_view) {
-        draw_icon_entry(r,entry,selected,index==cursor,thumbnail_slots[row]);
-        continue;
-      }
-      list_view_row_draw(r,selected,(files->start+(size_t)index)%2 != 0);
+      bool icons = !trash && files->icon_view;
+      if (icons) draw_icon_entry(r,entry,selected,index==cursor,thumbnail_slots[row]);
+      else list_view_row_draw(r,selected,(files->start+(size_t)index)%2 != 0);
+      if (!selection_mode && selected && files->picked.count > 1 && index == files->selection &&
+          window_focus() == WIN_FILES && workspace.sidebar.kind == SIDEBAR_NONE)
+        rounded(r.x+2,r.y+5,3,r.h-10,1,ACCENT);
+      if (icons) continue;
       if (selection_mode) draw_selection_box(left+8,r.y+7,selected,index==cursor);
       linux_icon(entry->kind=='d'?IC_FOLDER:entry->kind=='l'?IC_LINK:IC_FILE,left+8+gutter,r.y+5,22,ACCENT,0);
       if (trash) {
@@ -12529,6 +13044,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         control_icon_action(first,IC_NEW,T_files_batch_rename,false);
       draw_info_button(w);
       draw_zip_button(w);
+      if (!trash) airdrop_draw(left,w);
     }
   }
   if (!busy && volumes.stream >= 0 && content_left(w) > 12 && (files->view == BROWSER || files->view == TRASH))
@@ -12592,13 +13108,23 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     bool unmount = files->confirmation == CONFIRM_UNMOUNT;
     bool mount = files->confirmation == CONFIRM_MOUNT;
     bool undo_rename = files->confirmation == CONFIRM_RENAME_UNDO;
-    const char *title = tr(mount ? T_files_mount : unmount ? T_files_unmount :
+    bool sharing=files->confirmation==CONFIRM_DROP_FILES || files->confirmation==CONFIRM_DROP_CLIP;
+    const char *title = sharing ? "AirDrop" : tr(mount ? T_files_mount : unmount ? T_files_unmount :
                           undo_rename ? T_files_undo_rename : T_files_empty_trash);
     struct ControlRect box = confirmation_box(w,h);
     struct ControlRect cancel = confirmation_choice(w,h,false), accept = confirmation_choice(w,h,true);
     control_card(box.x,box.y,box.w,box.h);
     label(box.x+16,box.y+17,title,INK,2,box.x+box.w-16);
-    if (unmount || mount) {
+    if (sharing) {
+      static const char *const prompt[]={"Share via AirDrop?","確認透過 AirDrop 分享？","AirDrop で共有しますか？","AirDrop으로 공유할까요?"};
+      unsigned lang=desktop_locale();
+      row_label(box.x+16,box.y+52,box.w-32,26,prompt[lang<4?lang:0],INK,1,false);
+      char count[64];
+      snprintf(count,sizeof count,"%s × %d",tr(T_send),files->picked.count);
+      const char *detail=files->confirmation==CONFIRM_DROP_CLIP?tr(T_workbench_clipboard):
+        files->picked.count>0?count:one_selected()?files->entries[files->selection].name:"";
+      control_ellipsis((struct ControlRect){box.x+16,box.y+78,box.w-32,26},detail,DIM,14);
+    } else if (unmount || mount) {
       const struct Volume *volume = mount ? find_volume(volumes.items,volumes.count,0,files->selected_path) : NULL;
       row_label(box.x+16,box.y+52,box.w-32,26,volume ? volume->label : files->selected_path,INK,1,false);
       row_label(box.x+16,box.y+78,box.w-32,26,tr(mount ? T_files_mount_prompt : T_files_unmount_prompt),DIM,1,false);
@@ -12614,7 +13140,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
                                   files->mount_read_only,files->confirm_focus == CONFIRM_READ_ONLY);
     control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),files->confirm_focus == CONFIRM_CANCEL_BUTTON);
     control_action(accept.x,accept.y,accept.w,mount ? IC_ADD : unmount ? IC_EJECT :
-                   undo_rename ? IC_RESTORE : IC_DELETE,title,files->confirm_focus == CONFIRM_ACCEPT_BUTTON);
+                   sharing ? IC_SEND : undo_rename ? IC_RESTORE : IC_DELETE,sharing?tr(T_send):title,files->confirm_focus == CONFIRM_ACCEPT_BUTTON);
   }
 }
 
@@ -12641,7 +13167,14 @@ static struct TabStrip tabs_layout(int w) {
 
 bool files_tab_context_hit(int x,int y,int width) {
   context_tab = NULL;
+  history_rows=0;
   if (!files || files->confirmation || y < 0 || y >= FILES_TAB_STRIP) return false;
+  if (control_contains(reopen_tab_button(width),x,y) && tab_action_can(FILE_TAB_REOPEN,active_tab)) {
+    history_rows=(int)closed_count;
+    for (size_t i=0;i<closed_count;++i)
+      memcpy(history_ids[i],closed_locations[closed_count-1-i].tab_id,sizeof history_ids[i]);
+    return true;
+  }
   struct TabStrip strip = tabs_layout(width);
   for (int i = 0; i < strip.shown; ++i) {
     if (!control_contains(tab_rect(strip,i),x,y)) continue;
@@ -12656,6 +13189,7 @@ bool files_tab_context_anchor(int width,struct ControlRect *anchor) {
   struct TabStrip strip = tabs_layout(width);
   int slot = active_tab-strip.first;
   *anchor = slot >= 0 && slot < strip.shown ? tab_rect(strip,slot) : strip.add;
+  history_rows=0;
   context_tab = files;
   return true;
 }
@@ -12692,7 +13226,30 @@ enum CursorShape files_cursor_at(int x,int y,int w,int h) {
   struct FileColumns columns;
   return files_resize_handle(x,y,w,h,&columns) ? POINTER_HORIZONTAL : POINTER_ARROW;
 }
+static enum CursorShape share_cursor=POINTER_ARROW;
+void files_share_cursor(enum CursorShape cursor) {
+  if (cursor==share_cursor) return;
+  if (cursor!=POINTER_ARROW && transfer_drag.active) {
+    // 離開檔案總管後，舊的邊緣捲動與資料夾標示都應停止。
+    transfer_drag.scroll_at=0;
+    transfer_drag.scroll_pane=SCROLL_NONE;
+    transfer_drag.scroll_direction=0;
+    transfer_drag.target=(struct ControlRect){0};
+    transfer_drag.destination[0]=0;
+    transfer_drag.mount=0;
+  }
+  share_cursor=cursor;
+  desktop_invalidate();
+}
+int files_share_selection(const char **dir,const char *const **names) {
+  if (!files || files!=transfer_drag.tab || !transfer_drag.active || transfer_drag.paging ||
+      files->child>0 || files->confirmation || window_focus()!=WIN_FILES) return 0;
+  *dir=files->dir;
+  *names=(const char *const *)files->picked.names;
+  return files->picked.count;
+}
 enum CursorShape files_drag_cursor(void) {
+  if (share_cursor!=POINTER_ARROW) return share_cursor;
   if (sidebar_drag.width || column_drag.tab) return POINTER_HORIZONTAL;
   if (tab_drag.moved) return tab_drag.to<0 ? POINTER_NO_DROP : POINTER_MOVE;
   if (!transfer_drag.active) return POINTER_ARROW;
@@ -12747,6 +13304,7 @@ bool files_drag_press(int x, int y, int w, int h) {
 }
 
 bool files_drag_cancel(void) {
+  files_share_cursor(POINTER_ARROW);
   bool dragging = tab_drag.from >= 0 || column_drag.tab || sidebar_drag.width;
   if (tab_drag.moved || column_drag.tab || sidebar_drag.width) desktop_invalidate();
   sidebar_drag.width=0;
@@ -13070,24 +13628,95 @@ static const char *tab_view_name(const struct Files *tab) {
   default: return "folder";
   }
 }
+// 只檢查仍開啟的分頁。重排保留瀏覽順序，還原配置時未選取的頁面不列入最近使用。
+static int tab_neighbor(const char *selector) {
+  if (!tab_count) return -1;
+  if (!strcmp(selector,"first")) return 0;
+  if (!strcmp(selector,"last")) return tab_count-1;
+  if (!strcmp(selector,"previous")) return (active_tab+tab_count-1)%tab_count;
+  if (!strcmp(selector,"next")) return (active_tab+1)%tab_count;
+  int target=-1;
+  if (!strcmp(selector,"recent")) {
+    for (int i=0;i<tab_count;++i)
+      if (i!=active_tab && tabs[i]->last_visit &&
+          (target<0 || tabs[i]->last_visit>tabs[target]->last_visit)) target=i;
+  }
+  return target;
+}
+
+size_t files_focus_relative(const char *selector,char *out,size_t capacity) {
+  if (!files || !window_get(WIN_FILES)->open || files->confirmation || files->folder_transfer ||
+      files_layout_pending() || files_drag_cursor()!=POINTER_ARROW || capacity<64) return 0;
+  int before=active_tab, target=tab_neighbor(selector);
+  if (target<0) return 0;
+  if (target!=before) select_tab(target);
+  int n=snprintf(out,capacity,"v3\t%s\t%d\t1\t%d\t%d\t%s\n",files->tab_id,
+                 active_tab+1,before+1,tab_count,selector);
+  return n>0 && (size_t)n<capacity ? (size_t)n : 0;
+}
+
 // 由同一個桌面事件完成 ID 解析、操作與回覆，避免分頁順序變動時誤用舊位置。
 size_t files_tab_by_id(char action,int position,const char *id,char *out,size_t capacity) {
   if (!files || !window_get(WIN_FILES)->open || files->confirmation || files->folder_transfer ||
       files_layout_pending() || files_drag_cursor()!=POINTER_ARROW || capacity<64) return 0;
   int index=0;
   while (index<tab_count && strcmp(tabs[index]->tab_id,id)) ++index;
-  if (index==tab_count) return 0;
-  if (action=='m') {
+  if (action=='r') {
+    if (position || index!=tab_count || !tab_action_can(FILE_TAB_REOPEN,active_tab)) return 0;
+    size_t closed=0;
+    while (closed<closed_count && strcmp(closed_locations[closed].tab_id,id)) ++closed;
+    if (!reopen_closed_at(closed)) return 0;
+    index=active_tab;
+  } else if (index==tab_count) return 0;
+  else if (action=='m') {
     if (!files_reorder_tab(index,position-1)) return 0;
     index=position-1;
   } else if (position) return 0;
-  else if (action=='f') select_tab(index);
+  else if (action=='L' || action=='R' || action=='F' || action=='E') {
+    // 同一個桌面事件內定位、移動並確認，避免分頁清單查詢後又有增減。
+    enum FileTabAction move=action=='L' ? FILE_TAB_MOVE_LEFT : action=='R' ? FILE_TAB_MOVE_RIGHT :
+                            action=='F' ? FILE_TAB_MOVE_FIRST : FILE_TAB_MOVE_LAST;
+    int target=tab_move_target(move,index);
+    if (!files_apply_tab_action(move,index)) return 0;
+    int n=snprintf(out,capacity,"v2\t%s\t%d\t%d\t%d\t%d\n",tabs[target]->tab_id,
+                   target+1,target==active_tab,index+1,tab_count);
+    return n>0 && (size_t)n<capacity ? (size_t)n : 0;
+  }
+  else if (action=='c') {
+    // 讓遠端操作可還原，保留最後一頁並避免中斷檔案工作。
+    if (tab_count<=1 || !can_replace_tabs() || tabs[index]->folder_transfer ||
+        !remember_closed_tab(tabs[index])) return 0;
+    remove_tab(index);
+    index=active_tab;
+  } else if (action=='f') select_tab(index);
   else if (action=='d') {
     if (!files_apply_tab_action(FILE_TAB_DUPLICATE,index)) return 0;
     index=active_tab;
   } else return 0;
   int n=snprintf(out,capacity,"v1\t%s\t%d\t%d\n",tabs[index]->tab_id,index+1,index==active_tab);
   return n>0 && (size_t)n<capacity ? (size_t)n : 0;
+}
+
+size_t files_closed_tabs_status(char *reply,size_t capacity) {
+  size_t count=window_get(WIN_FILES)->open ? closed_count : 0;
+  int n=snprintf(reply,capacity,"v1\t%zu\n",count);
+  if (n<0 || (size_t)n>=capacity) return 0;
+  size_t used=(size_t)n;
+  while (count) {
+    const struct ClosedFileTab *entry=&closed_locations[--count];
+    n=snprintf(reply+used,capacity-used,"%s\t%s\t",entry->tab_id,entry->trash ? "trash" : "folder");
+    if (n<0 || (size_t)n>=capacity-used) return 0;
+    used+=(size_t)n;
+    const char *path=entry->trash ? "" : entry->directory;
+    if (2*strlen(path)+1>capacity-used) return 0;
+    static const char digits[]="0123456789abcdef";
+    for (const unsigned char *p=(const unsigned char *)path;*p;++p) {
+      reply[used++]=digits[*p>>4];
+      reply[used++]=digits[*p&15];
+    }
+    reply[used++]='\n';
+  }
+  return used;
 }
 
 size_t files_tabs_status(char *reply,size_t capacity,int version) {
@@ -13162,7 +13791,7 @@ static void draw_tabs(int w) {
   struct ControlRect reopen = reopen_tab_button(w);
   if (reopen.w) {
     tab_icon(reopen,IC_RESTORE);
-    control_hint(reopen,T_files_reopen_tab);
+    control_hint(reopen,T_files_reopen_history_hint);
   }
   struct ControlRect transfers = transfers_button(w);
   tab_icon(transfers,IC_COPY);
@@ -13233,8 +13862,15 @@ void files_window_tap(int x, int y, int w, int h) {
 }
 
 bool files_tab_key(unsigned key, bool down, bool reverse) {
-  if (reverse && key >= KEY_1 && key <= KEY_8) {
-    int index = (int)(key - KEY_1);
+  if (reverse && key == KEY_0) {
+    if (down && files) {
+      int index=tab_neighbor("recent");
+      if (index>=0) select_tab(index);
+    }
+    return true;
+  }
+  if (reverse && key >= KEY_1 && key <= KEY_9) {
+    int index = key == KEY_9 ? tab_count-1 : (int)(key - KEY_1);
     if (down && files && index < tab_count) select_tab(index);
     return true;
   }
@@ -13253,7 +13889,7 @@ bool files_tab_key(unsigned key, bool down, bool reverse) {
     else new_tab(*files->dir ? files->dir : ".");
   }
   if (key == KEY_W) close_tab(active_tab);
-  if (key == KEY_TAB) select_tab((active_tab+tab_count+(reverse ? -1 : 1))%tab_count);
+  if (key == KEY_TAB) select_tab(tab_neighbor(reverse ? "previous" : "next"));
   return true;
 }
 
@@ -13320,41 +13956,376 @@ static void reader_chosen(const char *path,void *context) {
 
 static const struct ControlRect reader_folder = {12,8,40,36};
 
+static struct ControlRect reader_zoom_box(int w,int step) {
+  return (struct ControlRect){w-12-40-(step < 0 ? 116 : step ? 0 : 72),8,step ? 40 : 68,36};
+}
+
+static struct ControlRect pdf_zoom_button(int w,int step) {
+  int middle = w >= 320 ? 136 : w-170;
+  return (struct ControlRect){step > 0 ? w-52 : w-56-middle-(step < 0 ? 44 : 0),8,step ? 40 : middle,36};
+}
+
+/* 檔名至少留 100 像素，窄視窗仍可從比例選單選擇符合模式。 */
+static struct ControlRect pdf_fit_button(int w,int mode) {
+  int left = pdf_zoom_button(w,-1).x-216;
+  if (left < 172) return (struct ControlRect){0};
+  return (struct ControlRect){left+108*mode,8,104,36};
+}
+
+static struct ControlRect pdf_zoom_item(int w,int h,int index) {
+  int cell = w >= 320 ? 144 : (w-32)/2;
+  int line = (h-72)/8;
+  if (line > 40) line = 40;
+  if (line < 1) line = 1;
+  return (struct ControlRect){w-16-2*cell+(index%2)*cell,56+(index/2)*line,cell-4,line-3};
+}
+
+static const char *pdf_scale_label(int index,char value[16]) {
+  if (index < PDF_FIXED) return tr(index == PDF_FIT_WIDTH ? T_pdf_fit_width : T_pdf_fit_page);
+  snprintf(value,16,"%d%%",pdf_scales[index]);
+  return value;
+}
+
+static void draw_pdf_zoom(const struct Files *tab,int w,int h) {
+  struct ControlRect first = pdf_zoom_item(w,h,0), last = pdf_zoom_item(w,h,PDF_SCALE_COUNT-1);
+  control_card(first.x-6,first.y-6,last.x+last.w-first.x+12,last.y+last.h-first.y+12);
+  for (int i=0;i<PDF_SCALE_COUNT;++i) {
+    struct ControlRect r = pdf_zoom_item(w,h,i);
+    bool selected = i == tab->reader_zoom;
+    if (selected || i == tab->zoom_cursor)
+      control_face(r.x,r.y,r.w,r.h,selected);
+    char value[16];
+    control_fit_caption(r,pdf_scale_label(i,value),selected ? PAPER : INK,15,true);
+  }
+}
+
+static void pdf_set_mode(struct Files *tab,int mode) {
+  tab->zoom_menu = false;
+  tab->reader_zoom = mode;
+  tab->pan_x = 0;
+  tab->pan_y = mode == PDF_FIT_PAGE ? 0 : -5000;
+  desktop_invalidate();
+}
+
+static void pdf_zoom_key(struct Files *tab,unsigned key) {
+  int next = tab->zoom_cursor;
+  switch (key) {
+  case KEY_ESCAPE: tab->zoom_menu = false; break;
+  case KEY_ENTER: case KEY_KP_ENTER: pdf_set_mode(tab,next); return;
+  case KEY_LEFT: --next; break;
+  case KEY_RIGHT: ++next; break;
+  case KEY_UP: next-=2; break;
+  case KEY_DOWN: next+=2; break;
+  default: return;
+  }
+  if (next >= 0 && next < PDF_SCALE_COUNT) tab->zoom_cursor = next;
+  desktop_invalidate();
+}
+
+static void reader_zoom_change(struct Files *tab,int step) {
+  if (tab->image.pdf.count) {
+    if (!step) { pdf_set_mode(tab,PDF_FIT_PAGE); return; }
+    int dw,dh;
+    reader_dimensions(tab,&dw,&dh);
+    for (int i=step > 0 ? PDF_FIXED : PDF_SCALE_COUNT-1;i>=PDF_FIXED && i<PDF_SCALE_COUNT;i+=step) {
+      int delta = (int)tab->image.width*pdf_scales[i]-dw*100;
+      if (delta*step > 50) {
+        tab->reader_zoom = i;
+        desktop_invalidate();
+        break;
+      }
+    }
+    return;
+  }
+  int next = step ? tab->reader_zoom+step : 0;
+  if (next < 0 || next >= (int)(sizeof reader_scales/sizeof *reader_scales)) return;
+  tab->reader_zoom = next;
+  if (!next) tab->pan_x = tab->pan_y = 0;
+  desktop_invalidate();
+}
+
+static int reader_pan_axis(int span,int scaled,int pan,int delta) {
+  if (scaled <= span) return 0;
+  int64_t result = pan + (int64_t)delta*10000/(scaled-span);
+  return result < -5000 ? -5000 : result > 5000 ? 5000 : result;
+}
+
+static void reader_pan(struct Files *tab,int dx,int dy) {
+  int dw, dh;
+  reader_dimensions(tab,&dw,&dh);
+  tab->pan_x = reader_pan_axis(tab->preview_w,dw,tab->pan_x,dx);
+  tab->pan_y = reader_pan_axis(tab->preview_h,dh,tab->pan_y,dy);
+  desktop_invalidate();
+}
+
+static bool reader_ready(const struct Files *tab) {
+  return tab && tab->child <= 0 && tab->view == IMAGE && tab->image.pixels && !tab->image.font.count;
+}
+
+/* 僅重新排列已解碼的像素。先解除繪圖層參照，避免仍取樣到舊畫面。 */
+static void reader_transform(struct Files *tab,enum Icon action) {
+  struct ImagePreview *image=&tab->image;
+  unsigned w=image->width,h=image->height;
+  if (!w || !h || image->pdf.count || image->font.count) return;
+  if (action == IC_MIRROR) {
+    linux_image_detach(image->pixels);
+    for (unsigned y=0;y<h;y++) {
+      uint32_t *row=image->pixels+y*w;
+      for (unsigned x=0;x<w/2;x++) {
+        uint32_t tmp=row[x];
+        row[x]=row[w-1-x];
+        row[w-1-x]=tmp;
+      }
+    }
+    tab->pan_x=-tab->pan_x;
+  } else {
+    uint32_t *out=malloc((size_t)w*h*sizeof *out);
+    if (!out) { tab->turn_failed=true; desktop_invalidate(); return; }
+    bool right=action==IC_TURN_RIGHT;
+    for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++)
+      out[right ? x*h+h-1-y : (w-1-x)*h+y]=image->pixels[y*w+x];
+    linux_image_detach(image->pixels);
+    free(image->pixels);
+    image->pixels=out;
+    image->width=h;
+    image->height=w;
+    int old_x=tab->pan_x;
+    tab->pan_x=right ? -tab->pan_y : tab->pan_y;
+    tab->pan_y=right ? old_x : -old_x;
+  }
+  tab->turn_failed=false;
+  desktop_invalidate();
+}
+
+static void reader_step(unsigned id,int step);
+
+/* 一次輸入最多移到頁緣或翻一頁，避免越過頁尾尚未閱讀的文字。 */
+static void pdf_scroll(struct Files *tab,int delta) {
+  int dw,dh;
+  if (!delta || tab->preview_h<=0 || tab->preview_w<=0) return;
+  reader_dimensions(tab,&dw,&dh);
+  int extra=dh-tab->preview_h;
+  int offset=-reader_axis(tab->preview_h,dh,tab->pan_y);
+  if (extra>0 && (delta<0 ? offset>0 : offset<extra)) {
+    if (delta<=-offset) tab->pan_y=-5000;
+    else if (delta>=extra-offset) tab->pan_y=5000;
+    else tab->pan_y=reader_pan_axis(tab->preview_h,dh,tab->pan_y,delta);
+    desktop_invalidate();
+    return;
+  }
+  reader_step(WIN_PDF_READER,delta<0 ? -1 : 1);
+  if (delta<0 && tab->view==PREVIEW_ITEM && tab->reader_zoom) tab->pan_y=5000;
+}
+
+void files_reader_scroll(unsigned id,int lines,bool zoom) {
+  struct Files *tab = *reader_slot(id);
+  if (!reader_ready(tab) || tab->zoom_menu || tab->page_edit || !lines) return;
+  if (zoom) reader_zoom_change(tab,lines < 0 ? 1 : -1);
+  else {
+    int delta=(lines < -50 ? -50 : lines > 50 ? 50 : lines)*32;
+    if (id==WIN_PDF_READER && tab->image.pdf.count) pdf_scroll(tab,delta);
+    else if (tab->reader_zoom) reader_pan(tab,0,delta);
+  }
+}
+
 void files_reader_draw(unsigned id,int w,int h) {
   struct Files *tab = *reader_slot(id);
   control_icon_action(reader_folder,IC_FOLDER,T_media_open_file,false);
-  row_label(64,8,w-80,36,tab ? tab->preview_label : tr(T_media_open_file),INK,1,false);
+  bool pdf = id == WIN_PDF_READER;
+  bool zoom = reader_ready(tab) && w >= 238;
+  if (tab) {
+    tab->preview_w = w-2*PREVIEW_EDGE;
+    tab->preview_h = h-PREVIEW_TOP-PREVIEW_FOOT-12;
+  }
+  bool show_fit = pdf && zoom && pdf_fit_button(w,PDF_FIT_PAGE).w;
+  if (show_fit) {
+    for (int i=0;i<PDF_FIXED;i++) {
+      struct ControlRect r = pdf_fit_button(w,i);
+      bool active = tab->reader_zoom == i;
+      unsigned hint = i == PDF_FIT_PAGE ? T_pdf_fit_page : T_pdf_fit_width;
+      control_face(r.x,r.y,r.w,r.h,active);
+      control_fit_caption(r,tr(hint),active ? PAPER : INK,15,true);
+      control_hint(r,hint);
+    }
+  }
+  if (zoom) {
+    for (int step=-1; step<=1; ++step) {
+      struct ControlRect box = pdf ? pdf_zoom_button(w,step) : reader_zoom_box(w,step);
+      char value[16];
+      const char *caption = value;
+      if (show_fit && tab->reader_zoom < PDF_FIXED && tab->image.width) {
+        int dw,dh;
+        reader_dimensions(tab,&dw,&dh);
+        int percent = ((int64_t)dw*100+tab->image.width/2)/tab->image.width;
+        if (percent) snprintf(value,sizeof value,"%d%%",percent);
+        else strcpy(value,"<1%");
+      } else if (pdf) caption = pdf_scale_label(tab->reader_zoom,value);
+      else snprintf(value,sizeof value,"%d%%",reader_scales[tab->reader_zoom]);
+      control_face(box.x,box.y,box.w,box.h,false);
+      if (pdf && !step) {
+        linux_icon(IC_DOWN,box.x+box.w-19,box.y+11,14,DIM,0);
+        box.w-=20;
+      }
+      control_fit_caption(box,step < 0 ? "−" : step ? "+" : caption,INK,15,true);
+      control_hint(box,step < 0 ? T_reader_zoom_out : step ? T_reader_zoom_in : pdf ? T_pdf_zoom_mode : T_reader_fit);
+    }
+  }
+  int label_w = zoom ? (pdf ? pdf_zoom_button(w,-1).x-72 : w-240) : w-80;
+  if (show_fit) label_w = pdf_fit_button(w,PDF_FIT_PAGE).x-72;
+  if (label_w > 0) row_label(64,8,label_w,36,tab ? tab->preview_label : tr(T_media_open_file),INK,1,false);
   if (!tab) return;
-  if (tab->child > 0 || tab->view != IMAGE || !tab->image.pixels) {
+  if ((tab->child > 0 && tab->request != IMAGE_NEIGHBOR) || tab->view != IMAGE || !tab->image.pixels) {
     unsigned message = tab->child > 0 ? T_monitor_loading : tab->notice ? tab->notice : T_files_io;
     row_label(20,64,w-40,36,tr(message),DIM,1,false);
     return;
   }
   struct Files *saved = files;
   files = tab;
-  tab->preview_w = w-2*PREVIEW_EDGE;
-  tab->preview_h = h-PREVIEW_TOP-PREVIEW_FOOT-12;
   draw_image(w,h);
+  if (tab->zoom_menu) draw_pdf_zoom(tab,w,h);
+  else if (tab->page_edit) draw_page_pad(w,h);
+  else if ((pdf || tab->reader_zoom) && tab->preview_w > 0 && tab->preview_h > 0)
+    control_hint(((struct ControlRect){PREVIEW_EDGE,PREVIEW_TOP+PREVIEW_EDGE/3,tab->preview_w,tab->preview_h}),
+                 pdf ? T_pdf_scroll_hint : T_reader_pan);
   files = saved;
 }
 
 static void reader_step(unsigned id,int step) {
   struct Files *saved = files;
   files = *reader_slot(id);
-  if (files) step_preview_page(step);
+  if (files && id == WIN_IMAGE_VIEWER) {
+    if (files->child <= 0 && files->preview_path)
+      start(IMAGE_NEIGHBOR,step < 0 ? "image-previous" : "image-next",files->preview_path,NULL);
+  } else if (files) step_preview_page(step);
   files = saved;
 }
 
+static void reader_page_key(struct Files *tab,unsigned key) {
+  if (key == KEY_G || key == KEY_ESCAPE) {
+    tab->page_edit = key == KEY_G;
+    tab->page_target = 0;
+  } else if (key == KEY_BACKSPACE) tab->page_target /= 10;
+  else if (key == KEY_HOME || key == KEY_END || key == KEY_ENTER || key == KEY_KP_ENTER) {
+    uint64_t page = key == KEY_HOME ? 1 : key == KEY_END ? tab->image.pdf.count : tab->page_target;
+    if (!page || page > tab->image.pdf.count) return;
+    tab->page_edit = false;
+    tab->page_target = 0;
+    struct Files *saved = files;
+    files = tab;
+    load_preview_page((unsigned)page);
+    files = saved;
+  } else {
+    char digit = key >= KEY_1 && key <= KEY_0 ? "1234567890"[key-KEY_1] : keypad_character(key);
+    if (digit < '0' || digit > '9' || tab->page_target > tab->image.pdf.count) return;
+    tab->page_target = tab->page_target*10+(unsigned)(digit-'0');
+  }
+  desktop_invalidate();
+}
+
 void files_reader_tap(unsigned id,int x,int y,int h) {
+  struct Files *tab = *reader_slot(id);
+  if (reader_ready(tab)) {
+    int w = tab->preview_w+2*PREVIEW_EDGE;
+    if (id==WIN_IMAGE_VIEWER && w>=164 && h>=PREVIEW_TOP+PREVIEW_FOOT)
+      for (int i=0;i<READER_ACTIONS;i++) if (control_contains(reader_action_box(w,h,i),x,y)) {
+        reader_transform(tab,reader_actions[i].icon);
+        return;
+      }
+    if (tab->zoom_menu) {
+      tab->zoom_menu = false;
+      for (int i=0;i<PDF_SCALE_COUNT;++i) if (control_contains(pdf_zoom_item(w,h,i),x,y)) {
+        pdf_set_mode(tab,i);
+        return;
+      }
+      desktop_invalidate();
+      return;
+    }
+    if (tab->page_edit) {
+      struct ControlRect pad = page_pad(w,h);
+      if (!control_contains(pad,x,y)) reader_page_key(tab,KEY_ESCAPE);
+      else for (int i=0;i<13;++i) if (control_contains(page_pad_key(pad,i),x,y)) {
+        reader_page_key(tab,page_keys[i]);
+        break;
+      }
+      return;
+    }
+    if (id == WIN_PDF_READER && tab->image.pdf.count && w >= 200 && control_contains(reader_page_box(w,h),x,y)) {
+      reader_page_key(tab,KEY_G);
+      return;
+    }
+    if (id == WIN_PDF_READER) for (int i=0;i<PDF_FIXED;i++) {
+      struct ControlRect r = pdf_fit_button(w,i);
+      if (r.w && control_contains(r,x,y)) {
+        pdf_set_mode(tab,i);
+        return;
+      }
+    }
+    if (w >= 238) for (int step=-1; step<=1; ++step) {
+      bool pdf = id == WIN_PDF_READER;
+      if (!control_contains(pdf ? pdf_zoom_button(w,step) : reader_zoom_box(w,step),x,y)) continue;
+      if (pdf && !step) {
+        tab->zoom_menu = true;
+        tab->zoom_cursor = tab->reader_zoom;
+        desktop_invalidate();
+        return;
+      }
+      reader_zoom_change(tab,step);
+      return;
+    }
+    struct ControlRect area = {PREVIEW_EDGE,PREVIEW_TOP+PREVIEW_EDGE/3,tab->preview_w,tab->preview_h};
+    if (tab->reader_zoom && control_contains(area,x,y)) {
+      reader_pan(tab,x-area.x-area.w/2,y-area.y-area.h/2);
+      return;
+    }
+  }
   if (control_contains(reader_folder,x,y))
     file_picker_open(id,workspace.home ? workspace.home : ".",
                      id == WIN_PDF_READER ? "pdf" : "svg,png,jpg,jpeg,bmp,gif,webp",
                      reader_chosen,(void *)(uintptr_t)id);
-  else for (int step = -1; step <= 1; step += 2)
-    if (control_contains(preview_page_button(h,step),x,y)) reader_step(id,step);
+  else if (id == WIN_PDF_READER || (reader_ready(tab) &&
+           reader_action_box(tab->preview_w+2*PREVIEW_EDGE,h,0).x-8 >= 110)) {
+    for (int step = -1; step <= 1; step += 2)
+      if (control_contains(preview_page_button(h,step),x,y)) reader_step(id,step);
+  }
 }
 
-bool files_reader_key(unsigned id,unsigned key,bool down) {
+bool files_reader_key(unsigned id,unsigned key,bool down,bool shift) {
+  struct Files *tab = *reader_slot(id);
+  if (reader_ready(tab)) {
+    if (id==WIN_IMAGE_VIEWER)
+      for (int i=0;i<READER_ACTIONS;i++) if (key==reader_actions[i].key) {
+        if (down) reader_transform(tab,reader_actions[i].icon);
+        return true;
+      }
+    if (tab->zoom_menu) {
+      if (down) pdf_zoom_key(tab,key);
+      return true;
+    }
+    if (id == WIN_PDF_READER && tab->image.pdf.count &&
+        (tab->page_edit || key == KEY_G || key == KEY_HOME || key == KEY_END)) {
+      if (down) reader_page_key(tab,key);
+      return true;
+    }
+    if (id==WIN_PDF_READER && tab->image.pdf.count && key==KEY_W) {
+      if (down) pdf_set_mode(tab,PDF_FIT_WIDTH);
+      return true;
+    }
+    if (id==WIN_PDF_READER && tab->image.pdf.count && key==KEY_SPACE) {
+      int distance=tab->preview_h-tab->preview_h/10;
+      if (down) pdf_scroll(tab,shift ? -distance : distance);
+      return true;
+    }
+    if (key == KEY_EQUAL || key == KEY_KP_PLUS || key == KEY_MINUS || key == KEY_KP_MINUS || key == KEY_0 || key == KEY_KP_0) {
+      if (down) reader_zoom_change(tab,key == KEY_EQUAL || key == KEY_KP_PLUS ? 1 :
+                                       key == KEY_MINUS || key == KEY_KP_MINUS ? -1 : 0);
+      return true;
+    }
+    if (tab->reader_zoom && (key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT)) {
+      if (down) reader_pan(tab,key == KEY_LEFT ? -64 : key == KEY_RIGHT ? 64 : 0,
+                               key == KEY_UP ? -64 : key == KEY_DOWN ? 64 : 0);
+      return true;
+    }
+  }
   switch (key) {
   case KEY_ENTER: case KEY_KP_ENTER:
     if (down) files_reader_tap(id,24,20,0);
@@ -13364,4 +14335,10 @@ bool files_reader_key(unsigned id,unsigned key,bool down) {
     return true;
   default: return false;
   }
+}
+
+const char *files_share_source(unsigned id) {
+  if (id!=WIN_PDF_READER && id!=WIN_IMAGE_VIEWER) return NULL;
+  struct Files *view=*reader_slot(id);
+  return view && view->child<=0 ? view->preview_path : NULL;
 }

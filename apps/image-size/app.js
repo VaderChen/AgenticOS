@@ -7,6 +7,12 @@
     ko:"이미지 크기 계산기|교환|초기화|원본|대상|너비 (px)|높이 (px)|사전 설정|사용자 지정|정렬|왼쪽 위|위|오른쪽 위|왼쪽|가운데|오른쪽|왼쪽 아래|아래|오른쪽 아래|전체 맞춤|채우기 및 자르기|여백|잘라낼 부분|왼쪽|위|오른쪽|아래|1에서 100000 사이의 정수를 입력하세요|가로 세로 교환|대상 내 이미지 크기|원본에서 유지할 영역"
   };
   const lang=navigator.language.split("-")[0],t=(labels[lang]||labels.en).split("|");
+  const printLabels=({
+    zh:"列印|紙張|寬度 (mm)|高度 (mm)|原圖列印尺寸|滿版所需像素|達標|解析度不足|紙張每邊限 1 至 5000 毫米，PPI 限 1 至 9600，請輸入整數",
+    en:"Print|Paper|Width (mm)|Height (mm)|Native print size|Pixels for full page|Meets target|Below target|Enter whole numbers, 1–5000 mm per side and 1–9600 PPI",
+    ja:"印刷|用紙|幅 (mm)|高さ (mm)|原画像の印刷サイズ|全面印刷に必要な画素数|目標達成|解像度不足|各辺は 1～5000 mm、PPI は 1～9600 の整数で入力してください",
+    ko:"인쇄|용지|너비 (mm)|높이 (mm)|원본 인쇄 크기|전체 인쇄에 필요한 픽셀|목표 충족|해상도 부족|각 변은 1~5000 mm, PPI는 1~9600 사이의 정수로 입력하세요"
+  })[Object.hasOwn(labels,lang)?lang:"en"].split("|");
   const $=id=>document.getElementById(id);
   function add(parent,tag,text=""){
     const node=document.createElement(tag);
@@ -48,6 +54,54 @@
     frame.className="frame";box.className="box";
     panels.push({stage,frame,box,size:add(card,"b"),caption:add(card,"small",t[29+i]),detail:add(card,"small")});
   }
+  $("print").textContent=printLabels[0];
+  const paper=add($("inputs"),"article"),paperHead=add(paper,"div"),paperRow=add(paper,"div");
+  paperHead.className=paperRow.className="row";
+  add(paperHead,"h2",printLabels[1]);
+  const flip=add(paperHead,"button","↻");
+  flip.title=t[28];flip.setAttribute("aria-label",printLabels[1]+" "+t[28]);
+  const paperFields=["paperWidth","paperHeight"].map((id,i)=>{
+    const label=add(paperRow,"label");
+    add(label,"span",printLabels[2+i]);
+    const field=add(label,"input");
+    field.id=id;field.inputMode="numeric";field.oninput=render;
+    return field;
+  });
+  const formats={"":t[8],"148x210":"A5","210x297":"A4","297x420":"A3","100x150":"10 × 15 cm","130x180":"13 × 18 cm"};
+  document.querySelector("label[for=format]").textContent=t[7];
+  for(const [size,name] of Object.entries(formats))add($("format"),"option",name).value=size;
+  function setPaper(size){size.split("x").forEach((v,i)=>paperFields[i].value=v)}
+  flip.onclick=()=>{setPaper(paperFields.map(f=>f.value).reverse().join("x"));render()};
+  $("format").onchange=()=>{if(!$("format").value){paperFields[0].select();return}setPaper($("format").value);render()};
+  $("ppi").oninput=render;
+  const printCards=[0,1].map(i=>{
+    const card=add($("printResults"),"article");
+    add(card,"h2",printLabels[4+i]);
+    return {size:add(card,"b"),detail:add(card,"small")};
+  });
+  let printing=false;
+  $("print").onclick=()=>{printing=!printing;render()};
+  function printLayout(w,h){
+    const [a,b,ppi]=[...paperFields,$("ppi")].map((f,i)=>{
+      const v=f.value.trim(),n=Number(v),ok=/^[0-9]+$/.test(v)&&n>=1&&n<=(i===2?9600:5000);
+      f.setAttribute("aria-invalid",String(!ok));
+      return ok?n:0;
+    });
+    const key=a+"x"+b;
+    $("format").value=Object.hasOwn(formats,key)?key:"";
+    $("error").textContent=!w||!h?t[27]:!a||!b||!ppi?printLabels[8]:"";
+    $("printResults").hidden=!!$("error").textContent;
+    if($("printResults").hidden)return;
+    const mm=n=>Math.round(n*254/ppi)/10,px=n=>Math.ceil(n*ppi*10/254);
+    printCards[0].size.textContent=mm(w)+" × "+mm(h)+" mm";
+    printCards[1].size.textContent=px(a)+" × "+px(b)+" px";
+    const x=w*254/(10*a),y=h*254/(10*b);
+    [Math.max(x,y),Math.min(x,y)].forEach((n,i)=>{
+      const detail=printCards[i].detail;
+      detail.classList.toggle("low",n<ppi);
+      detail.textContent=t[19+i]+" · "+Math.floor(n)+" PPI · "+printLabels[n>=ppi?6:7];
+    });
+  }
   const gcd=(a,b)=>b?gcd(b,a%b):a;
   function layout(p,W,H,w,h,i){
     const x=Math.floor((W-w)*(i%3)/2),y=Math.floor((H-h)*Math.floor(i/3)/2);
@@ -69,6 +123,11 @@
       ratio.textContent=pair.every(Boolean)?pair.map(n=>n/d).join(":"):"";
       return pair;
     });
+    $("print").setAttribute("aria-pressed",String(printing));
+    $("layout").hidden=$("swap").hidden=$("targetWidth").closest("article").hidden=printing;
+    $("paper").hidden=paper.hidden=!printing;
+    $("printResults").hidden=$("results").hidden=true;
+    if(printing)return printLayout(w,h);
     const preset=a+"x"+b;
     $("preset").value=sizes.includes(preset)?preset:"";
     $("results").hidden=!(w&&h&&a&&b);
@@ -84,7 +143,7 @@
     const [s,t]=inputs.map(({fields})=>fields.map(f=>f.value));
     set(0,t);set(1,s);render();
   };
-  $("reset").onclick=()=>{set(0,[4032,3024]);set(1,[1920,1080]);$("anchor").value="center";render()};
+  $("reset").onclick=()=>{setPaper("210x297");$("ppi").value="300";set(0,[4032,3024]);set(1,[1920,1080]);$("anchor").value="center";render()};
   $("preset").onchange=()=>{
     if(!$("preset").value){$("targetWidth").select();return}
     set(1,$("preset").value.split("x"));render();

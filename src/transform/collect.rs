@@ -50,6 +50,9 @@ pub(super) fn prepare<'a>(
                 i + 1
             );
         }
+        if let Some(path) = &item.json_pointer {
+            super::check_path(path)?;
+        }
         if let Some(id) = &item.call_id {
             let value = resolve(id)
                 .and_then(verified_input)

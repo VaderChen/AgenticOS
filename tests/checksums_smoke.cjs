@@ -18,7 +18,10 @@ function mcp(name,args){
 }
 const crypto=require("node:crypto");
 const app=JSON.parse(run(["--bundled-apps-json"]).find(a=>a.id==="development.checksums").package);
-assert.equal(app.revision,4);
+assert.equal(app.revision,6);
+const upgrades=require("node:fs").readFileSync("apps/bundled-view-updates.tsv","utf8").split("\n").filter(x=>x.startsWith(app.id+"\t"));
+const digest=crypto.createHash("sha256").update(JSON.stringify(app.view)).digest("hex");
+assert.ok(upgrades.length>=2 && upgrades.every(row=>row.split("\t")[2]===digest));
 assert.equal(app.category,"development");
 for(const q of ["比對校驗碼","verify checksum","チェックサム","체크섬"]){
   const tool=run(["--find-tools",q,"--limit","1","--json"]).matches[0].tool;
@@ -72,7 +75,8 @@ async function check(engine){
       await page.click("#copySha");
       assert.equal(await page.evaluate(()=>window.copied),"clip\n"+vectors.at(-1).sha256);
       await page.fill("#expected","00000000");
-      assert.ok(await page.isDisabled("#copySha"));
+      assert.ok(await page.isEnabled("#copySha"));
+      assert.equal(await page.getAttribute("#status","data-state"),"bad");
       await page.press("#source","Control+Enter");
       await page.waitForFunction(()=>document.getElementById("status").dataset.state==="bad");
       assert.equal(await page.textContent("#sha256"),vectors.at(-1).sha256);
@@ -88,6 +92,67 @@ async function check(engine){
       assert.ok(await page.isDisabled("#copyCrc"));
       await page.click("#clear");
       assert.equal(await page.inputValue("#expected"),"");
+      await page.selectOption("#format","file");
+      assert.ok(await page.isHidden("#source"));
+      await page.click("#run");
+      assert.equal(await page.getAttribute("#status","data-state"),"bad");
+      for(const n of [0,262144,1048632]){
+        const buffer=Buffer.alloc(n,0xe3),name="測試 檔.bin";
+        const sha=crypto.createHash("sha256").update(buffer).digest("hex");
+        const crc=require("node:zlib").crc32(buffer).toString(16).padStart(8,"0");
+        await page.setInputFiles("#file",{name,buffer,mimeType:"application/octet-stream"});
+        assert.equal(await page.textContent("#fileName"),name);
+        await page.fill("#expected",n===0?"SHA256 ("+name+") = "+sha:sha+"  "+name);
+        await page.click("#run");
+        await page.waitForFunction(()=>document.getElementById("status").dataset.state==="ok",null,{timeout:5000});
+        assert.equal(await page.textContent("#sha256"),sha);
+        assert.equal(await page.textContent("#crc32"),crc);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      }
+      const sha=await page.textContent("#sha256"),name="測試 檔.bin";
+      const item=sha.toUpperCase()+" *images/"+name,other="0".repeat(64)+"  other.bin";
+      await page.evaluate(()=>{
+        window.reads=0;
+        const slice=File.prototype.slice;
+        File.prototype.slice=function(...args){window.reads++;return slice.apply(this,args);};
+      });
+      for(const [input,state] of [
+        [other+"\r\n"+item+"\r\n","ok"],
+        [other+"\nSHA256 ("+name+") = "+sha,"ok"],
+        [item+"\n"+sha+"  "+name,"bad"],
+        [item+"\nbroken","bad"],
+        [other+"\n"+sha+"  absent","bad"],
+        [other+"\n"+"0".repeat(64)+"  "+name,"bad"],
+        [item,"ok"]
+      ]){
+        await page.fill("#expected",input);
+        assert.equal(await page.getAttribute("#status","data-state"),state,input);
+        assert.equal(await page.textContent("#sha256"),sha);
+      }
+      assert.equal(await page.evaluate(()=>window.reads),0);
+      await page.evaluate(()=>{
+        document.getElementById("form").requestSubmit();
+        const box=document.getElementById("expected");
+        box.value="00000000";
+        box.dispatchEvent(new Event("input",{bubbles:true}));
+      });
+      await page.waitForFunction(()=>document.getElementById("status").dataset.state==="bad");
+      assert.equal(await page.textContent("#sha256"),sha);
+      assert.equal(await page.evaluate(()=>window.reads),5);
+      await page.fill("#expected","0".repeat(64)+"  a\n"+"1".repeat(64)+"  b");
+      await page.click("#run");
+      assert.equal(await page.textContent("#sha256"),"—");
+      await page.fill("#expected","");
+      await page.evaluate(()=>{
+        document.getElementById("form").requestSubmit();
+        document.getElementById("cancel").click();
+      });
+      await page.waitForTimeout(100);
+      assert.ok(await page.isHidden("#progress"));
+      assert.ok(await page.isEnabled("#run"));
+      assert.equal(await page.textContent("#sha256"),"—");
+      await page.click("#clear");
+      assert.ok(await page.isVisible("#source"));
       assert.deepEqual(errors,[]);
       await page.close();
       console.log(engine.name(),locale,fallback?"備援":"WebCrypto","通過");

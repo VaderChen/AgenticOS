@@ -6,7 +6,7 @@ use super::{
 use crate::{
     directory_watch::Changes,
     store::{Observation, ToolLogSnapshot},
-    tool_outcome::ToolOutcome, tool_result,
+    tool_outcome::{Review, ToolOutcome}, tool_result,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
@@ -18,7 +18,7 @@ use std::{
 };
 
 const USAGE: &str = "用法
-  agenticos --tool-log [--thread 識別碼] [--latest-question | --question 訊息索引] [--name 名稱] [--state 狀態] [--unresolved]
+  agenticos --tool-log [--thread 識別碼] [--latest-question | --question 訊息索引] [--name 名稱] [--state 狀態] [--unresolved | --recovered]
     [--contains 片段] [--pointer JSON位置 [--equals JSON值 | --where 條件] [--source result|stdout]]
     [--offset 筆數 | --watch] [--limit 1–250] [--json] [--data-dir 目錄]
   agenticos --tool-log --result 參照 [--thread 識別碼] [--page 頁碼] [--json] [--data-dir 目錄]
@@ -46,6 +46,7 @@ const USAGE: &str = "用法
   --export-file 將已確認的 AgenticFS 寫入內容原樣輸出至標準輸出。
   --export-folder 將指定回答的成果一起儲存至個人報告目錄。
   --audit-json 依紀錄順序匯出篩選範圍的執行狀態與查閱參照。
+  --recovered 配合 --latest-question 或 --question，列出解除問題的回覆。同一操作若再次失敗，須重新確認。
   --unresolved 配合 --latest-question 或 --question，僅列出重試後仍待確認、失敗或中斷未派送的操作。
   狀態可用 running、returned、failed、not_dispatched、outcome_unknown、state_verified。";
 const LIST_HEADER: &str = "參照\t工具\t狀態\t耗時（ms）\t紀錄時間（UTC）\t來源";
@@ -69,7 +70,7 @@ impl LogStatus {
 struct Options {
     thread: Option<String>,
     latest: bool,
-    unresolved: bool,
+    review: Option<Review>,
     question: Option<usize>,
     name: Option<String>,
     state: Option<LogStatus>,
@@ -161,7 +162,8 @@ impl Options {
                     options.summary = true;
                     options.field_stats = true;
                 }
-                "--unresolved" if !options.unresolved => options.unresolved = true,
+                "--unresolved" if options.review.is_none() => options.review = Some(Review::Unresolved),
+                "--recovered" if options.review.is_none() => options.review = Some(Review::Recovered),
                 "--summary-json" if !options.summary => options.summary = true,
                 "--audit-json" if !options.audit => options.audit = true,
                 "--outputs" if options.outputs.is_none() => {
@@ -177,10 +179,10 @@ impl Options {
                 _ => bail!("{USAGE}"),
             }
         }
-        ensure!(!options.unresolved || ((options.latest || options.question.is_some())
+        ensure!(options.review.is_none() || ((options.latest || options.question.is_some())
             && !options.watch && !options.audit && options.result.is_none() && options.outputs.is_none()
             && options.state != Some(LogStatus::Running)),
-            "--unresolved 僅適用於指定提問的清單或摘要，不含執行中紀錄");
+            "--unresolved 或 --recovered 僅適用於指定提問的清單或摘要，不含執行中紀錄");
         ensure!(!options.field_stats || options.pointer.is_some(), "數值統計須指定 --pointer");
         ensure!(
             !options.summary || (!options.audit && !options.watch && options.offset.is_none()
@@ -370,7 +372,8 @@ fn write_list(
     let query = options.name.as_deref().unwrap_or("");
     let output_query = options.output_query()?;
     let field_query = options.field_query()?;
-    let remaining = options.unresolved.then(|| crate::tool_outcome::review_filter(
+    let remaining = options.review.map(|review| crate::tool_outcome::review_filter(
+        review,
         snapshot.observations.iter().chain(&snapshot.checkpoint).filter(|record| {
             listed(record, thread) && runs.as_ref().is_some_and(|runs| runs.contains(&record.run.as_str()))
         })
@@ -988,6 +991,10 @@ mod tests {
         let stats = list(&snap, &thread, parse(&["--question","1","--unresolved","--summary-json"])?.unwrap())?;
         assert_eq!(stats["total"], 2);
         assert_eq!(stats["status_counts"]["outcome_unknown"], 1);
+        let recovered = parse(&["--latest-question","--recovered","--state","returned"])?.unwrap();
+        assert_eq!(list(&snap, &thread, recovered)?["total"], 1);
+        assert!(parse(&["--recovered"]).is_err());
+        assert!(parse(&["--latest-question","--unresolved","--recovered"]).is_err());
         assert!(parse(&["--unresolved"]).is_err());
         assert!(parse(&["--unresolved","--latest-question","--watch"]).is_err());
         Ok(())

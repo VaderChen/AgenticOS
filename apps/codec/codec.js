@@ -72,6 +72,53 @@
   const utf16=new Map([["utf16le-hex","utf-16le"],["utf16be-hex","utf-16be"]]);
   for(const [format,encoding] of utf16)
     for(const select of [from,to]) select.add(new Option(encoding.toUpperCase()+" · "+t[7],format));
+  const subject="mime-subject";
+  const subjectLabel=({zh:"郵件主旨",ja:"メール件名",ko:"메일 제목"})[lang]||"Email subject";
+  for(const select of [from,to])select.add(new Option("MIME · "+subjectLabel,subject));
+  function subjectText(bytes){
+    const value=decoder.decode(bytes);
+    if(/[\x00-\x08\x0a-\x1f\x7f-\x9f]/.test(value)) throw Error(t[12]);
+    return value;
+  }
+  function encodeSubject(bytes){
+    subjectText(bytes);
+    const words=[];
+    for(let start=0;start<bytes.length;){
+      let end=Math.min(start+39,bytes.length);
+      while(end<bytes.length && (bytes[end]&192)===128)end--;
+      words.push("=?UTF-8?B?"+btoa(String.fromCharCode(...bytes.subarray(start,end)))+"?=");
+      start=end;
+    }
+    return words.join("\r\n ");
+  }
+  function decodeSubject(text){
+    const line=text.replace(/\r?\n(?=[ \t])/g,"");
+    if(/[^\t\x20-\x7e]/.test(line))throw Error(t[12]);
+    let previous=false, gap="";
+    const parts=[];
+    for(const [token] of line.matchAll(/[ \t]+|[^ \t]+/g)){
+      if(/^[ \t]/.test(token)){gap=token;continue;}
+      const encoded=token.startsWith("=?");
+      if(!previous || !encoded)parts.push(gap);
+      gap="";
+      previous=encoded;
+      if(!encoded){parts.push(token);continue;}
+      const match=/^=\?(utf-8|us-ascii)\?([bq])\?([^?]+)\?=$/i.exec(token);
+      if(token.length>75 || !match)throw Error(t[12]);
+      const [,charset,kind,data]=match;
+      let raw;
+      if(kind.toLowerCase()==="b"){
+        raw=atob(data);
+        if(btoa(raw)!==data)throw Error(t[12]);
+      }else{
+        if(/=(?![\da-f]{2})/i.test(data))throw Error(t[12]);
+        raw=data.replaceAll("_"," ").replace(/=([\da-f]{2})/gi,(_,h)=>String.fromCharCode(parseInt(h,16)));
+      }
+      if(charset.toLowerCase()==="us-ascii" && /[^\x00-\x7f]/.test(raw))throw Error(t[12]);
+      parts.push(subjectText(Uint8Array.from(raw,c=>c.charCodeAt(0))));
+    }
+    return encoder.encode(parts.join("")+gap);
+  }
   function encodeMail(bytes){
     const lines=[];
     let line="";
@@ -187,6 +234,7 @@
     if(formats.includes("utf16le-hex")) notes.push("UTF-16LE · A中 → 41002D4E");
     if(formats.includes("utf16be-hex")) notes.push("UTF-16BE · A中 → 00414E2D");
     if(showDump) notes.push(dumpHint);
+    if(formats.includes(subject)) notes.push(subjectLabel+" · UTF-8 · =?UTF-8?Q?A_B?= → A B");
     if(formats.includes(qp)) notes.push(qpLabel+" · UTF-8 → Quoted-Printable   A=B → A=3DB");
     if(formats.some(f=>f==="base32" || f==="base32hex"))
       notes.push(({zh:"Base32 和 Base32hex 請保留結尾的 =。",ja:"Base32 と Base32hex の末尾の = は残してください。",ko:"Base32 및 Base32hex 끝의 =를 유지하세요."})[lang] || "Keep trailing = padding for Base32 and Base32hex.");
@@ -217,6 +265,7 @@
       }
       return parts.join("");
     }
+    if(format===subject) return encodeSubject(bytes);
     if(format===qp) return encodeMail(bytes);
     if(format==="hexdump") return dump(bytes);
     const info=byteFormats.get(format);
@@ -269,6 +318,7 @@
   function decode(text,format,bytes) {
     if(format==="base58") return base58.decode(text);
     if(format==="ascii85" || format==="base85" || format==="z85") return base85.decode(text,format,limit);
+    if(format===subject) return decodeSubject(text);
     if(format===qp) return decodeMail(bytes);
     if(format==="hexdump") return readDump(text);
     if(format==="utf8") return bytes;

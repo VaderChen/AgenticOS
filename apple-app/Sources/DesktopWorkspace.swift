@@ -1095,6 +1095,7 @@ import Observation
 import SwiftUI
 import NaturalLanguage
 import UniformTypeIdentifiers
+import CoreTransferable
 
 // 選單可重用本程序已驗證的檔案。真正開機時仍會從磁碟完整驗證所選安裝。
 private actor DesktopEnvironmentList {
@@ -1682,6 +1683,335 @@ private struct DesktopScreenshot: FileDocument {
     }
 }
 
+// 分享表單只取得此刻的 PNG，使用者確認後才交給選定的服務。
+private struct DesktopShareImage: Transferable, Identifiable {
+    let id = UUID()
+    let filename: String
+    let png: Data
+    let thumbnail: CGImage
+
+    init(document: DesktopScreenshot, name: String) throws {
+        try self.init(png: document.png, name: name)
+    }
+
+    init(png: Data, name: String) throws {
+        filename = name + ".png"
+        self.png = png
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1024
+        ]
+        guard let source = CGImageSourceCreateWithData(png as CFData, nil),
+              let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        thumbnail = preview
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .png) { image in image.png }
+            .suggestedFileName { $0.filename }
+    }
+}
+
+private struct DesktopSharePreview: View {
+    let image: DesktopShareImage
+    var title: LocalizedStringKey = "分享螢幕截圖"
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        let preview = Image(decorative: image.thumbnail, scale: 1)
+        VStack(spacing: 16) {
+            Text(title).font(.headline)
+            preview.resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 8))
+            Text(verbatim: image.filename).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("關閉") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                ShareLink(item: image, preview: SharePreview(image.filename, image: preview)) {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("desktop-share-confirm")
+            }
+        }
+        .padding(20)
+        #if os(macOS)
+        .frame(width: 540, height: 420)
+        #endif
+    }
+}
+
+// 跟隨傳輸項目的生命週期持有檔案權限，分享表單消失後仍可能正在讀取。
+private final class DesktopSharedFile: Identifiable, Transferable, Sendable {
+    let id = UUID()
+    let url: URL
+    let bytes: Int64
+    private let scoped: Bool
+    private let temporaryFolder: URL?
+
+    convenience init(_ url: URL) throws { try self.init(url, temporaryFolder: nil) }
+
+    private init(_ url: URL, temporaryFolder: URL?) throws {
+        self.temporaryFolder = temporaryFolder
+        guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
+        let access = url.startAccessingSecurityScopedResource()
+        do {
+            let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true,
+                  let size = info.fileSize, FileManager.default.isReadableFile(atPath: url.path)
+            else { throw CocoaError(.fileReadNoPermission) }
+            self.url = url
+            bytes = Int64(size)
+            scoped = access
+        } catch {
+            if access { url.stopAccessingSecurityScopedResource() }
+            throw error
+        }
+    }
+
+    deinit {
+        if scoped { url.stopAccessingSecurityScopedResource() }
+        if let temporaryFolder { try? FileManager.default.removeItem(at: temporaryFolder) }
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .data) { item in
+            let info = try item.url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            return SentTransferredFile(item.url, allowAccessingOriginalFile: false)
+        }
+        .suggestedFileName { $0.url.lastPathComponent }
+    }
+}
+
+private struct DesktopShareFiles: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var choosing = false
+    @State private var files: [DesktopSharedFile] = []
+    @State private var error: String?
+    let directory: URL?
+
+    init(directory: URL?, initial: [DesktopSharedFile] = []) {
+        self.directory = directory
+        _files = State(initialValue: initial)
+    }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Text("分享檔案").font(.headline)
+            List {
+                ForEach(files) { file in
+                    HStack {
+                        Image(systemName: "doc")
+                        Text(verbatim: file.url.lastPathComponent).truncationMode(.middle)
+                        Spacer()
+                        Text(file.bytes.formatted(.byteCount(style: .file))).foregroundStyle(.secondary)
+                        Button("移除", systemImage: "xmark.circle") {
+                            files.removeAll { $0.id == file.id }
+                        }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                    }
+                }
+            }
+            .overlay {
+                if files.isEmpty {
+                    Button("選取檔案", systemImage: "folder") { choosing = true }
+                }
+            }
+            if let error { Text(verbatim: error).foregroundStyle(.red) }
+            HStack {
+                Button("關閉") { dismiss() }.keyboardShortcut(.cancelAction)
+                if !files.isEmpty {
+                    Button("選取檔案", systemImage: "plus") { choosing = true }
+                }
+                Spacer()
+                if !files.isEmpty {
+                    Text(files.reduce(Int64(0)) { $0 + $1.bytes }.formatted(.byteCount(style: .file)))
+                        .font(.caption).foregroundStyle(.secondary)
+                    ShareLink(items: files, preview: { SharePreview($0.url.lastPathComponent) }) {
+                        Label("分享", systemImage: "square.and.arrow.up")
+                    }.buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("desktop-share-files-confirm")
+                }
+            }
+        }
+        .padding(20)
+        #if os(macOS)
+        .frame(width: 560, height: 420)
+        #endif
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            do {
+                var seen = Set(files.map { $0.url.standardizedFileURL })
+                let additions = try result.get().filter { seen.insert($0.standardizedFileURL).inserted }
+                    .map(DesktopSharedFile.init)
+                files.append(contentsOf: additions)
+                error = nil
+            } catch let failure {
+                if (failure as NSError).code != NSUserCancelledError { error = failure.localizedDescription }
+            }
+        }
+        .fileDialogDefaultDirectory(directory)
+    }
+}
+
+private struct DesktopClipboardShare: Identifiable {
+    let id = UUID()
+    enum Content {
+        case text(String), link(URL), image(DesktopShareImage), files([DesktopSharedFile])
+    }
+    let content: Content
+
+    static func message(_ text: String) -> Content? {
+        guard !text.isEmpty else { return nil }
+        if let url = URL(string: text, encodingInvalidCharacters: false),
+           let scheme = url.scheme?.lowercased(), ["http","https"].contains(scheme),
+           url.host?.isEmpty == false, url.user == nil, url.password == nil {
+            return .link(url)
+        }
+        return .text(text)
+    }
+
+    #if os(macOS)
+    @MainActor static func read(_ board: NSPasteboard) throws -> Content? {
+        let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if !files.isEmpty { return .files(try files.map(DesktopSharedFile.init)) }
+        if let png = board.data(forType: .png) {
+            return .image(try DesktopShareImage(png: png, name: "Clipboard"))
+        }
+        if let tiff = board.data(forType: .tiff),
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            return .image(try DesktopShareImage(png: png, name: "Clipboard"))
+        }
+        return (board.string(forType: .string) ?? board.string(forType: .URL)).flatMap(message)
+    }
+    #else
+    @MainActor static func read(_ board: UIPasteboard) throws -> Content? {
+        if board.hasURLs, let urls = board.urls, !urls.isEmpty, urls.allSatisfy(\.isFileURL) {
+            return .files(try urls.map(DesktopSharedFile.init))
+        }
+        if board.hasImages, let png = board.data(forPasteboardType: UTType.png.identifier) ?? board.image?.pngData() {
+            return .image(try DesktopShareImage(png: png, name: "Clipboard"))
+        }
+        return (board.string ?? board.url?.absoluteString).flatMap(message)
+    }
+    #endif
+}
+
+private struct DesktopClipboardPreview: View {
+    let content: DesktopClipboardShare.Content
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        switch content {
+        case .files(let files): DesktopShareFiles(directory: nil, initial: files)
+        case .image(let image): DesktopSharePreview(image: image, title: "分享剪貼簿")
+        case .text(let text): preview(text) { ShareLink(item: text) }
+        case .link(let url): preview(url.absoluteString) { ShareLink(item: url) }
+        }
+    }
+
+    private func preview<Action: View>(_ text: String, @ViewBuilder action: () -> Action) -> some View {
+        VStack(spacing: 16) {
+            Text("分享剪貼簿").font(.headline)
+            ScrollView {
+                Text(verbatim: text).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack {
+                Button("關閉") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                action().buttonStyle(.borderedProminent).accessibilityIdentifier("desktop-share-clipboard-confirm")
+            }
+        }
+        .padding(20)
+        #if os(macOS)
+        .frame(width: 520, height: 360)
+        #endif
+    }
+}
+
+// 只在使用者要求分享時索取資料，舊客體不認得此訊框時由呼叫端逾時取消。
+private final class GuestClipboardRequest {
+    let ticket = "V2:" + UUID().uuidString
+    private var sequence = 0
+    private var kind: Character?
+    private var data = Data()
+    private var paths: [String] = []
+
+    func consume(_ packet: String, root: URL) throws -> DesktopClipboardShare.Content? {
+        let bytes = packet.utf8
+        guard bytes.starts(with: ticket.utf8) else { return nil }
+        let body = bytes.dropFirst(ticket.utf8.count)
+        // 使用位元組解析標頭，避免分段開頭的組合符號併入類型字元。
+        guard body.count >= 9, body.count <= 16329, sequence <= 999,
+              body.prefix(8).elementsEqual(String(format: "%03d%05d", sequence, body.count - 9).utf8),
+              let code = body.dropFirst(8).first, code < 128 else { throw CocoaError(.fileReadCorruptFile) }
+        sequence += 1
+        let tag = Character(UnicodeScalar(code))
+        let payload = body.dropFirst(9)
+        if tag == "E", payload.isEmpty {
+            switch kind {
+            case "P":
+                guard let png = Data(base64Encoded: data), png.starts(with: [137,80,78,71,13,10,26,10])
+                else { throw CocoaError(.fileReadCorruptFile) }
+                return .image(try DesktopShareImage(png: png, name: "AgenticOS-Clipboard"))
+            case "T":
+                guard let text = String(data: data, encoding: .utf8),
+                      let content = DesktopClipboardShare.message(text) else { throw CocoaError(.fileReadCorruptFile) }
+                return content
+            case "F":
+                return .files(try paths.map { try DesktopSharedFile.guest($0, root: root) })
+            default: throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        guard !payload.isEmpty, kind == nil || kind == tag else { throw CocoaError(.fileReadCorruptFile) }
+        kind = tag
+        switch tag {
+        case "P", "T":
+            guard data.count + payload.count <= (tag == "P" ? 4192256 : 16384) else {
+                throw CocoaError(.fileReadTooLarge)
+            }
+            data.append(contentsOf: payload)
+        case "F":
+            guard paths.count < 256, payload.count < 4096 else { throw CocoaError(.fileReadTooLarge) }
+            paths.append(String(decoding: payload, as: UTF8.self))
+        default: throw CocoaError(.fileReadCorruptFile)
+        }
+        return nil
+    }
+}
+
+private extension DesktopSharedFile {
+    // 僅限客體使用者目錄。從已開啟的描述元建立快照，避免預覽後檔案被替換。
+    static func guest(_ path: String, root: URL) throws -> DesktopSharedFile {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count >= 4, parts.prefix(3).elementsEqual(["", "home", "agenticos"]),
+              parts.dropFirst(3).allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }),
+              !path.contains("\0"), !path.contains("\u{FFFD}"), let name = parts.last
+        else { throw CocoaError(.fileReadNoPermission) }
+        // 系統容器可能經過 /var 等別名。先開啟可信的安裝目錄，再禁止客體路徑內的所有連結。
+        let parent = open(root.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard parent >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        defer { _ = close(parent) }
+        let fd = openat(parent, root.lastPathComponent + path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        defer { _ = close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1
+        else { throw CocoaError(.fileReadNoPermission) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                 attributes: [.posixPermissions: 0o700])
+        do {
+            let url = folder.appendingPathComponent(String(name), isDirectory: false)
+            guard fclonefileat(fd, AT_FDCWD, url.path, 0) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            return try DesktopSharedFile(url, temporaryFolder: folder)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
+}
+
 private struct DesktopVolumePicker: View {
     let desktop: LinuxDesktopProcess
     @Environment(\.dismiss) private var dismiss
@@ -1831,6 +2161,10 @@ struct DesktopWorkspace: View {
     @State private var importingApp = false
     @State private var managingVolumes = false
     @State private var screenshot: DesktopScreenshot?
+    @State private var guestShare: GuestClipboardRequest?
+    @State private var clipboardShare: DesktopClipboardShare?
+    @State private var sharingFiles = false
+    @State private var shareImage: DesktopShareImage?
     @State private var capturingScreenshot = false
     @State private var exportingScreenshot = false
     @State private var screenshotName = ""
@@ -1967,6 +2301,15 @@ struct DesktopWorkspace: View {
             desktop.volumes.refresh()
         }
         #endif
+        .sheet(item: $clipboardShare) { item in
+            DesktopClipboardPreview(content: item.content)
+        }
+        .sheet(isPresented: $sharingFiles) {
+            DesktopShareFiles(directory: state.current?.installation.guestRoot.appending(path: "home/agenticos"))
+        }
+        .sheet(item: $shareImage) { image in
+            DesktopSharePreview(image: image)
+        }
         .fileExporter(isPresented: $exportingScreenshot, document: screenshot, contentType: .png,
                       defaultFilename: screenshotName) { result in
             if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError {
@@ -2266,11 +2609,49 @@ struct DesktopWorkspace: View {
                     .help("外接磁碟")
                     .accessibilityIdentifier("desktop-external-volumes")
             }
-            Button("螢幕截圖", systemImage: "camera", action: captureScreenshot)
+            Button("螢幕截圖", systemImage: "camera") { captureScreenshot() }
                 .labelStyle(.iconOnly)
                 .help("螢幕截圖")
                 .disabled(!state.ready || capturingScreenshot || exportingScreenshot)
                 .accessibilityIdentifier("desktop-screenshot")
+            Menu {
+                Button("分享螢幕截圖", systemImage: "camera") { captureScreenshot(share: true) }
+                    .accessibilityIdentifier("desktop-share-screenshot")
+                Button("分享檔案", systemImage: "doc") { sharingFiles = true }
+                    .accessibilityIdentifier("desktop-share-files")
+                if state.linuxDesktop != nil {
+                    Button("分享桌面剪貼簿", systemImage: "desktopcomputer") {
+                        let request = GuestClipboardRequest()
+                        if state.post(UInt8(HOST_SHARE_FRAME), request.ticket) {
+                            guestShare = request
+                            Task {
+                                try? await Task.sleep(for: .seconds(5))
+                                if guestShare === request {
+                                    guestShare = nil
+                                    state.notice = "桌面未回應，請確認已解鎖並更新桌面。"
+                                }
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("desktop-share-guest-clipboard")
+                }
+                Button("分享系統剪貼簿", systemImage: "doc.on.clipboard") {
+                    do {
+                        guard let content = try DesktopClipboardShare.read(.general) else {
+                            state.notice = "剪貼簿沒有可分享的內容。"
+                            return
+                        }
+                        clipboardShare = DesktopClipboardShare(content: content)
+                    } catch { state.notice = error.localizedDescription }
+                }
+                .accessibilityIdentifier("desktop-share-clipboard")
+            } label: {
+                Label("分享", systemImage: "square.and.arrow.up").labelStyle(.iconOnly)
+            }
+            .help("分享")
+            .disabled(!state.ready || capturingScreenshot || exportingScreenshot)
+            .disabled(guestShare != nil)
+            .accessibilityIdentifier("desktop-share")
             Button(LocalizedStringKey(voiceRequest == nil ? "語音對話" : "停止錄音"), systemImage: "mic") {
                 toggleVoice(language: voiceLanguage, send: true, onHome: homeMode == .conversation)
             }
@@ -2294,7 +2675,7 @@ struct DesktopWorkspace: View {
         .padding(.horizontal, 14).padding(.vertical, 8)
     }
 
-    private func captureScreenshot() {
+    private func captureScreenshot(share: Bool = false) {
         guard let session = state.conversation, !capturingScreenshot else { return }
         let video = state.linuxDesktop?.video
         let timestamp = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true))
@@ -2307,6 +2688,10 @@ struct DesktopWorkspace: View {
                 guard state.conversation === session else { return }
                 guard let document else {
                     state.notice = "尚未取得桌面畫面，請再試一次。"
+                    return
+                }
+                if share {
+                    shareImage = try DesktopShareImage(document: document, name: screenshotName)
                     return
                 }
                 screenshot = document
@@ -2416,6 +2801,17 @@ struct DesktopWorkspace: View {
                 setDesktopFullscreen(false)
             case UInt8(HOST_OTA_FRAME):
                 state.handleOTA(text)
+            case UInt8(HOST_SHARE_FRAME) where state.linuxDesktop != nil:
+                guard let request = guestShare, let root = state.current?.installation.guestRoot else { return }
+                do {
+                    if let content = try request.consume(text, root: root) {
+                        guestShare = nil
+                        clipboardShare = DesktopClipboardShare(content: content)
+                    }
+                } catch {
+                    guestShare = nil
+                    state.notice = "桌面剪貼簿為空或內容無法分享。"
+                }
             case UInt8(HOST_CLIPBOARD_FRAME) where state.linuxDesktop != nil:
                 if text.isEmpty {
                     state.post(UInt8(HOST_CLIPBOARD_FRAME), AppleClipboard.textForGuest())

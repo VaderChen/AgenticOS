@@ -131,7 +131,7 @@
       chunk.include=true;
       pos=chunk.end;
     }
-    return {chunks,added,removed,coarse,count:chunks.length};
+    return {chunks,added,removed,coarse,count:chunks.length,old:a.length,new:b.length};
   }
   const output=$("output"),formats=[
     ["Copy format","Patch","Added lines","Removed lines","Merged text","Copy"],
@@ -143,7 +143,19 @@
   ["patch","added","removed","merged"].forEach((key,i)=>output.add(new Option(formats[i+1],key)));
   output.add(new Option(["Changed lines (JSONL)","變更行號 (JSONL)","変更行番号 (JSONL)","변경된 줄 번호 (JSONL)"][lang],"ranges"));
   $("copy").textContent=formats[5];
-  output.onchange=()=>{if(result?.chunks.length)updateSelection();};
+  const patchPath=$("patchPath");
+  $("pathTitle").textContent=["Git path (optional)","Git 相對路徑（選填）","Git 相対パス（任意）","Git 상대 경로 (선택)"][lang];
+  $("pathError").textContent=["Enter a valid project-relative path.","請輸入有效的專案相對路徑。","プロジェクトの相対パスを入力してください。","올바른 프로젝트 상대 경로를 입력하세요."][lang];
+  output.onchange=patchPath.oninput=()=>{
+    const path=patchPath.value;
+    $("pathRow").hidden=output.value!=="patch";
+    const invalid=output.value==="patch" && path!=="" &&
+      (new TextEncoder().encode(path).length>1024 || /[\x00-\x1f\x7f-\x9f\u2028\u2029\\":]/.test(path) ||
+       path.split("/").some(p=>!p || p.trim()!==p || p.endsWith(".") || p.toLowerCase()===".git"));
+    patchPath.setAttribute("aria-invalid",String(invalid));
+    $("pathError").hidden=!invalid;
+    if(result?.chunks.length)updateSelection();
+  };
   function selectedPatch(chunks){
     if(output.value==="ranges"){
       const records=[];
@@ -184,7 +196,8 @@
       if(merged)parts.push(source.slice(copied).join(""));
       return parts.join("");
     }
-    const patch=["--- a/text\n+++ b/text\n"];
+    const path=patchPath.value || "text";
+    const patch=["--- a/"+path+"\n+++ b/"+path+"\n"];
     let shift=0;
     for(const c of chunks){
       if(!c.include)continue;
@@ -216,19 +229,58 @@
     ["변경 선택 방식","변경된 줄","추가된 줄만","삭제된 줄만","검색어","대소문자 구분 · Esc로 번호 표시","일치하는 변경 없음"]
   ][lang];
   scope.setAttribute("aria-label",filterLabel);
-  for(const [i,key] of ["ranges","changed","added","removed"].entries())
-    scope.add(new Option([rangeLabel,changed,added,removed][i],key));
+  const [oldLabel,newLabel,lineHint]=[
+    ["Original lines","Revised lines","Changed lines only · !2-4 excludes matching hunks"],
+    ["原文行號","新版行號","只比對變更行 · !2-4 排除命中區塊"],
+    ["変更前の行番号","変更後の行番号","変更行のみ · !2-4 で該当する差分を除外"],
+    ["원본 줄 번호","수정본 줄 번호","변경된 줄만 · !2-4로 해당 변경 제외"]
+  ][lang];
+  for(const [i,key] of ["ranges","changed","added","removed","old","new"].entries())
+    scope.add(new Option([rangeLabel,changed,added,removed,oldLabel,newLabel][i],key));
+  const kinds=["insert","delete","replace"];
+  const kindLabels=[
+    ["Insertions","Deletions","Replacements","Select whole hunks containing this change · Esc shows numbers"],
+    ["插入","刪除","替換","選取含此類變更的完整區塊 · Esc 顯示編號"],
+    ["挿入","削除","置換","該当する変更を含む差分を選択 · Esc で番号表示"],
+    ["삽입","삭제","교체","해당 변경이 포함된 전체 구간 선택 · Esc로 번호 표시"]
+  ][lang];
+  for(const [i,key] of kinds.entries())scope.add(new Option(kindLabels[i],key));
+  function byKind(){return kinds.includes(scope.value);}
+  function matchesKind(chunk,kind){
+    // 只用未變更行分段。檔尾缺換行的標記不會中斷替換。
+    let run=0;
+    for(const [,,text] of chunk.rows){
+      if(text[0]==="+")run|=1;
+      else if(text[0]==="-")run|=2;
+      else if(text[0]===" "){
+        if(run===kind)return true;
+        run=0;
+      }
+    }
+    return run===kind;
+  }
+  function byLine(){return scope.value==="old"||scope.value==="new";}
   function searching(){return scope.value!=="ranges";}
   function setMode(){
-    ranges.placeholder=searching()?keyword:"1-3,6";
-    ranges.setAttribute("aria-label",searching()?keyword:rangeLabel);
-    $("rangeHint").textContent=searching()?searchHint:hint;
+    ranges.parentElement.hidden=byKind();
+    ranges.placeholder=searching()&&!byLine()?keyword:"1-3,6";
+    ranges.setAttribute("aria-label",byLine()?scope.selectedOptions[0].text:searching()?keyword:rangeLabel);
+    $("rangeHint").textContent=byKind()?kindLabels[3]:byLine()?lineHint:searching()?searchHint:hint;
   }
   scope.onchange=()=>{
+    if(byKind()){
+      setMode();
+      $("rangeError").hidden=true;
+      ranges.setAttribute("aria-invalid","false");
+      const kind=kinds.indexOf(scope.value)+1;
+      selectWhere(chunk=>matchesKind(chunk,kind));
+      showFirstMatch();
+      return;
+    }
     if(!searching())syncRanges();
     else{
       setMode();
-      ranges.value=ranges.dataset.query||"";
+      ranges.value=ranges.dataset[byLine()?scope.value:"query"]||"";
       ranges.oninput();
     }
     ranges.focus();
@@ -268,18 +320,34 @@
       if(chunk.include)result.count++;
     });
   }
+  scope.onkeydown=e=>{
+    if(byKind()&&e.key==="Escape"){e.preventDefault();syncRanges();ranges.focus();}
+  };
+  function showFirstMatch(){
+    const first=result.chunks.findIndex(c=>c.include);
+    if(first>=0)show(first);
+    else updateSelection();
+  }
   ranges.oninput=()=>{
     if(searching()){
       const query=ranges.value,kind=scope.value;
-      ranges.dataset.query=query;
-      $("rangeError").hidden=true;
-      ranges.setAttribute("aria-invalid","false");
-      selectWhere(chunk=>!query || chunk.rows.some(([,,line])=>
-        ((line[0]==="+" && kind!=="removed") || (line[0]==="-" && kind!=="added")) &&
-        line.slice(1).includes(query)));
-      const first=result.chunks.findIndex(c=>c.include);
-      if(first>=0)show(first);
-      else updateSelection();
+      ranges.dataset[byLine()?kind:"query"]=query;
+      const text=query.trim(),exclude=text.startsWith("!");
+      const flags=byLine()&&text?readRanges(exclude?text.slice(1):text,result[kind]):null;
+      const error=byLine()&&!!text&&(!flags||text==="!"||text.startsWith("!!"));
+      $("rangeError").hidden=!error;
+      ranges.setAttribute("aria-invalid",String(error));
+      if(error){updateSelection();return;}
+      if(byLine()){
+        const old=kind==="old";
+        selectWhere(chunk=>!flags||chunk.rows.some(([x,y,line])=>
+          line[0]===(old?"-":"+")&&flags[(old?x:y)-1])!==exclude);
+      }else{
+        selectWhere(chunk=>!query || chunk.rows.some(([,,line])=>
+          ((line[0]==="+" && kind!=="removed") || (line[0]==="-" && kind!=="added")) &&
+          line.slice(1).includes(query)));
+      }
+      showFirstMatch();
       return;
     }
     const flags=readRanges(ranges.value.trim(),result.chunks.length);
@@ -310,7 +378,7 @@
     $("selected").textContent=selectionLabels[3]+" "+count+" / "+chunks.length;
     $("selection").hidden=chunks.length<2;
     $("toggle").textContent=selectionLabels[count===chunks.length?2:1];
-    $("copy").disabled=!$("rangeError").hidden || count===0 || (["added","removed"].includes(output.value) &&
+    $("copy").disabled=!$("pathError").hidden || !$("rangeError").hidden || count===0 || (["added","removed"].includes(output.value) &&
       !chunks.some(c=>c.include && c[output.value]));
     $("patch").hidden=true;
     $("patch").value="";
@@ -339,7 +407,7 @@
   let result=null,index=0,offset=0;
   function reset(){
     result=null;
-    delete ranges.dataset.query;
+    delete ranges.dataset.query;delete ranges.dataset.old;delete ranges.dataset.new;
     scope.value="ranges";
     $("patch").hidden=true;
     $("patch").value="";
@@ -474,7 +542,7 @@
   left.oninput=right.oninput=reset;
   $("ignoreCase").onchange=$("whitespace").onchange=$("context").onchange=$("compare").onclick=run;
   $("swap").onclick=()=>{[left.value,right.value]=[right.value,left.value];run();};
-  $("clear").onclick=()=>{left.value=right.value=input.value="";invalidate();reset();left.focus();};
+  $("clear").onclick=()=>{left.value=right.value=input.value=patchPath.value="";invalidate();reset();output.onchange();left.focus();};
   $("prev").onclick=()=>show(adjacent(-1));
   $("next").onclick=()=>show(adjacent(1));
   $("more").onclick=more;

@@ -1402,7 +1402,22 @@ impl Store {
     pub fn seed(&mut self, root: &Path) -> Result<()> {
         // 個別套件的版本或資料衝突不能阻止桌面啟動，也不應在每次啟動重寫設定。
         let mut updates = Vec::new();
-        for (m, _) in crate::apps::bundled_apps(root)? {
+        let bundled = crate::apps::bundled_apps(root)?;
+        let daily = bundled.iter().find(|(m, _)| m.id == crate::daily::ID)
+            .context("缺少生活試算套件")?;
+        let consolidate = match self.desktop.apps.get(crate::daily::ID) {
+            None => true,
+            Some(old) => crate::daily::stock(old, &daily.0)?,
+        };
+        let mut folded = Vec::new();
+        for (m, _) in bundled {
+            if consolidate && crate::daily::PAGES.contains(&m.id.as_str()) {
+                if let Some(old) = self.desktop.apps.get(&m.id)
+                    && crate::daily::stock(old, &m)? {
+                    folded.push(m.id);
+                }
+                continue;
+            }
             let mut refresh = false;
             if let Some(old) = self.desktop.apps.get(&m.id) {
                 if old.manifest == m || old.manifest.revision > m.revision {
@@ -1422,7 +1437,7 @@ impl Store {
             }
             updates.push((m, refresh));
         }
-        if updates.is_empty() {
+        if updates.is_empty() && folded.is_empty() {
             return Ok(());
         }
         self.update(|d| {
@@ -1458,6 +1473,15 @@ impl Store {
                     d.design(m)?;
                     if install { d.install(&id,true)?; }
                 }
+            }
+            if !folded.is_empty() {
+                let mut pinned = !d.apps[crate::daily::ID].installed;
+                d.dock_apps.retain_mut(|id| {
+                    if folded.contains(id) { *id = crate::daily::ID.into(); }
+                    if id != crate::daily::ID { return true; }
+                    !std::mem::replace(&mut pinned, true)
+                });
+                for id in folded { d.apps.remove(&id); }
             }
             Ok(())
         })

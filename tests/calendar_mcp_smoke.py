@@ -233,3 +233,62 @@ with tempfile.TemporaryDirectory() as root:
         assert f"DTSTART:20261101T{expected}Z\r\nDTEND:20261101T070000Z" in data
     assert local()["revision"]==rev
     print("跨日、閏日、夏令時間、歧義選擇與整批匯出保護通過")
+
+# 同一批行程只更新一次版本，任何一筆無效都不能留下部分資料。
+with tempfile.TemporaryDirectory() as root:
+    env = dict(os.environ, HOME=root, XDG_DATA_HOME=root)
+    event = dict(title="月底會議", date="2028-01-31", time="09:00", end="10:00", category=2)
+    rev = ui("list")["revision"]
+    args = dict(event=event, revision=rev, repeat=dict(frequency="monthly", count=4))
+    for invalid in [dict(count=1),dict(count=53),dict(count=2.5),dict(frequency="invalid"),dict(extra=True)]:
+        local("calendar_create", ok=False, **dict(args, repeat=dict(args["repeat"], **invalid)))
+    local("calendar_create", ok=False, **dict(args, event=dict(event,date="9999-12-31")))
+    assert ui("list")["events"]==[]
+    result = mcp("calendar_create", **args)
+    assert [e["date"] for e in result["created"]] == ["2028-01-31","2028-02-29","2028-03-31","2028-04-30"]
+    assert len({e["id"] for e in result["created"]}) == 4
+    assert ui("list")["events"] == [dict(event, **e) for e in result["created"]]
+    assert result["event"] == ui("list")["events"][0]
+    assert mcp("calendar_create", expect_error=True, **args)["error"] == "calendar_changed"
+    rev = result["revision"]
+    source = result["event"]["id"]
+    for op in ["calendar_update","calendar_delete"]:
+        local(op, ok=False, revision=rev, id=source, repeat=args["repeat"], **({"event":event} if op=="calendar_update" else {}))
+    assert ui("list")["revision"]==rev
+    copied = local("calendar_create", revision=rev, copy_from=dict(id=source,date="2028-12-29"),
+                   repeat=dict(frequency="biweekly", count=2))
+    assert copied["created"][1]["date"]=="2029-01-12"
+    daily = ui("save", revision=copied["revision"], event=dict(event,id="",date="2028-02-28",time="",end=""),
+               repeat=dict(frequency="daily", count=3))
+    assert [e["date"] for e in daily["events"][-3:]]==["2028-02-28","2028-02-29","2028-03-01"]
+    weekly = json.loads(run("--calendar",data=json.dumps(dict(args,op="calendar_create",revision=daily["revision"],
+                                                            repeat=dict(frequency="weekly", count=52)))))
+    assert len(weekly["created"])==52 and weekly["created"][1]["date"]=="2028-02-07"
+    path = os.path.join(root,"agenticos","calendar.json")
+    with open(path,"w") as f:
+        json.dump([dict(event,id=str(i)) for i in range(2047)],f)
+    before=ui("list")
+    local("calendar_create",ok=False,**dict(args,revision=before["revision"]))
+    assert ui("list")["events"]==before["events"]
+print("重複行程的日期、版本、容量及整批寫入檢查通過")
+
+with tempfile.TemporaryDirectory() as root:
+    env = dict(os.environ, HOME=root, XDG_DATA_HOME=root)
+    for term in ["找時間改期","find a new time","変更先の空き時間を探す","일정 변경 시간 찾기"]:
+        matches = json.loads(run("--find-tools", term, "--limit", "1", "--json"))["matches"]
+        assert matches[0]["tool"]["name"] == "calendar_availability", term
+    meeting = dict(title="月會", date="2028-02-29", time="09:00", end="10:15", category=2)
+    created = mcp("calendar_create", event=meeting, revision=local()["revision"])
+    ident = created["event"]["id"]
+    options = {"from":meeting["date"], "start":"09:30", "end":"11:00", "minutes":75}
+    assert mcp("calendar_availability", **options)["slots"] == []
+    result = mcp("calendar_availability", reschedule_id=ident, revision=created["revision"], **options)
+    slot = result["slots"][0]
+    moved = dict(meeting, time=slot["time"], end=slot["suggested_end"])
+    update = dict(id=ident, event=moved, revision=result["revision"])
+    mcp("calendar_update", allow="calendar_availability", **update)
+    assert local()["events"] == [created["event"]]
+    changed = mcp("calendar_update", **update)
+    assert ui("list")["events"] == [dict(meeting, id=ident, time="09:30", end="10:45")]
+    assert changed["revision"] != created["revision"]
+    print("四語系改期查詢、MCP 唯讀權限、原行程識別碼與桌面同步通過")

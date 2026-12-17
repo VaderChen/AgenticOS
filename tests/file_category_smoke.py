@@ -30,7 +30,9 @@ with tempfile.TemporaryDirectory() as temp:
     for category, filename in samples.items():
         result = json.loads(invoke("--files", "search-filtered-json", root, "type:" + category))
         assert names(result) == [filename], result
-    for invalid in ("suffix:", "suffix:unknown", "suffix:none suffix:present", "suffix:none ext:sh",
+    for invalid in ("allocated:", "allocated:1MiB..0", "allocated:0 allocated:2",
+                    "kind:link allocated:1", "allocated:1 kind:folder", "allocated:>18446744073709551615",
+                    "suffix:", "suffix:unknown", "suffix:none suffix:present", "suffix:none ext:sh",
                     "kind:link suffix:none", "kind:folder suffix:present", "storage:", "storage:invalid", "storage:linked kind:folder",
                     "kind:link storage:compact", "type:", "type:metadata", "type:hard-links", "type:images kind:link",
                     "kind:folder type:other", "type:unknown", "perm:", "perm:unknown",
@@ -73,6 +75,16 @@ with tempfile.TemporaryDirectory() as temp:
     compact = sorted(["稀疏.dat", "稀疏別名.dat"])
     assert names(json.loads(invoke("--files","search-filtered-json",root,"storage:linked"))) == sorted(linked+compact)
     assert names(json.loads(invoke("--files","search-filtered-json",root,"storage:compact ext:dat"))) == compact
+    # 直接以檔案系統的配置區塊數核對，不假設所在磁碟的配置單位。
+    disk = source.stat().st_blocks * 512
+    assert disk > 0
+    allocated = f"ext:dat storage:linked ALLOCATED:{disk}B"
+    assert names(json.loads(invoke("--files", "search-filtered-json", root, allocated))) == linked
+    assert names(json.loads(invoke("--files", "search-filtered-json", root, f"storage:linked allocated:<{disk}B"))) == compact
+    assert names(json.loads(invoke("--files", "search-filtered-json", root, "size:1MiB allocated:..1023KiB"))) == compact
+    assert names(json.loads(invoke("--files", "search-content-json", root, "marker", "--filter", allocated))) == linked
+    invoke("--files","saved-search-add","已配置","criteria",root,allocated,"visible")
+    assert sorted(Path(p).name for p in invoke("--files","saved-search-run","已配置").splitlines()) == linked
     combined = "storage:linked STORAGE:compact size:1MiB"
     invoke("--files","saved-search-add","儲存空間","criteria",root,combined,"visible")
     assert sorted(Path(p).name for p in invoke("--files","saved-search-run","儲存空間").splitlines()) == compact
@@ -94,6 +106,32 @@ with tempfile.TemporaryDirectory() as temp:
         assert sorted(f for f in files if f.startswith(".")) == [dot], files
     invoke("--files","saved-search-add","副檔名","criteria",group,"suffix:none","visible")
     assert sorted(Path(f).name for f in invoke("--files","saved-search-run","副檔名").splitlines()) == ["README","備忘."]
+    # 故意讓較長的檔案只寫一個區塊，驗證兩種大小的順序相反。
+    ranking = root / "配置排序"
+    ranking.mkdir()
+    long = ranking / "long.rank"
+    short = ranking / "short.rank"
+    long.write_text("marker\n")
+    with long.open("ab") as stream:
+        stream.truncate(900000)
+    short.write_text("marker\n" + "x"*65536)
+    assert long.stat().st_blocks < short.stat().st_blocks
+    by_disk = "dir:配置排序 kind:file sort:allocated:desc"
+    def check_ranked(items, paths):
+        assert [item["path"] for item in items] == list(map(str, paths)), items
+        assert [item["allocated_bytes"] for item in items] == [p.stat().st_blocks*512 for p in paths]
+        assert all("size_bytes" not in item for item in items)
+    check_ranked(json.loads(invoke("--files","search-filtered-json",root,by_disk))["matches"],[short,long])
+    asc = invoke("--files","--sort","allocated:asc","search-filtered-json",root,by_disk)
+    check_ranked(json.loads(asc)["matches"],[long,short])
+    logical = json.loads(invoke("--files","search-filtered-json",root,by_disk.replace("allocated","size")))
+    assert [r["size_bytes"] for r in logical["matches"]] == [long.stat().st_size,short.stat().st_size]
+    invoke("--files","saved-search-add","依磁碟排序","criteria",root,by_disk,"visible")
+    assert invoke("--files","saved-search-run","依磁碟排序").splitlines()==[str(short),str(long)]
+    # 稀疏區包含 NUL，內容搜尋應維持略過二進位檔的行為。
+    medium = ranking / "medium.rank"
+    medium.write_text("marker\n" + "x"*32768)
+    assert long.stat().st_blocks < medium.stat().st_blocks < short.stat().st_blocks
     requests = [dict(id=1, method="initialize", params=dict(protocolVersion="2025-11-25")),
                 dict(method="notifications/initialized")]
     category_query = "type:documents TYPE:CODE type:images -ext:jpg size:1B.. -ext:sh"
@@ -106,16 +144,23 @@ with tempfile.TemporaryDirectory() as temp:
         ("host_filtered_text_search", dict(query="marker", mode="literal", filter="storage:linked")),
         ("host_filtered_search", dict(query="dir:檔名 suffix:none")),
         ("host_filtered_text_search", dict(query="marker", mode="literal", filter="dir:檔名 suffix:present -ext:gz")),
+        ("host_filtered_search", dict(query="allocated:..1023KiB size:1MiB")),
+        ("host_filtered_text_search", dict(query="marker", mode="literal", filter=allocated)),
+        ("host_filtered_search", dict(query=by_disk)),
+        ("host_filtered_text_search", dict(query="marker", mode="literal", filter=by_disk)),
     ], 2):
         requests.append(dict(id=i, method="tools/call", params=dict(name=tool, arguments=dict(path=str(root), **args))))
     wire = "".join(json.dumps(dict(jsonrpc="2.0", **msg)) + "\n" for msg in requests)
     output = invoke("--mcp", "--allow", "host_filtered_search,host_filtered_text_search", data=wire)
     replies = {r["id"]: r["result"] for r in map(json.loads, output.splitlines())}
+    for i in (12, 13):
+        assert not replies[i]["isError"], replies[i]
+        check_ranked(replies[i]["structuredContent"]["matches"],[short,medium,long] if i==12 else [short,medium])
     for i in (2, 3):
         assert not replies[i]["isError"] and names(replies[i]["structuredContent"]) == sorted([samples["documents"], samples["code"]]), replies[i]
     for i in (4, 5):
         assert not replies[i]["isError"] and names(replies[i]["structuredContent"]) == expected, replies[i]
-    for i, hits in [(6,compact), (7,linked), (8,["README","備忘."]), (9,["未分類.xyz"])]:
+    for i, hits in [(10,compact), (11,linked), (6,compact), (7,linked), (8,["README","備忘."]), (9,["未分類.xyz"])]:
         assert not replies[i]["isError"] and names(replies[i]["structuredContent"]) == hits, replies[i]
     (root / "稀疏別名.dat").unlink()
     assert not invoke("--files","saved-search-run","儲存空間").strip()

@@ -1,6 +1,6 @@
 """僅在隔離的 Linux 容器內啟動桌面及測試檔案。"""
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 import os
 import subprocess
 import sys
@@ -30,7 +30,8 @@ def mcp(action, deferred=False, error=False, *, cursor=None):
 assert name in subprocess.check_output([cli, "--find-tools", "選取相同副檔名"], text=True)
 assert name in subprocess.check_output([cli, "--find-tools", "選取相同大小"], text=True)
 assert name in subprocess.check_output([cli, "--find-tools", "選取同日修改的檔案", "--limit", "1"], text=True)
-for query in ("選取較新的檔案", "選取較舊的檔案"):
+for query in ("選取本週修改的檔案", "select files modified last week", "今月更新したファイルを選択",
+              "지난달 수정한 파일 선택", "選取今天修改的檔案", "select files modified yesterday", "今日更新したファイルを選択", "어제 수정한 파일 선택", "選取隱藏項目", "select hidden items", "隠し項目を選択", "숨김 항목 선택", "選取較新的檔案", "選取較舊的檔案", "選取空檔案", "選取無副檔名檔案", "選取符號連結"):
     assert name in subprocess.check_output([cli, "--find-tools", query, "--limit", "1"], text=True)
 # 以當地午夜兩側做邊界測試，紐約春秋兩天分別為 23 與 25 小時。
 for zone, midnight, hours in [("Asia/Taipei","2024-02-29T00:00:00+08:00",24),
@@ -74,6 +75,28 @@ with tempfile.TemporaryDirectory() as directory:
         assert rows[0] == f"N\t{len(rows)-1}"
         return {bytes.fromhex(line).decode() for line in rows[1:]}
 
+    (root / ".env").touch()
+    rows = subprocess.check_output([cli, "--files", "--ui", "select-noext", directory], text=True).splitlines()
+    assert {bytes.fromhex(line).decode() for line in rows[1:]} == {"README", ".env"}
+    (root / ".folder").mkdir()
+    (root / ".link").symlink_to("missing")
+    assert matches("hidden") == set()
+    rows = subprocess.check_output([cli, "--files", "--ui", "--sort", "natural:desc",
+                                    "select-hidden", directory], text=True).splitlines()
+    assert rows[0] == "N\t4"
+    assert {bytes.fromhex(line).decode() for line in rows[1:]} == {".env", ".hidden.csv", ".folder", ".link"}
+    (root / ".folder").rmdir()
+    (root / ".link").unlink()
+    (root / ".env").unlink()
+    (root / "end.").write_text("text")
+    (root / "broken").symlink_to("missing")
+    (root / "to-dir").symlink_to(".")
+    os.mkfifo(root / "pipe")
+    assert matches("links") == {"broken", "to-dir"}
+    assert matches("noext") == {"README", "end."}
+    assert matches("empty") == {anchor, "report.10.CSV", "other.txt", "README"}
+    for temp in ("end.", "broken", "to-dir", "pipe"):
+        (root / temp).unlink()
     assert matches("folders") == set()
     (root / "report.2.srt").symlink_to(anchor)
     (root / "report.2.dir").mkdir()
@@ -137,6 +160,7 @@ with subprocess.Popen([desktop, os.environ["HOME"]], stdout=subprocess.PIPE, tex
         ready = proc.stdout.readline().split()
         assert ready and ready[0] == "ready", ready
         count = int(ready[1])
+        mcp("hidden", error=True)
         assert mcp("info")["selected_count"] == 1
         first = mcp(None, cursor="")
         assert first["items"][0]["name"] == "data-00.csv"
@@ -154,6 +178,45 @@ with subprocess.Popen([desktop, os.environ["HOME"]], stdout=subprocess.PIPE, tex
         assert mcp("folders")["pending"]
         assert mcp("info")["selected_count"] == 1
         mcp("same-stem", error=True)
+        empty = Path(first["directory"]) / "空檔.txt"
+        empty.touch()
+        for action, expected in (("links", "link.csv"), ("no-extension", "b"), ("empty-files", empty.name)):
+            for deferred in (True, False):
+                assert mcp(action, deferred)["pending"]
+                assert mcp("info")["selected_count"] == 1
+                assert mcp(None, cursor="")["items"][0]["name"] == expected
+            assert json.loads(subprocess.check_output([cli, "--file-selection", action, "--json"]))["pending"]
+            assert mcp("info")["selected_count"] == 1
+        midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        monday = midnight - timedelta(days=midnight.weekday())
+        month = midnight.replace(day=1)
+        last_month = (month - timedelta(days=1)).replace(day=1)
+        tomorrow = midnight + timedelta(days=1)
+        periods = [("today", midnight, tomorrow), ("yesterday", midnight-timedelta(days=1), midnight),
+                   ("this-week", monday, tomorrow), ("last-week", monday-timedelta(days=7), monday),
+                   ("this-month", month, tomorrow), ("last-month", last_month, month)]
+        # 建立各期間第一秒和前一秒的檔案，含未來日期。
+        stamps = {bound.timestamp()-delta for _, start, end in periods
+                  for bound in (start, end) for delta in (0, 1)}
+        probes = {f"日期{i}": stamp for i, stamp in enumerate(sorted(stamps))}
+        for filename, stamp in probes.items():
+            path = empty.parent / filename
+            path.touch()
+            os.utime(path, (stamp,stamp))
+        for action, start, end in periods:
+            names = {key for key, stamp in probes.items() if start.timestamp() <= stamp < end.timestamp()}
+            if start <= midnight < end:
+                names.add(empty.name)
+            for deferred in (True, False, None):
+                assert mcp("clear")["selected_count"] == 0
+                result = (mcp(action, deferred) if deferred is not None else
+                          json.loads(subprocess.check_output([cli, "--file-selection", action, "--json"])))
+                assert result["pending"]
+                assert mcp("info")["selected_count"] == len(names)
+                assert {item["name"] for item in mcp(None, cursor="")["items"]} == names
+        for filename in probes:
+            (empty.parent / filename).unlink()
+        empty.unlink()
         for i in range(8):
             (Path(first["directory"]) / f"字幕\n{i}.srt").touch()
         raw = b"raw-\xff.txt"
@@ -239,4 +302,21 @@ for action, expected in [("smaller", 2), ("larger", 0), ("newer", 2), ("older", 
                     mcp(action,error=True)
                 finally:
                     proc.terminate()
-print("修改時間先後、較大與較小檔案、本地修改日期、相同大小、同類檔案、主檔名、檔案與資料夾、檔案排序、隱藏檔、上限、選取狀態及 MCP 兩種模式通過")
+print("修改時間先後、較大與較小檔案、本地修改日期、相同大小、同類檔案、主檔名、檔案與資料夾、空檔、無副檔名、符號連結、檔案排序、隱藏檔、上限、選取狀態及 MCP 兩種模式通過")
+
+with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as home:
+    with subprocess.Popen([desktop, home], stdout=subprocess.PIPE, text=True,
+                          env=dict(os.environ, AOS_SELECTION_MCP="1", AOS_SELECTION_HIDDEN="1")) as proc:
+        try:
+            assert proc.stdout.readline().startswith("ready ")
+            for deferred in (True, False, None):
+                if deferred is None:
+                    assert json.loads(subprocess.check_output([cli, "--file-selection", "hidden", "--json"]))["pending"]
+                else:
+                    assert mcp("hidden", deferred)["pending"]
+                assert mcp("info")["selected_count"] == 1
+                assert mcp(None, cursor="")["items"][0]["name"] == ".secret.csv"
+                mcp("clear")
+        finally:
+            proc.terminate()
+print("隱藏項目選取、目前分頁可見性限制與鍵盤快捷鍵通過")

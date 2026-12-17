@@ -178,6 +178,7 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     "text_diff": dict(left="舊", right="新", context="1"),
                     "data_codec": {"text": "ab", "from": "utf8", "to": "hex"},
                     "data_checksums": {"text": "abc", "from": "utf8", "expected": ""},
+                    "data_verify_checksum_entry": {"text":"abc","from":"utf8","manifest":"0"*64+"  sample","filename":"sample"},
                     "convert_world_time": {"local":"2026-11-01T01:30", "from":"America/New_York", "to":"台北"},
                     "timestamp_convert": {"text": "0", "from": "s"},
                     "json_pointer": dict(text='{"a":42}', pointer="/a"),

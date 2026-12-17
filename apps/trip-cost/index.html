@@ -23,17 +23,42 @@ footer{margin-top:12px}#summary{font-weight:600;flex:1}#status{color:var(--muted
  main{padding:10px 14px}section,article{margin-top:8px;padding:9px 13px}
  .fields,.car{margin-top:6px}.row{padding:1px 0}.row:last-child{margin-top:4px;padding-top:6px}footer{margin-top:8px}
 }
-@media(max-width:650px){main{padding:10px}.fields{grid-template-columns:1fr 1fr}.car{grid-template-columns:28px 1fr 1fr}.car label:first-of-type{grid-column:2/-1}.car label:nth-of-type(2){grid-column:2}.bar{row-gap:10px}}
+@media(min-width:651px){.fields.measured{grid-template-columns:repeat(5,1fr)}.car.electric{grid-template-columns:28px 1.1fr repeat(3,1fr)}}
+@media(max-width:650px){.car label:nth-of-type(4){grid-column:2/-1}main{padding:10px}.fields{grid-template-columns:1fr 1fr}.car{grid-template-columns:28px 1fr 1fr}.car label:first-of-type{grid-column:2/-1}.car label:nth-of-type(2){grid-column:2}.bar{row-gap:10px}}
+.rental{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:10px;background:var(--aos-canvas,#f4f8fc);border-radius:9px;padding:10px}
+.rental[hidden]{display:none}
+#rentHint{font-size:.9rem;color:var(--muted);margin-top:8px}
+@media(max-width:650px){.rental{grid-template-columns:1fr 1fr}.car .rental label:nth-of-type(n){grid-column:auto}}
+@media(min-width:810px){
+ #results{grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+ article{display:flex;flex-direction:column}
+ article .row:last-child{margin-top:auto;padding-top:8px}
+ article .row:nth-last-child(2){margin-bottom:6px}
+ article .row:last-child span{flex-shrink:0}
+}
 </style></head>
 <body><main>
 <header><h1></h1><button id="example"></button><button id="reset"></button></header>
-<section><div class="bar"><h2 id="route"></h2><label class="toggle"><input type="checkbox" id="round"><span></span></label></div>
-<div class="fields"><label><span></span><input id="km" inputmode="decimal" placeholder="km"></label>
+<section><div class="bar"><h2 id="route"></h2><label class="toggle"><input type="checkbox" id="transit"><span></span></label><label class="toggle"><input type="checkbox" id="meter"><span></span></label><label class="toggle"><input type="checkbox" id="round"><span></span></label></div>
+<div class="fields"><label><span></span><input id="km" maxlength="512" placeholder="12.5 + 8 + 3.2" aria-describedby="legsHint"></label>
+<label hidden><span></span><input id="startKm" inputmode="decimal" placeholder="km"></label>
+<label hidden><span></span><input id="endKm" inputmode="decimal" placeholder="km"></label>
 <label><span></span><input id="people" inputmode="numeric" value="1"></label>
 <label><span></span><input id="tolls" inputmode="decimal" placeholder="0"></label>
-<label><span></span><input id="parking" inputmode="decimal" placeholder="0"></label></div></section>
-<section><div class="bar"><h2 id="cars"></h2><label class="toggle"><input type="checkbox" id="compare"><span></span></label></div>
-<div class="car" id="a"><b>A</b><label><span></span><select><option value="km_per_l">km/L</option><option value="l_per_100km">L/100 km</option><option value="kwh_per_100km">kWh/100 km</option></select></label>
-<label><span></span><input class="rate" inputmode="decimal"></label><label><span></span><input class="price" inputmode="decimal"></label></div></section>
+<label><span></span><input id="parking" inputmode="decimal" placeholder="0"></label>
+<label hidden><span></span><input id="fare" inputmode="decimal"></label>
+<label hidden><span></span><input id="transfer" inputmode="decimal" placeholder="0"></label></div></section>
+<p id="legsHint" hidden></p>
+<section><div class="bar"><h2 id="cars"></h2><label class="toggle"><input type="checkbox" id="rent"><span></span></label><label class="toggle"><input type="checkbox" id="compare"><span></span></label></div>
+<p id="rentHint" hidden></p>
+<div class="car" id="a"><b>A</b><label><span></span><select><option value="km_per_l">km/L</option><option value="l_per_100km">L/100 km</option><option value="kwh_per_100km">kWh/100 km</option><option value="km_per_kwh">km/kWh</option></select></label>
+<label><span></span><input class="rate" inputmode="decimal"></label><label><span></span><input class="price" inputmode="decimal"></label>
+<label hidden><span></span><input class="loss" inputmode="decimal" placeholder="0"></label>
+<div class="rental" hidden>
+<label><span></span><input class="days" inputmode="numeric" placeholder="0"></label>
+<label><span></span><input class="daily" inputmode="decimal"></label>
+<label><span></span><input class="allowance" inputmode="decimal"></label>
+<label><span></span><input class="excess" inputmode="decimal"></label>
+</div></div></section>
 <div id="results"></div><footer class="bar"><p id="summary" aria-live="polite"></p><span role="status" id="status"></span><button id="copy"></button></footer>
 <textarea id="fallback" hidden readonly rows="6"></textarea></main></body></html>

@@ -182,7 +182,10 @@ def check(deferred, parallel=False, slots=4):
                 enqueue("later")
                 # 取消排隊的寫入後只剩兩席被占用。
                 for i in range(62):
-                    enqueue(100+i)
+                    if i == 0:
+                        send("agenticos/describeTools", dict(names=["text_stats"]), rid=100+i)
+                    else:
+                        enqueue(100+i)
                 enqueue(200)
                 full = receive(200, 1.8)["error"]
                 assert full["code"] == -32000 and full["data"]["dispatched"] is False

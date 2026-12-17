@@ -21,6 +21,7 @@ enum {
 };
 typedef struct vmmdev_hgcm_function_parameter64 Param;
 static char *local;
+static bool shareable_text;
 // 私有格式只隨目前剪貼簿存在。宿主、歷史紀錄和其他編輯器只取得純文字。
 static char *formatted;
 static void clear_formatted(void) {
@@ -258,6 +259,7 @@ static void withdraw(void) {
   host_formats = guest_formats = 0;
 }
 static void clear_text(void) {
+  shareable_text = false;
   withdraw();
   if (local) {
     explicit_bzero(local,CLIPBOARD_CAPACITY);
@@ -378,6 +380,7 @@ static bool clipboard_write(const char *text,bool history) {
   explicit_bzero(local, CLIPBOARD_CAPACITY);
   clipboard_append(local, CLIPBOARD_CAPACITY, text);
   recalled = false;
+  shareable_text = history;
   if (history) remember(local);
   if (!*local) return false;
   if (linux_host_fullscreen_supported()) {
@@ -426,24 +429,27 @@ bool clipboard_history_restore(size_t index) {
   return recalled;
 }
 /* 先核對整批長度和版本，避免複製半筆文字或使用已重排的索引。 */
-bool clipboard_history_join(const size_t *indices,size_t count,uint64_t revision) {
+bool clipboard_history_snapshot(const size_t *indices,size_t count,uint64_t revision,char out[CLIPBOARD_CAPACITY]) {
+  if (!out || !history_enabled) return false;
   if (!indices || !count || count>history_count || revision!=history_revision) return false;
   size_t bytes=count-1;
   for (size_t i=0;i<count;++i) {
     const char *text=clipboard_history_text(indices[i]);
     if (!text || (bytes+=strlen(text))>=CLIPBOARD_CAPACITY) return false;
   }
-  if (count==1) return clipboard_history_restore(indices[0]);
-  char *joined=malloc(bytes+1);
-  if (!joined) return false;
-  char *end=joined;
+  char *end=out;
   for (size_t i=0;i<count;++i) {
     if (i) *end++='\n';
     end=stpcpy(end,history[indices[i]]);
   }
+  return true;
+}
+bool clipboard_history_join(const size_t *indices,size_t count,uint64_t revision) {
+  if (indices && count==1 && revision==history_revision) return clipboard_history_restore(indices[0]);
+  char joined[CLIPBOARD_CAPACITY];
+  if (!clipboard_history_snapshot(indices,count,revision,joined)) return false;
   bool ok=clipboard_copy(joined);
-  explicit_bzero(joined,bytes+1);
-  free(joined);
+  explicit_bzero(joined,strlen(joined));
   if (ok) recalled=true;
   return ok;
 }
@@ -526,4 +532,55 @@ void clipboard_append(char *dst, size_t capacity, const char *text) {
     text += n;
   }
   dst[used] = 0;
+}
+
+// V2 請求識別碼後接三位序號、五位 UTF-8 位元組數及類型。結尾序號等於資料段數。
+enum { SHARE_TICKET = 39, SHARE_HEADER = SHARE_TICKET + 9 };
+static void share_part(char *packet,unsigned sequence,char tag,size_t bytes) {
+  char fields[9];
+  if (snprintf(fields,sizeof fields,"%03u%05zu",sequence,bytes)!=8) return;
+  memcpy(packet+SHARE_TICKET,fields,8);
+  packet[SHARE_HEADER-1]=tag;
+  packet[SHARE_HEADER+bytes]=0;
+  send_frame((char)HOST_SHARE_FRAME,packet);
+}
+
+const char *clipboard_share_text(void) {
+  return shareable_text && local && *local ? local : NULL;
+}
+void clipboard_share_snapshot(const char *ticket) {
+  if (!ticket || strlen(ticket)!=SHARE_TICKET || strncmp(ticket,"V2:",3) ||
+      strspn(ticket+3,"0123456789ABCDEF-")!=36) return;
+  char packet[CLIPBOARD_CAPACITY];
+  memcpy(packet,ticket,SHARE_TICKET);
+  unsigned sequence=0;
+  const size_t chunk = 16320;
+  const struct ClipboardFiles *files = &clipboard_files;
+  bool ok = false;
+  if (image || (shareable_text && local && *local)) {
+    const char *data = image ? image : local;
+    size_t length = image ? image_bytes : strlen(local);
+    while (length) {
+      size_t n = length < chunk ? length : chunk;
+      while (n && n < length && ((unsigned char)data[n] & 0xc0)==0x80) --n;
+      if (!n) break;
+      memcpy(packet+SHARE_HEADER,data,n);
+      share_part(packet,sequence++,image ? 'P' : 'T',n);
+      data+=n;
+      length-=n;
+    }
+    ok = !length;
+  } else if (*files->path && files->group.count>=0 && files->group.count<=256) {
+    int count=files->group.count ? files->group.count : 1;
+    ok=true;
+    for (int i=0;i<count;++i) {
+      const char *name=files->group.count ? files->group.names[i] : "";
+      int n=snprintf(packet+SHARE_HEADER,CLIPBOARD_PATH_CAPACITY,"%s%s%s",files->path,
+                     *name && strcmp(files->path,"/") ? "/" : "",name);
+      if (n<=0 || n>=CLIPBOARD_PATH_CAPACITY) { ok=false; break; }
+      share_part(packet,sequence++,'F',(size_t)n);
+    }
+  }
+  share_part(packet,sequence,ok ? 'E' : 'X',0);
+  explicit_bzero(packet,sizeof packet);
 }

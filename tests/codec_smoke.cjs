@@ -16,13 +16,13 @@ const xmlOnly=process.env.CODEC_TEST_XML==="1";
 const formats=["utf8","base64","base64url","base32","base32hex","base58","ascii85","base85","z85","hex","url","form","json-string","xml-text","codepoints","unicode-escape","binary","octal","json-bytes","hex-array","hex-escape","utf8-lf","utf8-crlf","utf8-cr","hexdump","quoted-printable","utf16le-hex","utf16be-hex"];
 const lookup=JSON.parse(invoke(["--find-tools","解碼 Base64","--limit","1","--json"])).matches[0];
 assert.equal(lookup.tool.name,"data_codec");
-for(const field of ["from","to"])assert.deepEqual(lookup.tool.parameters.properties[field].enum,formats);
+for(const field of ["from","to"])assert.deepEqual(lookup.tool.parameters.properties[field].enum,[...formats,"mime-subject"]);
 const raw=Buffer.from(Array.from({length:256},(_,i)=>i));
 if(!xmlOnly && !dumpOnly) for(const format of formats.filter(f=>!f.startsWith("utf8-")&&!f.startsWith("utf16")&&!["utf8","json-string","xml-text","codepoints","unicode-escape"].includes(f))) {
   const encoded=invoke(["--codec","raw",format],raw);
   assert.deepEqual(invoke(["--codec",format,"raw"],encoded),raw);
 }
-assert.equal(pkg.revision,12);
+assert.equal(pkg.revision,13);
 const eol={"utf8-lf":"\n","utf8-crlf":"\r\n","utf8-cr":"\r"};
 const mixed="\uFEFF甲\r\n\r🧩\nB\r";
 for(const [format,sep] of Object.entries(eol)){
@@ -103,6 +103,23 @@ async function check(engine) {
         assert.deepEqual(errors,[]);
         await page.close();
         continue;
+      }
+      const subject="mime-subject";
+      const title="x".repeat(38)+"中文🧩日本語한국어".repeat(7);
+      await page.selectOption("#from","utf8");
+      await page.selectOption("#to",subject);
+      await page.fill("#source",title);
+      await page.click("#convert");
+      assert.equal(await page.inputValue("#result"),invoke(["--codec","utf8",subject],title).toString().replaceAll("\r\n","\n"));
+      await page.click("#swap");
+      assert.equal(await page.inputValue("#result"),title);
+      await page.fill("#source","Re: =?utf-8?q?=E4=BD=A0_?=\n =?utf-8?B?5aW9?= !");
+      await page.click("#convert");
+      assert.equal(await page.inputValue("#result"),"Re: 你 好 !");
+      for(const bad of ["=?utf-8?q?=0D?=","=?utf-8?b?QQ?=","=?utf-8?Q?=ff?=","a\nB: x"]){
+        await page.fill("#source",bad);
+        await page.click("#convert");
+        assert.equal(await page.locator("#status.invalid").count(),1);
       }
       const qp="quoted-printable";
       await page.selectOption("#from","hex");
@@ -248,7 +265,7 @@ async function check(engine) {
       await page.close();
     }
     if(process.env.CODEC_TEST_85==="1")return console.log(engine.name(),"四語 Base58、ASCII85、Base85、Z85、交換和錯誤輸入通過");
-    if(process.env.CODEC_TEST_MAIL==="1")return console.log(engine.name(),"四語郵件本文編解碼、長行、交換、錯誤輸入通過");
+    if(process.env.CODEC_TEST_MAIL==="1")return console.log(engine.name(),"四語郵件主旨與本文編解碼、長行、交換、錯誤輸入通過");
     const pairs=xmlOnly||dumpOnly?2*formats.length-1:formats.length**2;
     const scope=dumpOnly?"十六進位傾印":xmlOnly?"XML":"編解碼";
     console.log(engine.name(),process.env.CODEC_TEST_EOL==="1"?"四語換行、位元組及交換通過":`四語${scope}、${pairs} 組轉換、交換和錯誤輸入通過`);

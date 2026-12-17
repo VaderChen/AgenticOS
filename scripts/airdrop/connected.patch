@@ -1,0 +1,60 @@
+--- a/crates/owly-radio/src/injection/setup.rs
++++ b/crates/owly-radio/src/injection/setup.rs
+@@ -65,7 +65,8 @@
+     };
+     let result = match s.station.quirk.mode {
+         Mode::Shared => s.shared(),
+-        Mode::Exclusive | Mode::ActiveMonitor => s.exclusive(),
++        Mode::Exclusive | Mode::ActiveMonitor if std::path::Path::new("/etc/owly/allow-offline").is_file() => s.exclusive(),
++        Mode::Exclusive | Mode::ActiveMonitor => Err(Error::not_now("Offline Wi-Fi is disabled.")),
+         Mode::Concurrent => s.concurrent(),
+     };
+     result.inspect_err(|_| {
+@@ -175,6 +176,15 @@
+ 
+         if ops.exists(GO) {
+             let _ = ops.del_iface(GO);
++        }
++        if self
++            .settings
++            .reconnect_after
++            .unwrap_or(self.station.quirk.reconnect_after_monitor)
++        {
++            self.record(Step::Reconnect {
++                station: name.clone(),
++            })?;
+         }
+         self.record(Step::Interface { name: GO.into() })?;
+         if let Err(e) = ops.add_iface(&self.station.phy, GO, Kind::P2pGo) {
+--- a/crates/owly-radio/src/sys.rs
++++ b/crates/owly-radio/src/sys.rs
+@@ -317,6 +317,11 @@
+     }
+ 
+     fn set_managed(&self, iface: &str, managed: bool) {
++        if std::path::Path::new("/run/wpa_supplicant").join(iface).exists() {
++            let _ = self.run("/sbin/wpa_cli", &["-p", "/run/wpa_supplicant", "-i", iface,
++                if managed { "reconnect" } else { "disconnect" }]);
++            return;
++        }
+         let _ = self.run(
+             "nmcli",
+             &[
+@@ -355,6 +360,17 @@
+     }
+ 
+     fn reconnect(&self, station: &str) {
++        if std::path::Path::new("/run/wpa_supplicant").join(station).exists() {
++            let _ = self.run("/sbin/wpa_cli", &["-p", "/run/wpa_supplicant", "-i", station, "disconnect"]);
++            self.sleep(Duration::from_secs(2));
++            if self.set_up(station, false).is_ok() {
++                self.sleep(Duration::from_secs(2));
++                let _ = self.set_up(station, true);
++            }
++            if self.run("/sbin/wpa_cli", &["-p", "/run/wpa_supplicant", "-i", station, "reconnect"]).is_ok() {
++                return;
++            }
++        }
+         if self
+             .run("nmcli", &["-w", "20", "device", "connect", station])
+             .is_err()

@@ -120,6 +120,18 @@ static void check_mail_link_stream(void) {
   int pair[2];
   assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,pair));
   url_fd = pair[0];
+  /* 啟動網址應先於 RFB 尺寸協商，而且只送一次。 */
+  const char initial[] = "https://example.test/start\n";
+  char actual[sizeof initial];
+  assert(!width);
+  memcpy(url_queue,initial,sizeof initial-1);
+  url_end = sizeof initial-1;
+  browser_poll();
+  assert(recv(pair[1],actual,sizeof actual,MSG_DONTWAIT)==sizeof initial-1);
+  assert(!memcmp(actual,initial,sizeof initial-1) && !url_end);
+  browser_poll();
+  assert(recv(pair[1],actual,sizeof actual,MSG_DONTWAIT)<0 && errno==EAGAIN);
+  browser_screen_changed(false);
   assert(dprintf(pair[1],"mailto:first")==12);
   receive_mail_links(true);
   assert(!mail_links);
@@ -321,6 +333,20 @@ static void check_damage_updates(void) {
          refreshed.areas[0].w==48 && refreshed.areas[0].h==1);
   check_frame();
   refreshed.count=0;
+  /* 透過真實接收路徑在中央修改與復原，兩次只需刷新一列的中間 8 像素。 */
+  for (unsigned step = 0; step < 2; ++step) {
+    flat[7][13] = 0;
+    flat[8][22] = step ? 0 : color;
+    expected[38][82] = flat[8][22];
+    update(60,30,48,16,0);
+    put(flat,sizeof flat);
+    take(10);
+    browser_poll();
+    assert(refreshed.count == 1 && refreshed.areas[0].x == 76 && refreshed.areas[0].y == 38 &&
+           refreshed.areas[0].w == 8 && refreshed.areas[0].h == 1);
+    check_frame();
+    refreshed.count = 0;
+  }
   update(13, 17, 1, 1, 0);
   put(&color, sizeof color);
   expected[17][13] = color;
@@ -342,6 +368,103 @@ static void check_damage_updates(void) {
   assert(!refreshed.count && redraws == before);
   retain_frame = false;
   check_frame();
+}
+
+static void check_copy_widths(void) {
+  /* 列距不同、起點錯開，驗證每列前後與其他列都沒有被改寫。 */
+  static uint32_t src[5][2057], dest[5][2063], expected_copy[5][2063];
+  for (unsigned y = 0; y < 5; ++y)
+    for (unsigned x = 0; x < 2057; ++x)
+      src[y][x] = y * 2057 + x;
+  for (unsigned w = 1; w <= 2049; ++w) {
+    memset(dest, 0xa5, sizeof dest);
+    memset(expected_copy, 0xa5, sizeof expected_copy);
+    for (unsigned y = 1; y <= 3; ++y)
+      memcpy(&expected_copy[y][3], &src[y][1], w * sizeof(uint32_t));
+    copy_browser_rows(&dest[1][3], 2063, &src[1][1], 2057, w, 3);
+    assert(!memcmp(expected_copy, dest, sizeof dest));
+  }
+}
+
+static void check_span_widths(void) {
+  /* 起點故意錯開，兩端外側保留差異，檢查整塊與不滿一塊的比較範圍。 */
+  enum { MAX_SPAN = 529 };
+  uint32_t a[MAX_SPAN + 3] = {0}, b[MAX_SPAN + 4] = {0};
+  b[1] = 1;
+  for (unsigned w = 1; w <= MAX_SPAN; ++w) {
+    b[w+2] = 1;
+    assert(!span_differs(a+1,b+2,w));
+    for (unsigned x = 0; x < w; ++x) {
+      b[x+2] = 1u << (x % 32);
+      assert(span_differs(a+1,b+2,w));
+      b[x+2] = 0;
+    }
+    b[w+2] = 0;
+  }
+}
+
+static void check_medium_rectangle_damage(void) {
+  /* 模擬畫布與暫存列距不同，變更落在邊界、單列和不完整的末欄。 */
+  uint32_t base[17][83] = {0}, incoming_frame[17][73] = {0};
+  const struct Region box = {9,11,73,17};
+  for (unsigned y = 0; y < box.h; ++y) {
+    for (unsigned x = 0; x < box.w; ++x) {
+      incoming_frame[y][x] = 1;
+      struct DamageRegions changes = rectangle_damage(base[0],83,incoming_frame[0],73,box,W*H);
+      assert(changes.count == 1);
+      struct Region part = changes.areas[0];
+      assert(part.y == box.y+y && part.h == 1);
+      assert(part.x >= box.x && part.x <= box.x+x && part.x+part.w > box.x+x &&
+             part.x+part.w <= box.x+box.w && part.w <= 15);
+      incoming_frame[y][x] = 0;
+    }
+  }
+  assert(!rectangle_damage(base[0],83,incoming_frame[0],73,box,W*H).count);
+  /* 小圖示、細直線等局部刷新，異動前後的相同列都不用重畫。 */
+  for (unsigned w = 4; w <= 32; ++w) {
+    unsigned h = (64 + w - 1) / w;
+    struct Region icon = {box.x,box.y,w,h};
+    for (unsigned y = 0; y < h; ++y) {
+      incoming_frame[y][w-1] = 1;
+      struct DamageRegions hit = rectangle_damage(base[0],83,incoming_frame[0],73,icon,W*H);
+      assert(hit.count == 1 && hit.areas[0].y == icon.y+y && hit.areas[0].h == 1);
+      assert(hit.areas[0].x+hit.areas[0].w == icon.x+w && hit.areas[0].w <= 8);
+      incoming_frame[y][w-1] = 0;
+    }
+    assert(!rectangle_damage(base[0],83,incoming_frame[0],73,icon,W*H).count);
+    incoming_frame[0][0] = incoming_frame[h-1][w-1] = 1;
+    struct DamageRegions corners = rectangle_damage(base[0],83,incoming_frame[0],73,icon,W*H);
+    assert(corners.count == 1 && !memcmp(corners.areas,&icon,sizeof icon));
+    incoming_frame[0][0] = incoming_frame[h-1][w-1] = 0;
+  }
+  /* 寬度跨過 8、16 的倍數時，兩側都只允許多保留不足半塊的像素。 */
+  for (unsigned w = 16; w <= box.w; ++w) {
+    struct Region narrow = {box.x,box.y,w,box.h};
+    for (unsigned x = 0; x < w; ++x) {
+      incoming_frame[7][x] = 1;
+      struct DamageRegions changes = rectangle_damage(base[0],83,incoming_frame[0],73,narrow,W*H);
+      assert(changes.count == 1);
+      struct Region part = changes.areas[0];
+      assert(part.x == box.x + (x / 8) * 8);
+      assert(part.x + part.w == box.x + w - ((w - 1 - x) / 8) * 8);
+      assert(part.y == box.y+7 && part.h == 1);
+      incoming_frame[7][x] = 0;
+    }
+  }
+  incoming_frame[2][32] = incoming_frame[14][39] = 1;
+  struct DamageRegions changes = rectangle_damage(base[0],83,incoming_frame[0],73,box,W*H);
+  assert(changes.count == 1 && changes.areas[0].x == box.x+32 && changes.areas[0].w == 9 &&
+         changes.areas[0].y == box.y+2 && changes.areas[0].h == 13);
+  /* 只有中間列的邊緣出現變更，逐一覆蓋左右兩段的每個像素。 */
+  for (unsigned x = 0; x < 16; ++x) {
+    incoming_frame[8][x] = incoming_frame[8][box.w-1-x] = 2;
+    changes = rectangle_damage(base[0],83,incoming_frame[0],73,box,W*H);
+    unsigned inset = x < 8 ? 0 : 8;
+    assert(changes.count == 1 && changes.areas[0].x == box.x+inset &&
+           changes.areas[0].w == box.w-2*inset && changes.areas[0].y == box.y+2 &&
+           changes.areas[0].h == 13);
+    incoming_frame[8][x] = incoming_frame[8][box.w-1-x] = 0;
+  }
 }
 
 static void check_large_rectangle_damage(void) {
@@ -456,6 +579,52 @@ static void copy_update(unsigned x, unsigned y, unsigned w, unsigned h,
   check_frame();
 }
 
+/* 大面積搬移時只有少數文字改變，兩個方向都要保留重疊來源。 */
+static void check_sparse_scroll(void) {
+  const unsigned moves[][4] = {{6,4,1,1},{1,1,6,4},{6,1,1,1},{1,1,6,1}};
+  retain_frame = true;
+  for (unsigned n=0; n<4; ++n) {
+    memset(expected,0,sizeof expected);
+    expected[9][12] = 0xabcdef;
+    expected[10][13] = 0x987654;
+    expected[82][174] = 0x345678;
+    update(0,0,W,H,0);
+    put(expected,sizeof expected);
+    take(10);
+    browser_poll();
+    refreshed.count=0;
+    const unsigned *m=moves[n];
+    copy_update(m[0],m[1],W-8,H-5,m[2],m[3]);
+    browser_poll();
+    unsigned area=0;
+    for (unsigned i=0;i<refreshed.count;i++)
+      area+=refreshed.areas[i].w*refreshed.areas[i].h;
+    printf("Chrome 捲動方向 %u，更新 %u / %u 畫素\n",n,area,(W-8)*(H-5));
+    assert(area && area<=2048);
+  }
+  retain_frame=false;
+}
+
+/* 非對齊的原始格，含右側窄列與底部不足 16 列的區塊。 */
+static void check_raw_tiles(void) {
+  update(7, 5, 19, 21, 5);
+  for (unsigned y = 0; y < 21; y += 16) {
+    for (unsigned x = 0; x < 19; x += 16) {
+      const uint8_t mode = 1;
+      put(&mode, 1);
+      unsigned cols = x ? 3 : 16;
+      for (unsigned row = y; row < y + 16 && row < 21; ++row) {
+        uint32_t *dst = expected[5 + row] + 7 + x;
+        for (unsigned col = 0; col < cols; ++col)
+          dst[col] = 0x550000 + row * 256 + x + col;
+        put(dst, cols * sizeof *dst);
+      }
+    }
+  }
+  take(10);
+  check_frame();
+}
+
 static void check_fragmented_hextile(void) {
   enum { SIDE = 64, TILES_PER_ROW = SIDE / 16, COUNT = 255 };
   uint8_t tiles[TILES_PER_ROW * TILES_PER_ROW][6 + COUNT * 6] = {0};
@@ -562,6 +731,25 @@ static void expect_pointer(unsigned buttons,unsigned x,unsigned y) {
   assert(recv(peer,message,sizeof message,MSG_WAITALL) == sizeof message);
   assert(message[0] == 5 && message[1] == buttons && be16(message+2) == x && be16(message+4) == y);
 }
+static void check_navigation_keys(void) {
+  const unsigned keys[] = {KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8,
+    KEY_F9, KEY_F10, KEY_F11, KEY_F12, KEY_ESCAPE, KEY_BACKSPACE, KEY_TAB, KEY_ENTER,
+    KEY_KP_ENTER, KEY_HOME, KEY_LEFT, KEY_UP, KEY_RIGHT, KEY_DOWN, KEY_PAGEUP, KEY_PAGEDOWN,
+    KEY_END, KEY_INSERT, KEY_DELETE, KEY_KP_7};
+  const unsigned symbols[] = {0xffbe,0xffbf,0xffc0,0xffc1,0xffc2,0xffc3,0xffc4,0xffc5,
+    0xffc6,0xffc7,0xffc8,0xffc9,0xff1b,0xff08,0xff09,0xff0d,0xff0d,0xff50,0xff51,0xff52,
+    0xff53,0xff54,0xff55,0xff56,0xff57,0xff63,0xffff,'7'};
+  _Static_assert(sizeof keys == sizeof symbols, "按鍵數量不符");
+  for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; ++i) {
+    assert(browser_key(keys[i],true) && browser_key(keys[i],false));
+    uint8_t events[16];
+    assert(recv(peer,events,sizeof events,MSG_WAITALL) == sizeof events);
+    for (unsigned j = 0; j < 2; ++j) {
+      const uint8_t *e = events + j*8;
+      assert(e[0] == 4 && e[1] == 1-j && !be16(e+4) && be16(e+6) == symbols[i]);
+    }
+  }
+}
 static void check_modifier_releases(void) {
   assert(browser_key(KEY_RIGHT_SHIFT,true));
   assert(browser_key(30,true) && browser_key(30,false));
@@ -588,6 +776,9 @@ static void check_mouse(void) {
   assert(browser_pointer_context(40,80,w,h));
   expect_pointer(RFB_RIGHT_BUTTON,20,40);
   expect_pointer(0,20,40);
+  assert(browser_pointer_middle(44,82,w,h));
+  expect_pointer(2,22,41);
+  expect_pointer(0,22,41);
   browser_pointer_scroll(80,90,w,h,2*LINUX_WHEEL_LINES);
   for (int i=0; i<2; ++i) {
     expect_pointer(RFB_WHEEL_DOWN,40,45);
@@ -595,6 +786,7 @@ static void check_mouse(void) {
   }
   browser_press(80,90,w,h);
   expect_pointer(RFB_LEFT_BUTTON,40,45);
+  assert(!browser_pointer_middle(44,82,w,h));
   browser_pointer_scroll(96,92,w,h,-LINUX_WHEEL_LINES);
   expect_pointer(RFB_LEFT_BUTTON|RFB_WHEEL_UP,48,46);
   expect_pointer(RFB_LEFT_BUTTON,48,46);
@@ -605,6 +797,7 @@ static void check_mouse(void) {
 
   struct pollfd events = {peer,POLLIN,0};
   assert(!browser_pointer_context(40,h,w,h));
+  assert(!browser_pointer_middle(w,40,w,h));
   browser_pointer_scroll(42,h,w,h,LINUX_WHEEL_LINES);
   browser_pointer_hover(42,h,w,h);
   assert(poll(&events,1,30) == 0);
@@ -1266,6 +1459,9 @@ int main(int argc,char **argv) {
   check_duplicate_updates();
   check_hidden_updates();
   check_damage_updates();
+  check_copy_widths();
+  check_span_widths();
+  check_medium_rectangle_damage();
   check_large_rectangle_damage();
   check_clipboard();
   check_image_clipboard();
@@ -1278,6 +1474,7 @@ int main(int argc,char **argv) {
   assert(recv(peer,key_events,sizeof key_events,MSG_WAITALL) == sizeof key_events);
   assert(!memcmp(key_events,download_keys,sizeof download_keys));
   check_mouse();
+  check_navigation_keys();
   check_modifier_releases();
   check_input_under_backpressure();
 
@@ -1340,6 +1537,8 @@ int main(int argc,char **argv) {
   take(10);
   check_frame();
 
+  check_sparse_scroll();
+  check_raw_tiles();
   check_fragmented_hextile();
   check_idle_scratch();
   check_viewport();

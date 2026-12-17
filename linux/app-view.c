@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "app-view.h"
+#include "navigation-keys.h"
 #include "control-text.h"
 #include "collection.h"
 #include "wallpaper.h"
@@ -23,7 +24,7 @@
 #include <string.h>
 #include <strings.h>
 enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR,
-                 APP_EDITOR_WEATHER, APP_EDITOR_COPY, APP_EDITOR_REGEX, APP_EDITOR_REA, APP_EDITOR_SPATIAL, APP_EDITOR_TABLE, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
+                 APP_EDITOR_WEATHER, APP_EDITOR_COPY, APP_EDITOR_REGEX, APP_EDITOR_ARCHIVE, APP_EDITOR_UART, APP_EDITOR_REA, APP_EDITOR_SPATIAL, APP_EDITOR_TABLE, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
                  APP_EDITOR_OFFICE_SUITE, APP_EDITOR_SLIDES };
 enum CloseChoice { CLOSE_CANCEL, CLOSE_RETRY, CLOSE_FORCE, CLOSE_CHOICES };
 static char next_title[180], next_layout_id[49], *script;
@@ -98,6 +99,7 @@ static bool office_editor(enum AppEditor editor) { return editor == APP_EDITOR_O
 
 static void open_native_fallback(void) {
   if (av->document_open.editor == APP_EDITOR_TABLE || av->document_open.editor == APP_EDITOR_TEXT) text_editor_open(av->document_open.path);
+  else if (av->document_open.editor == APP_EDITOR_ARCHIVE) files_open_preview(av->document_open.path);
   else if (av->document_open.editor == APP_EDITOR_IMAGE) files_open_image(av->document_open.path);
   av->document_open = (struct DocumentOpen){0};
 }
@@ -112,7 +114,7 @@ static bool launch_editor(const char *path,enum AppEditor editor,const char *com
     struct DocumentOpen *target=&views[content_slot(id)].document_open;
     *target=(struct DocumentOpen){.editor=editor,.command=command,.launching=true};
     memcpy(target->path,path,n+1);
-    send_frame(APP_DOCUMENT_FRAME,editor==APP_EDITOR_IMAGE ? "paint-open" :
+    send_frame(APP_DOCUMENT_FRAME,editor==APP_EDITOR_ARCHIVE ? "archive-open" : editor==APP_EDITOR_IMAGE ? "paint-open" :
                editor==APP_EDITOR_TABLE ? "table-open" : editor==APP_EDITOR_SPREADSHEET ? "spreadsheet-open" :
                editor==APP_EDITOR_SLIDES ? "slides-open" : editor==APP_EDITOR_OFFICE ? "office-open" : "open");
     return true;
@@ -126,7 +128,7 @@ static bool launch_editor(const char *path,enum AppEditor editor,const char *com
   if (av->active_editor == editor) window_open(app_view_owner());
   else if (!av->document_open.launching) {
     av->document_open.launching = true;
-    send_frame(APP_DOCUMENT_FRAME,editor == APP_EDITOR_IMAGE ? "paint-open" :
+    send_frame(APP_DOCUMENT_FRAME,editor == APP_EDITOR_ARCHIVE ? "archive-open" : editor == APP_EDITOR_IMAGE ? "paint-open" :
                editor == APP_EDITOR_TABLE ? "table-open" :
                editor == APP_EDITOR_SPREADSHEET ? "spreadsheet-open" :
                editor == APP_EDITOR_SLIDES ? "slides-open" :
@@ -135,6 +137,7 @@ static bool launch_editor(const char *path,enum AppEditor editor,const char *com
   return true;
 }
 static bool open_editor_file(const char *path,enum AppEditor editor) { return launch_editor(path,editor,NULL); }
+bool app_view_open_archive(const char *path) { return open_editor_file(path,APP_EDITOR_ARCHIVE); }
 bool app_view_open_document(const char *path) { return open_editor_file(path,APP_EDITOR_TEXT); }
 bool app_view_open_table(const char *path) {
   const char *ext = strrchr(path,'.');
@@ -288,6 +291,9 @@ void app_view_poll(void) {
         av->document_open = (struct DocumentOpen){0};
       if (mail_open.owner==app_view_owner() && mail_open.notified && !strcmp(request,"mail-draft")) clear_mail_open();
       webview_editor_reply(editor_id,"E\tunavailable");
+    } else if (av->active_editor == APP_EDITOR_UART) {
+      if (!locked && !av->pending_view) app_document_uart_request(editor_id,request);
+      else webview_editor_reply(editor_id,"E\tunavailable");
     } else if (av->active_editor == APP_EDITOR_REA) {
       if (!locked && !av->pending_view) app_document_rea_request(editor_id,request);
       else webview_editor_reply(editor_id,"E\tunavailable");
@@ -300,7 +306,9 @@ void app_view_poll(void) {
       else webview_editor_reply(editor_id,"E\tunavailable");
     } else if (selected || skipped) {
       if (av->document_open.notified && av->document_open.editor == av->active_editor) {
-        if (selected && av->active_editor == APP_EDITOR_SPREADSHEET)
+        if (selected && av->active_editor == APP_EDITOR_ARCHIVE)
+          app_document_archive_request(editor_id,request,av->document_open.path);
+        else if (selected && av->active_editor == APP_EDITOR_SPREADSHEET)
           app_document_spreadsheet_open_path(editor_id,av->document_open.path);
         else if (selected && office_editor(av->active_editor)) {
           if (av->document_open.command) app_document_office_request(editor_id,av->document_open.command);
@@ -343,6 +351,7 @@ void app_view_poll(void) {
         webview_editor_reply(editor_id,"OK");
       }
     } else if (av->active_editor == APP_EDITOR_OFFICE_SUITE) office_suite_request(editor_id,request);
+    else if (av->active_editor == APP_EDITOR_ARCHIVE) app_document_archive_request(editor_id,request,NULL);
     else if (av->active_editor == APP_EDITOR_IMAGE) app_document_image_request(editor_id,request);
     else if (av->active_editor == APP_EDITOR_CALENDAR && !strncmp(request,"clip\n",5)) {
       if (locked || av->pending_view) webview_editor_reply(editor_id,"E\tunavailable");
@@ -424,7 +433,7 @@ void app_view_close(void) {
 }
 bool app_view_can_close(void) {
   app_view_release_pointer();
-  if (!av->active_editor || av->active_editor == APP_EDITOR_WEATHER || av->active_editor == APP_EDITOR_COPY || av->active_editor == APP_EDITOR_REGEX || av->active_editor == APP_EDITOR_REA || av->active_editor == APP_EDITOR_OFFICE_SUITE || av->document_closing || !webview_editor_supported()) return true;
+  if (!av->active_editor || av->active_editor == APP_EDITOR_WEATHER || av->active_editor == APP_EDITOR_COPY || av->active_editor == APP_EDITOR_REGEX || av->active_editor == APP_EDITOR_REA || av->active_editor == APP_EDITOR_UART || av->active_editor == APP_EDITOR_ARCHIVE || av->active_editor == APP_EDITOR_OFFICE_SUITE || av->document_closing || !webview_editor_supported()) return true;
   unsigned w, h;
   if (!webview_pixels(&w,&h) && !webview_dma_extent(&w,&h)) return true;
   av->close_requested = true;
@@ -504,6 +513,8 @@ void app_view_message(char kind, const char *text) {
                          !strcmp(text,"mail") ? APP_EDITOR_MAIL : !strcmp(text,"calendar") ? APP_EDITOR_CALENDAR :
                          !strcmp(text,"weather") ? APP_EDITOR_WEATHER :
                          !strcmp(text,"spatial-audio") ? APP_EDITOR_SPATIAL :
+                         !strcmp(text,"archive") ? APP_EDITOR_ARCHIVE :
+                         !strcmp(text,"uart") ? APP_EDITOR_UART :
                          !strcmp(text,"rea") ? APP_EDITOR_REA :
                          !strcmp(text,"regex") ? APP_EDITOR_REGEX :
                          !strcmp(text,"copy-only") ? APP_EDITOR_COPY :
@@ -549,7 +560,7 @@ void app_view_message(char kind, const char *text) {
     av->document_open.editor = next_editor;
     av->document_open.command = next_editor == APP_EDITOR_SLIDES ? "new-pptx" : "new-docx";
   }
-  if (av->active_editor && av->active_editor != APP_EDITOR_WEATHER && av->active_editor != APP_EDITOR_COPY && av->active_editor != APP_EDITOR_REGEX && av->active_editor != APP_EDITOR_REA && av->active_editor != APP_EDITOR_OFFICE_SUITE && webview_editor_supported()) {
+  if (av->active_editor && av->active_editor != APP_EDITOR_WEATHER && av->active_editor != APP_EDITOR_COPY && av->active_editor != APP_EDITOR_REGEX && av->active_editor != APP_EDITOR_REA && av->active_editor != APP_EDITOR_UART && av->active_editor != APP_EDITOR_ARCHIVE && av->active_editor != APP_EDITOR_OFFICE_SUITE && webview_editor_supported()) {
     char *pending = strdup(text);
     if (!pending) return;
     free(av->pending_view);
@@ -824,27 +835,68 @@ bool app_view_key(unsigned code, bool down, bool control) {
                               "'\x60\0\\zxcvbnm,./\0*\0 ";
   static const char upper[] = "\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\n\0ASDFGHJKL:"
                               "\x22~\0|ZXCVBNM<>?\0*\0 ";
-  unsigned sym = (code == KEY_ENTER || code == KEY_KP_ENTER) ? 0xff0d
-                 : code == KEY_TAB       ? 0xff09
-                 : code == KEY_ESCAPE    ? 0xff1b
-                 : code == KEY_BACKSPACE ? 0xff08
-                 : code == KEY_DELETE    ? 0xffff
-                 : code >= KEY_F1 && code <= KEY_F10 ? 0xffbe + (code - KEY_F1)
-                 : code == KEY_F11       ? 0xffc8
-                 : code == KEY_F12       ? 0xffc9
-                 : code == KEY_HOME      ? 0xff50
-                 : code == KEY_END       ? 0xff57
-                 : code == KEY_PAGEUP    ? 0xff55
-                 : code == KEY_PAGEDOWN  ? 0xff56
-                 : code == KEY_LEFT      ? 0xff51
-                 : code == KEY_UP        ? 0xff52
-                 : code == KEY_RIGHT     ? 0xff53
-                 : code == KEY_DOWN      ? 0xff54
-                 : code < sizeof plain - 1
-                     ? (unsigned char)(av->shift ? upper : plain)[code]
-                     : (unsigned char)keypad_character(code);
+  unsigned sym = navigation_keysym(code);
+  if (!sym)
+    sym = code < sizeof plain - 1 ? (unsigned char)(av->shift ? upper : plain)[code]
+                                  : (unsigned char)keypad_character(code);
   if (sym)
     webview_key((code + 8) | (control ? WEB_KEY_CONTROL : 0) | (av->shift ? WEB_KEY_SHIFT : 0), sym, down);
   return true;
 }
 void app_view_clear_shift(void) { av->shift = false; }
+
+#include "share-event.h"
+bool app_view_share_text(enum WinId id,int x,int y,const char *text,bool drop) {
+  if (!window_is_content(id)) return false;
+  const struct Window *win=window_get(id);
+  int w=win->w-4,h=win->h-40;
+  if (x<0 || y<0 || x>=w || y>=h) return false;
+  struct AppView *target=&views[content_slot(id)];
+  if (!target->is_web || target->game_enabled || target->close_requested || target->pending_view ||
+      target->document_open.editor || target->close_dialog || file_picker_belongs_to(id)) return false;
+  enum WinId previous=app_view_owner();
+  app_view_bind(id);
+  unsigned fw,fh;
+  bool ok=!app_document_busy() && (webview_pixels(&fw,&fh) || webview_dma_extent(&fw,&fh)) &&
+          webview_drop_text((unsigned)x*fw/w,(unsigned)y*fh/h,text,drop);
+  if (ok && drop) window_open(id);
+  else app_view_bind(previous);
+  return ok;
+}
+bool app_view_share_files(enum WinId id,const char *const *paths,size_t count,bool drop) {
+  if (!window_is_content(id) || !count) return false;
+  const char *path=paths[0];
+  struct AppView *target=&views[content_slot(id)];
+  if (target->close_requested || target->pending_view || target->document_open.editor ||
+      target->close_dialog || strlen(path)>=sizeof target->document_open.path) return false;
+  enum ShareKind kind=share_kind(path);
+  enum AppEditor editor=target->active_editor;
+  bool adding=editor==APP_EDITOR_ARCHIVE && (count>1 || kind!=SHARE_ARCHIVE);
+  if (!adding && count!=1) return false;
+  switch (editor) {
+    case APP_EDITOR_IMAGE: if (kind!=SHARE_IMAGE) return false; break;
+    case APP_EDITOR_ARCHIVE:
+      if (adding && !app_document_archive_drop(content_slot(id),paths,count,false)) return false;
+      break;
+    case APP_EDITOR_TEXT: if (kind!=SHARE_TEXT && kind!=SHARE_TABLE) return false; break;
+    case APP_EDITOR_TABLE: if (kind!=SHARE_TABLE) return false; break;
+    case APP_EDITOR_OFFICE: if (kind!=SHARE_DOCUMENT) return false; break;
+    case APP_EDITOR_SLIDES: if (kind!=SHARE_SLIDES) return false; break;
+    case APP_EDITOR_SPREADSHEET: if (kind!=SHARE_SHEET) return false; break;
+    default: return false;
+  }
+  if (drop) {
+    window_open(id);
+    app_view_bind(id);
+    if (app_document_busy() || webview_failed() || file_picker_belongs_to(id)) return false;
+    target->document_open=(struct DocumentOpen){.editor=editor};
+    if (adding) {
+      if (!app_document_archive_drop(content_slot(id),paths,count,true)) {
+        target->document_open=(struct DocumentOpen){0};
+        return false;
+      }
+    } else strcpy(target->document_open.path,path);
+    desktop_invalidate();
+  }
+  return true;
+}

@@ -48,6 +48,7 @@ static void finish(void) {
 }
 
 static void draw(enum WinId id, int w, int h) {
+  if (id == WIN_PDF_READER || id == WIN_IMAGE_VIEWER) { files_reader_draw(id,w,h); return; }
   assert(id == WIN_FILES);
   files_draw(w, h, false);
 }
@@ -997,6 +998,18 @@ static void pdf_fixture(const char *path) {
   assert(!fclose(out));
 }
 
+static void finish_reader(unsigned slot) {
+  uint64_t deadline = milliseconds()+6000;
+  while (readers[slot]->child > 0 && milliseconds() < deadline) {
+    struct pollfd event = {files_reader_fd(slot), POLLIN, 0};
+    poll(&event,1,20);
+    files_poll();
+  }
+  assert(readers[slot]->child <= 0 && readers[slot]->image.pixels);
+}
+
+static void finish_pdf_reader(void) { finish_reader(0); }
+
 static void verify_pdf_preview(const char *home) {
   assert(files_set_presentation(FILE_LIST_VIEW) || files->icon_view == FILE_LIST_VIEW);
   char path[PATH_MAX], shortcut[PATH_MAX], broken[PATH_MAX];
@@ -1045,14 +1058,112 @@ static void verify_pdf_preview(const char *home) {
   finish();
   assert(window_focus() == WIN_PDF_READER && readers[0] && readers[0]->image.pdf.number == 1);
   assert(files->view == BROWSER && !files->image.pixels);
-  assert(files_reader_key(WIN_PDF_READER,KEY_PAGEDOWN,true));
-  uint64_t deadline = milliseconds()+6000;
-  while (readers[0]->child > 0 && milliseconds() < deadline) {
-    struct pollfd event = {files_reader_fd(0), POLLIN, 0};
-    poll(&event,1,20);
-    files_poll();
+  render(NULL);
+  struct Files *pdf = readers[0];
+  int rw = pdf->preview_w+2*PREVIEW_EDGE, rh = pdf->preview_h+PREVIEW_TOP+PREVIEW_FOOT+12;
+  struct ControlRect plus = pdf_zoom_button(rw,1), fit = pdf_zoom_button(rw,0);
+  int dw,dh;
+  reader_dimensions(pdf,&dw,&dh);
+  assert(dw <= pdf->preview_w && dh == pdf->preview_h);
+  files_reader_scroll(WIN_PDF_READER,-1,false);
+  assert(reader_ready(pdf) && pdf->image.pdf.number==1);
+  files_reader_scroll(WIN_PDF_READER,50,false);
+  finish_pdf_reader();
+  assert(pdf->image.pdf.number==2 && pdf->reader_zoom==PDF_FIT_PAGE);
+  files_reader_scroll(WIN_PDF_READER,1,false);
+  assert(reader_ready(pdf) && pdf->image.pdf.number==2);
+  assert(files_reader_key(WIN_PDF_READER,KEY_SPACE,true,true));
+  finish_pdf_reader();
+  assert(pdf->image.pdf.number==1);
+  render(NULL);
+  files_reader_tap(WIN_PDF_READER,fit.x+5,fit.y+5,rh);
+  assert(pdf->zoom_menu);
+  render(getenv("AOS_PDF_ZOOM_SCREENSHOT"));
+  struct ControlRect width = pdf_zoom_item(rw,rh,PDF_FIT_WIDTH);
+  files_reader_tap(WIN_PDF_READER,width.x+8,width.y+8,rh);
+  assert(!pdf->zoom_menu && pdf->reader_zoom == PDF_FIT_WIDTH && pdf->pan_y == -5000);
+  reader_dimensions(pdf,&dw,&dh);
+  assert(dw == pdf->preview_w && dh > pdf->preview_h);
+  render(getenv("AOS_PDF_WIDTH_SCREENSHOT"));
+  files_reader_scroll(WIN_PDF_READER,2,false);
+  assert(pdf->pan_y > -5000);
+  int old_pan=pdf->pan_y;
+  assert(files_reader_key(WIN_PDF_READER,KEY_SPACE,false,false));
+  assert(pdf->pan_y==old_pan);
+  for (int i=0;i<100 && pdf->pan_y<5000;++i) {
+    files_reader_key(WIN_PDF_READER,KEY_SPACE,true,false);
+    assert(reader_ready(pdf) && pdf->image.pdf.number==1);
   }
+  assert(pdf->pan_y==5000);
+  files_reader_key(WIN_PDF_READER,KEY_SPACE,true,false);
+  finish_pdf_reader();
+  assert(pdf->image.pdf.number==2 && pdf->reader_zoom==PDF_FIT_WIDTH && pdf->pan_y==-5000);
+  files_reader_scroll(WIN_PDF_READER,-1,false);
+  finish_pdf_reader();
+  assert(pdf->image.pdf.number==1 && pdf->pan_y==5000);
+  files_reader_key(WIN_PDF_READER,KEY_SPACE,true,true);
+  assert(pdf->pan_y<5000 && reader_ready(pdf));
+  render(NULL);
+  files_reader_tap(WIN_PDF_READER,fit.x+5,fit.y+5,rh);
+  struct ControlRect small = pdf_zoom_item(rw,rh,PDF_FIXED);
+  files_reader_tap(WIN_PDF_READER,small.x+4,small.y+4,rh);
+  reader_dimensions(pdf,&dw,&dh);
+  assert(pdf->reader_zoom == PDF_FIXED && dw == (int)(pdf->image.width+2)/4);
+  files_reader_key(WIN_PDF_READER,KEY_MINUS,true,false);
+  assert(pdf->reader_zoom == PDF_FIXED);
+  files_reader_key(WIN_PDF_READER,KEY_0,true,false);
+  files_reader_tap(WIN_PDF_READER,plus.x+5,plus.y+5,rh);
+  assert(pdf->reader_zoom >= PDF_FIXED);
+  int plus_mode = pdf->reader_zoom;
+  assert(files_reader_key(WIN_PDF_READER,KEY_EQUAL,false,false) && pdf->reader_zoom == plus_mode);
+  for (int i=0;i<PDF_SCALE_COUNT;i++) files_reader_key(WIN_PDF_READER,KEY_KP_PLUS,true,false);
+  assert(pdf_scales[pdf->reader_zoom] == 800);
+  render(NULL);
+  files_reader_tap(WIN_PDF_READER,rw-30,rh/2,rh);
+  assert(pdf->pan_x > 0);
+  for (int i=0;i<200;i++) files_reader_key(WIN_PDF_READER,KEY_LEFT,true,false);
+  assert(pdf->pan_x == -5000 && pdf->image.pdf.number == 1);
+  render(NULL);
+  files_reader_tap(WIN_PDF_READER,fit.x+5,fit.y+5,rh);
+  assert(pdf->zoom_menu);
+  struct ControlRect whole = pdf_zoom_item(rw,rh,PDF_FIT_PAGE);
+  files_reader_tap(WIN_PDF_READER,whole.x+4,whole.y+4,rh);
+  assert(!pdf->reader_zoom && !pdf->pan_x && !pdf->pan_y);
+  files_reader_key(WIN_PDF_READER,KEY_EQUAL,true,false);
+  assert(files_reader_key(WIN_PDF_READER,KEY_PAGEDOWN,true,false));
+  finish_pdf_reader();
   assert(readers[0]->image.pdf.number == 2 && readers[0]->image.pixels);
+  assert(pdf->reader_zoom == plus_mode);
+  render(NULL);
+  struct ControlRect number = reader_page_box(rw,rh), pad = page_pad(rw,rh);
+  files_reader_tap(WIN_PDF_READER,number.x+4,number.y+4,rh);
+  assert(pdf->page_edit && !pdf->page_target);
+  render(getenv("AOS_PDF_KEYPAD_SCREENSHOT"));
+  files_reader_key(WIN_PDF_READER,KEY_0,true,false);
+  files_reader_key(WIN_PDF_READER,KEY_ENTER,true,false);
+  assert(pdf->page_edit && pdf->reader_zoom == plus_mode);
+  files_reader_key(WIN_PDF_READER,KEY_KP_9,true,false);
+  files_reader_key(WIN_PDF_READER,KEY_KP_ENTER,true,false);
+  assert(pdf->page_edit && pdf->page_target == 9 && pdf->child <= 0);
+  files_reader_key(WIN_PDF_READER,KEY_BACKSPACE,true,false);
+  struct ControlRect one = page_pad_key(pad,0), go = page_pad_key(pad,11);
+  files_reader_tap(WIN_PDF_READER,one.x+8,one.y+8,rh);
+  files_reader_tap(WIN_PDF_READER,go.x+8,go.y+8,rh);
+  finish_pdf_reader();
+  assert(!pdf->page_edit && pdf->image.pdf.number == 1 && pdf->reader_zoom == plus_mode);
+  files_reader_key(WIN_PDF_READER,KEY_END,true,false);
+  finish_pdf_reader();
+  assert(pdf->image.pdf.number == 2);
+  files_reader_key(WIN_PDF_READER,KEY_HOME,true,false);
+  finish_pdf_reader();
+  assert(pdf->image.pdf.number == 1);
+  files_reader_key(WIN_PDF_READER,KEY_G,true,false);
+  files_reader_key(WIN_PDF_READER,KEY_2,true,false);
+  files_reader_key(WIN_PDF_READER,KEY_KP_ENTER,true,false);
+  finish_pdf_reader();
+  assert(pdf->image.pdf.number == 2 && pdf->reader_zoom == plus_mode);
+  files_reader_key(WIN_PDF_READER,KEY_0,true,false);
+  assert(!pdf->reader_zoom);
   window_close(WIN_PDF_READER);
   assert(!readers[0] && files->view == BROWSER);
   puts("PDF 預覽、頁次按鍵、圖示、不同頁面、來源變更及取消均通過。");
@@ -2291,7 +2402,118 @@ static void verify_file_hint(unsigned title,struct ControlRect button) {
   assert(hint.x == w->x+2+button.x && hint.y == w->y+36+FILES_TAB_STRIP+button.y);
 }
 
+static void verify_open_folder_tab(const char *home) {
+  char path[PATH_MAX];
+  if (strcmp(files->dir,home)) {
+    list(home,0);
+    finish();
+    assert(!strcmp(files->dir,home));
+  }
+  assert(path_in(home,"Documents",path,sizeof path));
+  assert(files_set_presentation(FILE_LIST_VIEW));
+  render(NULL);
+  select_name("Documents");
+  struct Files *original=files;
+  int row=files->selection;
+  assert(files_can_transfer(FILE_OPEN_FOLDER_TAB));
+  for (int i=0;i<3;i++) {
+    files_shortcut(i ? KEY_LEFT_SUPER : KEY_LEFT_CTRL,i==2 ? KEY_DOWN : KEY_O);
+    finish();
+    assert(tab_count==1 && files==original && !strcmp(files->dir,path));
+    files_shortcut(KEY_LEFT_SUPER,KEY_UP);
+    finish();
+    assert(!strcmp(files->dir,home));
+    render(NULL);
+    select_name("Documents");
+  }
+  linux_surface_key(KEY_LEFT_SHIFT,true);
+  files_shortcut(KEY_LEFT_CTRL,KEY_K);
+  finish();
+  assert(tab_count==2 && active_tab==1 && !strcmp(files->dir,home));
+  files_shortcut(KEY_LEFT_CTRL,KEY_1);
+  assert(files==original);
+  files_shortcut(KEY_LEFT_CTRL,KEY_9);
+  assert(active_tab==1);
+  linux_surface_key(KEY_LEFT_SHIFT,false);
+  files_shortcut(KEY_LEFT_CTRL,KEY_W);
+  assert(tab_count==1 && files==original);
+  for (int i=0;i<2;i++) {
+    files_shortcut(i ? KEY_LEFT_SUPER : KEY_LEFT_CTRL,i ? KEY_KP_ENTER : KEY_ENTER);
+    finish();
+    assert(tab_count==2 && files!=original && !strcmp(files->dir,path));
+    files_shortcut(KEY_LEFT_CTRL,KEY_W);
+    assert(tab_count==1 && files==original && files->selection==row && !strcmp(files->dir,home));
+  }
+  render(NULL);
+  pick_name("Downloads",true);
+  assert(!files_can_transfer(FILE_OPEN_FOLDER_TAB));
+  files_shortcut(KEY_LEFT_CTRL,KEY_ENTER);
+  files_shortcut(KEY_LEFT_CTRL,KEY_O);
+  assert(!strcmp(files->dir,home) && files->child<=0);
+  assert(tab_count==1 && files==original);
+  clear_selection();
+  select_name("Documents");
+  menu_key(KEY_F6);
+  assert(files_sidebar_focused(window_get(WIN_FILES)->w-4));
+  const struct Window *window=window_get(WIN_FILES);
+  struct ControlRect focus;
+  int edge;
+  assert(files_sidebar_focus_rect(window->w-4,window->h-40-FILES_TAB_STRIP,&focus));
+  assert(files_folder_context(focus.x+focus.w/2,focus.y+focus.h/2,window->w-4,window->h-40-FILES_TAB_STRIP,&edge));
+  char sidebar[PATH_MAX];
+  snprintf(sidebar,sizeof sidebar,"%s",files_folder_path());
+  assert(strcmp(sidebar,path));
+  files_shortcut(KEY_LEFT_SUPER,KEY_DOWN);
+  finish();
+  assert(!strcmp(files->dir,sidebar) && tab_count==1);
+  render(NULL);
+  if (files_sidebar_focused(window_get(WIN_FILES)->w-4)) menu_key(KEY_F6);
+  clear_selection();
+  menu_key(KEY_F6);
+  assert(files_sidebar_focused(window_get(WIN_FILES)->w-4));
+  files_shortcut(KEY_LEFT_CTRL,KEY_ENTER);
+  finish();
+  assert(tab_count==2 && files!=original && !strcmp(files->dir,sidebar));
+  files_shortcut(KEY_LEFT_CTRL,KEY_W);
+  assert(files==original);
+  list(home,0);
+  finish();
+  files_find();
+  assert(files_editor());
+  snprintf(files_editor(),PATH_MAX,"Documents");
+  files_accept();
+  finish();
+  assert(files->view==SEARCH_RESULTS && files->match_count==1);
+  menu_key(KEY_HOME);
+  assert(files_can_transfer(FILE_OPEN_FOLDER_TAB));
+  linux_surface_key(KEY_LEFT_CTRL,true);
+  assert(linux_surface_key(KEY_ENTER,true));
+  assert(linux_surface_key(KEY_ENTER,true));
+  linux_surface_key(KEY_ENTER,false);
+  linux_surface_key(KEY_LEFT_CTRL,false);
+  finish();
+  assert(tab_count==2 && files!=original && !strcmp(files->dir,path));
+  files_shortcut(KEY_LEFT_CTRL,KEY_W);
+  assert(files==original && files->view==SEARCH_RESULTS && files->selection==0);
+  for (int i=1;i<FILE_TABS;i++) {
+    select_tab(0);
+    files_transfer(FILE_OPEN_FOLDER_TAB);
+    finish();
+    assert(tab_count==i+1 && !strcmp(files->dir,path));
+  }
+  select_tab(0);
+  assert(!files_can_transfer(FILE_OPEN_FOLDER_TAB));
+  files_shortcut(KEY_LEFT_CTRL,KEY_ENTER);
+  assert(files==original && files->view==SEARCH_RESULTS && tab_count==FILE_TABS);
+  assert(files->notice==T_files_tab_limit);
+  files_shortcut(KEY_LEFT_CTRL,KEY_O);
+  finish();
+  assert(tab_count==FILE_TABS && files==original && !strcmp(files->dir,path));
+  puts("檔案總管新分頁快捷鍵、保留選取與多選保護通過");
+}
+
 static void verify_navigation_shortcuts(const char *home) {
+  assert(files_set_presentation(FILE_LIST_VIEW));
   for (unsigned size=0; size<2; ++size) {
     const struct Window *window = window_get(WIN_FILES);
     assert(window->placement == WINDOW_FLOATING);
@@ -2323,7 +2545,8 @@ static void verify_navigation_shortcuts(const char *home) {
     menu_key(KEY_ESCAPE);
     struct ControlRect search = search_shortcut(w,h);
     verify_file_hint(T_files_search,search);
-    files_tap(search.x+search.w+12,search.y+search.h/2,w,h);
+    // 窄版工具列的按鈕間距為 3 像素，測試緊鄰按鈕的空隙。
+    files_tap(search.x+search.w+1,search.y+search.h/2,w,h);
     assert(files->view == BROWSER);
     tap_browser(search);
     assert(files->view == SEARCH_FORM);
@@ -5719,6 +5942,84 @@ static void verify_natural_filename_order(const char *home) {
   assert(!strcmp(files->entries[2].name,"第10集.txt"));
 }
 
+static void verify_search_keys(const char *home) {
+  char directory[PATH_MAX], body[4096] = "";
+  struct stat owner;
+  assert(!stat(home,&owner) && path_in(home,"鍵盤導覽",directory,sizeof directory));
+  assert(!mkdir(directory,0755));
+  for (int i=0;i<100;i++) strcat(body,"這是一行測試文字。\n");
+  for (int i=0;i<38;i++) {
+    char name[32];
+    snprintf(name,sizeof name,"result-%02d.txt",i);
+    group_fixture(directory,name,body,&owner);
+  }
+  list(directory,0);
+  finish();
+  render(NULL);
+  files_find();
+  snprintf(files_editor(),PATH_MAX,"result-");
+  files_accept();
+  finish();
+  render(NULL);
+  assert(files->view==SEARCH_RESULTS && files->match_count==38);
+  int page_rows=files->visible;
+  assert(page_rows>2 && page_rows*2<38);
+  menu_key(KEY_HOME);
+  menu_key(KEY_DOWN);
+  menu_key(KEY_PAGEDOWN);
+  assert(files->top==page_rows && files->selection==page_rows+1);
+  menu_key(KEY_PAGEUP);
+  assert(!files->top && files->selection==1);
+  menu_key(KEY_END);
+  menu_key(KEY_PAGEDOWN);
+  assert(files->selection==37 && files->top==38-page_rows);
+  files_scroll(-2);
+  assert(files->selection==-1);
+  menu_key(KEY_UP);
+  assert(files->selection==35);
+  files_scroll(-2);
+  menu_key(KEY_DOWN);
+  assert(files->selection==files->top && files->top==34-page_rows);
+  menu_key(KEY_HOME);
+  menu_key(KEY_PAGEUP);
+  assert(!files->selection && !files->top);
+  menu_key(KEY_END);
+  menu_key(KEY_SPACE);
+  finish();
+  assert(files->view==TEXT);
+  render(NULL);
+  assert(files->text_page_lines>1);
+  menu_key(KEY_PAGEDOWN);
+  assert(files->text_scroll==20*files->text_page_lines);
+  menu_key(KEY_PAGEUP);
+  assert(!files->text_scroll);
+  menu_key(KEY_END);
+  assert(files->text_scroll==files->text_end && files->text_end>0);
+  int full_lines=files->text_page_lines, full_end=files->text_end;
+  occlusion_begin(screen, WIDTH, HEIGHT);
+  files_draw(600,240,false);
+  occlusion_finish(resolved);
+  assert(files->text_page_lines<full_lines);
+  menu_key(KEY_END);
+  assert(files->text_scroll>full_end);
+  render(NULL);
+  assert(files->text_scroll==full_end && files->text_page_lines==full_lines);
+  menu_key(KEY_HOME);
+  assert(!files->text_scroll);
+  menu_key(KEY_ESCAPE);
+  assert(files->view==SEARCH_RESULTS && files->selection==37);
+  files_find();
+  snprintf(files_editor(),PATH_MAX,"no-such-result");
+  files_accept();
+  finish();
+  render(NULL);
+  assert(files->view==SEARCH_RESULTS && !files->match_count);
+  menu_key(KEY_END);
+  menu_key(KEY_PAGEDOWN);
+  assert(files->selection==-1);
+  puts("搜尋結果翻頁、捲動後選取、空結果及文字預覽鍵盤導覽通過");
+}
+
 static void verify_file_prefix(const char *home) {
   const char *program = "/opt/agenticos/agenticos";
   char directory[PATH_MAX], reply[1024];
@@ -5800,6 +6101,20 @@ static void verify_extension_selection(const char *home) {
   assert(path_in(directory,"link.csv",path,sizeof path) && !symlink("data-00.csv",path));
   list(directory,0);
   finish();
+  assert(!files_can_transfer(FILE_SELECT_HIDDEN));
+  assert(!files_selection_request("hidden",reply,sizeof reply));
+  files_shortcut(KEY_LEFT_CTRL,KEY_H);
+  finish();
+  assert(files->show_hidden && files_can_transfer(FILE_SELECT_HIDDEN));
+  on_key(KEY_LEFT_SHIFT,true);
+  files_shortcut(KEY_LEFT_CTRL,KEY_H);
+  on_key(KEY_LEFT_SHIFT,false);
+  finish();
+  assert(files->show_hidden && files->picked.count==1 && pick_index(&files->picked,".secret.csv")==0);
+  files_transfer(FILE_SELECT_NONE);
+  files_shortcut(KEY_LEFT_CTRL,KEY_H);
+  finish();
+  assert(!files->show_hidden && !files_can_transfer(FILE_SELECT_HIDDEN));
   assert(files_set_presentation(FILE_LIST_VIEW));
   render(NULL);
   select_name("b");
@@ -5857,6 +6172,23 @@ static void verify_extension_selection(const char *home) {
   files_transfer(FILE_SELECT_FOLDERS);
   finish();
   assert(files->picked.count==1 && pick_index(&files->picked,"folder.csv")==0);
+  // 透過「更多操作」逐項選取，驗證鍵盤導覽與選單對應的動作。
+  assert(path_in(directory,"b",path,sizeof path) && !utimensat(AT_FDCWD,path,NULL,0));
+  for (int action=FILE_SELECT_LINKS;action>=FILE_SELECT_TODAY;--action) {
+    files_transfer(FILE_SELECT_NONE);
+    group_click("data-00.csv",0,true);
+    for (int i=0;i<3;i++) menu_key(KEY_UP);
+    menu_key(KEY_RIGHT);
+    for (int i=0;i<FILE_ACTIONS-action;i++) menu_key(KEY_UP);
+    menu_key(KEY_ENTER);
+    finish();
+    if (action==FILE_SELECT_EMPTY || action==FILE_SELECT_YESTERDAY ||
+        action==FILE_SELECT_LAST_WEEK || action==FILE_SELECT_LAST_MONTH)
+      assert(!files->picked.count && !files->notice);
+    else assert(files->picked.count==1 &&
+                pick_index(&files->picked,action==FILE_SELECT_LINKS ? "link.csv" : "b")==0);
+  }
+  assert(!utimensat(AT_FDCWD,path,day,0));
   files_transfer(FILE_SELECT_NONE);
   group_click("data-00.csv",0,true);
   assert(files_can_transfer(FILE_SELECT_EXTENSION));
@@ -5975,6 +6307,11 @@ static void verify_extension_selection(const char *home) {
     files_tap(r.x+r.w/2,r.y+r.h/2,w,h);
     assert(files->selection==slot && files_can_transfer(FILE_SELECT_EXTENSION));
     if (mode==FILE_SMALL_ICONS && getenv("AOS_SELECTION_MCP")) {
+      if (getenv("AOS_SELECTION_HIDDEN")) {
+        files_toggle_hidden();
+        finish();
+        assert(files->show_hidden);
+      }
       struct pollfd fds[DESKTOP_OPEN_FDS];
       printf("ready %d\n",PAGE+2);
       fflush(stdout);
@@ -6020,6 +6357,80 @@ static void verify_selection_mode(const char *home) {
   finish();
   render(NULL);
   int w = window_get(WIN_FILES)->w-4, h = window_get(WIN_FILES)->h-40-FILES_TAB_STRIP;
+  files_shortcut(KEY_LEFT_CTRL,KEY_2);
+  render(NULL);
+  assert(!files->icon_view && files->total==PAGE+3);
+  pick_row(1,false);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_DOWN);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_DOWN);
+  assert(!files->child && files->selection==3 && files->picked.count==3);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_UP);
+  assert(files->selection==2 && files->picked.count==2);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_HOME);
+  finish();
+  assert(!files->selection && files->picked.count==2 && !strcmp(files->anchor,"test-01.txt"));
+  files_shortcut(KEY_LEFT_SHIFT,KEY_END);
+  finish();
+  assert(files->start+(size_t)files->selection==PAGE+2 && files->picked.count==PAGE+2);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_UP);
+  finish();
+  assert(files->start+(size_t)files->selection==PAGE+1 && files->picked.count==PAGE+1);
+  menu_key(KEY_HOME);
+  finish();
+  assert(!files->start && files->picked.count==1);
+  pick_row(PAGE-1,false);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_DOWN);
+  finish();
+  assert(files->start+(size_t)files->selection==PAGE && files->picked.count==2);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_UP);
+  finish();
+  assert(files->start+(size_t)files->selection==PAGE-1 && files->picked.count==1);
+  menu_key(KEY_HOME);
+  finish();
+  pick_row(PAGE-1,false);
+  menu_key(KEY_DOWN);
+  finish();
+  assert(files->start+(size_t)files->selection==PAGE && !files->pending_pick);
+  menu_key(KEY_UP);
+  finish();
+  assert(files->start+(size_t)files->selection==PAGE-1);
+  menu_key(KEY_END);
+  finish();
+  assert(files->start+(size_t)files->selection==PAGE+2 && files->picked.count==1);
+  menu_key(KEY_HOME);
+  finish();
+  assert(!files->start && !files->selection && !strcmp(files->dir,directory));
+  int step = files->visible;
+  files_shortcut(KEY_LEFT_SHIFT,KEY_PAGEDOWN);
+  finish();
+  assert(files->picked.count==step+1 && files->start+(size_t)files->selection==(size_t)step);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_PAGEUP);
+  finish();
+  assert(files->picked.count==1 && !files->start && !files->selection);
+  for (int mode=0;mode<2;++mode) {
+    files_shortcut(KEY_LEFT_CTRL,mode ? KEY_3 : KEY_1);
+    render(NULL);
+    assert(files->icon_view && files->icon_columns>1);
+    files_shortcut(KEY_LEFT_SHIFT,KEY_RIGHT);
+    assert(files->selection==1 && files->picked.count==2);
+    files_shortcut(KEY_LEFT_SHIFT,KEY_DOWN);
+    assert(files->selection==1+files->icon_columns && files->picked.count==2+files->icon_columns);
+    files_shortcut(KEY_LEFT_SHIFT,KEY_LEFT);
+    assert(files->selection==files->icon_columns && files->picked.count==1+files->icon_columns);
+    render(NULL);
+    menu_key(KEY_HOME);
+    finish();
+  }
+  files_shortcut(KEY_LEFT_CTRL,KEY_2);
+  render(NULL);
+  menu_key(KEY_PAGEDOWN);
+  finish();
+  assert(files->start+(size_t)files->selection==(size_t)step);
+  menu_key(KEY_PAGEUP);
+  finish();
+  assert(!files->start && !files->selection);
+  clear_selection();
+  render(NULL);
   tap_browser(selection_mode_button(w));
   assert(files->selection_mode && window_focus()==WIN_FILES);
   group_click("test-00.txt",0,false);
@@ -6027,8 +6438,20 @@ static void verify_selection_mode(const char *home) {
   assert(files->picked.count==2 && !transfer_drag.tab);
   menu_key(KEY_DOWN);
   assert(files->picked.count==2 && files->selection_cursor==2);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_UP);
+  assert(files->picked.count==2 && files->selection_cursor==1);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_DOWN);
+  assert(files->picked.count==2 && files->selection_cursor==2);
   menu_key(KEY_SPACE);
   assert(files->picked.count==3 && pick_index(&files->picked,"test-02.txt")>=0);
+  menu_key(KEY_END);
+  finish();
+  render(NULL);
+  assert(files->start+(size_t)visible_selection_cursor()==PAGE+2 && files->picked.count==3);
+  menu_key(KEY_HOME);
+  finish();
+  render(NULL);
+  assert(!files->start && !visible_selection_cursor() && files->picked.count==3);
   page(PAGE);
   finish();
   render(NULL);
@@ -6078,6 +6501,16 @@ static void verify_selection_mode(const char *home) {
   finish();
   render(NULL);
   assert(files_in_trash() && files->total==4);
+  menu_key(KEY_END);
+  assert(files_in_trash() && files->selection==3);
+  menu_key(KEY_HOME);
+  assert(files_in_trash() && !files->selection);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_END);
+  finish();
+  assert(files->selection==3 && files->picked.count==4);
+  files_shortcut(KEY_LEFT_SHIFT,KEY_UP);
+  assert(files->selection==2 && files->picked.count==3);
+  clear_selection();
   menu_key(KEY_F8);
   assert(files->selection_mode);
   struct ListView rows = file_rows(w,h);
@@ -6096,6 +6529,10 @@ static void verify_selection_mode(const char *home) {
   restore_entry();
   finish();
   assert(files->total==2 && !files->picked.count && files->selection_mode);
+
+  files_shortcut(KEY_LEFT_ALT,KEY_HOME);
+  finish();
+  assert(files->view==BROWSER && !strcmp(files->dir,home));
 
   char sparse[PATH_MAX], hard[PATH_MAX], broken[PATH_MAX], absent[PATH_MAX], child[PATH_MAX], json[512];
   assert(path_in(directory,"sparse\xff",sparse,sizeof sparse) && path_in(directory,"hard",hard,sizeof hard) &&
@@ -6154,6 +6591,10 @@ static void verify_file_tabs(const char *home) {
   assert(active_tab==1 && files==saved[1]);
   files_shortcut(KEY_LEFT_CTRL,KEY_PAGEUP);
   assert(active_tab==0 && files==saved[1]);
+  files_shortcut(KEY_LEFT_CTRL,KEY_0);
+  assert(files==saved[2]);
+  files_shortcut(KEY_LEFT_SUPER,KEY_0);
+  assert(files==saved[1]);
   files_shortcut(KEY_LEFT_CTRL,KEY_PAGEDOWN);
   assert(!memcmp(saved,tabs,sizeof saved));
   files_shortcut(KEY_LEFT_CTRL,KEY_3);
@@ -6255,14 +6696,14 @@ static void verify_file_tabs(const char *home) {
   finish_directory_update();
   assert(tab_count==2 && closed_count==1 && !strcmp(files->dir,second));
   occlusion_draw_scene();
-  struct ControlRect reopen = occlusion_hint_box(WIN_FILES,T_files_reopen_tab);
+  struct ControlRect reopen = occlusion_hint_box(WIN_FILES,T_files_reopen_history_hint);
   assert(reopen.w==34 && reopen.h==30 && reopen.y==window->y+39);
   assert(linux_surface_tap(reopen.x+reopen.w/2,reopen.y+reopen.h/2,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
   finish_directory_update();
   assert(tab_count==3 && !closed_count && !strcmp(files->dir,first) && files->show_hidden &&
          files->order.column==SORT_KIND && files->order.descending && files->start+(size_t)files->top==12);
   occlusion_draw_scene();
-  assert(!occlusion_hint_box(WIN_FILES,T_files_reopen_tab).w);
+  assert(!occlusion_hint_box(WIN_FILES,T_files_reopen_history_hint).w);
 
   trash_page(0);
   finish();
@@ -6303,8 +6744,22 @@ static void verify_file_tab_actions(const char *home) {
   assert(!strip.first && strip.shown == 3);
   struct ControlRect tab = tab_rect(strip,0);
   assert(linux_context_menu(window->x+2+tab.x+10,window->y+36+tab.y+8,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
-  assert(active_tab == 2 && files_tab_context_can(FILE_TAB_DUPLICATE) && !files_tab_context_can(FILE_TAB_CLOSE_LEFT));
+  struct Files *background=tabs[0], *foreground=files;
+  assert(!files_tab_context_can(FILE_TAB_MOVE_LEFT) && !files_tab_context_can(FILE_TAB_MOVE_FIRST));
+  assert(files_tab_context_can(FILE_TAB_MOVE_RIGHT) && files_tab_context_can(FILE_TAB_MOVE_LAST));
   menu_key(KEY_DOWN);
+  menu_key(KEY_END);
+  menu_key(KEY_ENTER);
+  assert(!linux_context_menu_active() && tabs[2]==background && active_tab==1 && files==foreground);
+  assert(!files_apply_tab_action(FILE_TAB_MOVE_RIGHT,2) && !files_apply_tab_action(FILE_TAB_MOVE_LAST,2));
+  assert(files_apply_tab_action(FILE_TAB_MOVE_LEFT,2) && tabs[1]==background && active_tab==2);
+  assert(files_apply_tab_action(FILE_TAB_MOVE_RIGHT,1) && tabs[2]==background && active_tab==1);
+  assert(files_apply_tab_action(FILE_TAB_MOVE_FIRST,2) && tabs[0]==background && active_tab==2);
+  assert(files==foreground && !closed_count && tab_count==3);
+  assert(linux_context_menu(window->x+2+tab.x+10,window->y+36+tab.y+8,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+  assert(active_tab == 2 && files_tab_context_can(FILE_TAB_DUPLICATE) && !files_tab_context_can(FILE_TAB_CLOSE_LEFT));
+  menu_key(KEY_END);
+  menu_key(KEY_HOME);
   occlusion_begin(screen,WIDTH,HEIGHT);
   occlusion_draw_scene();
   save_frame(getenv("AOS_TAB_MENU_SCREENSHOT"));
@@ -6323,6 +6778,11 @@ static void verify_file_tab_actions(const char *home) {
   menu_key(KEY_ENTER);
   assert(!linux_context_menu_active() && tab_count == 2 && active_tab == 1 && files == duplicate && closed_count == 2);
 
+  char *history[] = {"agenticos","--file-tabs","closed","--json",NULL};
+  char report[8192];
+  assert(launch_desktop_command(program,history,false,NULL,0));
+  assert(!launch_desktop_command(program,history,true,report,sizeof report));
+  assert(strstr(report,"closed_tabs") && strstr(report,"另一個分頁") && closed_count==2);
   char *reopen[] = {"agenticos","--file-tabs","reopen",NULL};
   assert(launch_desktop_command(program,reopen,false,NULL,0) && closed_count == 2);
   assert(!launch_desktop_command(program,reopen,true,NULL,0));
@@ -6339,6 +6799,25 @@ static void verify_file_tab_actions(const char *home) {
   assert(!launch_desktop_command(program,left,true,NULL,0) && tab_count == 3 && active_tab == 0);
   assert(!launch_desktop_command(program,right,true,NULL,0) && tab_count == 2 && files == duplicate);
   assert(!launch_desktop_command(program,others,true,NULL,0) && tab_count == 1 && files == duplicate);
+  assert(!launch_desktop_command(program,history,true,report,sizeof report));
+  assert(strstr(report,"directory_hex") && strstr(report,"09ff"));
+  struct ControlRect restore=reopen_tab_button(window->w-4);
+  assert(linux_context_menu(window->x+2+restore.x+8,window->y+36+restore.y+8,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+  assert(files_tab_history_rows()==(int)closed_count && closed_count>=2);
+  char expected[PATH_MAX];
+  strcpy(expected,closed_locations[closed_count-2].directory);
+  size_t prior=closed_count;
+  menu_key(KEY_DOWN);
+  menu_key(KEY_DOWN);
+  occlusion_begin(screen,WIDTH,HEIGHT);
+  occlusion_draw_scene();
+  menu_key(KEY_ENTER);
+  finish_directory_update();
+  assert(!linux_context_menu_active() && tab_count==2 && !strcmp(files->dir,expected) && closed_count==prior-1);
+  assert(!files_tab_context_can((enum FileTabAction)1));
+  files_tab_context_run((enum FileTabAction)1);
+  assert(tab_count==2 && closed_count==prior-1);
+  close_tab(active_tab);
   assert(!launch_desktop_command(program,close,true,NULL,0) && !tab_count && !window_get(WIN_FILES)->open);
   puts("分頁選單、鍵盤、相鄰複製、批次關閉與 CLI 重開通過。");
 }
@@ -6597,11 +7076,28 @@ static void verify_file_icon_view(const char *home) {
   pick_row(PAGE-1,false);
   files_key(KEY_RIGHT,true);
   finish();
-  assert(files->start+(size_t)files->selection == PAGE && !files->icon_pick);
+  assert(files->start+(size_t)files->selection == PAGE && !files->pending_pick);
   files_key(KEY_LEFT,true);
   finish();
   assert(files->start+(size_t)files->selection == PAGE-1);
   render(NULL);
+  menu_key(KEY_END);
+  finish();
+  render(NULL);
+  assert(files->start+(size_t)files->selection==files->total-1);
+  assert(files->selection>=files->top && files->selection<files->top+files->visible);
+  menu_key(KEY_HOME);
+  finish();
+  render(NULL);
+  assert(!files->selection && !files->start && !files->top);
+  menu_key(KEY_PAGEDOWN);
+  finish();
+  render(NULL);
+  assert(files->start+(size_t)files->selection==(size_t)files->visible);
+  menu_key(KEY_PAGEUP);
+  finish();
+  render(NULL);
+  assert(!files->selection && !files->start && !files->top);
   files_shortcut(KEY_LEFT_CTRL,KEY_2);
   assert(directory_has_sort_headers() && file_rows(w,h).area.y == DIRECTORY_TOP);
   struct FileColumns headers = file_columns(w);
@@ -6920,6 +7416,8 @@ static void verify_recent_files(const char *home) {
   const struct Window *window = window_get(WIN_FILES);
   int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
 
+  /* select_name 依列表座標點擊，明確切換以免受預設圖示大小影響。 */
+  if (files->icon_view) assert(files_set_icon_view(false));
   render(NULL);
   select_name("01-筆記.txt");
   files_key(KEY_ENTER,true);
@@ -6956,7 +7454,10 @@ static void verify_recent_files(const char *home) {
   assert(files->recent_results && !files->notice && files->match_count == 2);
   assert(!strcmp(files->matches[0].path,second) && !strcmp(files->matches[1].path,first));
   render(getenv("AOS_FILES_RECENTS_SCREENSHOT"));
-  files_key(KEY_DOWN,true);
+  menu_key(KEY_END);
+  assert(files->selection==1);
+  menu_key(KEY_HOME);
+  assert(files->selection==0);
   open_match(SEARCH_LOCATE);
   finish();
   assert(files->view == BROWSER && files->picked.count == 1 &&
@@ -7077,6 +7578,8 @@ static void verify_filtered_search(const char *home) {
     }
     files->date_preset_index=0;
     files->preset_page=PRESET_SIZE;
+    assert(text_width(tr(T_files_info_size))+6<=search_access_switch(window->min_w-4).w);
+    assert(text_width(tr(T_files_info_allocated))+6<=search_access_switch(window->min_w-4).w);
     for (int i=0;i<SEARCH_SIZES;++i) {
       struct ControlRect b=search_preset_button(window->min_w-4,i);
       assert(b.x>=262 && b.x+b.w<=window->min_w-22);
@@ -7147,6 +7650,18 @@ static void verify_filtered_search(const char *home) {
   assert(!strcmp(files_editor(),"modified:today dir:\"test size:1\" size:0B 原文 size:5"));
   files_tap(zero_size.x+2,zero_size.y+2,narrow,h);
   assert(!strcmp(files_editor(),"modified:today dir:\"test size:1\" 原文 size:5"));
+  snprintf(files_editor(),PATH_MAX,"size:1GB.. ext:iso");
+  files_tap(access_date.x+2,access_date.y+2,narrow,h);
+  assert(files->allocated_sizes);
+  files_tap(big.x+2,big.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"allocated:100MB.. size:1GB.. ext:iso"));
+  files_tap(zero_size.x+2,zero_size.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"allocated:0B size:1GB.. ext:iso"));
+  assert(!strcmp(search_preset_label(80,0),"0 B"));
+  render(getenv("AOS_FILES_ALLOCATED_SCREENSHOT"));
+  files_tap(access_date.x+2,access_date.y+2,narrow,h);
+  files_tap(big.x+2,big.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"allocated:0B size:100MB.. ext:iso"));
   files_tap(sizes.x+2,sizes.y+2,narrow,h);
   assert(files->preset_page==PRESET_DATE);
   struct ControlRect types=search_type_switch(narrow);
@@ -7286,7 +7801,7 @@ static void verify_filtered_search(const char *home) {
   assert(files->view == SEARCH_RESULTS && !files->notice && files->match_count == 2);
   assert(files->result_mode == SEARCH_CRITERIA && !files->search_show_hidden);
   assert(!strcmp(files->search_query,criteria));
-  struct ControlRect sorter = search_sort_button(1);
+  struct ControlRect sorter = search_sort_button(1,w);
   files_tap(sorter.x+8,sorter.y+8,w,h);
   finish();
   assert(files->search_sort.column == SORT_SIZE && files->search_sort.descending);
@@ -7295,6 +7810,30 @@ static void verify_filtered_search(const char *home) {
   finish();
   assert(files->search_sort.column == SORT_SIZE && !files->search_sort.descending);
   assert(files->match_count == 2 && !strcmp(files->matches[0].path,document));
+  for (int width=310; width<=360; ++width) {
+    int edge=file_view_back.x+file_view_back.w;
+    for (int i=0;i<4;i++) {
+      struct ControlRect box=search_sort_button(i,width);
+      assert(box.x>edge);
+      edge=box.x+box.w;
+    }
+    assert(edge<save_search_button(width).x);
+  }
+  // 兩個檔案的邏輯長度和實際配置排序相反。
+  assert(!truncate(document,1048576));
+  expanded=fopen(second,"a");
+  assert(expanded);
+  for (int i=0;i<65536;i++) assert(fputc('x',expanded)!=EOF);
+  assert(!fclose(expanded));
+  struct stat a,b;
+  assert(!stat(document,&a) && !stat(second,&b) && a.st_size>b.st_size && a.st_blocks<b.st_blocks);
+  sorter=search_sort_button(3,w);
+  for (int reverse=0;reverse<2;reverse++) {
+    files_tap(sorter.x+8,sorter.y+8,w,h);
+    finish();
+    assert(files->search_sort.column==SORT_ALLOCATED && files->search_sort.descending==!reverse);
+    assert(files->match_count==2 && !strcmp(files->matches[0].path,reverse?document:second));
+  }
   puts("條件搜尋的四語配置、鍵盤、大小、日期、掛載、層數、隱藏項目、儲存重開及排序通過。");
 }
 
@@ -8362,6 +8901,178 @@ static void verify_duplicates(const char *home) {
 
 int main(int argc, char **argv) {
   assert(argc == 2);
+  if (getenv("AOS_PDF_SCALE_SMOKE")) {
+    // 把每個來源像素展開成 w × h 個單位格，逐格核對面積加權與捨入。
+    uint32_t colors[13*11];
+    for (unsigned k=0;k<13*11;k++) colors[k]=(k+1)*2654435761u;
+    struct ImagePreview grid={.pixels=colors,.width=13,.height=11,.pdf.count=1};
+    for (unsigned h=1;h<=11;h++) for (unsigned w=1;w<=13;w++) {
+      if (w==13 && h==11) continue;
+      const uint32_t *rgb=pdf_reduction(&grid,w,h);
+      assert(rgb);
+      for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
+        uint32_t expected=0;
+        for (unsigned c=0;c<24;c+=8) {
+          unsigned sum=13*11/2;
+          for (unsigned j=0;j<11;j++) for (unsigned i=0;i<13;i++)
+            sum+=(colors[((y*11+j)/h)*13+(x*13+i)/w]>>c)&255;
+          expected|=(sum/(13*11))<<c;
+        }
+        assert(rgb[y*w+x]==expected);
+      }
+    }
+    discard_pdf_filter(&grid);
+    uint32_t stripes[]={0xffffff,0,0xffffff,0xffffff,0,0xffffff};
+    struct ImagePreview sample={.pixels=stripes,.width=3,.height=2,.pdf.count=1};
+    const uint32_t *scaled=pdf_reduction(&sample,2,1);
+    assert(scaled && scaled[0]==0xaaaaaa && scaled[1]==0xaaaaaa);
+    assert(pdf_reduction(&sample,2,1)==scaled);
+    assert(!pdf_reduction(&sample,3,2) && !sample.pdf.filtered);
+    stripes[0]=stripes[2]=0xff0000;
+    stripes[3]=stripes[5]=0x0000ff;
+    assert(*pdf_reduction(&sample,1,1)==0x550055);
+    assert(!pdf_reduction(&sample,6,4) && !sample.pdf.filtered);
+    sample.width=1600; sample.height=1200;
+    assert(!pdf_reduction(&sample,1500,1100));
+    static struct Files pdf;
+    static uint32_t pixel;
+    pdf.view = IMAGE;
+    pdf.image = (struct ImagePreview){.width=900,.height=1200,.pixels=&pixel};
+    pdf.image.pdf.count = 2;
+    readers[0] = &pdf;
+    pdf.preview_w = 600;
+    pdf.preview_h = 400;
+    int dw,dh;
+    reader_dimensions(&pdf,&dw,&dh);
+    assert(dw == 300 && dh == 400);
+    int rw=pdf.preview_w+2*PREVIEW_EDGE;
+    int rh=pdf.preview_h+PREVIEW_TOP+PREVIEW_FOOT+12;
+    struct ControlRect page=pdf_fit_button(rw,PDF_FIT_PAGE);
+    struct ControlRect width=pdf_fit_button(rw,PDF_FIT_WIDTH);
+    assert(!pdf_fit_button(320,PDF_FIT_WIDTH).w);
+    assert(page.w && page.x+page.w < width.x && width.x+width.w < pdf_zoom_button(rw,-1).x);
+    assert(files_reader_key(WIN_PDF_READER,KEY_W,true,false));
+    assert(pdf.reader_zoom == PDF_FIT_WIDTH);
+    files_reader_tap(WIN_PDF_READER,page.x+5,page.y+5,rh);
+    assert(pdf.reader_zoom == PDF_FIT_PAGE);
+    files_reader_tap(WIN_PDF_READER,width.x+5,width.y+5,rh);
+    assert(pdf.reader_zoom == PDF_FIT_WIDTH);
+    reader_dimensions(&pdf,&dw,&dh);
+    assert(dw == 600 && dh == 800 && pdf.pan_y == -5000);
+    pdf.preview_w = 450;
+    reader_dimensions(&pdf,&dw,&dh);
+    assert(dw == 450 && dh == 600);
+    files_reader_scroll(WIN_PDF_READER,1,true);
+    assert(pdf_scales[pdf.reader_zoom] == 33);
+    files_reader_scroll(WIN_PDF_READER,-1,true);
+    assert(pdf_scales[pdf.reader_zoom] == 50);
+    pdf.preview_w = 780;
+    reader_dimensions(&pdf,&dw,&dh);
+    assert(dw == 450 && dh == 600);
+    pdf.zoom_menu = true;
+    pdf.zoom_cursor = PDF_FIT_WIDTH;
+    files_reader_key(WIN_PDF_READER,KEY_LEFT,true,false);
+    files_reader_key(WIN_PDF_READER,KEY_ENTER,true,false);
+    assert(!pdf.zoom_menu && pdf.reader_zoom == PDF_FIT_PAGE);
+    for (int i=0;i<PDF_SCALE_COUNT;i++) {
+      pdf_set_mode(&pdf,i);
+      reader_dimensions(&pdf,&dw,&dh);
+      assert(dw>0 && dh>0 && abs(4*dw-3*dh)<=3);
+    }
+    puts("PDF 整頁、頁寬、縮小與放大、視窗調整及滾輪測試通過");
+    return 0;
+  }
+  if (getenv("AOS_READER_JUMP_SMOKE")) {
+    static struct Files pdf;
+    static uint32_t pixel;
+    pdf.view = IMAGE;
+    pdf.image.pixels = &pixel;
+    pdf.image.pdf.count = UINT_MAX;
+    pdf.image.pdf.number = 100;
+    readers[0] = &pdf;
+    assert(files_reader_key(WIN_PDF_READER,KEY_G,true,false));
+    for (int i=0;i<30;i++) files_reader_key(WIN_PDF_READER,KEY_9,true,false);
+    files_reader_key(WIN_PDF_READER,KEY_ENTER,true,false);
+    assert(pdf.page_edit && pdf.page_target == 9999999999ULL && !pdf.child);
+    files_reader_key(WIN_PDF_READER,KEY_ESCAPE,true,false);
+    assert(!pdf.page_edit && !pdf.page_target);
+    files_reader_key(WIN_PDF_READER,KEY_G,true,false);
+    files_reader_key(WIN_PDF_READER,KEY_KP_1,true,false);
+    files_reader_key(WIN_PDF_READER,KEY_0,true,false);
+    files_reader_key(WIN_PDF_READER,KEY_KP_0,true,false);
+    assert(pdf.page_target == 100);
+    files_reader_key(WIN_PDF_READER,KEY_ENTER,true,false);
+    assert(!pdf.page_edit && !pdf.child && pdf.image.pdf.number == 100);
+    puts("指定頁碼、數字鍵盤、取消、溢位保護與同頁免解碼通過");
+    return 0;
+  }
+  if (getenv("AOS_READER_TURN_SMOKE")) {
+    static struct Files image;
+    const uint32_t src[]={1,2,3,4,5,6}, right[]={4,1,5,2,6,3}, mirror[]={3,2,1,6,5,4};
+    readers[1]=&image;
+    image.view=IMAGE;
+    image.preview_w=480;
+    image.preview_h=320;
+    image.reader_zoom=2;
+    image.pan_x=300;
+    image.pan_y=-200;
+    image.image=(struct ImagePreview){.width=3,.height=2,.source_width=3,.source_height=2,.pixels=malloc(sizeof src)};
+    assert(image.image.pixels);
+    memcpy(image.image.pixels,src,sizeof src);
+    assert(files_reader_key(WIN_IMAGE_VIEWER,KEY_R,true,false));
+    assert(files_reader_key(WIN_IMAGE_VIEWER,KEY_R,false,false));
+    assert(image.image.width==2 && image.image.height==3 && image.image.source_width==3);
+    assert(!memcmp(image.image.pixels,right,sizeof right) && image.reader_zoom==2);
+    assert(image.pan_x==200 && image.pan_y==300);
+    struct ControlRect box=reader_action_box(480+2*PREVIEW_EDGE,440,0);
+    files_reader_tap(WIN_IMAGE_VIEWER,box.x+10,box.y+10,440);
+    assert(!memcmp(image.image.pixels,src,sizeof src) && image.pan_x==300 && image.pan_y==-200);
+    files_reader_key(WIN_IMAGE_VIEWER,KEY_H,true,false);
+    assert(!memcmp(image.image.pixels,mirror,sizeof mirror) && image.pan_x==-300);
+    files_reader_key(WIN_IMAGE_VIEWER,KEY_H,true,false);
+    for (int i=0;i<4;i++) files_reader_key(WIN_IMAGE_VIEWER,KEY_L,true,false);
+    assert(!memcmp(image.image.pixels,src,sizeof src) && image.image.width==3 && image.image.height==2);
+    free(image.image.pixels);
+    puts("看圖旋轉、鏡像、觸控、鍵盤、原始尺寸及平移方向通過");
+    return 0;
+  }
+  if (getenv("AOS_READER_SCALE_SMOKE")) {
+    static struct Files image;
+    static uint32_t pixels[4] = {0xff0000,0x00ff00,0x0000ff,0xffffff};
+    readers[1] = &image;
+    image.view = IMAGE;
+    image.preview_w = 480;
+    image.preview_h = 320;
+    image.image = (struct ImagePreview){.width=960,.height=640,.pixels=pixels};
+    assert(files_reader_key(WIN_IMAGE_VIEWER,KEY_EQUAL,true,false));
+    int dw,dh;
+    reader_dimensions(&image,&dw,&dh);
+    assert(dw == 600 && dh == 400);
+    files_reader_key(WIN_IMAGE_VIEWER,KEY_RIGHT,true,false);
+    files_reader_key(WIN_IMAGE_VIEWER,KEY_DOWN,true,false);
+    assert(image.pan_x == 5000 && image.pan_y == 5000);
+    assert(reader_axis(480,dw,image.pan_x) == -120);
+    assert(reader_axis(320,dh,image.pan_y) == -80);
+    files_reader_key(WIN_IMAGE_VIEWER,KEY_MINUS,true,false);
+    assert(!image.reader_zoom && !image.pan_x && !image.pan_y);
+    for (int retain=0;retain<2;++retain) {
+      occlusion_begin(screen,WIDTH,HEIGHT);
+      rect(0,0,200,200,0x123456);
+      linux_viewport(10,20,40,40,100,100);
+      linux_image_blit_clipped(0,0,160,160,pixels,2,2,20,30,90,90,retain);
+      rect(42,22,1,1,0x112233);
+      save_frame(NULL);
+      assert((frame_pixel(39,60)&0xffffffu) == 0x123456);
+      assert((frame_pixel(45,49)&0xffffffu) == 0x123456);
+      assert((frame_pixel(52,42)&0xffffffu) == 0x112233);
+      assert((frame_pixel(45,60)&0xffffffu) == 0xff0000);
+      assert((frame_pixel(119,139)&0xffffffu) == 0xffffff);
+      assert((frame_pixel(120,139)&0xffffffu) == 0x123456);
+      assert((frame_pixel(119,140)&0xffffffu) == 0x123456);
+    }
+    puts("圖片檢視縮放、平移邊界、圖層和軟體繪製裁切及還原通過");
+    return 0;
+  }
   if (getenv("AOS_FILES_CURSOR_SMOKE")) {
     static struct Files sample;
     files=&sample;
@@ -8548,6 +9259,10 @@ int main(int argc, char **argv) {
     verify_natural_filename_order(home);
     return 0;
   }
+  if (getenv("AOS_FILES_SEARCH_KEYS_SMOKE")) {
+    verify_search_keys(home);
+    return 0;
+  }
   if (getenv("AOS_FILES_PREFIX_SMOKE")) {
     verify_file_prefix(home);
     return 0;
@@ -8594,6 +9309,10 @@ int main(int argc, char **argv) {
     verify_duplicates(home);
     return 0;
   }
+  if (getenv("AOS_FOLDER_TAB_SMOKE")) {
+    verify_open_folder_tab(home);
+    return 0;
+  }
   if (getenv("AOS_FILES_NAVIGATION_SMOKE")) {
     verify_navigation_shortcuts(home);
     return 0;
@@ -8629,6 +9348,47 @@ int main(int argc, char **argv) {
   }
   if (getenv("AOS_FONT_PREVIEW_SMOKE")) {
     verify_font_preview(home);
+    return 0;
+  }
+  if (getenv("AOS_IMAGE_NAV_SMOKE")) {
+    char first[PATH_MAX], last[PATH_MAX], path[PATH_MAX];
+    const char *svg = "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='90'><rect width='120' height='90' fill='red'/></svg>";
+    assert(path_in(home,"照片 2.svg",first,sizeof first));
+    assert(path_in(home,"照片 10.SVG",last,sizeof last));
+    write_watch_file(first,svg);
+    write_watch_file(last,svg);
+    assert(path_in(home,"照片 3.png",path,sizeof path) && !symlink(first,path));
+    assert(path_in(home,"照片 4.jpg",path,sizeof path) && !mkdir(path,0700));
+    assert(path_in(home,"照片 5.txt",path,sizeof path));
+    write_watch_file(path,"skip");
+    assert(path_in(home,".hidden.svg",path,sizeof path));
+    write_watch_file(path,svg);
+    files_open_image(first);
+    finish_reader(1);
+    render(NULL);
+    struct Files *tab=readers[1];
+    assert(files_reader_key(WIN_IMAGE_VIEWER,KEY_LEFT,true,false));
+    finish_reader(1);
+    assert(!strcmp(tab->preview_path,first));
+    assert(files_reader_key(WIN_IMAGE_VIEWER,KEY_EQUAL,true,false));
+    assert(files_reader_key(WIN_IMAGE_VIEWER,KEY_RIGHT,true,false));
+    assert(tab->child<=0 && tab->reader_zoom);
+    assert(files_reader_key(WIN_IMAGE_VIEWER,KEY_PAGEDOWN,true,false));
+    finish_reader(1);
+    assert(!strcmp(tab->preview_path,last) && !tab->reader_zoom && !tab->pan_x && !tab->pan_y);
+    render(getenv("AOS_IMAGE_NAV_SCREENSHOT"));
+    int rh=tab->preview_h+PREVIEW_TOP+PREVIEW_FOOT+12;
+    struct ControlRect back=preview_page_button(rh,-1);
+    files_reader_tap(WIN_IMAGE_VIEWER,back.x+5,back.y+5,rh);
+    finish_reader(1);
+    assert(!strcmp(tab->preview_path,first));
+    assert(files_reader_key(WIN_IMAGE_VIEWER,KEY_RIGHT,true,false));
+    finish_reader(1);
+    assert(!strcmp(tab->preview_path,last));
+    assert(files_reader_key(WIN_IMAGE_VIEWER,KEY_RIGHT,true,false));
+    finish_reader(1);
+    assert(!strcmp(tab->preview_path,last));
+    puts("圖片自然排序、篩選、首尾、縮放、鍵盤與觸控切換通過");
     return 0;
   }
   if (getenv("AOS_PDF_PREVIEW_SMOKE")) {
@@ -8936,7 +9696,7 @@ int main(int argc, char **argv) {
   replacement = fopen(copied, "r");
   assert(replacement && fgetc(replacement) != 'n' && fclose(replacement) == 0);
 
-  files_key(KEY_HOME, true);
+  files_shortcut(KEY_LEFT_ALT,KEY_HOME);
   finish();
   render(NULL);
   int visible = files->visible;

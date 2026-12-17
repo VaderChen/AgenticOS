@@ -61,10 +61,33 @@ pub fn calculate(source: &str, target: &str, anchor: &str) -> Result<Value> {
         "fit_in_target":fit,"crop_in_source":crop}),
     )
 }
+/// 紙張以整數毫米輸入。25.4 mm 等於一英吋，最低像素向上取整。
+pub fn print_size(source: &str, paper: &str, ppi: &str) -> Result<Value> {
+    let (w, h) = dimensions(source)?;
+    let (a, b) = dimensions(paper).map_err(|_| anyhow::anyhow!("紙張寬高請用整數毫米，例如 210x297"))?;
+    ensure!(a <= 5000 && b <= 5000, "紙張每邊限 1 至 5000 毫米");
+    let ppi = ppi.trim();
+    ensure!(ppi.bytes().all(|c| c.is_ascii_digit()), "請輸入整數 PPI");
+    let density = ppi.parse::<u64>().unwrap_or_default();
+    ensure!((1..=9600).contains(&density), "請輸入 1 至 9600 PPI");
+    let pixels = |mm: u64| (mm * density * 10).div_ceil(254);
+    let mm = |px: u64| ((px * 254 + density / 2) / density) as f64 / 10.0;
+    let horizontal = w * 254 / (a * 10);
+    let vertical = h * 254 / (b * 10);
+    let mode = |actual: u64| json!({"ppi":actual,"meets_target":actual >= density});
+    Ok(json!({
+        "source":size(w,h), "paper_mm":{"width":a,"height":b}, "target_ppi":density,
+        "print_mm":{"width":mm(w),"height":mm(h)},
+        "required_px":{"width":pixels(a),"height":pixels(b)},
+        "fit":mode(horizontal.max(vertical)), "fill":mode(horizontal.min(vertical))
+    }))
+}
+
 pub fn cli(args: &[String]) -> Result<()> {
-    const HELP: &str = "agenticos --image-size 原始寬x高 目標寬x高 [對齊]\n例如 agenticos --image-size 4032x3024 1920x1080 center\n對齊可用 top-left、top、top-right、left、center、right、bottom-left、bottom、bottom-right。";
+    const HELP: &str = "agenticos --image-size 原始寬x高 目標寬x高 [對齊]\nagenticos --image-size print 原圖寬x高 紙張寬x高(毫米) PPI\n例如 agenticos --image-size 4032x3024 1920x1080 center\n對齊可用 top-left、top、top-right、left、center、right、bottom-left、bottom、bottom-right。";
     match args {
         [flag] if flag == "--help" || flag == "-h" => println!("{HELP}"),
+        [mode, s, paper, ppi] if mode == "print" => println!("{}", print_size(s, paper, ppi)?),
         [s, t] => println!("{}", calculate(s, t, "center")?),
         [s, t, a] => println!("{}", calculate(s, t, a)?),
         _ => bail!("{HELP}"),
@@ -74,6 +97,20 @@ pub fn cli(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn paper_density() -> Result<()> {
+        let result = print_size("3000×2000", "297x210", "250")?;
+        assert_eq!(result["print_mm"], json!({"width":304.8,"height":203.2}));
+        assert_eq!(result["required_px"], json!({"width":2924,"height":2067}));
+        assert_eq!(result["fit"], json!({"ppi":256,"meets_target":true}));
+        assert_eq!(result["fill"], json!({"ppi":241,"meets_target":false}));
+        assert_eq!(print_size("3000x3000","254x254","300")?["fill"]["meets_target"], true);
+        for (paper, ppi) in [("0x3","300"),("1x5001","300"),("1x1","0"),("1x1","1.5"),("2x3","9601")] {
+            assert!(print_size("10x20", paper, ppi).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn layout() -> Result<()> {
         let p = calculate("4032×3024", "1920x1080", "center")?;

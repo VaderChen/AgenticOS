@@ -23,8 +23,9 @@ def smoke(binary, root):
         stage.replace(root / "desktop.json")
 
     @contextmanager
-    def watch(*flags):
-        proc = subprocess.Popen([*args, "--watch", *flags], stdout=subprocess.PIPE,
+    def watch(*flags, plain=False):
+        options = args[:-1] if plain else args
+        proc = subprocess.Popen([*options, "--watch", *flags], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, bufsize=0)
         try:
             yield proc
@@ -130,6 +131,67 @@ def smoke(binary, root):
         save()
         assert len(read(proc)["new_readings"]) == 1
         finished(proc)
+    # 舊的恢復紀錄不能觸發追蹤。不同路徑、參數與工具各自判定。
+    previous = pending["readings"]
+    success = dict(second, output='{"exit_code":0}')
+    pending["readings"] = [second, success]
+    save()
+    with watch(key, "--until", "recovered", "--tool", "SYSTEM_LOAD", "--timeout", "5") as proc:
+        assert "new_readings" not in read(proc)
+        pending["readings"].extend([ok, dict(first, output='{"exit_code":7}'), first])
+        save()
+        assert "new_readings" not in read(proc)
+        pending["readings"].extend([second, dict(success, path="/private"),
+                                    dict(success, arguments={"name":"private"}),
+                                    dict(second, output="unknown")])
+        save()
+        assert "new_readings" not in read(proc)
+        # 同一次讀取看到失敗已恢復又失敗，等待真正的下一次恢復。
+        pending["readings"].extend([success, second])
+        save()
+        assert "new_readings" not in read(proc)
+        plan["inspection"] = dict(target="host_batch", calls=[dict(name="system_load", arguments={})],
+                                  readings=[success])
+        save()
+        changed = read(proc)
+        hit = changed["matched_step"]
+        assert hit["failure_reference"] == reference and hit["step"] == 2
+        assert changed["new_readings"] == [hit["reading_reference"]] == [changed["steps"][1]["batch"][0]["reference"]]
+        assert "private" not in str(changed) and "本機工具原文" not in str(changed)
+        finished(proc)
+    with watch(key, "--until", "regressed", "--timeout", "5") as proc:
+        assert "new_readings" not in read(proc)
+        pending["readings"].extend(plan.pop("inspection")["readings"])
+        save()
+        assert "new_readings" not in read(proc)
+        pending["readings"].extend([second, dict(first, output='{"exit_code":2}')])
+        save()
+        changed = read(proc)
+        assert changed["matched_step"]["success_reference"] == hit["reading_reference"]
+        assert changed["new_readings"][0] == reference and len(changed["new_readings"]) == 2
+        finished(proc)
+    # 下一步首次成功不能解除上一步的失敗。純文字模式須保留前後兩筆參照。
+    plan["steps"].append(dict(title="驗收", result=None))
+    save()
+    with watch(key, "--until", "recovered", "--tool", "system_load", "--timeout", "5", plain=True) as proc:
+        assert select.select([proc.stdout], [], [], 4)[0] and proc.stdout.readline()
+        pending["result"] = "已合計"
+        plan["steps"][2]["readings"] = [success]
+        save()
+        assert select.select([proc.stdout], [], [], 4)[0] and proc.stdout.readline()
+        plan["steps"][2]["readings"].extend([second, success])
+        save()
+        snapshot = (root / "desktop.json").read_bytes()
+        out, err = proc.communicate(timeout=3)
+        assert proc.returncode == 0 and not err
+        assert out.decode().splitlines()[-2:] == [
+            "prior\t" + reference.replace(":2:", ":3:"),
+            "reading\t" + hit["reading_reference"].replace(":2:", ":3:")]
+        assert snapshot == (root / "desktop.json").read_bytes()
+    plan["steps"].pop()
+    pending["result"] = None
+    pending["readings"] = previous
+    save()
     with watch(key, "--until", "attention") as proc:
         assert read(proc)["next_action"] == "wait"
         plan["state"] = "paused"
@@ -216,7 +278,8 @@ def smoke(binary, root):
         save()
         assert read(proc)["state"] == "cancelled"
         finished(proc)
-    for bad in [["--watch","--until","failure"], [key,"--until","success"],
+    for bad in [["--watch","--until","recovered"], [key,"--until","regressed"],
+                ["--watch","--until","failure"], [key,"--until","success"],
                 [key,"--watch","--tool","system_load"], [key,"--watch","--until","step","--tool","system_load"],
                 [key,"--watch","--until","reading","--tool",""], [key,"--watch","--until","success","--tool","--json"],
                 ["--watch","--until","reading"], [key,"--until","reading"], ["--timeout", "1"], [key, "--until", "step"], ["--watch", "--until", "attention"],
@@ -224,7 +287,7 @@ def smoke(binary, root):
                 ["--watch", "--timeout", "0"], ["--watch", "--timeout", "86401"]]:
         result = subprocess.run([*args, *bad], capture_output=True, timeout=3)
         assert result.returncode != 0 and not result.stdout, bad
-    print("計畫步驟、提問、指定工具成功與失敗、篩選、重試到期、追蹤逾時與終止通過")
+    print("計畫步驟、提問、指定工具成功與失敗、恢復與再次失敗、跨步驟隔離、篩選、重試到期、追蹤逾時與終止通過")
 
 
 if __name__ == "__main__":

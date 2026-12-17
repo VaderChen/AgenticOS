@@ -16,7 +16,9 @@ h1{font-size:1.35rem}h2{font-size:1.04rem}
 .grid{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;align-items:start}
 form,section{padding:16px;border-radius:14px;border:1px solid var(--line);background:var(--paper);box-shadow:0 3px 9px #32507708}
 label{display:block;font-size:.91rem;font-weight:600;margin-bottom:5px}
-.field+.field,.actions,details{margin-top:16px}
+.options{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#pages:not([hidden]){display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px}
+.field+.field,.options,.actions,details{margin-top:16px}
 input,select,button,textarea{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-width:100%;min-height:40px}
 input,textarea,select{width:100%;border-color:color-mix(in srgb,var(--muted) 75%,var(--paper))}
 #expression{font:600 1.05rem/1.45 ui-monospace,monospace;letter-spacing:.02em}
@@ -29,7 +31,7 @@ details{border-top:1px solid var(--line);padding-top:12px}details p{margin-top:8
 #error{color:var(--aos-danger,#b13a32);font-size:.92rem}#error:not(:empty){margin-top:10px}
 [aria-invalid=true],input:user-invalid{border-color:var(--aos-danger,#b13a32)}
 ol{list-style:none;padding:0;font-variant-numeric:tabular-nums}
-li{display:grid;grid-template-columns:22px 1fr auto;align-items:center;gap:8px;padding:9px 8px;border-bottom:1px solid var(--line)}
+li{display:grid;grid-template-columns:minmax(22px,max-content) 1fr auto;align-items:center;gap:8px;padding:9px 8px;border-bottom:1px solid var(--line)}
 li span{font-size:.84rem;color:var(--muted)}
 li:first-child{background:color-mix(in srgb,var(--accent) 10%,var(--paper));border-radius:8px;border:0}
 li:first-child strong{color:var(--accent)}li:last-child{border:0}
@@ -47,14 +49,17 @@ li:first-child strong{color:var(--accent)}li:last-child{border:0}
 <div class="field"><label for="preset"></label><select name="preset" id="preset"></select></div>
 <div class="field"><label for="expression"></label><input name="expression" id="expression" required maxlength="256" spellcheck="false" autocorrect="off" autocapitalize="none" autocomplete="off" aria-describedby="hint"><small id="hint"></small></div>
 <div class="field"><label for="after"></label><input id="after" name="after" type="datetime-local" min="0001-01-01T00:00" max="9999-12-31T23:59" required></div>
-<div class="field"><label for="count"></label><input id="count" name="count" type="number" min="1" max="32" value="8" required></div>
+<div class="options">
+<div><label for="direction"></label><select id="direction"></select></div>
+<div><label for="count"></label><input id="count" name="count" type="number" min="1" max="32" value="8" required></div></div>
 <p id="error" role="alert"></p>
 <div class="actions"><button type="button" id="now"></button><button type="submit" id="preview" class="primary"></button></div>
 <details><summary></summary><p id="rules"></p></details>
 </form>
 <section aria-labelledby="heading">
 <div class="bar"><h2 id="heading"></h2><button id="copy" type="button" disabled></button></div>
-<ol></ol><p role="status" id="status"></p><textarea readonly hidden rows="5" id="fallback" aria-labelledby="heading"></textarea>
+<ol></ol>
+<nav id="pages" hidden><button id="back" type="button"></button><span id="page"></span><button type="button" id="more"></button></nav><p role="status" id="status"></p><textarea readonly hidden rows="5" id="fallback" aria-labelledby="heading"></textarea>
 </section>
 </div>
 </main></body>

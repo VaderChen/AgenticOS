@@ -23,7 +23,7 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/paint/paint.js"),
         ),
         CALENDAR => (
-            7, "productivity",
+            8, "productivity",
             json!({"en":"Calendar","zh-TW":"日曆","ja":"カレンダー","ko":"달력"}),
             include_str!("../apps/calendar/index.html"),
             include_str!("../apps/calendar/calendar.js"),
@@ -49,14 +49,14 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/spatial-audio/app.bundle.js"),
         ),
         SPREADSHEET => (
-            45,
+            47,
             "productivity",
             json!({"en":"Agentic Office Sheets","zh-TW":"Agentic Office 試算表","ja":"Agentic Office 表計算","ko":"Agentic Office 스프레드시트"}),
             include_str!("../apps/spreadsheet/index.html"),
             include_str!("../apps/spreadsheet/sheet.bundle.js"),
         ),
         OFFICE | PRESENTATIONS => (
-            46,
+            47,
             "productivity",
             if id == OFFICE {
                 json!({"en":"Agentic Office Documents","zh-TW":"Agentic Office 文件","ja":"Agentic Office 文書","ko":"Agentic Office 문서"})

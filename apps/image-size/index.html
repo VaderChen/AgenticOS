@@ -31,6 +31,11 @@ b,small{display:block;user-select:all;overflow-wrap:anywhere;font-variant-numeri
 b{font-size:1.16rem}
 small{font-size:.9rem;margin-top:4px}
 #results{margin-bottom:0}
+#print[aria-pressed=true]{background:var(--accent);color:white}
+#ppi{width:6em}
+#printResults b{margin:6px 0;color:var(--accent)}
+#printResults small{font-size:1rem}
+#printResults small.low{color:var(--aos-warning,#a75005)}
 #error:empty{display:none}
 #error{color:#bc4135}
 [aria-invalid=true]{border-color:#bc4135}
@@ -38,9 +43,14 @@ small{font-size:.9rem;margin-top:4px}
 @media(max-width:550px){section{grid-template-columns:1fr}.stage{height:128px}main{padding:10px}}
 </style></head>
 <body><main>
-<header><h1></h1><button id="swap"></button><button id="reset"></button></header>
+<header><h1></h1><button id="print" aria-pressed="false"></button><button id="swap"></button><button id="reset"></button></header>
 <section id="inputs"></section>
-<nav><label for="preset"></label><select id="preset"></select><label for="anchor"></label><select id="anchor"></select></nav>
+<nav id="paper" hidden>
+<label for="format"></label><select id="format"></select>
+<label for="ppi">PPI</label><input id="ppi" inputmode="numeric" value="300">
+</nav>
+<section id="printResults" aria-live="polite" hidden></section>
+<nav id="layout"><label for="preset"></label><select id="preset"></select><label for="anchor"></label><select id="anchor"></select></nav>
 <p id="error" role="alert"></p>
 <section id="results" aria-live="polite"></section>
 </main></body></html>

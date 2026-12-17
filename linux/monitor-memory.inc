@@ -16,6 +16,7 @@ static const struct MemoryDetail memory_left[] = {
   {"memory_locked",T_monitor_ram_locked},
   {"memory_anon_huge",T_monitor_ram_anon_huge},
   {"memory_file_huge",T_monitor_ram_file_huge},
+  {"ram_cache_used",T_ram_cache_used},
 };
 static const struct MemoryDetail memory_host_left[] = {
   {"memory_active",T_monitor_ram_active},
@@ -45,6 +46,7 @@ static const struct MemoryDetail memory_right[] = {
   {"memory_swap_cached",T_monitor_ram_swap_cached},
   {"memory_shared_huge",T_monitor_ram_shared_huge},
   {"memory_hugetlb",T_monitor_ram_hugetlb},
+  {"ram_cache_total",T_ram_cache_total},
 };
 _Static_assert(sizeof memory_left == sizeof memory_right, "記憶體明細兩欄列數須相同");
 static int memory_summary_height(int h) { return h < 420 ? 79 : 98; }

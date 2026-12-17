@@ -56,6 +56,8 @@ void linux_image_blit(int x, int y, int w, int h, const uint32_t *pixels,
 /* 在同一個影像圖層上繪製不同矩形。first 是來源的第一個像素。 */
 void linux_image_blit_region(int x,int y,int w,int h,const uint32_t *pixels,
                              unsigned count,unsigned first,unsigned stride,bool retain);
+void linux_image_blit_clipped(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh,
+                              int left,int top,int width_px,int height_px,bool retain);
 void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);
 bool linux_image_blit_dma(int x,int y,int w,int h,unsigned sw,unsigned sh);
 bool linux_refresh_dma_layer(unsigned pixels);
@@ -94,6 +96,7 @@ bool linux_refresh_wallpaper_frame(const uint32_t *previous,const uint32_t *inco
 uint32_t linux_display_pixel(unsigned x,unsigned y);
 void desktop_release_pointer(void);
 void linux_pointer(int x, int y, bool down, bool show_cursor);
+void linux_pointer_middle(void);
 void linux_pointer_context(void);
 enum { LINUX_WHEEL_LINES = 3, LINUX_WHEEL_STEPS_MAX = 16 };
 void linux_pointer_wheel(int lines);
@@ -223,6 +226,7 @@ enum StickyKeysState linux_sticky_keys_state(void);
 void linux_reset_sticky_keys(void);
 void linux_viewport(int offset_x, int offset_y, int clip_x, int clip_y,
                     int clip_w, int clip_h);
+void linux_image_add_occlusion(int left, int top, int right, int bottom);
 void linux_image_occlusion(int left, int top, int right, int bottom);
 
 bool desktop_recording(void);
@@ -276,3 +280,6 @@ void desktop_followup_close(void);
 void desktop_followup_draw(int w,int h);
 void desktop_followup_tap(int x,int y,int w,int h);
 bool desktop_followup_key(unsigned key,bool down,bool modified,bool save);
+bool desktop_share_text(int x,int y,const char *text,bool drop);
+bool desktop_share_attach(int x,int y,const char *path,bool drop);
+void linux_share_cancel(void);

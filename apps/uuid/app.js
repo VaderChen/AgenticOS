@@ -13,6 +13,30 @@
   ["title","generate","inspect","versionLabel","countLabel","formatLabel","run","inputLabel","check"].forEach((id,i)=>$(id).textContent=t[i]);
   const formats=["standard","compact","upper","urn"];
   formats.forEach((key,i)=>$("format").add(new Option(t[i+9],key)));
+  const messages={
+    zh:["批次轉換","每行一筆 UUID、GUID-LE 或 Base64URL","轉換","請輸入 1 至 100 筆，總長不超過 8 KiB","第 {n} 行的 UUID 無效"],
+    ja:["一括変換","UUID、GUID-LE、Base64URL を各行に 1 件","変換","1～100 件、合計 8 KiB 以内","{n} 行目の UUID が無効です"],
+    ko:["일괄 변환","한 줄에 UUID, GUID-LE 또는 Base64URL 한 개","변환","1~100개, 총 8 KiB 이하","{n}번째 줄의 UUID가 잘못되었습니다"],
+    en:["Batch convert","One UUID, GUID-LE or Base64URL per line","Convert","Enter 1–100 IDs, up to 8 KiB total","Invalid UUID on line {n}"]
+  };
+  const ui=messages[lang]||messages.en;
+  const filters=({
+    zh:"篩選|全部保留|去除重複|只列重複|只列單次|來源行|沒有符合的識別碼",
+    ja:"絞り込み|すべて|重複を除く|重複のみ|一度だけ|元の行|該当する識別子がありません",
+    ko:"필터|모두 유지|중복 제거|중복만|한 번만|원본 행|일치하는 식별자가 없습니다"
+  }[lang]||"Filter|Keep all|Deduplicate|Duplicates only|Once only|Source lines|No matching IDs").split("|");
+  $("filterLabel").textContent=filters[0];
+  ["all","unique","duplicates","singletons"].forEach((mode,i)=>$("filter").add(new Option(filters[i+1],mode)));
+  $("convert").textContent=ui[0];
+  $("listLabel").textContent=ui[1];
+  $("targetLabel").textContent=t[5];
+  $("apply").textContent=ui[2];
+  $("format").add(new Option("GUID-LE","guid_le"));
+  $("format").add(new Option("Base64URL","base64url"));
+  const decimalLabel={zh:"十進位",ja:"10進数",ko:"십진수"}[lang]||"Decimal";
+  $("format").add(new Option("{GUID}","braced"));
+  $("format").add(new Option(decimalLabel+" (dec:)","decimal"));
+  $("target").replaceChildren(...Array.from($("format").options,o=>o.cloneNode(true)));
   $("copyAll").textContent=t[14];
   const rows=$("rows"), input=$("input"), fallback=$("fallback");
   let batch=[], serial=0;
@@ -39,7 +63,11 @@
     }
   }
   function format(hex,style){
+    if(style==="guid_le")return "guid-le:"+guid(hex);
+    if(style==="base64url")return base64url(hex);
     const id=[hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join("-");
+    if(style==="braced")return "{"+id.toUpperCase()+"}";
+    if(style==="decimal")return "dec:"+BigInt("0x"+hex).toString();
     return style==="compact"?hex:style==="upper"?id.toUpperCase():style==="urn"?"urn:uuid:"+id:id;
   }
   function row(key,value,open){
@@ -61,24 +89,35 @@
     return btoa(String.fromCharCode(...hex.match(/../g).map(b=>parseInt(b,16))))
       .slice(0,22).replaceAll("+","-").replaceAll("/","_");
   }
-  $("inputLabel").textContent=t[7]+" / GUID-LE / Base64URL";
-  function inspect(){
-    reset();
-    const raw=input.value.trim();
+  $("inputLabel").textContent=t[7]+" / GUID-LE / Base64URL / dec:";
+  function parse(raw){
+    if(raw.length>45)return null;
     let text=raw.toLowerCase();
+    if(/^dec:[0-9]{1,39}$/.test(text)){
+      const value=BigInt(text.slice(4));
+      if(value >= (1n<<128n))return null;
+      text=value.toString(16).padStart(32,"0");
+    }
     if(/^guid-le:[0-9a-f]{32}$/.test(text))text=guid(text.slice(8));
     if(/^[a-zA-Z0-9_-]{22}$/.test(raw)){
       const bytes=atob(raw.replaceAll("-","+").replaceAll("_","/")+"==");
       text=Array.from(bytes,c=>c.charCodeAt(0).toString(16).padStart(2,"0")).join("");
-      if(base64url(text)!==raw)return status(t[19],true);
+      if(base64url(text)!==raw)return null;
     }
     if(text.startsWith("urn:uuid:"))text=text.slice(9);
     else if(text.startsWith("{")&&text.endsWith("}"))text=text.slice(1,-1);
     else if(/^[a-f0-9]{32}$/.test(text))text=format(text,"standard");
-    if(!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(text))return status(t[19],true);
+    if(!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(text))return null;
     const hex=text.replaceAll("-","");
     const version=/^0+$/.test(hex)?"nil":/^f+$/.test(hex)?"max":"v"+hex[12];
-    if(version.startsWith("v")&&(!/[1-8]/.test(hex[12])||!/[89ab]/.test(hex[16])))return status(t[19],true);
+    if(version.startsWith("v")&&(!/[1-8]/.test(hex[12])||!/[89ab]/.test(hex[16])))return null;
+    return {hex,version};
+  }
+  function inspect(){
+    reset();
+    const parsed=parse(input.value.trim());
+    if(!parsed)return status(t[19],true);
+    const {hex,version}=parsed;
     row(t[3],version);
     if(version==="v1"||version==="v6"){
       // 用固定寬度的十六進位欄位重排時間，保留時鐘序號及節點。
@@ -103,23 +142,63 @@
     formats.forEach((style,i)=>row(t[9+i],format(hex,style)));
     row("GUID-LE","guid-le:"+guid(hex),true);
     row("Base64URL",base64url(hex),true);
+    row("{GUID}",format(hex,"braced"),true);
+    row(decimalLabel,format(hex,"decimal"),true);
   }
-  function show(){
+  function show(){display(batch,$("format").value)}
+  function display(values,style,lines){
     reset();
-    const ids=batch.map(hex=>format(hex,$("format").value));
-    ids.forEach((id,i)=>row(String(i+1),id,true));
+    const ids=values.map(hex=>format(hex,style));
+    ids.forEach((id,i)=>row(lines?lines[i].join(", "):String(i+1),id,true));
     $("copyAll").disabled=!ids.length;
     $("copyAll").onclick=()=>copy(ids.join("\n"));
-    if(ids.length)status(t[4]+" · "+ids.length);
+    if(ids.length)status(t[4]+" · "+ids.length+(lines?" · "+filters[5]:""));
+    else if(lines)status(filters[6]);
     rows.scrollTop=0;
   }
-  function mode(check){
+  const source=$("source");
+  function convert(){
     reset();
-    $("generate").setAttribute("aria-pressed",String(!check));
+    const lines=source.value.replace(/\n$/,"").split("\n");
+    if(!source.value||lines.length>100||new TextEncoder().encode(source.value).length>8192)
+      return status(ui[3],true);
+    const values=[];
+    let start=0;
+    for(const line of lines){
+      const parsed=parse(line.trim());
+      if(!parsed){
+        source.focus();
+        source.setSelectionRange(start,start+line.length);
+        return status(ui[4].replace("{n}",values.length+1),true);
+      }
+      values.push(parsed.hex);
+      start+=line.length+1;
+    }
+    const mode=$("filter").value;
+    if(mode==="all")return display(values,$("target").value);
+    const groups=new Map();
+    values.forEach((hex,i)=>{
+      if(!groups.has(hex))groups.set(hex,[]);
+      groups.get(hex).push(i+1);
+    });
+    const selected=[...groups].filter(([,lines])=>mode==="unique"||
+      (mode==="duplicates"?lines.length>1:lines.length===1));
+    display(selected.map(([hex])=>hex),$("target").value,selected.map(([,lines])=>lines));
+  }
+  $("converter").onsubmit=e=>{e.preventDefault();convert()};
+  $("filter").onchange=$("target").onchange=()=>{if(source.value)convert()};
+  source.oninput=reset;
+  $("convert").onclick=()=>mode(false,true);
+  function mode(check,convertMode=false){
+    reset();
+    $("generate").setAttribute("aria-pressed",String(!check&&!convertMode));
     $("inspect").setAttribute("aria-pressed",String(check));
-    $("generator").hidden=$("copyAll").hidden=check;
+    $("convert").setAttribute("aria-pressed",String(convertMode));
+    $("converter").hidden=!convertMode;
+    $("generator").hidden=check||convertMode;
+    $("copyAll").hidden=check;
     $("single").hidden=!check;rows.classList.toggle("details",check);
-    if(check)input.focus();else show();
+    if(check)input.focus();else if(convertMode){source.focus();if(source.value)convert()}else show();
   }
   function generate(){
     if(!$("batch").reportValidity())return;

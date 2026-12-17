@@ -2,6 +2,7 @@
 mod base58;
 mod base85;
 mod hexdump;
+mod subject;
 mod quoted_printable;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{
@@ -12,7 +13,7 @@ use serde_json::json;
 use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.codec";
-pub(crate) const FORMATS: [&str; 28] = [
+pub(crate) const FORMATS: [&str; 29] = [
     "utf8",
     "base64",
     "base64url",
@@ -41,14 +42,16 @@ pub(crate) const FORMATS: [&str; 28] = [
     "quoted-printable",
     "utf16le-hex",
     "utf16be-hex",
+    "mime-subject",
 ];
 const LIMIT: usize = 1 << 20;
 const HELP: &str = "agenticos --codec 來源格式 目標格式 [檔案|-]
 utf8-lf、utf8-crlf、utf8-cr 將混合換行統一成指定格式，保留末尾換行狀態。
-可用格式為 utf8、utf8-lf、utf8-crlf、utf8-cr、base64、base64url、base32、base32hex、base58、ascii85、base85、z85、hex、url、form、json-string、xml-text、codepoints、unicode-escape、binary、octal、json-bytes、hex-array、hex-escape、hexdump、quoted-printable、utf16le-hex、utf16be-hex 和 raw。
+可用格式為 utf8、utf8-lf、utf8-crlf、utf8-cr、base64、base64url、base32、base32hex、base58、ascii85、base85、z85、hex、url、form、json-string、xml-text、codepoints、unicode-escape、binary、octal、json-bytes、hex-array、hex-escape、hexdump、quoted-printable、utf16le-hex、utf16be-hex、mime-subject 和 raw。
 utf16le-hex 和 utf16be-hex 用十六進位表示 UTF-16。命令列另支援 utf16le、utf16be 直接讀寫二進位檔，保留原有 BOM。
 base58 使用 Bitcoin 字母表，最多 4096 位元組，保留前置零。
 z85 使用 ZeroMQ 字母表，每 4 位元組對應 5 個字元，不自動補齊。
+mime-subject 可解讀 UTF-8 / US-ASCII 郵件主旨的 B 或 Q 編碼，輸出 UTF-8 B 編碼。
 quoted-printable 適用於 MIME 郵件本文，保留原始位元組，長行以等號和 CRLF 折行。
 hexdump 採用 hexdump -Cv 格式，包含位移、ASCII 預覽與末行總長。
 binary 每組八位，octal 每組三位。json-bytes 使用 [0,255]，hex-array 使用 {0x00,0xFF}，hex-escape 使用連續的 \\x00\\xFF。
@@ -58,7 +61,7 @@ Base32 和 Base32hex 接受大小寫，須保留等號填補。url 代表單一 
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(&json!({
-        "format":1,"revision":12,"id":ID,"category":"development",
+        "format":1,"revision":13,"id":ID,"category":"development",
         "name":{"en":"Data Converter","zh-TW":"編解碼工具","ja":"データ変換","ko":"데이터 변환"},
         "fields":[],"actions":[],
         "view":{"type":"web","html":include_str!("../apps/codec/index.html"),"script":concat!(include_str!("../apps/codec/base32.js"), "\n", include_str!("../apps/codec/base58.js"), "\n", include_str!("../apps/codec/base85.js"), "\n", include_str!("../apps/codec/codec.js"))}
@@ -424,6 +427,7 @@ pub(crate) fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
         "ascii85" | "base85" | "z85" => base85::decode(input, from)?,
         "base58" => base58::decode(input)?,
         "hexdump" => hexdump::decode(input)?,
+        "mime-subject" => subject::decode(input)?,
         "quoted-printable" => quoted_printable::decode(input)?,
         "utf8-lf" | "utf8-crlf" | "utf8-cr" => normalize_lines(input, from)?,
         "xml-text" => xml_text(input, false)?,
@@ -483,6 +487,7 @@ pub(crate) fn convert(input: &[u8], from: &str, to: &str) -> Result<Vec<u8>> {
         "ascii85" | "base85" | "z85" => base85::encode(&bytes, to),
         "base58" => base58::encode(&bytes),
         "hexdump" => Ok(hexdump::encode(&bytes)),
+        "mime-subject" => subject::encode(&bytes),
         "quoted-printable" => Ok(quoted_printable::encode(&bytes)),
         "utf8-lf" | "utf8-crlf" | "utf8-cr" => normalize_lines(&bytes, to),
         "xml-text" => xml_text(&bytes, true),

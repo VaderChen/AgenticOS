@@ -36,16 +36,23 @@ impl PlacementReceipt {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FocusReceipt {
-    pub tab_id: u32,
+    pub tab_id: Value,
     pub pane: String,
     pub outcome: PlacementOutcome,
 }
 
 impl FocusReceipt {
+    pub fn target(id: &str) -> Option<Value> {
+        match id {
+            "first" | "last" | "next" | "previous" => Some(json!(id)),
+            _ => id.parse::<u32>().ok().filter(|n| *n > 0 && n.to_string() == id).map(|n| json!(n)),
+        }
+    }
+
     pub(crate) fn checked_result(input: &[u8], id: &str, pane: &str) -> Value {
         let outcome = serde_json::from_slice::<Self>(input)
             .ok()
-            .filter(|r| r.tab_id.to_string() == id && r.pane == pane)
+            .filter(|r| Self::target(id).as_ref() == Some(&r.tab_id) && r.pane == pane)
             .map_or(PlacementOutcome::OutcomeUnknown, |r| r.outcome);
         outcome.result(json!({"tab_id":id, "pane":pane}))
     }

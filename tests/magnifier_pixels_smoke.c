@@ -37,6 +37,36 @@ static void upload(unsigned bytes, unsigned width, unsigned height, bool reverse
   shared = NULL;
 }
 
+/* 尾列緊貼保護頁，任何超讀或越界寫入都會使測試失敗。 */
+static void guarded_rows(void) {
+  size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  assert(page >= 1024 && page <= 1024*1024);
+  uint8_t *mem = mmap(NULL,4*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+  assert(mem != MAP_FAILED);
+  assert(!mprotect(mem+page,page,PROT_NONE));
+  assert(!mprotect(mem+3*page,page,PROT_NONE));
+  for (size_t i=0;i<page;i++) mem[i]=(uint8_t)(i*179+(i>>3));
+  for (unsigned bytes=2;bytes<=3;bytes++) for (unsigned swap=0;swap<2;swap++) {
+    for (unsigned width=1;width<=129;width++) {
+      const uint8_t *src = mem+page-width*bytes;
+      uint32_t *dest = (uint32_t *)(mem+3*page)-width;
+      dest[-1]=0x13579bdf;
+      if (bytes==2) graphics_expand_panel_565(dest,src,width,swap);
+      else graphics_expand_panel_24(dest,src,width,swap);
+      assert(dest[-1]==0x13579bdf);
+      for (unsigned x=0;x<width;x++) {
+        uint32_t pixel=0;
+        memcpy(&pixel,src+x*bytes,bytes);
+        unsigned high=bytes==2?181:264, mid=bytes==2?86:136, low=bytes==2?5:8;
+        uint32_t expected=expand_channel(pixel,swap?low:high)<<16 |
+                          expand_channel(pixel,mid)<<8 | expand_channel(pixel,swap?high:low);
+        assert(dest[x]==expected);
+      }
+    }
+  }
+  assert(!munmap(mem,4*page));
+}
+
 static void zoom(unsigned bytes,unsigned sw,unsigned sh,unsigned dw,unsigned dh) {
   uint8_t input[411*70], actual[411*70], expected[411*70], scratch[411];
   assert(dw*bytes<411 && sw<=dw && sh<=dh && dh<=70);
@@ -52,9 +82,10 @@ static void zoom(unsigned bytes,unsigned sw,unsigned sh,unsigned dw,unsigned dh)
 }
 
 int main(void) {
+  guarded_rows();
   for (unsigned swap=0; swap<2; ++swap) {
     upload(2,256,256,swap);
-    for (unsigned w=1; w<=67; ++w) upload(3,w,7,swap);
+    for (unsigned w=1; w<=67; ++w) { upload(2,w,7,swap); upload(3,w,7,swap); }
   }
   for (unsigned bytes=1; bytes<=4; ++bytes) {
     zoom(bytes,1,1,8,8);
@@ -62,5 +93,5 @@ int main(void) {
     zoom(bytes,31,22,94,67);
     zoom(bytes,25,17,100,68);
   }
-  puts("RGB565 全色域、24 位元尾列、反向色序、非整數放大及無暫存路徑逐位元組相符");
+  puts("保護頁尾列、RGB565 全色域、24 位元尾列、反向色序、非整數放大及無暫存路徑逐位元組相符");
 }

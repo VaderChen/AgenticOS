@@ -1,8 +1,16 @@
 //! 封存內容在同一掛載點準備完成，最後才公開檔名。
 #[path = "archive/tar_format.rs"]
 mod tar_format;
+#[path = "archive/preview.rs"]
+mod preview;
+pub(super) use preview::preview;
 #[path = "archive/verify.rs"]
 mod verify;
+#[path = "archive/seven.rs"]
+mod seven;
+#[path = "archive/edit.rs"]
+mod edit;
+pub(super) use edit::edit;
 pub(super) use verify::verify;
 
 use super::{
@@ -51,6 +59,7 @@ fn zip_error(error: ZipError) -> io::Error {
 #[derive(Clone, Copy)]
 enum Format {
     Zip,
+    Seven,
     Tar,
     CompressedTar(Compression),
 }
@@ -60,6 +69,12 @@ fn format_and_suffix(name: &OsStr) -> Option<(Format, usize)> {
     [
         (Format::Zip, b".zip".as_slice()),
         (Format::Tar, b".tar"),
+        (Format::Seven, b".7z"),
+        (Format::CompressedTar(Compression::Xz), b".tar.xz"),
+        (Format::CompressedTar(Compression::Xz), b".txz"),
+        (Format::CompressedTar(Compression::Bzip), b".tar.bz2"),
+        (Format::CompressedTar(Compression::Bzip), b".tbz"),
+        (Format::CompressedTar(Compression::Bzip), b".tbz2"),
         (Format::CompressedTar(Compression::Gzip), b".tar.gz"),
         (Format::CompressedTar(Compression::Gzip), b".tgz"),
         (Format::CompressedTar(Compression::Zstandard), b".tar.zst"),
@@ -119,14 +134,15 @@ fn verify_revision(dir: &OwnedFd, name: &OsStr, file: &File, expected: &str) -> 
     Ok(())
 }
 
-pub(super) enum Listing {
+pub(super) enum Listing<'a> {
+    Search(&'a str),
     Legacy,
     Desktop,
     Json,
 }
 
 pub(super) fn listing(
-    path: &Path, first: usize, expected: Option<&str>, output: Listing, out: &mut impl Write,
+    path: &Path, first: usize, expected: Option<&str>, output: Listing<'_>, out: &mut impl Write,
 ) -> io::Result<()> {
     let (dir, name) = open_parent(path)?;
     let file = open_archive(&dir, name)?;
@@ -135,16 +151,22 @@ pub(super) fn listing(
         return Err(ErrorKind::StaleNetworkFileHandle.into());
     }
     let (format, _) = format_and_suffix(name).unwrap_or((Format::Zip, name.len()));
+    let query = match output {
+        Listing::Search(value) if !value.is_empty() && value.len() <= 1024 => value.to_lowercase(),
+        Listing::Search(_) => return Err(ErrorKind::InvalidInput.into()),
+        _ => String::new(),
+    };
     let (start, total, entries) = match format {
-        Format::Zip => zip_listing(file.try_clone()?, first)?,
-        Format::Tar => tar_format::listing(file.try_clone()?, first)?,
-        Format::CompressedTar(compression) => tar_format::listing_compressed(file.try_clone()?, first, compression)?,
+        Format::Seven => seven::listing(file.try_clone()?, first, &query)?,
+        Format::Zip => zip_listing(file.try_clone()?, first, &query)?,
+        Format::Tar => tar_format::listing(file.try_clone()?, first, &query)?,
+        Format::CompressedTar(compression) => tar_format::listing_compressed(file.try_clone()?, first, compression, &query)?,
     };
     verify_revision(&dir, name, &file, &version)?;
-    if matches!(output, Listing::Json) {
+    if matches!(output, Listing::Json | Listing::Search(_)) {
         let end = start + entries.len();
         serde_json::to_writer(&mut *out, &serde_json::json!({
-            "start": start, "total": total, "revision": version,
+            "name": label(name), "start": start, "total": total, "revision": version,
             "next_start": (end < total).then_some(end), "entries": entries,
         }))?;
         return writeln!(out);
@@ -184,12 +206,31 @@ fn listing_row(index: usize, kind: char, name: &OsStr, size: u64, compressed_siz
     Member { index, kind, name, name_truncated, size, compressed_size }
 }
 
-fn zip_listing(file: File, first: usize) -> io::Result<MemberPage> {
+fn zip_listing(file: File, first: usize, query: &str) -> io::Result<MemberPage> {
     let mut archive = zip_reader(file)?;
-    let total = archive.len();
+    // 搜尋只保存這一頁的原始索引，解壓時仍依封存檔順序尋址。
+    let mut total = archive.len();
+    let mut indices = Vec::with_capacity(PAGE);
+    if query.is_empty() {
+        let start = first.min(total.saturating_sub(1));
+        indices.extend(start..total.min(start + PAGE));
+    } else {
+        total = 0;
+        let mut last = None;
+        for i in 0..archive.len() {
+            // 僅查中央目錄，避免逐檔跳讀本機標頭。
+            let name = archive.name_for_index(i).ok_or(ErrorKind::InvalidData)?;
+            if name.to_lowercase().contains(query) {
+                if total >= first && indices.len() < PAGE { indices.push(i); }
+                last = Some(i);
+                total += 1;
+            }
+        }
+        if indices.is_empty() { indices.extend(last); }
+    }
     let first = first.min(total.saturating_sub(1));
     let mut page = Vec::new();
-    for i in first..total.min(first + PAGE) {
+    for i in indices {
         let item = archive.by_index_raw(i).map_err(zip_error)?;
         let kind = if item.is_symlink() {
             'l'
@@ -519,6 +560,7 @@ fn entry_path(name: &OsStr) -> io::Result<PathBuf> {
 }
 
 struct Extraction {
+    pending: Option<std::collections::BTreeSet<usize>>,
     root: PathBuf,
     remaining: u64,
     links: Vec<(PathBuf, OsString)>,
@@ -527,6 +569,11 @@ struct Extraction {
 }
 
 impl Extraction {
+    // 多選沿用整包解壓的暫存區，所有索引成功後才發布。
+    fn include(&mut self, index: usize) -> bool {
+        self.pending.as_mut().is_none_or(|set| set.remove(&index))
+    }
+
     fn directory(&mut self, name: &Path, modified: Option<SystemTime>) -> io::Result<()> {
         let target = self.root.join(name);
         create_dir_all(&target)?;
@@ -704,7 +751,11 @@ fn unpack_zip_member(
 fn unpack_zip(file: File, result: &mut Extraction) -> io::Result<()> {
     let mut archive = zip_reader(file)?;
     for i in 0..archive.len() {
+        if !result.include(i) { continue; }
         let mut item = archive.by_index(i).map_err(zip_error)?;
+        if result.pending.is_some() && (item.is_dir() || item.is_symlink()) {
+            return Err(ErrorKind::Unsupported.into());
+        }
         let safe = entry_path(OsStr::new(item.name()))?;
         if item.is_dir() && !item.is_symlink() {
             result.directory(&safe, unpack_time(item.last_modified()))?;
@@ -738,8 +789,9 @@ fn unpack_zip(file: File, result: &mut Extraction) -> io::Result<()> {
 }
 
 fn unpack_to(
-    path: &Path, member: Option<usize>, expected: Option<&str>, ui: bool, out: &mut impl Write,
+    path: &Path, indices: &[usize], expected: Option<&str>, destination: Option<&Path>, ui: bool, out: &mut impl Write,
 ) -> io::Result<(char, OsString)> {
+    let member = if let [i] = indices { Some(*i) } else { None };
     let mut progress = member.map(|_| Progress::start(out, ui, 1)).transpose()?;
     if let Some(progress) = &mut progress {
         progress.observe(Event::Checkpoint)?;
@@ -757,7 +809,10 @@ fn unpack_to(
     if expected.is_some_and(|expected| expected != version) {
         return Err(ErrorKind::StaleNetworkFileHandle.into());
     }
-    let available = fs::fstatvfs(&dir)?;
+    // 暫存與發布都綁定在使用者選取的目的資料夾，來源仍以原始目錄檢查版本。
+    let target = destination.map(open_dir).transpose()?;
+    let output = target.as_ref().unwrap_or(&dir);
+    let available = fs::fstatvfs(output)?;
     let remaining = if available.f_blocks == 0 || available.f_frsize == 0 {
         u64::MAX
     } else {
@@ -765,9 +820,10 @@ fn unpack_to(
     };
     let stage = tempfile::Builder::new()
         .prefix(".agenticos-archive-")
-        .tempdir_in(fd_path(&dir))?;
+        .tempdir_in(fd_path(output))?;
     let stage_fd = open_dir(stage.path())?;
     let mut result = Extraction {
+        pending: (indices.len() > 1).then(|| indices.iter().copied().collect()),
         root: stage.path().join("item"),
         remaining,
         links: Vec::new(),
@@ -778,6 +834,7 @@ fn unpack_to(
     let input = file.try_clone()?;
     if let (Some(index), Some(progress)) = (member, &mut progress) {
         let extracted = match format {
+            Format::Seven => seven::unpack(input, &mut result, Some((index, progress))),
             Format::Zip => unpack_zip_member(input, index, &mut result, progress),
             Format::Tar => tar_format::unpack_member(input, index, &mut result, progress),
             Format::CompressedTar(compression) => {
@@ -788,6 +845,7 @@ fn unpack_to(
         extracted?;
     } else {
         match format {
+            Format::Seven => seven::unpack(input, &mut result, None)?,
             Format::Zip => unpack_zip(input, &mut result)?,
             Format::Tar => tar_format::unpack(input, &mut result)?,
             Format::CompressedTar(compression) => tar_format::unpack_compressed(input, &mut result, compression)?,
@@ -797,7 +855,31 @@ fn unpack_to(
     if let Some(progress) = &mut progress {
         progress.observe(Event::Checkpoint)?;
     }
-    result.publish(&stage_fd, &dir, base)
+    if result.pending.as_ref().is_some_and(|set| !set.is_empty()) {
+        return Err(ErrorKind::NotFound.into());
+    }
+    result.publish(&stage_fd, output, base)
+}
+
+pub(super) fn extract_to(path: &Path, expected: &str, selection: &OsStr, destination: &Path, out: &mut impl Write) -> io::Result<()> {
+    let indices = if selection == "all" { Vec::new() } else { selection_indices(selection)? };
+    let (_, name) = unpack_to(path, &indices, Some(expected), Some(destination), false, out)?;
+    out.write_all(destination.join(name).as_os_str().as_bytes())?;
+    writeln!(out)
+}
+
+fn selection_indices(selection: &OsStr) -> io::Result<Vec<usize>> {
+    let mut indices = Vec::new();
+    {
+        for part in selection.to_str().ok_or(ErrorKind::InvalidInput)?.split(',') {
+            let index = part.parse::<usize>().map_err(|_| ErrorKind::InvalidInput)?;
+            if indices.len() >= 64 || index >= MAX_ENTRIES || indices.contains(&index) {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            indices.push(index);
+        }
+    }
+    Ok(indices)
 }
 
 fn report_extraction(path: &Path, saved: (char, OsString), ui: bool, out: &mut impl Write) -> io::Result<()> {
@@ -809,7 +891,7 @@ fn report_extraction(path: &Path, saved: (char, OsString), ui: bool, out: &mut i
 }
 
 pub(super) fn unpack(path: &Path, expected: Option<&str>, ui: bool, out: &mut impl Write) -> io::Result<()> {
-    let saved = unpack_to(path, None, expected, ui, out)?;
+    let saved = unpack_to(path, &[], expected, None, ui, out)?;
     report_extraction(path, saved, ui, out)
 }
 
@@ -819,7 +901,7 @@ pub(super) fn unpack_member(
     if index >= MAX_ENTRIES {
         return Err(ErrorKind::InvalidInput.into());
     }
-    let saved = unpack_to(path, Some(index), Some(expected), ui, out)?;
+    let saved = unpack_to(path, &[index], Some(expected), None, ui, out)?;
     report_extraction(path, saved, ui, out)
 }
 

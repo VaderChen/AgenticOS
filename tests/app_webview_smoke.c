@@ -38,6 +38,11 @@ const Hardware hal = {.millis = now};
 uint64_t memory_pages(bool available) { (void)available; return 0; }
 void desktop_invalidate(void) { invalidations++; }
 void wallpaper_video_yield_dma(bool webview) { (void)webview; }
+bool app_document_archive_drop(unsigned slot,const char *const *paths,size_t count,bool commit) {
+  (void)slot;(void)paths;(void)count;(void)commit;
+  assert(!"非壓縮檔測試不可新增檔案");
+  return false;
+}
 void app_document_bind(unsigned slot) { (void)slot; }
 void set_status(const char *id) { (void)id; }
 void app_document_poll(void) {}
@@ -52,6 +57,19 @@ void file_picker_open(enum WinId owner,const char *directory,const char *extensi
   office_choice_context = context;
 }
 static int regex_requests,calendar_copies,rea_requests;
+static int archive_requests,archive_launches;
+bool files_open_preview(const char *path) { (void)path; assert(false); return false; }
+void app_document_archive_request(unsigned id,const char *request,const char *path) {
+  assert(!strcmp(request,"selected") && path && !strcmp(path,"/example.zip"));
+  archive_requests++;
+  webview_editor_reply(id,"{}");
+}
+static int uart_requests;
+void app_document_uart_request(unsigned id,const char *request) {
+  assert(!strcmp(request,"{}"));
+  uart_requests++;
+  webview_editor_reply(id,"{}");
+}
 void app_document_rea_request(unsigned id,const char *request) {
   assert(!strcmp(request,"hex\n{}"));
   rea_requests++;
@@ -145,7 +163,8 @@ void files_open_image(const char *path) {
 }
 void send_frame(char kind, const char *text) {
   if (kind == APP_DOCUMENT_FRAME) {
-    if (!strcmp(text,"paint-open")) ++image_launches;
+    if (!strcmp(text,"archive-open")) ++archive_launches;
+    else if (!strcmp(text,"paint-open")) ++image_launches;
     else if (!strcmp(text,"table-open")) ++table_launches;
     else if (!strcmp(text,"spreadsheet-open")) ++spreadsheet_launches;
     else if (!strcmp(text,"office-open")) ++office_launches;
@@ -329,7 +348,7 @@ static void check_editor(void) {
   assert(document_launches == 2);
   app_view_message('o',"Document Editor");
   app_view_message(APP_DOCUMENT_FRAME,"+");
-  int peer = open_app(WEB_KEY_CONTROL_SUPPORT|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT|WEB_POINTER_HOVER_SUPPORT);
+  int peer = open_app(WEB_DROP_TEXT_SUPPORT|WEB_KEY_CONTROL_SUPPORT|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT|WEB_POINTER_HOVER_SUPPORT);
   expect(peer,WEB_EDITOR_OPEN);
   assert(!app_view_open_document("/busy.md"));
   const struct WebPacket selected = {WEB_EDITOR_REQUEST,7,0,8};
@@ -341,6 +360,11 @@ static void check_editor(void) {
   deliver(peer,&frame,sizeof frame);
   deliver(peer,pixels,sizeof pixels);
   expect(peer,WEB_ACK);
+  assert(app_view_share_text(WIN_CONTENT,1,2,"中文",false));
+  expect_quiet(peer);
+  assert(app_view_share_text(WIN_CONTENT,1,2,"中文",true));
+  struct WebPacket drop=expect(peer,WEB_DROP_TEXT);
+  assert(drop.x==1 && drop.y==2 && drop.bytes==strlen("中文"));
   app_view_hover(3,37,true);
   struct WebPacket hover = expect(peer,WEB_POINTER_HOVER);
   assert(hover.x==1 && hover.y==1);
@@ -564,11 +588,23 @@ static void check_spreadsheet_editor(void) {
 }
 
 static void check_app_permissions(void) {
+  assert(app_view_open_archive("/example.zip") && archive_launches==1);
+  app_view_message('o',"Archive");
+  app_view_message(APP_DOCUMENT_FRAME,"archive");
+  int archive_peer=open_app(WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT);
+  app_view_poll();
+  expect(archive_peer,WEB_EDITOR_OPEN);
+  const struct WebPacket archive_request={WEB_EDITOR_REQUEST,7,0,8};
+  deliver(archive_peer,&archive_request,sizeof archive_request);
+  deliver(archive_peer,"selected",8);
+  assert(expect(archive_peer,WEB_EDITOR_REPLY).x==7 && archive_requests==1);
+  app_view_close();
+  close(archive_peer);
   struct { const char *role, *request; } pages[] = {
     {"","mail-lock"}, {"paint","image-open"}, {"mail","mail-lock"},
     {"calendar","clip\nmeeting"},
     {"copy-only","regex\n{}"}, {"regex","mail-lock"}, {"regex","regex\n{}"},
-    {"copy-only","hex\n{}"}, {"rea","hex\n{}"},
+    {"copy-only","hex\n{}"}, {"rea","hex\n{}"}, {"copy-only","{}"}, {"uart","{}"},
   };
   for (size_t i = 0; i < sizeof pages/sizeof *pages; ++i) {
     app_view_message('o',"Workbench");
@@ -581,7 +617,8 @@ static void check_app_permissions(void) {
     assert(image_requests == (i >= 1) && mail_requests == (i >= 2));
     assert(calendar_copies == (i>=3));
     assert(regex_requests == (i >= 6));
-    assert(rea_requests == (i == 8));
+    assert(rea_requests == (i >= 8));
+    assert(uart_requests == (i == 10));
     app_view_close();
     close(peer);
   }
@@ -591,7 +628,7 @@ static void check_office_editor(void) {
   assert(app_view_open_office("/first.pptx") && slide_launches == 1);
   app_view_message('o',"Office Documents");
   app_view_message(APP_DOCUMENT_FRAME,"slides");
-  int peer = open_app(WEB_SLIDE_BOOKMARK_SUPPORT|WEB_SLIDE_REDO_SUPPORT|WEB_SLIDE_SHUFFLE_SUPPORT|WEB_SLIDE_HISTORY_SUPPORT|WEB_SLIDE_HIGHLIGHT_SUPPORT|WEB_SLIDE_COLOR_SUPPORT|WEB_SLIDE_INK_SUPPORT|WEB_SLIDE_POINTER_SUPPORT|WEB_SLIDE_RANGE_SUPPORT|WEB_SLIDE_JUMP_SUPPORT|WEB_SLIDE_SUPPORT|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT|WEB_KEY_CONTROL_SUPPORT);
+  int peer = open_app(WEB_SLIDE_REVERSE_SUPPORT|WEB_SLIDE_BOOKMARK_SUPPORT|WEB_SLIDE_REDO_SUPPORT|WEB_SLIDE_SHUFFLE_SUPPORT|WEB_SLIDE_HISTORY_SUPPORT|WEB_SLIDE_HIGHLIGHT_SUPPORT|WEB_SLIDE_COLOR_SUPPORT|WEB_SLIDE_INK_SUPPORT|WEB_SLIDE_POINTER_SUPPORT|WEB_SLIDE_RANGE_SUPPORT|WEB_SLIDE_JUMP_SUPPORT|WEB_SLIDE_SUPPORT|WEB_EDITOR_SUPPORT|WEB_EDITOR_OPEN_SUPPORT|WEB_KEY_CONTROL_SUPPORT);
   expect(peer,WEB_EDITOR_OPEN);
   struct WebPacket packet = {WEB_EDITOR_REQUEST,7,0,8};
   deliver(peer,&packet,sizeof packet);
@@ -625,6 +662,11 @@ static void check_office_editor(void) {
   assert(wc->allow_slide_shuffle && !strcmp(web_slide_action(35),"shuffle"));
   assert(wc->allow_slide_redo && !strcmp(web_slide_action(37),"redoink"));
   assert(wc->allow_slide_bookmark && !strcmp(web_slide_action(38),"bookmark"));
+  assert(wc->allow_slide_reverse && !strcmp(web_slide_action(42),"reverse"));
+  wc->allow_slide_reverse=false;
+  assert(!app_view_slide_action("reverse"));
+  expect_quiet(peer);
+  wc->allow_slide_reverse=true;
   wc->allow_slide_bookmark=false;
   for(unsigned i=38;i<42;++i) assert(!app_view_slide_action(web_slide_action(i)));
   expect_quiet(peer);

@@ -1,5 +1,5 @@
 //! 多人代墊與加權分帳。所有金額以最小單位的整數處理。
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -14,6 +14,9 @@ struct Bill {
     #[serde(default)]
     reduce_transfers: bool,
     coordinator: Option<String>,
+    statement_for: Option<String>,
+    #[serde(default)]
+    include_tsv: bool,
     #[serde(default)]
     groups: Vec<Group>,
     #[serde(default)]
@@ -25,6 +28,7 @@ struct Bill {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Expense {
+    refund: Option<String>,
     name: String,
     payer: String,
     beneficiary: Option<String>,
@@ -157,6 +161,27 @@ fn allocate(cost: i64, weights: &[i64]) -> Vec<i64> {
     parts
 }
 
+// 使用已依對帳單範圍篩選的結果，避免匯出其他成員的交易。
+fn attach_tables(result: &mut Value, table: Option<String>, zero: &str) -> Result<()> {
+    let Some(table) = table else { return Ok(()) };
+    use std::fmt::Write;
+    let mut ledger = String::from("from\tto\tpaid\tpending");
+    for key in ["payments", "transfers"] {
+        if let Some(entries) = result[key].as_array() {
+            for entry in entries {
+                let amount = entry["amount"].as_str().context("轉帳金額格式錯誤")?;
+                let (paid, pending) = if key == "payments" { (amount, zero) } else { (zero, amount) };
+                write!(ledger, "\n'{}\t'{}\t{}\t{}",
+                    entry["from"].as_str().context("缺少付款人")?,
+                    entry["to"].as_str().context("缺少收款人")?, paid, pending)?;
+            }
+        }
+    }
+    result["tsv"] = Value::String(table);
+    result["ledger_tsv"] = Value::String(ledger);
+    Ok(())
+}
+
 pub(crate) fn calculate(input: &str) -> Result<Value> {
     ensure!(input.len() <= 16384, "分帳資料過長");
     let Bill {
@@ -167,6 +192,8 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
         payments,
         reduce_transfers,
         coordinator,
+        statement_for,
+        include_tsv,
     } = serde_json::from_str(input)?;
     ensure!(
         matches!(decimals, 0 | 2) && (2..=32).contains(&people.len()),
@@ -202,6 +229,9 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
             .ok_or_else(|| anyhow::anyhow!("代墊人須在名單內"))?;
         let value = amount(&expense.amount, decimals)?;
         ensure!(value > 0, "代墊金額須為正數");
+        let refund = amount(expense.refund.as_deref().unwrap_or("0"), decimals)?;
+        ensure!(refund <= value, "退款不能超過該筆代墊金額");
+        let value = value - refund;
         amounts[payer] += value;
         let beneficiary = expense.beneficiary.as_deref().map(|person| {
             names.get(person.trim()).copied()
@@ -210,7 +240,7 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
         if let Some(i) = beneficiary {
             personal[i] += value;
         }
-        receipts.push((name.to_owned(), payer, value, beneficiary));
+        receipts.push((name.to_owned(), payer, value, beneficiary, refund));
     }
     let sum: i64 = weights.iter().sum();
     ensure!(groups.len() <= 32, "分組費用最多 32 筆");
@@ -299,6 +329,9 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
     let has_personal = people.iter().any(|person| person.personal.is_some())
         || receipts.iter().any(|entry| entry.3.is_some());
     let mut rows = Vec::new();
+    let mut table = include_tsv.then(|| {
+        String::from("name\tshares\tpaid\tpersonal\tgrouped\tshared\towed\tnet_sent\tbalance")
+    });
     for (i, p) in people.iter().enumerate() {
         let portion = owed[i];
         owed[i] += personal[i] + grouped[i];
@@ -321,6 +354,17 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
         }
         if has_personal || group_total > 0 {
             row["shared"] = json!(money(portion));
+        }
+        if let Some(tsv) = &mut table {
+            if statement_for.as_ref().is_none_or(|name| name.trim() == p.name) {
+                // 姓名一律以文字輸入，避免試算表執行公式或省略前導零。
+                use std::fmt::Write;
+                write!(
+                    tsv, "\n'{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    p.name, weights[i], money(amounts[i]), money(personal[i]), money(grouped[i]),
+                    money(portion), money(owed[i]), money(sent[i]), money(net)
+                )?;
+            }
         }
         rows.push(row);
     }
@@ -360,13 +404,30 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
     let transfers: Vec<_> = plan.iter().map(|&(i, j, payment)| {
         json!({"from":people[i].name,"to":people[j].name,"amount":money(payment)})
     }).collect();
+    // 先完成全員結算，再擷取個人明細。收付人即使餘額為零也可能仍有兩筆待辦。
+    if let Some(name) = statement_for {
+        let name = name.trim();
+        let &index = names.get(name).ok_or_else(|| anyhow::anyhow!("對帳單須指定名單中的成員"))?;
+        let related = |entry: &Value| entry["from"] == name || entry["to"] == name;
+        let mut result = json!({
+            "person": rows[index],
+            "payments": history.iter().filter(|entry| related(entry)).collect::<Vec<_>>(),
+            "transfers": transfers.iter().filter(|entry| related(entry)).collect::<Vec<_>>()
+        });
+        attach_tables(&mut result, table, if decimals == 0 { "0" } else { "0.00" })?;
+        return Ok(result);
+    }
     let mut result = json!({"total":money(total),"people":rows,"transfers":transfers});
     if let Some(hub) = coordinator {
         result["coordinator"] = json!(people[hub].name);
     }
     if !receipts.is_empty() {
-        result["expenses"] = Value::Array(receipts.into_iter().map(|(name, payer, value, beneficiary)| {
+        result["expenses"] = Value::Array(receipts.into_iter().map(|(name, payer, value, beneficiary, refund)| {
             let mut row = json!({"name":name,"payer":people[payer].name,"amount":money(value)});
+            if refund > 0 {
+                row["gross"] = json!(money(value + refund));
+                row["refund"] = json!(money(refund));
+            }
             if let Some(i) = beneficiary {
                 row["beneficiary"] = json!(people[i].name);
             }
@@ -376,6 +437,7 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
     if !history.is_empty() {
         result["payments"] = Value::Array(history);
     }
+    attach_tables(&mut result, table, if decimals == 0 { "0" } else { "0.00" })?;
     if reduce_transfers {
         result["settlement"] = json!({"original":original,"count":plan.len(),
             "optimal":exact || plan.len()==lower_bound});
@@ -404,6 +466,8 @@ pub fn cli(args: &[String]) -> Result<()> {
     if matches!(args, [flag] if flag=="--help" || flag=="-h") {
         println!(
             r#"agenticos --split-bill [JSON|-]  省略時讀取標準輸入
+include_tsv 為 true 時另附 tsv 分攤表與 ledger_tsv 逐筆轉帳表（from、to、paid、pending），姓名以單引號標記純文字。
+statement_for 指定成員姓名，只回傳個人明細 person、已轉帳 payments 和待收付 transfers。
 expenses 可逐筆加入最多 32 筆代墊，例如 [{{"name":"車資","payer":"甲","amount":"80"}}]，另加到 paid，請勿重複輸入。
 personal 為個人消費金額字串。groups 選填最多 32 筆，例如 [{{"name":"飲料","amount":"30","members":["甲","乙"]}}]。
 各組至少兩人，預設均分。填 payer 會另加到該人的已付金額，省略表示已計入。可在各組填 shares 陣列，例如 [2,1]，依 members 順序各填 1 至 99 份。扣除個人與分組消費後再按 shares 分攤共同費用。

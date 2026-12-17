@@ -23,6 +23,7 @@ static const struct { const char *id; unsigned caption; } services[] = {
   {"ipmi",T_settings_ipmi},{"redfish",T_settings_redfish},{"ssh",T_firewall_ssh},
   {"yourdesk",T_firewall_yourdesk},{"local-ai-api",T_local_ai_api_switch},
   [MANUAL_SERVICE]={"manual",T_firewall_manual},
+  {"airdrop",0},
 };
 struct Rule {
   unsigned service;
@@ -631,7 +632,7 @@ void firewall_view_draw(int w,int h,bool focused) {
     const struct Rule *r = &view.shown.rows[view.first+i];
     struct ControlRect row = list_view_row(list,i);
     char title[104], address[128];
-    snprintf(title,sizeof title,"%s · %s %s%s%s",tr(services[r->service].caption),r->udp ? "UDP" : "TCP",r->port,
+    snprintf(title,sizeof title,"%s · %s %s%s%s",services[r->service].caption ? tr(services[r->service].caption) : "AirDrop",r->udp ? "UDP" : "TCP",r->port,
              *r->interface ? " · " : "",r->interface);
     snprintf(address,sizeof address,"%s  →  %s",*r->source=='-' ? tr(T_firewall_any) : r->source,
              *r->destination=='-' ? tr(T_firewall_any) : r->destination);

@@ -65,7 +65,22 @@ agenticos --plan-status "$PLAN_ID" --watch --until success --tool system_load --
 
 `--tool` 精確比對工具名稱，忽略大小寫。`system_load` 和 `cli.system_load` 均可比對 `cli.system_load`。省略時接受任何工具。若要接收該工具的任意新回覆，改用 `--until reading`。
 
-追蹤開始前已有的證據不會觸發停止。追蹤期間仍會輸出進度變更，只有符合條件的新參照才會列入 `new_readings`。無法判定結果的 CLI 回覆不計入成功或失敗。等待成功只比對工具名稱與結果，不要求呼叫參數與上次失敗相同。若要核對同一組參數是否恢復，請查詢 `--state recovered`。若計畫先結束或需要操作，請檢查 `next_action`，不要只根據程序結束判斷工具結果。
+追蹤開始前已有的證據不會觸發停止。追蹤期間仍會輸出進度變更，只有符合條件的新參照才會列入 `new_readings`。無法判定結果的 CLI 回覆不計入成功或失敗。等待成功只比對工具名稱與結果，不要求呼叫參數與上次失敗相同。若要列出已有恢復紀錄的計畫，可查詢 `--state recovered`。若計畫先結束或需要操作，請檢查 `next_action`，不要只根據程序結束判斷工具結果。
+
+## 等待同一呼叫的結果改變
+
+當同一工具分別檢查多個資源，使用以下指令等待其中一組呼叫從失敗轉為成功，或從成功轉為失敗。
+
+```sh
+agenticos --plan-status "$PLAN_ID" --watch --until recovered --tool system_load --timeout 300 --json
+agenticos --plan-status "$PLAN_ID" --watch --until regressed --tool system_load --timeout 300 --json
+```
+
+追蹤從第一份快照的首個未完成步驟開始。同一步驟內，工具名稱、路徑與參數都相同才會配對。略過無法判讀的回覆，首次成功或首次失敗只建立基準。省略 `--tool` 可同時追蹤所有工具，各組呼叫分別判斷。
+
+例如某組呼叫依序成功、失敗、成功，即使兩次成功的回覆相同，最後一次仍可觸發 `recovered`。如果在讀取下一份快照前又失敗，就繼續等待恢復。已存在的轉換、連續成功時數值改變或批次併入步驟，都不會重複通知。
+
+`new_readings` 列出觸發轉換的證據參照，可能與較早的參照相同。第一筆的 `matched_step` 另有轉換前的 `failure_reference`（恢復）或 `success_reference`（再次失敗）。純文字模式依序輸出 `prior` 和 `reading`。若先遇到提問、暫停或計畫結束，請確認是否有 `new_readings` 再判斷結果。這些查詢不會重跑工具或修改計畫。
 
 ## 批次工具進度與交接
 
@@ -138,3 +153,20 @@ agenticos --plan-status --state recovered --query tool:system_load --json
 ```
 
 使用 MCP 的 `desktop.search_plans` 時傳入 `{"state":"recovered","query":"tool:system_load","after":""}`。每份計畫只顯示第一個符合的步驟。`matched_step.failure_reference` 指向該步驟符合條件的最近一筆失敗，`matched_step.reading_reference` 指向相同呼叫最近的成功回覆。可分別交給 `desktop.plan_evidence` 查閱。一份計畫若仍有其他呼叫失敗，可能同時出現在「尚未排除」和「重試已成功」中。
+
+## 核對提問中已恢復的工具操作
+
+若要確認哪些操作在重試後已解除問題，可直接讀取提問的工具紀錄。查詢只讀取現有結果，不會重新執行工具，也不要求該提問已建立計畫。
+
+```sh
+agenticos --tool-log --latest-question --recovered --summary-json
+agenticos --tool-log --latest-question --recovered --json
+agenticos --tool-log --question 3 --recovered --state state_verified --json
+agenticos --tool-log --latest-question --unresolved --json
+```
+
+同一提問可跨多次接續執行。系統依工具名稱、命名空間與正規化參數比對操作。若 A、B 兩份檔案都讀取失敗，重試 A 成功後，`--recovered` 只列出 A 的恢復回覆，`--unresolved` 仍列出 B 的問題。再次成功讀取 A 不會取代原先的恢復證據。若 A 又失敗，舊證據就會退出恢復清單。省略兩個選項即可查看歷次紀錄。
+
+寫入結果不明時，只有確認狀態的回覆能消除疑慮。若是中斷後遺失結果的唯讀查詢，重新取得相同目標的結果即可。系統先核對完整提問，再按狀態、文字或 JSON 欄位篩選。只搜尋錯誤訊息時，請留意恢復回覆通常不包含原來的錯誤文字。
+
+桌面 MCP 使用 `desktop.list_tool_results`，例如傳入 `{"tool":"","cursor":"recovered:latest:0"}`。以 `recovered:turn:summary` 查看目前提問的統計，或用 `recovered:state_verified:question:3:0` 核對第 3 則訊息所屬提問的確認紀錄。請沿用回覆中的 `next_cursor` 翻頁，將 `result_ref` 交給 `read_tool_result` 讀取原始回覆。

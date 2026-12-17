@@ -51,12 +51,19 @@ static void check(unsigned sw, unsigned sh, int w, int h, int x, int y, bool fro
     const struct ImageClip cover = front_guard ? (struct ImageClip){25, 10, 100, 64}
                                                  : (struct ImageClip){0};
     linux_image_occlusion(cover.left, cover.top, cover.right, cover.bottom);
+    struct ImageClip second={4,6,39,26}, third={77,37,120,76};
+    if (front_guard) {
+        linux_image_add_occlusion(second.left,second.top,second.right,second.bottom);
+        linux_image_add_occlusion(third.left,third.top,third.right,third.bottom);
+    }
     bool erased[4]={0};
     for(int ey=0;ey<H;++ey) for(int ex=0;ex<W;++ex) {
         int px=ex-x-ox, py=ey-y-oy;
         if(ex<clip_x || ex>=clip_x+clip_w || ey<clip_y || ey>=clip_y+clip_h ||
            px<0 || px>=w || py<0 || py>=h)continue;
         if(ex>=cover.left && ex<cover.right && ey>=cover.top && ey<cover.bottom)continue;
+        if(front_guard && ((ex>=second.left && ex<second.right && ey>=second.top && ey<second.bottom) ||
+                           (ex>=third.left && ex<third.right && ey>=third.top && ey<third.bottom)))continue;
         size_t i=(uint64_t)py*sh/(unsigned)h*sw+(uint64_t)px*sw/(unsigned)w;
         expected[ey*W+ex]=pixels[i]&0xffffff;
         for(unsigned j=0;j<4;++j)
@@ -117,6 +124,13 @@ static void check_scales(void) {
         check(small,1,w,1,0,5,false);
         check(large,1,w,1,0,5,true);
     }
+    for(int w=1;w<=64;++w) {
+        check(2*w,1,w,1,0,5,false);
+        check(w,1,2*w,1,-1,5,false);
+        check(w,1,2*w,1,0,5,true);
+        check(2*w,17,w,35,-3,0,true);
+        check(w,81,2*w,39,-5,2,true);
+    }
     for(unsigned i=0;i<800;++i) {
         int w=1+(int)pick(138), h=1+(int)pick(86);
         unsigned sw=i%6==0?(unsigned)w:1+pick(195);
@@ -124,7 +138,26 @@ static void check_scales(void) {
     }
 }
 
+static void test_covers(void) {
+    struct ImageClip parts[IMAGE_CLIPS], full={0,0,120,80};
+    linux_image_occlusion(0,0,60,80);
+    linux_image_add_occlusion(60,0,120,80);
+    assert(!visible_image_clips(full,parts));
+    linux_image_add_occlusion(1,1,10,20);
+    assert(image_cover_count==2);
+    linux_image_occlusion(0,0,0,0);
+    assert(visible_image_clips(full,parts)==1 && image_area(parts[0])==9600);
+    for (int i=0;i<6;i++) linux_image_add_occlusion(10*i,0,10*i+5,10*i+10);
+    assert(image_cover_count==IMAGE_COVERS);
+    unsigned n=visible_image_clips(full,parts);
+    uint64_t area=0;
+    for (unsigned i=0;i<n;i++) area+=image_area(parts[i]);
+    assert(area==9600-5*(30+40+50+60));
+    linux_image_occlusion(0,0,0,0);
+}
+
 int main(void) {
+    test_covers();
     tile_columns=(W+EDGE_TILE-1)/EDGE_TILE;
     tile_slots=tile_columns*((H+LINUX_STATUS_HEIGHT+EDGE_TILE-1)/EDGE_TILE);
     tile_index=calloc(tile_slots,sizeof *tile_index);
@@ -134,5 +167,5 @@ int main(void) {
     check_scales();
     check_sparse_edge_row();
     free(tile_index); free(edge_tiles); free(edges);
-    puts("2524 組一般與 Apple 繪圖路徑的 RGB 縮放、裁切與來源保護頁比對通過。");
+    puts("3164 組一般與 Apple 繪圖路徑的 RGB 縮放、多重遮擋、裁切與來源保護頁比對通過。");
 }

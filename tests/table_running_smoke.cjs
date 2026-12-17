@@ -18,9 +18,14 @@ const averages="A,1,1\nB,2,2\nA, ,1\nA,3,2\nB,4,3\nA,6,4.5\nA, ,4.5\nA, ,6\nA, ,
 const rolling={moving_avg:[2],partition_by:[1]};
 const scores="組,分數\n甲,2\n乙,-0\n甲,10\n甲,10.0\n乙, \n乙,-.1\n甲,9007199254740993\n甲,9007199254740992";
 const ranking={header:true,partition_by:[1],rank:[2],dense_rank:[2]};
+const both={...ranking,rank_asc:[2],dense_rank_asc:[2]};
+const bothResult="組,分數,rank_2,dense_rank_2,rank_asc_2,dense_rank_asc_2\n甲,2,5,4,1,1\n乙,-0,1,1,2,2\n甲,10,3,3,2,2\n甲,10.0,3,3,2,2\n乙, ,,,,\n乙,-.1,2,2,1,1\n甲,9007199254740993,1,1,5,4\n甲,9007199254740992,2,2,4,3";
 const ranked="組,分數,rank_2,dense_rank_2\n甲,2,5,4\n乙,-0,1,1\n甲,10,3,3\n甲,10.0,3,3\n乙, ,,\n乙,-.1,2,2\n甲,9007199254740993,1,1\n甲,9007199254740992,2,2";
 const totalsOnly={moving_sum:[2],partition_by:[1]};
 const totalsText="A,1,1\nB,2,2\nA, ,1\nA,3,4\nB,4,6\nA,6,9\nA, ,9\nA, ,6\nA, ,\nB,5,11";
+const spread={header:true,partition_by:[1],moving_range:[2],window:2};
+const prices="店,單價\n甲,9007199254740993.001\n乙,\n甲,-.009\n乙,4\n甲,0\n甲, \n甲, ";
+const spans="店,單價,moving_range_2\n甲,9007199254740993.001,0\n乙,,\n甲,-.009,9007199254740993.01\n乙,4,0\n甲,0,0.009\n甲, ,0\n甲, ,";
 const extremes={partition_by:[1],moving_min:[2],moving_max:[2]};
 const extremaText="A,1,1,1\nB,2,2,2\nA, ,1,1\nA,3,1,3\nB,4,2,4\nA,6,3,6\nA, ,3,6\nA, ,6,6\nA, ,,\nB,5,2,5";
 const exact="A,9007199254740993\nA,9007199254740992\nA,-.0020\nA,-0.002\nA,7\nA,8";
@@ -33,6 +38,11 @@ const coverage={header:true,partition_by:[1],moving_nonblank:[2],moving_blank:[2
 const records="組,狀態\n甲,\n乙,0\n甲,正常\n甲, \n乙,異常\n甲,\n甲,0";
 const covered="組,狀態,moving_nonblank_2,moving_blank_2\n甲,,0,1\n乙,0,1,0\n甲,正常,1,1\n甲, ,1,1\n乙,異常,2,0\n甲,,0,2\n甲,0,1,1";
 function cli(){
+  assert.equal(run(args(spread),prices),spans);
+  assert.equal(run(["--transform",JSON.stringify([{op:"table_query",from:"csv",to:"csv",query:spread}])],prices),spans);
+  assert.equal(run(args({...spread,columns:[3],offset:2,limit:1}),prices),"moving_range_2\n9007199254740993.01");
+  run(args({moving_range:[1]}),"a",false);
+  run(args({moving_range:[1],header:true}),"moving_range_1\n1",false);
   assert.equal(run(args(coverage),records),covered);
   assert.equal(run(args({...coverage,offset:5,limit:1,columns:[3,4]}),records),"moving_nonblank_2,moving_blank_2\n0,2");
   assert.equal(run(args({moving_blank:[1],moving_nonblank:[2],moving_max:[2],rank:[2],window:1})," ,2\na,0")," ,2,2,1,1,1\na,0,0,1,0,2");
@@ -55,6 +65,11 @@ function cli(){
     expected.push([key,value,recent.length?recent.reduce((a,b)=>a<b?a:b):"",recent.length?recent.reduce((a,b)=>a>b?a:b):""].join(","));
   }
   assert.equal(run(args({...extremes,window:23}),lines.join("\n")),expected.join("\n"));
+  const withRange=expected.map(line=>{
+    const [,,lo,hi]=line.split(",");
+    return line+","+(lo?BigInt(hi)-BigInt(lo):"");
+  });
+  assert.equal(run(args({...extremes,moving_range:[2],window:23}),lines.join("\n")),withRange.join("\n"));
   const histories=[[],[],[]];
   const counts=lines.map(line=>{
     const [key,value]=line.split(","), recent=histories[key];
@@ -82,6 +97,12 @@ function cli(){
   for(const spec of [{moving_sum:[1,1]},{moving_sum:[2]},{moving_sum:[1],window:0}])run(args(spec),"1",false);
   run(args({moving_sum:[1]}),"bad",false);
   assert.equal(run(args(ranking),scores),ranked);
+  assert.equal(run(args(both),scores),bothResult);
+  assert.equal(run(args({rank_asc:[2,1],dense_rank_asc:[1]}),"3,1\n1,2\n1,3"),"3,1,1,3,2\n1,2,2,1,1\n1,3,3,1,1");
+  assert.equal(run(args({...both,offset:6,limit:1,columns:[5,6]}),scores),"rank_asc_2,dense_rank_asc_2\n5,4");
+  assert.equal(run(["--transform",JSON.stringify([{op:"table_query",from:"csv",to:"csv",query:both}])],scores),bothResult);
+  run(args({rank_asc:[1]}),"無效",false);
+  run(args({dense_rank_asc:[1],header:true}),"dense_rank_asc_1\n4",false);
   assert.equal(run(args({...ranking,offset:2,limit:1,columns:[3,4]}),scores),"rank_2,dense_rank_2\n3,3");
   assert.equal(run(args({running_sum:[1],rank:[1,2],dense_rank:[2]}),"1,3\n2,3"),"1,3,1,2,1,1\n2,3,3,1,1,1");
   assert.equal(run(["--transform",JSON.stringify([{op:"table_query",from:"csv",to:"csv",query:ranking}])],scores),ranked);
@@ -110,9 +131,11 @@ function cli(){
   messages.push({...messages[2],id:4,params:{name:"table_query",arguments:{text:exact,from:"csv",to:"csv",query:JSON.stringify(paged)}}});
   messages.push({...messages[2],id:5,params:{name:"table_query",arguments:{text:states,from:"csv",to:"csv",query:JSON.stringify(neighbors)}}});
   messages.push({...messages[2],id:6,params:{name:"table_query",arguments:{text:records,from:"csv",to:"csv",query:JSON.stringify(coverage)}}});
+  messages.push({...messages[2],id:7,params:{name:"table_query",arguments:{text:prices,from:"csv",to:"csv",query:JSON.stringify(spread)}}});
+  messages.push({...messages[2],id:8,params:{name:"table_query",arguments:{text:scores,from:"csv",to:"csv",query:JSON.stringify(both)}}});
   const reply=run(["--mcp","--allow","table_query"],messages.map(m=>JSON.stringify({jsonrpc:"2.0",...m})).join("\n")+"\n");
   const replies=reply.trim().split("\n").map(line=>JSON.parse(line));
-  for(const [id,result] of [[2,want],[3,ranked],[4,exactResult],[5,shifted],[6,covered]])assert.equal(replies.find(r=>r.id===id).result.structuredContent.text,result);
+  for(const [id,result] of [[2,want],[3,ranked],[4,exactResult],[5,shifted],[6,covered],[7,spans],[8,bothResult]])assert.equal(replies.find(r=>r.id===id).result.structuredContent.text,result);
   console.log("CLI、轉換管線、MCP、欄名衝突與容量限制通過");
 }
 async function gui(){
@@ -181,6 +204,21 @@ async function gui(){
         await page.fill("#source",series);
         await page.selectOption("#action","query");
         await page.click("#editQuery");
+        await page.fill("#queryText",JSON.stringify(spread));
+        await page.click("#applyQuery");
+        await page.fill("#source",prices);
+        await page.click("#convert");
+        assert.equal(await page.inputValue("#result"),spans);
+        assert.equal(await page.inputValue("#moving_range"),"2");
+        await page.fill("#moving_min","2");
+        await page.fill("#moving_max","2");
+        await page.click("#convert");
+        assert.equal(await page.inputValue("#result"),run(args({...spread,...extremes}),prices));
+        await page.click("#clear");
+        assert.equal(await page.inputValue("#moving_range"),"");
+        await page.fill("#source",series);
+        await page.selectOption("#action","query");
+        await page.click("#editQuery");
         await page.fill("#queryText",JSON.stringify(extremes));
         await page.click("#applyQuery");
         assert.equal(await page.inputValue("#result"),extremaText);
@@ -202,8 +240,15 @@ async function gui(){
         for(const field of ["rank","dense_rank"])assert.equal(await page.inputValue("#"+field),"2");
         await page.click("#convert");
         assert.equal(await page.inputValue("#result"),ranked);
+        for(const field of ["rank_asc","dense_rank_asc"])await page.fill("#"+field,"2");
+        await page.click("#convert");
+        assert.equal(await page.inputValue("#result"),bothResult);
+        await page.click("#editQuery");
+        await page.fill("#queryText",JSON.stringify(both));
+        await page.click("#applyQuery");
+        assert.equal(await page.inputValue("#result"),bothResult);
         await page.click("#clear");
-        assert.equal(await page.inputValue("#rank"),"");
+        for(const field of ["rank","rank_asc","dense_rank_asc"])assert.equal(await page.inputValue("#"+field),"");
         assert.equal(await page.inputValue("#dense_rank"),"");
         await page.fill("#source",states);
         await page.selectOption("#action","query");
@@ -236,7 +281,7 @@ async function gui(){
         for(const key of ["moving_blank","moving_nonblank"])assert.equal(await page.inputValue("#"+key),"");
         assert.deepEqual(errors,[]);
         await page.close();
-        console.log(engine.name(),locale,width,"累計加總、前筆差額、移動平均、移動加總、移動極值、移動空白與非空白數、分區排名與前後列取值通過");
+        console.log(engine.name(),locale,width,"累計加總、前筆差額、移動平均、移動加總、移動極值與全距、移動空白與非空白數、分區排名與前後列取值通過");
       }
     }finally{await browser.close();}
   }

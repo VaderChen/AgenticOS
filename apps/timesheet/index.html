@@ -19,6 +19,8 @@ section{margin:14px 0;padding:12px}
 strong{display:block;font-size:1.55rem;font-variant-numeric:tabular-nums}
 #net{color:var(--accent)}
 .row{display:grid;grid-template-columns:1.45fr 1.1fr 1.1fr 1fr .85fr auto;align-items:end;gap:9px}
+.earlyBreak:not([hidden]){grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.earlyBreak input{width:9em}
 .row+.row{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
 input{width:100%;display:block;margin-top:4px;font-size:14px;min-height:38px}
 label,small,p{font-size:.9rem}
@@ -54,9 +56,16 @@ td:last-child{color:var(--accent);font-weight:600}
 #pasteBox [role=alert]{color:var(--aos-danger,#bf4234);margin-top:6px}
 #pasteBox nav{justify-content:flex-end}
 #pasteBox label{display:block}
+#breakdownBox:not([hidden]),#breakdownBox label{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#breakdownBox{justify-content:space-between;font-size:.9rem}
+#breakdownBox input{min-height:0;width:16px;height:16px;margin:0;accent-color:var(--accent)}
+#breakdownBox output{font-weight:600;font-variant-numeric:tabular-nums}
+#groups td.over{color:var(--accent);font-weight:600}
+#groups td.under{color:var(--aos-danger,#bf4234)}
+#groups td.zero{color:inherit;font-weight:400}
 </style></head>
 <body><main>
-<header><h1></h1><select id="period"></select><button id="paste" aria-controls="pasteBox" aria-expanded="false"></button><button id="copy"></button></header>
+<header><h1></h1><select id="period"></select><button id="paste" aria-controls="pasteBox" aria-expanded="false"></button><select id="format"><option>TSV</option><option>CSV</option></select><button id="copy"></button></header>
 <section id="pasteBox" hidden><label for="data"></label><textarea id="data" spellcheck="false"></textarea>
 <nav><button id="cancel"></button><button id="replace"></button><button id="merge"></button></nav>
 <div role="alert"></div></section>
@@ -66,9 +75,10 @@ td:last-child{color:var(--accent);font-weight:600}
 <label><span></span><input id="cycleStart" type="date" min="0001-01-01" max="9999-12-31" required></label>
 <label><span></span><input id="cycleDays" type="number" min="1" max="31" step="1" value="14" required></label>
 </section>
-<section id="targetBox" hidden><select id="nightMode" hidden></select><label for="target"></label><input id="target" type="text" maxlength="6" autocomplete="off" aria-describedby="targetHint"><span id="targetHint"></span><output id="balance" for="target"></output></section>
+<section id="targetBox" hidden><select id="nightMode" hidden></select><label for="target"></label><input id="target" type="text" maxlength="7" autocomplete="off" aria-describedby="targetHint"><span id="targetHint"></span><output id="balance" for="target"></output></section>
+<div id="breakdownBox" hidden><label><input id="breakdown" type="checkbox"><span></span></label><output for="breakdown target"></output></div>
 <section id="groups" hidden><p id="note"></p><table><thead></thead><tbody></tbody></table></section>
 <section id="rows"></section>
-<nav><button id="add"></button><button id="next"></button></nav>
+<nav><button id="add"></button><button id="next"></button><button id="weekCopy"></button></nav>
 <div id="status" role="status"></div><textarea hidden readonly></textarea><p></p>
 </main></body></html>

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use uuid::Uuid;
+
 
 const PAGE: usize = 12;
 
@@ -16,6 +16,7 @@ struct Change {
     id: Option<String>,
     event: Option<Fields>,
     copy_from: Option<CopySource>,
+    repeat: Option<super::Repeat>,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +127,14 @@ pub(super) fn apply(
             return Ok(json!({"error":"calendar_changed","hint":"日曆已變更，請從第一頁重新查詢"}));
         }
         if op == "calendar_availability" {
+            // 版本一律以完整日曆計算，只略過查詢快照中的原行程。
+            if let Some(id) = fields.remove("reschedule_id") {
+                ensure!(has_revision, "改期查詢須提供 revision");
+                let id = id.as_str().context("改期須提供行程識別碼")?;
+                let index = events.iter().position(|event| event.id == id)
+                    .context("找不到要改期的行程")?;
+                events.swap_remove(index);
+            }
             let proposal = fields.remove("proposal");
             let (slots, common_dates, zone) = super::availability::search(&events, request)?;
             if let Some(input) = proposal {
@@ -172,6 +181,8 @@ pub(super) fn apply(
     if change.revision != current {
         return Ok(json!({"error":"calendar_changed","hint":"日曆已變更，請重新查詢並核對行程"}));
     }
+    ensure!(change.repeat.is_none() || op == "calendar_create", "僅限新增行程時重複");
+    let before = events.len();
     let fields = if let Some(source) = change.copy_from {
         ensure!(op == "calendar_create" && change.event.is_none(),
             "copy_from 限新增行程使用，且不可同時提供 event");
@@ -188,7 +199,6 @@ pub(super) fn apply(
     };
     let index = if op == "calendar_create" {
         ensure!(change.id.is_none(), "新增時不可指定 id");
-        ensure!(events.len() < 2048, "行程已達上限");
         None
     } else {
         let id = change.id.context("缺少行程識別碼")?;
@@ -214,7 +224,7 @@ pub(super) fn apply(
             } = fields.context("缺少行程")?;
             let id = index
                 .map(|i| events[i].id.clone())
-                .unwrap_or_else(|| Uuid::new_v4().to_string());
+                .unwrap_or_default();
             let mut event = Event {
                 id,
                 title,
@@ -228,18 +238,23 @@ pub(super) fn apply(
                 time,
                 category,
             };
-            validate_event(&mut event)?;
             if let Some(i) = index {
-                events[i] = event.clone()
+                validate_event(&mut event)?;
+                events[i] = event.clone();
+                event
             } else {
-                events.push(event.clone())
+                super::append_events(&mut events, event, change.repeat)?;
+                events[before].clone()
             }
-            event
         }
         _ => bail!("未知的日曆操作"),
     };
-    let result =
+    let mut result =
         json!({"event":event,"revision":revision(&events)?,"deleted":op=="calendar_delete"});
+    if events.len() > before + 1 {
+        result["created"] = events[before..].iter()
+            .map(|e| json!({"id":e.id,"date":e.date})).collect();
+    }
     save(path, &events)?;
     Ok(result)
 }

@@ -10,6 +10,10 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 **[Download the installation ISOs](#choose-installation-media)** · [Quick installation](#quick-installation) · [Online updates](#online-updates) · [Desktop and apps](https://vaderchen.github.io/AgenticOS/en/desktop.html) · [Apple app](#apple-app) · [Technical manual (繁體中文)](TECHNICAL.md)
 
+## OTA 0.26.1217 build 1631 · Daily calculators and PDF zoom
+
+Switch between bill splitting, unit prices, percentages, driving costs, appliance energy use and recipe scaling without losing your inputs. The PDF reader offers fit width, fit page and fixed zoom levels from 25% to 800%. In Files, press `Ctrl+Shift+0` to return to the last tab you used.
+
 ## Choose installation media
 
 | Device | Installation method | Size |

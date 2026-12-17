@@ -875,7 +875,7 @@ impl Session {
                 self.aquariums = Some(mask);
             }
         }
-        let mut snapshot = String::from("list\\n");
+        let mut snapshot = String::from("list\n");
         for (id, package) in d
             .dock_apps
             .iter()
@@ -1062,7 +1062,7 @@ impl Session {
             && p.installed && p.native.is_none() && p.rendered_view.is_none()
             && crate::agent::local_tools::manifest(id)? == p.manifest
         {
-            let role = match id { crate::regex_lab::ID => "regex", crate::rea::ID => "rea", _ => "copy-only" };
+            let role = match id { "utilities.archive" => "archive", "development.uart" => "uart", crate::regex_lab::ID => "regex", crate::rea::ID => "rea", _ => "copy-only" };
             self.wire.send(crate::wire::APP_DOCUMENT, role)?;
         }
         if crate::table_tools::trusted(p) {
@@ -3170,8 +3170,11 @@ impl Session {
                     self.wire.send(b'b', &html)?;
                 }
             }
-            crate::wire::APP_DOCUMENT if matches!(v.as_str(), "open" | "paint-open" | "table-open" | "spreadsheet-open" | "office-open" | "slides-open" | "office-home") => {
+            crate::wire::APP_DOCUMENT if matches!(v.as_str(), "open" | "archive-open" | "paint-open" | "table-open" | "spreadsheet-open" | "office-open" | "slides-open" | "office-home") => {
                 let (id, trusted): (&str, fn(&apps::Package) -> bool) = match v.as_str() {
+                    "archive-open" => ("utilities.archive", |p| p.installed && p.native.is_none()
+                        && p.rendered_view.is_none() && crate::agent::local_tools::manifest("utilities.archive")
+                            .is_ok_and(|m| m==p.manifest)),
                     "paint-open" => (crate::workbench_apps::PAINT, crate::workbench_apps::trusted),
                     "table-open" => (crate::table_tools::ID, crate::table_tools::trusted),
                     "spreadsheet-open" => (crate::workbench_apps::SPREADSHEET, crate::workbench_apps::trusted),

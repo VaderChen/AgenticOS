@@ -284,7 +284,7 @@ for(const [keep,want] of Object.entries(duplicateCases)){
   assert.equal(JSON.parse(output.trim().split("\n").at(-1)).result.structuredContent.text,want);
 }
 async function check(engine){
-  const browser=await engine.launch();
+  const browser=await engine.launch(engine===webkit&&process.env.WEBKIT_BIN?{executablePath:process.env.WEBKIT_BIN}:{});
   try{
     for(const [locale,width] of [["zh-TW",820],["en",360],["ko",620],["ja",360]]){
       const page=await browser.newPage({locale,viewport:{width,height:580}});

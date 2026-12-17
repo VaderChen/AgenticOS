@@ -54,6 +54,11 @@ textarea{margin:8px 0;resize:vertical}
 .row input{padding:6px}.points{padding:0;grid-column:3/5}
 section{padding:11px}strong{font-size:1.18rem}
 }
+#projections{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px}
+#projections div{margin-top:10px;padding:9px;border:1px solid var(--line);border-radius:9px}
+#projections b{display:block;color:var(--blue);font-size:1.2rem}
+#planError{color:var(--danger)}
+#estimates{margin-top:6px}
 </style>
 <main>
 <header><h1 data-t="0"></h1><div class="actions"><button id="example" data-t="1"></button><button id="reset" data-t="2"></button></div></header>
@@ -75,6 +80,12 @@ section{padding:11px}strong{font-size:1.18rem}
 <label for="tsv" data-t="11"></label>
 <textarea id="tsv" rows="4" spellcheck="false"></textarea>
 <button id="replace" data-t="12"></button><p id="importError" role="alert"></p>
+</details>
+<details id="plan"><summary data-t="33"></summary>
+<label for="estimates" data-t="34"></label>
+<input id="estimates" placeholder="60, 75, 90" autocomplete="off">
+<p id="planError" role="alert"></p>
+<div id="projections" role="status"></div>
 </details>
 </main>
 </html>

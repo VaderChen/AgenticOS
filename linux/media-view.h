@@ -53,3 +53,5 @@ bool media_view_submit(void);
 struct MediaWidget { const char *name; unsigned position, duration; bool paused, next, retry; };
 struct MediaWidget media_widget_state(void);
 void media_widget_action(bool advance);
+const char *media_share_source(void);
+bool media_share_receive(const char *const *paths,size_t count,bool drop);

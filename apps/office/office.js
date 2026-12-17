@@ -240,6 +240,11 @@ function resetDraft(item) {
 function syncDraft() {
   if (draft.text===editor.value) return;
   if (editor.value.length>8192) { styledText.hidden=true; return; }
+  if(!draft.marks.length && !draft.caret && !typing && !draft.runs){
+    draft.text=editor.value;
+    inputRange=null;
+    return;
+  }
   const edit = textChange(draft.text,editor.value,inputRange);
   const old = formatMap(draft.marks,[...draft.text].length);
   const insertion = typing && typing.at===edit.prefix ? typing.value : undefined;
@@ -851,7 +856,7 @@ async function startShow(first,low=1,high=view.parts) {
   stage.append(screen,bar);
   screen.style.cssText="width:100%;height:100%;max-height:none;object-fit:contain;cursor:pointer";
   screen.alt="";
-  bar.style.cssText="position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 16px);box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;background:#192334ec;border-radius:12px;padding:6px 10px;font-variant-numeric:tabular-nums;white-space:nowrap";
+  bar.style.cssText="position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 16px);box-sizing:border-box;display:flex;align-items:center;justify-content:center;gap:4px 6px;flex-wrap:wrap;background:#192334ec;border-radius:12px;padding:6px 10px;font-variant-numeric:tabular-nums;white-space:nowrap";
   const control=(label,symbol,action)=>{
     const button=makeElement("button");
     button.style.color="var(--ink)";
@@ -867,17 +872,17 @@ async function startShow(first,low=1,high=view.parts) {
   };
   let current=first, total=view.parts, loaded=0, blank=false, hide, clock;
   // 頁碼仍指向原投影片，放映順序只影響依序翻頁，保留筆跡和瀏覽紀錄。
-  let order=null;
-  const beginning=()=>order?.[0] ?? low;
-  const ending=()=>order?.at(-1) ?? high;
+  let order=null, descending=false;
+  const beginning=()=>order?.[0] ?? (descending?high:low);
+  const ending=()=>order?.at(-1) ?? (descending?low:high);
   function step(delta) {
-    const target=order ? order[order.indexOf(current)+delta] : current+delta;
+    const target=order ? order[order.indexOf(current)+delta] : current+(descending?-delta:delta);
     if(target>=low && target<=high) go(target);
   }
   function navigation(){
     previous.disabled=current===beginning();
     next.disabled=current===ending();
-    shuffle.disabled=low===high;
+    reverseShow.disabled=shuffle.disabled=low===high;
   }
   const previous=control($("prev-slide").textContent,"‹",()=>step(-1));
   const counter=makeElement("output");
@@ -1013,9 +1018,17 @@ async function startShow(first,low=1,high=view.parts) {
     reveal();
   });
   const shuffleLabel=({zh:"隨機放映",ja:"シャッフル再生",ko:"무작위 재생"})[locale] || "Shuffle slides";
-  const shuffle=control(shuffleLabel+" (S)","⤨",()=>{
-    if(order) order=null;
-    else {
+  const shuffle=control(shuffleLabel+" (S)","⤨",()=>setOrder(order?"ordered":"shuffle"));
+  const reverseLabel=({zh:"倒序放映",ja:"逆順再生",ko:"역순 재생"})[locale]||"Reverse playback";
+  const reverseShow=control(reverseLabel+" (D)","↓",()=>setOrder(descending?"ordered":"reverse"));
+  reverseShow.id="show-reverse";
+  aria(reverseShow,"keyshortcuts","D");
+  aria(reverseShow,"pressed","false");
+  function setOrder(mode){
+    if(low===high || mode===(order?"shuffle":descending?"reverse":"ordered"))return;
+    descending=mode==="reverse";
+    order=null;
+    if(mode==="shuffle"){
       order=Array.from({length:high-low+1},(_,i)=>low+i);
       order[current-low]=low;
       order[0]=current;
@@ -1024,13 +1037,15 @@ async function startShow(first,low=1,high=view.parts) {
         [order[i],order[j]]=[order[j],order[i]];
       }
     }
-    aria(shuffle,"pressed",String(!!order));
-    shuffle.classList.toggle("primary",!!order);
-    shuffle.style.color=order?"white":"var(--ink)";
+    for(const [button,on] of [[shuffle,!!order],[reverseShow,descending]]){
+      aria(button,"pressed",String(on));
+      button.classList.toggle("primary",on);
+      button.style.color=on?"white":"var(--ink)";
+    }
     navigation();
     schedule();
     reveal();
-  });
+  }
   shuffle.id="show-shuffle";
   aria(shuffle,"pressed","false");
   pause.id="show-pause";
@@ -1072,9 +1087,7 @@ async function startShow(first,low=1,high=view.parts) {
     else if(a==="previous")previous.click();
     else if(a==="back" || a==="forward") historyButtons[Number(a==="forward")].click();
     else if(a==="first" || a==="last")go(a==="first"?beginning():ending());
-    else if(a==="shuffle" || a==="ordered"){
-      if(!!order!==(a==="shuffle")) shuffle.click();
-    }
+    else if(a==="shuffle" || a==="ordered" || a==="reverse") setOrder(a);
     else if(a==="black" || a==="white" || a==="reveal") curtain(a==="reveal"?false:a);
     else if(a==="laser" || a==="pointer" || a==="pen" || a==="highlighter") setTool(a);
     else if(typeof a==="string" && Object.hasOwn(inkColors,a)){
@@ -1366,7 +1379,8 @@ async function startShow(first,low=1,high=view.parts) {
       while (stage.open) {
         const page=current;
         if (!cache.has(page)) {
-          const result=parse(await host.postMessage("page\n"+payload({preview:true,page})));
+          const next=view.format==="pptx" && !order && page<high ? [page+1] : [];
+          const result=parse(await readPage(view.format==="pptx"?{preview:true,page,part:page,offset:0}:{preview:true,page},false,next,undefined,true));
           if (!stage.open) return;
           const preview=result?.preview;
           if (!preview?.png || preview.page!==page) throw Error(t[26]);
@@ -1472,6 +1486,7 @@ async function startShow(first,low=1,high=view.parts) {
     else if (key==="e" || key==="E") clearInk.click();
     else if (key==="r" || key==="R") setTool(pointing?"pointer":"laser");
     else if (key==="Home" || key==="End") go(key==="Home"?beginning():ending());
+    else if (key==="d" || key==="D") { if(!event.repeat) reverseShow.click(); }
     else if (key==="s" || key==="S") shuffle.click();
     else if (["ArrowRight","ArrowDown","PageDown"," "].includes(key)) step(1);
     else if (["ArrowLeft","ArrowUp","PageUp","Backspace"].includes(key)) step(-1);
@@ -1866,7 +1881,153 @@ function parse(text) {
   if (value.error) throw new Error(value.error);
   return value;
 }
-async function operation(command, extra = {}, destinationId = null) {
+// 只共用同一份文件、相同草稿的純預覽。保存原始回覆，避免編輯時修改快取內的段落。
+const pageReads=new Map(), railKeys=new Set(), pageFlights=new Map();
+let pageUnits=0, fileEpoch=0;
+function resetPageReads(){
+  pageReads.clear();
+  railKeys.clear();
+  pageFlights.clear();
+  pageUnits=0;
+  fileEpoch++;
+}
+function keepPage(key,raw,thumbnail=false){
+  const size=key.length+raw.length;
+  if(pageReads.has(key)){
+    pageUnits-=key.length+pageReads.get(key).length;
+    pageReads.delete(key);
+    railKeys.delete(key);
+  }
+  if(size>4*1024*1024) return;
+  pageReads.set(key,raw);
+  pageUnits+=size;
+  if(thumbnail) railKeys.add(key);
+  // 縮圖與完整頁各保留最多八筆，共用原有容量，空間不足先淘汰縮圖。
+  while(railKeys.size>8 || pageReads.size-railKeys.size>8 || pageUnits>4*1024*1024){
+    const dropThumbnail=railKeys.size>8 || (pageUnits>4*1024*1024 && railKeys.size);
+    const oldest=dropThumbnail ? railKeys.values().next().value :
+      [...pageReads.keys()].find(k=>!railKeys.has(k));
+    railKeys.delete(oldest);
+    pageUnits-=oldest.length+pageReads.get(oldest).length;
+    pageReads.delete(oldest);
+  }
+}
+// DOCX 的段落分批讀取，與 PDF 頁碼無關。純翻頁不複製段落或重設編輯器。
+function wordPreview(preview,revision){
+  return JSON.stringify({preview,revision});
+}
+// 文字分批與 PDF 頁碼無關。每次切換都從序列化資料重建，避免編輯修改快取。
+async function readWordBlocks(offset,key){
+  const cached=pageReads.get(key);
+  if(cached){
+    pageReads.delete(key);
+    pageReads.set(key,cached);
+    return cached;
+  }
+  const epoch=fileEpoch;
+  const body=payload({offset,prefetch_blocks:true});
+  const raw=await host.postMessage("page\n"+(utf8.encode(body).length<=512*1024 ? body : key));
+  if(epoch!==fileEpoch || payload({offset})!==key) return raw;
+  const doc=parse(raw);
+  if(!doc || doc.revision!==view.revision || doc.offset!==offset) return raw;
+  const extras=doc.block_batches;
+  delete doc.block_batches;
+  let next=doc.next_offset;
+  for(const item of extras || []){
+    if(!Number.isInteger(next) || item.offset!==next || item.part!==1 || !Array.isArray(item.blocks)) break;
+    keepPage(payload({offset:next}),JSON.stringify({...item,format:doc.format,name:doc.name,revision:doc.revision}));
+    next=item.next_offset;
+  }
+  const result=JSON.stringify(doc);
+  keepPage(key,result);
+  return result;
+}
+function readPage(extra,force=false,nearby=null,key=payload(extra),presenting=false){
+  if(!force && available.prefetch_blocks && view?.format==="docx" && view.revision &&
+     Number.isInteger(extra.offset) && Object.keys(extra).length===1) return readWordBlocks(extra.offset,key);
+  if(!extra.preview || Object.keys(extra).some(k=>!["preview","page","part","offset","preview_max_edge"].includes(k)))
+    return host.postMessage("page\n"+key);
+  const epoch=fileEpoch;
+  // 放映可使用完整編輯頁，但純圖片不可當成可編輯的頁面。
+  const slidesOnly=presenting && view.format==="pptx" && available.pptx_preview_only &&
+    !!view.revision && !pageReads.has(key) && !pageFlights.has(key);
+  const cacheKey=k=>slidesOnly ? "show:"+k : k;
+  const requestBody=key;
+  key=cacheKey(key);
+  if(pageFlights.has(key)) return pageFlights.get(key).then(raw=>
+    raw===undefined && fileEpoch===epoch ? readPage(extra,force,[],requestBody,presenting) : raw);
+  if(!force && pageReads.has(key)){
+    const raw=pageReads.get(key);
+    pageReads.delete(key);
+    pageReads.set(key,raw);
+    if(railKeys.delete(key)) railKeys.add(key);
+    return Promise.resolve(raw);
+  }
+  // 送出前固定各頁的草稿鍵。等待期間即使使用者編輯，也不會把舊頁存到新草稿。
+  const keys=new Map();
+  const word=view.format==="docx";
+  const limit=word ? visiblePage?.pages : view.parts;
+  if(word && limit && !force && Math.abs(extra.page-visiblePage.page)===1){
+    const step=extra.page-visiblePage.page;
+    nearby=[1,2,3].map(i=>extra.page+i*step);
+  }
+  // 只有使用者導覽會推斷方向。側欄、放映及缺頁重試各自指定清單。
+  if(nearby===null && !force && view.format==="pptx" && available.pptx_preview_only &&
+     extra.part===extra.page && extra.offset===0 && extra.part!==view.part){
+    const step=Math.sign(extra.part-view.part);
+    nearby=[1,2,3].map(i=>extra.part+i*step);
+  }
+  for(const n of nearby || []){
+    if(n===extra.page || n<1 || n>limit) continue;
+    const other=payload(word ? {preview:true,page:n} : {preview:true,page:n,part:n,offset:0});
+    if(pageReads.has(other) || pageFlights.has(other)) continue;
+    const target=extra.preview_max_edge
+      ? payload({...extra,page:n,part:n}) : cacheKey(other);
+    if(!pageReads.has(target) && !pageFlights.has(target)) keys.set(n,target);
+    if(keys.size===3) break;
+  }
+  let body=requestBody;
+  if(keys.size){
+    const batch=payload({...extra,preview_pages:[...keys.keys()]});
+    if(utf8.encode(batch).length<=512*1024) body=batch;
+    else keys.clear();
+  }
+  const railOnly=extra.preview_max_edge && available.pptx_preview_only && view.revision;
+  if(slidesOnly || railOnly || (word && available.docx_preview_only && Object.keys(extra).every(k=>k==="preview" || k==="page"))){
+    const light=body.slice(0,-1)+',"preview_only":true}';
+    if(utf8.encode(light).length<=512*1024) body=light;
+  }
+  const task=host.postMessage("page\n"+body).then(raw=>{
+    if(epoch!==fileEpoch) return raw;
+    const result=parse(raw);
+    if(!result?.preview?.png) return raw;
+    if(Array.isArray(result.preview_pages)){
+      const extras=result.preview_pages;
+      delete result.preview_pages;
+      for(const item of extras){
+        const number=word ? item.page : item.part;
+        const other=keys.get(number);
+        if(!other || !item.preview?.png || item.preview.page!==number ||
+           item.revision!==result.revision) continue;
+        if(slidesOnly || railOnly || (word && item.part===1)) keepPage(other,wordPreview(item.preview,result.revision),!!extra.preview_max_edge);
+        else if(!word && item.offset===0) keepPage(other,JSON.stringify(item),!!extra.preview_max_edge);
+      }
+      if(!word) raw=JSON.stringify(result);
+    }
+    if((word || slidesOnly || railOnly) && result.revision===view.revision) raw=wordPreview(result.preview,result.revision);
+    keepPage(key,raw,!!extra.preview_max_edge);
+    return raw;
+  }).finally(()=>{
+    if(epoch!==fileEpoch) return;
+    pageFlights.delete(key);
+    for(const other of keys.values()) pageFlights.delete(other);
+  });
+  pageFlights.set(key,task);
+  // 若額外頁因容量限制被略過，等到實際使用時再單獨讀取。
+  for(const other of keys.values()) pageFlights.set(other,task.then(()=>pageReads.get(other),()=>undefined));
+  return task;
+}
+async function operation(command, extra = {}, destinationId = null, force=false) {
   if (!host) { status(t[26]); return; }
   const handoff = command === "selected";
   if (busy || modal.open) {
@@ -1884,9 +2045,17 @@ async function operation(command, extra = {}, destinationId = null) {
   enable();
   status(t[24]);
   try {
-    const raw = await host.postMessage(replacing ? command : command + "\n" + payload(extra));
+    const raw = command==="page" ? await readPage(extra,force) :
+      await host.postMessage(replacing ? command : command + "\n" + payload(extra));
     const next = parse(raw);
     if (!next) { status(dirty() ? t[27] : ""); return; }
+    if(command==="page" && view?.format==="docx" && extra.preview &&
+       Object.keys(extra).every(k=>k==="preview" || k==="page") &&
+       next.preview?.png && next.revision===view.revision){
+      showPreview(next.preview);
+      status(dirty() ? t[27] : "");
+      return true;
+    }
     if (next.statistics) {
       const {words,characters,nonspace,paragraphs}=next.statistics;
       const counts=[words,characters,nonspace,paragraphs];
@@ -1896,6 +2065,7 @@ async function operation(command, extra = {}, destinationId = null) {
     }
     if (next.exported) { status("PDF ✓ " + next.name); return true; }
     if (next.saved) {
+      resetPageReads();
       if(view.format==="docx") wordOutline.changed();
       const styled = [...changes.entries()].filter(([,change]) => change.marks.length);
       for (const [key] of styled) layoutVersions.set(key,next.revision);
@@ -1966,7 +2136,27 @@ async function operation(command, extra = {}, destinationId = null) {
       if (extra.select_last && !next.blocks[0]?.editable) throw Error(t[26]);
       refresh(next, replacing || extra.select_last ? null : destinationId ?? selectedId);
       if (extra.slide_sort) slideCount.value=extra.slide_sort.count;
-      previewAfterOpen = replacing && !next.preview;
+      if(replacing){
+        resetPageReads();
+        if(next.format==="pptx" && Array.isArray(next.preview_pages)){
+          const extras=next.preview_pages;
+          delete next.preview_pages;
+          for(const item of extras){
+            const page=item.part;
+            if(!Number.isInteger(page) || page<1 || page>next.parts || page===next.part ||
+               item.format!=="pptx" || item.revision!==next.revision || item.offset!==0 ||
+               !Array.isArray(item.blocks) || !item.preview?.png || item.preview.page!==page) continue;
+            keepPage(payload({preview:true,page,part:page,offset:0}),JSON.stringify(item));
+          }
+        }
+        if(view.format==="docx" && view.revision && available.prefetch_blocks){
+          const {preview,...text}=next;
+          keepPage(payload({offset:next.offset}),JSON.stringify(text));
+        }
+        if(next.preview?.png) keepPage(payload({preview:true,page:next.preview.page}),
+          view.format==="docx" ? wordPreview(next.preview,next.revision) : JSON.stringify(next));
+      }
+      previewAfterOpen = replacing && !next.preview && !next.preview_unavailable;
       if (next.preview || replacing || extra.part != null || extra.select_last) showPreview(next.preview || null);
       status(dirty() ? t[27] : "");
     }
@@ -2120,7 +2310,7 @@ $("slide-go").onsubmit = event => {
 };
 $("prev-block").onclick = () => operation("page",{offset:Math.max(0,view.offset-24)});
 $("next-block").onclick = () => operation("page",{offset:view.next_offset});
-$("preview").onclick = () => operation("page",{preview:true,page:visiblePage?.page || (view.format === "pptx" ? view.part : 1)});
+$("preview").onclick = () => operation("page",{preview:true,page:visiblePage?.page || (view.format === "pptx" ? view.part : 1)},null,true);
 $("prev-page").onclick = () => previewPage(visiblePage.page-1);
 $("next-page").onclick = () => previewPage(visiblePage.page+1);
 function previewPage(page) {
@@ -2304,7 +2494,15 @@ function installDeck() {
   const steps=({zh:["前移一頁","後移一頁"],ja:["1枚前へ","1枚後ろへ"],ko:["한 장 앞으로","한 장 뒤로"]})[locale] || ["Move up one","Move down one"];
   const up=action("slide-step-up",steps[0],()=>stepPicked("up"));
   const down=action("slide-step-down",steps[1],()=>stepPicked("down"));
-  tools.append(select,up,down,first,last,clear);
+  const reverseLabel=({zh:"反轉所選",ja:"選択を逆順に",ko:"선택 순서 뒤집기"})[locale] || "Reverse selected";
+  const reverse=action("slide-step-reverse",reverseLabel,()=>stepPicked("reverse"));
+  const sortSelected=titleSortButtons.map((button,i)=>{
+    const direction=i?"title_desc":"title_asc";
+    const item=action("slide-step-"+direction,button.textContent,()=>stepPicked(direction));
+    item.title=item.ariaLabel=button.title;
+    return item;
+  });
+  tools.append(select,up,down,first,last,reverse,...sortSelected,clear);
   rail.append(toggle,tools,list);
   function controls(){
     select.disabled=busy || !view || view.parts<2;
@@ -2315,7 +2513,9 @@ function installDeck() {
     const blocked=first.disabled || picked.size>10000;
     up.disabled=blocked || !Array.from(picked).some(n=>n>1 && !picked.has(n-1));
     down.disabled=blocked || !Array.from(picked).some(n=>n<view.parts && !picked.has(n+1));
-    for(const b of [up,down,first,last,clear]) b.hidden=!multi;
+    reverse.disabled=select.disabled || picked.size<2 || picked.size>10000;
+    for(const b of sortSelected) b.disabled=reverse.disabled;
+    for(const b of [up,down,first,last,reverse,...sortSelected,clear]) b.hidden=!multi;
   }
   function selection(on){
     for(const n of picked) list.children[n-1]?.removeAttribute("aria-pressed");
@@ -2340,11 +2540,11 @@ function installDeck() {
     controls();
   }
   async function stepPicked(direction){
-    if(busy || !view || (direction==="up"?up:down).disabled || !canArrangeSlides()) return;
+    if(busy || !view || ({up,down,reverse,title_asc:sortSelected[0],title_desc:sortSelected[1]})[direction].disabled || !canArrangeSlides()) return;
     const pages=Array.from(picked).sort((a,b)=>a-b);
     // 頁碼隨排列變動，以原檔頁碼追蹤同一批縮圖。
     const original=new Set(pages.map(n=>slideOrder?.[n-1] ?? n));
-    const part=direction==="up"?Math.max(1,pages[0]-1):pages[0]+1;
+    const part=direction==="up"?Math.max(1,pages[0]-1):direction==="down"?pages[0]+1:pages[0];
     const request={slide_step:{pages,direction},part,page:part,offset:0,preview:true};
     if(!await operation("page",request) || !main.classList.contains("sorting")) return;
     multi=true;
@@ -2425,6 +2625,15 @@ function installDeck() {
     }else reorderSlides("move",dragFrom,to);
     dragFrom=null;
   });
+  // 近三頁保留完整編輯預讀。遠頁縮圖的尺寸納入快取鍵，避免編輯與放映誤用。
+  function railRequest(page){
+    const extra={preview:true,page,part:page,offset:0};
+    const key=payload(extra);
+    if(!available.preview_max_edge || Math.abs(view.part-page)<=3 ||
+       pageReads.has(key) || pageFlights.has(key)) return {extra,key};
+    extra.preview_max_edge=256;
+    return {extra,key:payload(extra)};
+  }
   function thumbnail(b,preview){
     if(!preview?.png || preview.page!==Number(b.value)) return;
     const img=new Image();
@@ -2442,8 +2651,15 @@ function installDeck() {
   const observer=new IntersectionObserver(entries=>{
     for(const e of entries){
       const b=e.target;
-      if(e.isIntersecting && b.isConnected) queue.add(b);
-      else {
+      if(e.isIntersecting && b.isConnected){
+        queue.add(b);
+        // 原本的延遲只用於向引擎請求缺頁，命中快取就能直接畫出。
+        const page=Number(b.value);
+        if(!b.dataset.ready && view?.format==="pptx" && view.part!==page){
+          const raw=pageReads.get(railRequest(page).key);
+          if(raw) paintThumbnail(b,parse(raw));
+        }
+      }else {
         queue.delete(b);
         b.querySelector("img")?.remove();
         delete b.dataset.ready;
@@ -2451,22 +2667,40 @@ function installDeck() {
     }
     schedule();
   },{root:list,rootMargin:"120px"});
+  function paintThumbnail(b,result){
+    if(result?.blocks) b.lastElementChild.textContent=result.blocks.find(item=>item.text.trim())?.text.slice(0,120) || slides+" "+b.value;
+    thumbnail(b,result?.preview);
+  }
   let pending=false;
   async function load(){
     if(pending || !view || view.format!=="pptx" || document.hidden) return;
-    const b=[...queue].find(node=>node.isConnected && !node.dataset.ready && Number(node.value)!==view.part);
-    if(!b) return;
     if(busy || document.querySelector("dialog[open]")) return;
-    const page=Number(b.value), version=generation;
+    const nodes=[...queue].filter(node=>node.isConnected && !node.dataset.ready && Number(node.value)!==view.part);
+    if(!nodes.length) return;
+    const version=generation;
+    let fetched=false;
     pending=true;
     try {
-      const result=parse(await host.postMessage("page\n"+payload({preview:true,page,part:page,offset:0})));
-      if(version!==generation || !queue.has(b) || view?.part===page) return;
-      b.lastElementChild.textContent=result?.blocks?.find(item=>item.text.trim())?.text.slice(0,120) || slides+" "+page;
-      thumbnail(b,result?.preview);
-      b.dataset.ready="1";
-    } catch {
-      if(version===generation) b.dataset.ready="error";
+      while(nodes.length && !busy && version===generation && !document.hidden && !document.querySelector("dialog[open]")){
+        const b=nodes.shift(), page=Number(b.value);
+        if(!queue.has(b) || view?.part===page) continue;
+        const {extra,key}=railRequest(page);
+        // 先畫出同批命中的縮圖，下一批留給閒置時段。
+        if(!pageReads.has(key)){
+          if(fetched) break;
+          fetched=true;
+        }
+        try {
+          const nearby=nodes.slice(0,3).map(node=>Number(node.value))
+            .filter(n=>!available.preview_max_edge || (Math.abs(view.part-n)>3)===!!extra.preview_max_edge);
+          const result=parse(await readPage(extra,false,nearby,key));
+          if(version!==generation || !queue.has(b) || view?.part===page) continue;
+          paintThumbnail(b,result);
+          if(!b.dataset.ready) b.dataset.ready="error";
+        } catch {
+          if(version===generation) b.dataset.ready="error";
+        }
+      }
     } finally {pending=false;schedule();}
   }
   listen(document,"visibilitychange",schedule);
@@ -2506,7 +2740,7 @@ function installDeck() {
     redraw();
     schedule();
   }
-  function redraw(){
+  function redraw(typingOnly=false){
     draftPage.hidden=!view || !!visiblePage;
     if(!view) return;
     const value=(item,i)=>i===block.selectedIndex?editor.value:item.text;
@@ -2519,11 +2753,21 @@ function installDeck() {
       b.firstElementChild.textContent=title;
       delete b.dataset.ready;
     }else if(visiblePage) return;
+    function updateLine(line,item,i){
+      const source=i===block.selectedIndex?draft:item;
+      if(source.marks?.length && source.text===value(item,i)) line.replaceChildren(formattedText(source));
+      else line.textContent=value(item,i)||empty;
+    }
+    // 連續輸入只更新當前段落，保留其餘段落的排版及事件。
+    const index=block.selectedIndex, current=draftPage.children[index];
+    if(typingOnly===true && current?.getAttribute("aria-current")==="true" &&
+       draftPage.childElementCount===view.blocks.length){
+      updateLine(current,view.blocks[index],index);
+      return;
+    }
     draftPage.replaceChildren(...view.blocks.map((item,i)=>{
       const line=makeElement("button");
-      const source=i===block.selectedIndex?draft:item;
-      if(source.marks?.length && source.text===value(item,i)) line.append(formattedText(source));
-      else line.textContent=value(item,i)||empty;
+      updateLine(line,item,i);
       if(i===block.selectedIndex) aria(line,"current",true);
       line.disabled=!item.editable;
       if(["left","center","right","justify"].includes(item.alignment)) line.style.textAlign=item.alignment;
@@ -2541,7 +2785,7 @@ function installDeck() {
   listen(document,"keydown",event=>{
     if(event.key==="Escape" && main.classList.contains("sorting") && !document.querySelector("dialog[open]")) mode(false);
   });
-  listen(editor,"input",redraw);
+  listen(editor,"input",()=>redraw(true));
   listen(block,"change",redraw);
   refreshRail();
   return {reset,refreshRail,redraw,sync(){
@@ -2909,9 +3153,16 @@ function installObjectFormat(){
   placement.label=placeTitle;
   const anchors=new Map([
     ["slide-center",[1,1]],["slide-left",[0,null]],["slide-horizontal",[1,null]],
-    ["slide-right",[2,null]],["slide-top",[null,0]],["slide-vertical",[null,1]],["slide-bottom",[null,2]]
+    ["slide-right",[2,null]],["slide-top",[null,0]],["slide-vertical",[null,1]],["slide-bottom",[null,2]],
+    ["slide-top-left",[0,0]],["slide-top-right",[2,0]],
+    ["slide-bottom-left",[0,2]],["slide-bottom-right",[2,2]]
   ]);
-  const choices=[centerBoth,...labels.slice(0,6)];
+  const corners=({
+    zh:"左上角|右上角|左下角|右下角",
+    ja:"左上|右上|左下|右下",
+    ko:"왼쪽 위|오른쪽 위|왼쪽 아래|오른쪽 아래"
+  }[locale]||"Top left|Top right|Bottom left|Bottom right").split("|");
+  const choices=[centerBoth,...labels.slice(0,6),...corners];
   for(const [i,key] of [...anchors.keys()].entries()) placement.append(new Option(choices[i],key));
   match.append(placement);
   const spread=makeElement("optgroup");
@@ -3229,6 +3480,10 @@ function drawObjects(preview){
   const layer=makeElement("div");
   layer.id="slide-objects";
   const nodes=new Map();
+  // 拖曳只移動選取框，放開後才要求一次投影片預覽。
+  function translate(dx,dy,bounds){
+    return dx || dy ? "translate("+dx*bounds.width/geometry.width+"px,"+dy*bounds.height/geometry.height+"px)" : "";
+  }
   function groupMove(){
     const start=objectFormat.selection();
     let left=0,top=0,right=0,bottom=0;
@@ -3239,14 +3494,11 @@ function drawObjects(preview){
       bottom=Math.max(bottom,r.y+r.h);
     }
     let dx=0,dy=0;
-    function preview(x,y){
+    function preview(x,y,bounds){
       dx=Math.max(-left,Math.min(geometry.width-right,x));
       dy=Math.max(-top,Math.min(geometry.height-bottom,y));
-      for(const r of start){
-        const style=nodes.get(r.id).style;
-        style.left=100*(r.x+dx)/geometry.width+"%";
-        style.top=100*(r.y+dy)/geometry.height+"%";
-      }
+      const shift=translate(dx,dy,bounds);
+      for(const r of start) nodes.get(r.id).style.transform=shift;
     }
     async function finish(id){
       const next=start.map(r=>({...r,x:r.x+dx,y:r.y+dy}));
@@ -3299,11 +3551,14 @@ function drawObjects(preview){
       return next;
     }
     async function apply(next){
-      if(!await positionObject(before,next)) place(before);
+      if(!await positionObject(before,next)){
+        control.style.transform="";
+        place(before);
+      }
       else $("slide-objects")?.querySelector('[data-object="'+id+'"]')?.focus({preventScroll:true});
     }
     control.onpointerdown=e=>{
-      if(e.button!==0 || !e.isPrimary || busy) return;
+      if(drag || e.button!==0 || !e.isPrimary || busy) return;
       e.preventDefault();
       const toggle=e.ctrlKey || e.metaKey || objectFormat.collecting;
       pointerFocus=true;
@@ -3319,21 +3574,33 @@ function drawObjects(preview){
       control.setPointerCapture(e.pointerId);
       drag={id:e.pointerId,x:e.clientX,y:e.clientY,resize:e.target===grip,bounds:layer.getBoundingClientRect(),next:before};
     };
+    // 同一幀只繪製最新座標。放開時同步套用尚未繪製的最後一次移動。
+    function paintDrag(){
+      drag.frame=null;
+      const {dx,dy,bounds,group,resize,lock}=drag;
+      if(group) group.preview(dx,dy,bounds);
+      else{
+        drag.next=change(dx,dy,resize,lock);
+        if(resize) place(drag.next);
+        else control.style.transform=translate(drag.next.x-x,drag.next.y-y,bounds);
+      }
+    }
     control.onpointermove=e=>{
       if(!drag || drag.id!==e.pointerId) return;
-      const dx=Math.round((e.clientX-drag.x)*geometry.width/drag.bounds.width);
-      const dy=Math.round((e.clientY-drag.y)*geometry.height/drag.bounds.height);
-      if(drag.group){
-        if(!drag.moved && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<3) return;
-        drag.moved=true;
-        drag.group.preview(dx,dy);
-        return;
-      }
-      drag.next=change(dx,dy,drag.resize,e.shiftKey);
-      place(drag.next);
+      const mx=e.clientX-drag.x,my=e.clientY-drag.y;
+      if(drag.group && !drag.moved && Math.hypot(mx,my)<3) return;
+      drag.moved=true;
+      drag.dx=Math.round(mx*geometry.width/drag.bounds.width);
+      drag.dy=Math.round(my*geometry.height/drag.bounds.height);
+      drag.lock=e.shiftKey;
+      if(drag.frame==null) drag.frame=requestAnimationFrame(paintDrag);
     };
     control.onpointerup=e=>{
       if(!drag || drag.id!==e.pointerId) return;
+      if(drag.frame!=null){
+        cancelAnimationFrame(drag.frame);
+        paintDrag();
+      }
       const {next,group,moved,toggle}=drag;
       drag=null;
       if(!group) apply(next);
@@ -3341,8 +3608,11 @@ function drawObjects(preview){
       else objectFormat.select(String(id),toggle);
     };
     function cancelDrag(){
-      if(drag?.group) drag.group.preview(0,0);
-      else if(drag) place(before);
+      if(!drag) return;
+      if(drag.frame!=null) cancelAnimationFrame(drag.frame);
+      if(drag.group) drag.group.preview(0,0);
+      else if(drag.resize) place(before);
+      else control.style.transform="";
       drag=null;
     }
     control.onlostpointercapture=cancelDrag;
@@ -3367,7 +3637,7 @@ function drawObjects(preview){
       if(objectFormat.grouped){
         if(e.altKey) return;
         const group=groupMove();
-        group.preview(delta[0]*step,delta[1]*step);
+        group.preview(delta[0]*step,delta[1]*step,layer.getBoundingClientRect());
         group.finish(id);
       }else apply(change(delta[0]*step,delta[1]*step,e.altKey,false));
     };
@@ -3408,9 +3678,13 @@ function installWordOutline(){
   pane.append(header,input,depth,list,message,next);
   $("edit-panel").before(pane);
   $("view-tools").prepend(toggle);
-  let rows=[],cursor=null,stale=false;
+  let rows=[],cursor=null,stale=false,current=null,matches=0;
+  const byId=new Map();
   function reset(){
     rows=[];
+    byId.clear();
+    current=null;
+    matches=0;
     cursor=null;
     list.replaceChildren();
     next.hidden=true;
@@ -3440,23 +3714,38 @@ function installWordOutline(){
   function highlight(){
     if(pane.hidden || !view) return;
     const offset=view.offset+block.selectedIndex;
-    const active=rows.findLast(row=>row.offset<=offset);
-    const previous=list.querySelector("[aria-current]");
-    if(previous) previous.removeAttribute("aria-current");
-    if(active) aria(active.button,"current","location");
-  }
-  function render(){
-    const query=input.value.trim().normalize("NFKC").toLocaleLowerCase();
-    let matches=0;
-    for(const row of rows){
-      const title=changes.get("1:"+row.id)?.text ?? row.text;
-      row.button.textContent=title.slice(0,256)+(title.length>256 || (row.truncated && title===row.text)?"…":"");
-      row.button.hidden=row.level>Number(depth.value) || !title.normalize("NFKC").toLocaleLowerCase().includes(query);
-      if(!row.button.hidden) matches++;
+    // 大綱依段落位移排列，找到游標之前最接近的標題。
+    let low=0,high=rows.length;
+    while(low<high){
+      const mid=Math.floor((low+high)/2);
+      if(rows[mid].offset<=offset) low=mid+1;
+      else high=mid;
     }
-    message.textContent=matches?"":rows.length?none:empty;
-    next.hidden=cursor==null;
-    highlight();
+    const active=rows[low-1] ?? null;
+    if(current===active) return;
+    current?.button.removeAttribute("aria-current");
+    current=active;
+    if(current) aria(current.button,"current","location");
+  }
+  const fold=text=>text.normalize("NFKC").toLocaleLowerCase();
+  function setTitle(row){
+    const title=changes.get("1:"+row.id)?.text ?? row.text;
+    const label=title.slice(0,256)+(title.length>256 || (row.truncated && title===row.text)?"…":"");
+    if(row.button.textContent!==label) row.button.textContent=label;
+    row.text=title;
+    row.searchText=null;
+  }
+  function filterRows(items){
+    const query=fold(input.value.trim()),maxLevel=Number(depth.value);
+    for(const row of items){
+      const show=row.level<=maxLevel && (!query || (row.searchText??=fold(row.text)).includes(query));
+      if(row.visible===show) continue;
+      if(row.button.hidden===show) row.button.hidden=!show;
+      matches+=Number(show)-Number(row.visible??false);
+      row.visible=show;
+    }
+    const status=matches?"":rows.length?none:empty;
+    if(message.textContent!==status) message.textContent=status;
   }
   async function jump(row){
     if(busy || !commit()) return;
@@ -3483,16 +3772,22 @@ function installWordOutline(){
       if(!Array.isArray(data?.outline)) throw Error(t[26]);
       if(!append) reset();
       cursor=data.next_offset;
+      const fragment=document.createDocumentFragment();
       for(const row of data.outline){
         const button=element("button");
         button.dataset.level=row.level;
         button.style.paddingInlineStart=8+Math.min(7,row.level-1)*12+"px";
         button.onclick=()=>jump(row);
         row.button=button;
+        setTitle(row);
+        byId.set(row.id,row);
         rows.push(row);
-        list.append(button);
+        fragment.append(button);
       }
-      render();
+      filterRows(data.outline);
+      list.append(fragment);
+      next.hidden=cursor==null;
+      highlight();
     }catch(error){message.textContent=error.message;}
     finally{busy=false;enable();}
   }
@@ -3500,7 +3795,7 @@ function installWordOutline(){
   dismiss.onclick=()=>display(false);
   next.onclick=()=>load(true);
   refresh.onclick=()=>load(false);
-  input.oninput=depth.onchange=render;
+  input.oninput=depth.onchange=()=>filterRows(rows);
   input.onkeydown=e=>{
     if(e.key==="Enter" && !e.isComposing) list.querySelector("button:not([hidden])")?.click();
   };
@@ -3513,8 +3808,13 @@ function installWordOutline(){
       sync();
       return;
     }
-    const row=rows.find(row=>row.id===item.id);
-    if(row){row.text=item.text;row.truncated=false;render();}
+    const row=byId.get(item.id);
+    if(row && (row.text!==item.text || row.truncated)){
+      row.text=item.text;
+      row.truncated=false;
+      setTitle(row);
+      filterRows([row]);
+    }
   },changed(){
     if(pane.hidden) return;
     reset();

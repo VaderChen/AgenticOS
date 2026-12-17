@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>家電用電估算</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:14px/1.45 system-ui,sans-serif;--blue:var(--aos-accent,#087c6d);--line:var(--aos-border,#ccd8e4);--paper:var(--aos-surface,#fff);--muted:var(--aos-secondary,#506379);color:var(--aos-text,#172c40);background:var(--aos-canvas,#f4f8fc);font-variant-numeric:tabular-nums}
+*{box-sizing:border-box;min-width:0}body,h1,p{margin:0}main{max-width:960px;margin:auto;padding:16px}
+header,footer,#legend,#total{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1{font-size:21px;margin-right:auto}
+button,input,select,textarea{font:inherit;background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+input,select,textarea{width:100%}button,select{cursor:pointer}button:hover{border-color:var(--blue)}:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+#summary,.row,#options{display:grid;gap:12px;align-items:end}
+#options{grid-template-columns:1fr 1fr;margin:16px 0}
+#summary{grid-template-columns:repeat(3,1fr);align-items:stretch}
+#summary div,.row{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:12px}
+#summary div:first-child{background:var(--blue);color:white}
+strong,output{display:block;overflow-wrap:anywhere}
+strong{font-size:23px}small,label,#note,#status{color:var(--muted)}
+label{display:block;font-size:13px}input{margin-top:4px;font-size:15px}
+.row{margin-top:10px;grid-template-columns:1.8fr .75fr repeat(4,1fr) 34px;gap:8px}
+.row button{padding:7px 0}.row output{grid-column:1/-1;font-weight:600;font-size:13px}
+.track{background:var(--line);height:6px;grid-column:1/-1;border-radius:4px;overflow:hidden}
+.track i{display:block;height:100%;background:var(--blue)}
+footer{margin:14px 0}#copy{background:var(--blue);color:white}button:disabled{opacity:.45;cursor:default}
+[aria-invalid=true]{border-color:#ce4840}#status{margin-left:auto}textarea{height:100px}
+@media(max-width:640px){.row{grid-template-columns:repeat(3,1fr)}#summary{grid-template-columns:1fr 1fr}#summary div:first-child{grid-column:1/-1}main{padding:10px}strong{font-size:18px}header{gap:6px}}
+[hidden]{display:none!important}
+#compare{width:auto;accent-color:var(--blue);margin:0 6px 0 0}
+#options label:last-child{display:flex;align-items:center;min-height:38px;font-weight:600}
+#tariff,#comparison{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+#tariff{margin-bottom:12px}
+#comparison{margin-top:8px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--paper);font-size:13px}
+#comparison b{display:block;font-size:17px;overflow-wrap:anywhere}
+#comparison div:nth-child(2) b{color:var(--blue)}
+@media(min-width:641px){#options{grid-template-columns:1fr 1fr auto}.timed .row{grid-template-columns:1.6fr .7fr repeat(5,1fr) 34px}}
+@media(max-width:640px){#options label:last-child,#comparison div:last-child{grid-column:1/-1}#comparison{grid-template-columns:1fr 1fr}.row label:first-child{grid-column:span 2}.row button{grid-column:3;grid-row:1}input{padding:7px 4px}}
+@media(min-width:761px) and (max-height:720px){
+ main{padding:10px 14px}#options,footer{margin:7px 0}#tariff{margin-bottom:8px}
+ #summary div,.row,#comparison{padding:6px 10px}.row,#comparison{margin-top:6px}
+ .row{row-gap:4px}input{padding:5px 8px}strong{font-size:20px}
+}
+</style></head>
+<body><main>
+<header><h1></h1><button id="reset"></button><button id="copy"></button></header>
+<div id="options"><label><span></span><input id="days" value="30" inputmode="numeric"></label><label><span></span><input id="rate" value="3.5" inputmode="decimal"></label>
+<label><input type="checkbox" id="compare"><span></span></label></div>
+<div id="tariff" hidden><label><span></span><input id="duration" inputmode="decimal"></label><label><span></span><input id="high" inputmode="decimal"></label><label><span></span><input id="low" inputmode="decimal"></label></div>
+<section id="summary" aria-live="polite"><div><span></span><strong></strong></div><div><span></span><strong></strong></div><div><span></span><strong></strong></div></section>
+<section id="comparison" hidden aria-live="polite"><div><span></span><b></b></div><div><span></span><b></b></div><div><span></span><b></b></div></section>
+<section id="items"></section>
+<footer><button id="add"></button><span id="status" role="status"></span></footer>
+<textarea hidden readonly></textarea><p id="note"></p>
+</main></body></html>

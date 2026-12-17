@@ -34,8 +34,12 @@ enum {
   WEB_DMA_MODE,
   WEB_SLIDE_ACTION,
   WEB_SLIDE_RANGE,
+  WEB_DROP_TEXT,
+  WEB_DROP_TEXT_SUPPORT = 1u << 25,
+  WEB_DROP_TEXT_LIMIT = 16 * 1024,
   WEB_SLIDE_INK_SUPPORT = 131072,
   WEB_SLIDE_HIGHLIGHT_SUPPORT = 524288,
+  WEB_SLIDE_REVERSE_SUPPORT = 16777216,
   WEB_SLIDE_BOOKMARK_SUPPORT = 8388608,
   WEB_SLIDE_REDO_SUPPORT = 4194304,
   WEB_SLIDE_SHUFFLE_SUPPORT = 2097152,
@@ -82,10 +86,11 @@ enum {
 };
 /* 只傳固定動作的編號，服務端不執行外部提供的程式碼。 */
 static inline const char *web_slide_action(unsigned index) {
-  static const char *const actions[] = {"start", "current", "next", "previous", "first", "last", "pause", "resume", "black", "reveal", "loop", "once", "manual", "3s", "5s", "10s", "15s", "30s", "60s", "end", "white", "laser", "pointer", "pen", "undoink", "clearink", "pen-red", "pen-blue", "pen-green", "pen-yellow", "pen-white", "pen-black", "highlighter", "back", "forward", "shuffle", "ordered", "redoink", "bookmark", "unbookmark", "nextmark", "prevmark"};
+  static const char *const actions[] = {"start", "current", "next", "previous", "first", "last", "pause", "resume", "black", "reveal", "loop", "once", "manual", "3s", "5s", "10s", "15s", "30s", "60s", "end", "white", "laser", "pointer", "pen", "undoink", "clearink", "pen-red", "pen-blue", "pen-green", "pen-yellow", "pen-white", "pen-black", "highlighter", "back", "forward", "shuffle", "ordered", "redoink", "bookmark", "unbookmark", "nextmark", "prevmark", "reverse"};
   return index < sizeof actions/sizeof *actions ? actions[index] : NULL;
 }
 static inline unsigned web_command_limit(uint32_t kind) {
+  if (kind == WEB_DROP_TEXT) return WEB_DROP_TEXT_LIMIT;
   if (kind == WEB_SCRIPT) return WEB_MAX_SCRIPT;
   if (kind == WEB_EDITOR_REPLY) return WEB_EDITOR_REPLY_LIMIT;
   return kind == WEB_LOAD ? WEB_MAX_DOCUMENT : 16000;
@@ -103,28 +108,6 @@ static inline uint32_t web_read_color(const uint8_t *bytes, uint32_t index) {
   memcpy(&color, bytes + (size_t)index * sizeof color, sizeof color);
   return color;
 }
-/* 原始畫格的增量保存第一個變更位置及連續像素。首尾以固定大小比對，
-   來源由 WPE 提供時不必對齊到 uint32_t。 */
-struct WebPixelSpan { uint32_t start, count; };
-static inline struct WebPixelSpan web_changed_pixels(const void *previous, const void *next,
-                                                      uint32_t count) {
-  const uint8_t *a = previous, *b = next;
-  const size_t pixel = sizeof(uint32_t);
-  const uint32_t block = 64;
-  uint32_t start = 0, end = count;
-  while (end - start >= block &&
-         !memcmp(a + (size_t)start * pixel, b + (size_t)start * pixel, block * pixel))
-    start += block;
-  while (start < end && web_read_color(a, start) == web_read_color(b, start))
-    start++;
-  while (end - start >= block &&
-         !memcmp(a + (size_t)(end - block) * pixel, b + (size_t)(end - block) * pixel, block * pixel))
-    end -= block;
-  while (end > start && web_read_color(a, end - 1) == web_read_color(b, end - 1))
-    end--;
-  return (struct WebPixelSpan){start, end - start};
-}
-
 /* 只比較是否相等。WPE 的畫格位址可能未對齊到 16 個位元組。 */
 static inline int web_pixels_match(const uint8_t *a, const uint8_t *b, uint32_t count) {
   typedef uint32_t Group __attribute__((vector_size(16)));
@@ -139,6 +122,28 @@ static inline int web_pixels_match(const uint8_t *a, const uint8_t *b, uint32_t 
   if ((different[0] | different[1] | different[2] | different[3]) != 0) return 0;
   return at == count || !memcmp(a + (size_t)at * sizeof(uint32_t), b + (size_t)at * sizeof(uint32_t),
                                 (size_t)(count - at) * sizeof(uint32_t));
+}
+
+/* 原始畫格的增量保存第一個變更位置及連續像素。首尾以固定大小比對，
+   來源由 WPE 提供時不必對齊到 uint32_t。 */
+struct WebPixelSpan { uint32_t start, count; };
+static inline struct WebPixelSpan web_changed_pixels(const void *previous, const void *next,
+                                                      uint32_t count) {
+  const uint8_t *a = previous, *b = next;
+  const size_t pixel = sizeof(uint32_t);
+  const uint32_t block = 64;
+  uint32_t start = 0, end = count;
+  while (end - start >= block &&
+         web_pixels_match(a + (size_t)start * pixel, b + (size_t)start * pixel, block))
+    start += block;
+  while (start < end && web_read_color(a, start) == web_read_color(b, start))
+    start++;
+  while (end - start >= block &&
+         web_pixels_match(a + (size_t)(end - block) * pixel, b + (size_t)(end - block) * pixel, block))
+    end -= block;
+  while (end > start && web_read_color(a, end - 1) == web_read_color(b, end - 1))
+    end--;
+  return (struct WebPixelSpan){start, end - start};
 }
 
 /* 外圍範圍過大時找出內部未變更的區塊。每個區段只帶起點、長度和像素。 */

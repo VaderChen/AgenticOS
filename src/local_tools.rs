@@ -1,6 +1,8 @@
 //! 本機工具共用 Agent 目錄與參數驗證。桌面操作經由已解鎖的工作階段處理。
 #[path = "local_tools/deferred.rs"]
 mod deferred;
+#[path = "local_tools/preflight.rs"]
+mod preflight;
 #[path = "local_tools/frequency.rs"]
 pub(super) mod frequency;
 #[path = "local_tools/prompts.rs"]
@@ -14,7 +16,9 @@ use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 
-pub(crate) const APPS: [&str; 21] = [
+pub(crate) const APPS: [&str; 29] = [
+    "utilities.archive",
+    "development.uart",
     crate::rea::ID,
     crate::regex_lab::ID,
     "development.checksums",
@@ -36,8 +40,31 @@ pub(crate) const APPS: [&str; 21] = [
     crate::unit_price::ID,
     crate::cron_preview::ID,
     crate::trip_cost::ID,
+    crate::version_compare::ID,
+    crate::raid_capacity::ID,
+    crate::energy_cost::ID,
+    crate::percentage::ID,
+    crate::daily::ID,
+    crate::url_inspect::ID,
 ];
 pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
+    if id == crate::daily::ID { return crate::daily::manifest(); }
+    if id == "utilities.archive" {
+        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"utilities",
+            "name":{"en":"Archive Manager","zh-TW":"壓縮檔管理員","ja":"アーカイブ管理","ko":"압축 파일 관리자"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/archive/index.html"),
+            "script":include_str!("../apps/archive/app.js")}
+        }).to_string());
+    }
+    if id == "development.uart" {
+        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
+            "name":{"en":"UART Serial Monitor","zh-TW":"UART 串列埠工具","ja":"UART シリアルモニター","ko":"UART 직렬 모니터"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/uart/index.html"),
+            "script":include_str!("../apps/uart/app.js")}
+        }).to_string());
+    }
     if id == crate::rea::ID {
         return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
             "name":{"en":"REA Disassembler","zh-TW":"REA 反組譯工具","ja":"REA 逆アセンブラ","ko":"REA 디스어셈블러"},
@@ -47,7 +74,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::regex_lab::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":4,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":5,"id":id,"category":"development",
             "name":{"en":"Regex Lab","zh-TW":"正規表示式測試","ja":"正規表現テスト","ko":"정규식 테스트"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/regex/index.html"),
@@ -55,7 +82,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == "development.checksums" {
-        return crate::apps::parse(&json!({"format":1,"revision":4,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":6,"id":id,"category":"development",
             "name":{"en":"Checksums","zh-TW":"校驗碼工具","ja":"チェックサム","ko":"체크섬"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/checksums/index.html"),
@@ -63,7 +90,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::cron_preview::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
             "name":{"en":"Cron Preview","zh-TW":"排程預覽","ja":"Cron 実行予定","ko":"Cron 실행 일정"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/cron-preview/index.html"),
@@ -71,7 +98,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::list_compare::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"productivity",
+        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"productivity",
             "name":{"en":"Compare Lists","zh-TW":"清單核對","ja":"リスト照合","ko":"목록 대조"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/list-compare/index.html"),
@@ -79,15 +106,23 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::recipe::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"utilities",
+        return crate::apps::parse(&json!({"format":1,"revision":4,"id":id,"category":"utilities",
             "name":{"en":"Recipe Scaler","zh-TW":"食譜份量換算","ja":"レシピの分量調整","ko":"레시피 분량 조절"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/recipe/index.html"),
             "script":include_str!("../apps/recipe/app.js")}
         }).to_string());
     }
-    if id == crate::weighted_average::ID {
+    if id == crate::percentage::ID {
         return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"productivity",
+            "name":{"en":"Percentage Calculator","zh-TW":"百分比試算","ja":"割合計算","ko":"백분율 계산"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/percentage/index.html"),
+            "script":include_str!("../apps/percentage/app.js")}
+        }).to_string());
+    }
+    if id == crate::weighted_average::ID {
+        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"productivity",
             "name":{"en":"Weighted Average","zh-TW":"加權平均","ja":"加重平均","ko":"가중 평균"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/weighted-average/index.html"),
@@ -95,7 +130,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::unit_price::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"utilities",
+        return crate::apps::parse(&json!({"format":1,"revision":4,"id":id,"category":"utilities",
             "name":{"en":"Unit Price Comparison","zh-TW":"單價比較","ja":"単価比較","ko":"단가 비교"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/unit-price/index.html"),
@@ -103,15 +138,47 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::trip_cost::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"utilities",
+        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"utilities",
             "name":{"en":"Trip Cost","zh-TW":"行車費用","ja":"ドライブ費用","ko":"주행 비용"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/trip-cost/index.html"),
             "script":include_str!("../apps/trip-cost/app.js")}
         }).to_string());
     }
-    if id == crate::bill_split::ID {
+    if id == crate::version_compare::ID {
+        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
+            "name":{"en":"Compare Versions","zh-TW":"版本比較","ja":"バージョン比較","ko":"버전 비교"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/version-compare/index.html"),
+            "script":include_str!("../apps/version-compare/app.js")}
+        }).to_string());
+    }
+    if id == crate::raid_capacity::ID {
         return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"utilities",
+            "name":{"en":"RAID Capacity","zh-TW":"磁碟陣列容量","ja":"RAID 容量","ko":"RAID 용량"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/raid-capacity/index.html"),
+            "script":include_str!("../apps/raid-capacity/app.js")}
+        }).to_string());
+    }
+    if id == crate::energy_cost::ID {
+        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"utilities",
+            "name":{"en":"Appliance Energy","zh-TW":"家電用電估算","ja":"家電の電気代","ko":"가전 전기 요금"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/energy-cost/index.html"),
+            "script":include_str!("../apps/energy-cost/app.js")}
+        }).to_string());
+    }
+    if id == crate::url_inspect::ID {
+        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
+            "name":{"en":"URL Inspector","zh-TW":"網址檢視器","ja":"URL インスペクター","ko":"URL 검사기"},
+            "fields":[],"actions":[],"view":{"type":"web",
+            "html":include_str!("../apps/url-inspect/index.html"),
+            "script":include_str!("../apps/url-inspect/app.js")}
+        }).to_string());
+    }
+    if id == crate::bill_split::ID {
+        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"utilities",
             "name":{"en":"Bill Splitter","zh-TW":"分帳計算機","ja":"割り勘計算","ko":"더치페이 계산기"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/bill-split/index.html"),
@@ -119,7 +186,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::workdays::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":5,"id":id,"category":"productivity",
+        return crate::apps::parse(&json!({"format":1,"revision":6,"id":id,"category":"productivity",
             "name":{"en":"Workday Calculator","zh-TW":"工作日計算機","ja":"営業日計算","ko":"영업일 계산기"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/workdays/index.html"),
@@ -127,7 +194,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::timesheet::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":5,"id":id,"category":"productivity",
+        return crate::apps::parse(&json!({"format":1,"revision":6,"id":id,"category":"productivity",
             "name":{"en":"Timesheet","zh-TW":"工時計算機","ja":"勤務時間計算","ko":"근무 시간 계산기"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/timesheet/index.html"),
@@ -135,7 +202,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::image_size::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"utilities",
+        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"utilities",
             "name":{"en":"Image Size Calculator","zh-TW":"圖片尺寸計算器","ja":"画像サイズ計算機","ko":"이미지 크기 계산기"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/image-size/index.html"),
@@ -143,7 +210,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::subnet::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"utilities",
+        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"utilities",
             "name":{"en":"Subnet Calculator","zh-TW":"子網計算器","ja":"サブネット計算機","ko":"서브넷 계산기"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/subnet/index.html"),
@@ -151,7 +218,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == crate::permission_mode::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
             "name":{"en":"File Permissions","zh-TW":"檔案權限計算器","ja":"ファイル権限","ko":"파일 권한"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/permissions/index.html"),
@@ -167,7 +234,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == "development.uuid" {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"development",
             "name":{"en":"UUID Tools","zh-TW":"UUID 工具","ja":"UUID ツール","ko":"UUID 도구"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/uuid/index.html"),
@@ -175,7 +242,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == "development.text-diff" {
-        return crate::apps::parse(&json!({"format":1,"revision":5,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":6,"id":id,"category":"development",
             "name":{"en":"Text Diff","zh-TW":"文字比對","ja":"テキスト比較","ko":"텍스트 비교"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/text-diff/index.html"),
@@ -205,6 +272,10 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
     let mut html = include_str!("../apps/local-tools/index.html")
         .replace("@APP@", id)
         .replace("@NAMES@", &serde_json::to_string(&names)?);
+    if id == "development.timestamp" {
+        let cities = crate::world_time::cities().collect::<Vec<_>>();
+        html = html.replace("@GROUPS@", &serde_json::to_string(&cities)?);
+    }
     if id == "utilities.units" {
         html = html.replace(
             "@GROUPS@",
@@ -214,7 +285,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
                 .collect::<Result<Vec<_>, _>>()?)?,
         );
     }
-    crate::apps::parse(&json!({"format":1,"revision":if id == "utilities.units" { 7 } else { 6 },"id":id,"category":category,
+    crate::apps::parse(&json!({"format":1,"revision":if id == "utilities.units" { 8 } else { 7 },"id":id,"category":category,
         "name":{"en":names[0],"zh-TW":names[1],"ja":names[2],"ko":names[3]},
         "fields":[],"actions":[],"view":{"type":"web","html":html,"script":include_str!("../apps/local-tools/tools.js")}
     }).to_string())
@@ -242,40 +313,86 @@ pub(super) fn stats(input: &str) -> Value {
     json!({"bytes":input.len(),"characters":input.chars().count(),"non_space":input.chars().filter(|c|!c.is_whitespace()).count(),"words":input.split_whitespace().count(),"lines":lines,"paragraphs":paragraphs,"line_endings":{"lf":lf,"crlf":crlf,"cr":cr}})
 }
 
+// 高精度時間戳以字串輸出，避免 JSON 用戶端將 19 位數整數轉成浮點數。
+fn timestamp_decimal(ns: i128, places: u32) -> String {
+    let scale = 10i128.pow(places);
+    let sign = if ns < 0 { "-" } else { "" };
+    let value = ns.abs();
+    let whole = value / scale;
+    let fraction = value % scale;
+    if fraction == 0 {
+        return format!("{sign}{whole}");
+    }
+    let suffix = format!("{fraction:0width$}", width = places as usize);
+    format!("{sign}{whole}.{}", suffix.trim_end_matches('0'))
+}
+
+pub(super) fn timestamp_zoned(input: &str, from: &str, zone: &str) -> Result<Value> {
+    let mut result = timestamp(input, from)?;
+    let utc = result["utc"].as_str().context("缺少 UTC 時間")?;
+    let local = utc.parse::<jiff::Timestamp>()?.to_zoned(crate::world_time::resolve(zone)?);
+    ensure!((1..=9999).contains(&local.year()), "當地年份須在 1 至 9999 年之間");
+    // 沿用 UTC 小數秒，避免換算時丟失精度或省略尾端的零。
+    let offset = local.offset().seconds();
+    let n = offset.unsigned_abs();
+    let mut value = format!("{}{}{}{:02}:{:02}", local.strftime("%Y-%m-%dT%H:%M:%S"),
+        &utc[19..utc.len()-1], if offset < 0 { '-' } else { '+' }, n / 3600, n / 60 % 60);
+    if n % 60 != 0 {
+        value.push_str(&format!(":{:02}", n % 60));
+    }
+    result["local"] = json!(value);
+    result["zone"] = json!(local.time_zone().iana_name().unwrap_or(zone));
+    Ok(result)
+}
+
 pub(super) fn timestamp(input: &str, from: &str) -> Result<Value> {
     let text = input.trim();
-    let ms = match from {
-        "ms" => text.parse::<i64>()?,
-        "s" => text
-            .parse::<i64>()?
-            .checked_mul(1000)
-            .context("秒數超出範圍")?,
+    let t = match from {
+        "s" | "ms" | "us" | "ns" => {
+            let scale = match from {
+                "s" => 1_000_000_000,
+                "ms" => 1_000_000,
+                "us" => 1_000,
+                _ => 1,
+            };
+            let ns = text.parse::<i128>()?.checked_mul(scale).context("時間超出範圍")?;
+            let seconds = i64::try_from(ns.div_euclid(1_000_000_000))?;
+            DateTime::<Utc>::from_timestamp(seconds, ns.rem_euclid(1_000_000_000) as u32)
+                .context("時間超出範圍")?
+        }
         "iso_week" | "ordinal" => {
             let pattern = if from == "iso_week" { "%G-W%V-%u" } else { "%Y-%j" };
             let date = chrono::NaiveDate::parse_from_str(text, pattern)?;
             ensure!(date.format(pattern).to_string() == text, "日期格式錯誤");
-            date.and_time(chrono::NaiveTime::MIN).and_utc().timestamp_millis()
+            date.and_time(chrono::NaiveTime::MIN).and_utc()
         }
         "rfc3339" => {
             let t = DateTime::parse_from_rfc3339(text)?;
-            ensure!(
-                t.timestamp_subsec_nanos() < 1_000_000_000
-                    && t.timestamp_subsec_nanos() % 1_000_000 == 0,
-                "不支援閏秒或小於毫秒的精度"
-            );
-            t.timestamp_millis()
+            ensure!(t.timestamp_subsec_nanos() < 1_000_000_000, "不支援閏秒");
+            if let Some((_, rest)) = text.split_once('.') {
+                ensure!(rest.bytes().take_while(u8::is_ascii_digit).skip(9).all(|c| c == b'0'),
+                    "小數秒精度不可超過奈秒");
+            }
+            t.with_timezone(&Utc)
         }
         _ => bail!("時間格式錯誤"),
     };
-    let t = DateTime::<Utc>::from_timestamp_millis(ms).context("時間超出範圍")?;
-    ensure!(
-        (1..=9999).contains(&t.year()),
-        "UTC 年份須在 1 至 9999 年之間"
-    );
-    Ok(
-        json!({"utc":t.to_rfc3339_opts(SecondsFormat::Millis,true),"milliseconds":ms, "seconds":ms as f64/1000.0,
-            "iso_week":t.format("%G-W%V-%u").to_string(), "ordinal":t.format("%Y-%j").to_string()}),
-    )
+    ensure!((1..=9999).contains(&t.year()), "UTC 年份須在 1 至 9999 年之間");
+    let mut result = json!({"iso_week":t.format("%G-W%V-%u").to_string(),
+        "ordinal":t.format("%Y-%j").to_string()});
+    if matches!(from, "us" | "ns") || t.timestamp_subsec_nanos() % 1_000_000 != 0 {
+        let ns = i128::from(t.timestamp()) * 1_000_000_000 + i128::from(t.timestamp_subsec_nanos());
+        result["utc"] = json!(t.to_rfc3339_opts(SecondsFormat::Nanos, true));
+        result["seconds"] = json!(timestamp_decimal(ns, 9));
+        result["milliseconds"] = json!(timestamp_decimal(ns, 6));
+        result["microseconds"] = json!(timestamp_decimal(ns, 3));
+        result["nanoseconds"] = json!(ns.to_string());
+    } else {
+        result["utc"] = json!(t.to_rfc3339_opts(SecondsFormat::Millis, true));
+        result["milliseconds"] = json!(t.timestamp_millis());
+        result["seconds"] = json!(t.timestamp_millis() as f64 / 1000.0);
+    }
+    Ok(result)
 }
 
 #[test]
@@ -376,11 +493,12 @@ pub(crate) fn apple_tool_reply(request: &str) -> Option<String> {
         "system_pressure", "memory_status", "calculate", "convert_all_units", "estimate_transfer", "calculate_integer",
         "text_stats", "text_diff", "text_patch", "text_patch_reverse", "data_codec",
         "data_checksums", "timestamp_convert", "find_meeting_time", "convert_world_time", "json_pointer",
-        "json_tools", "table_query", "uuid_inspect", "regex_test",
+        "json_tools", "table_query", "uuid_inspect", "uuid_convert", "regex_test",
         "table_tools", "table_join", "json_keys", "json_merge", "json_patch",
         "json_apply", "json_compare_records", "text_frequency", "color_contrast", "json_find_key", "data_pipeline", "text_diff_select", "text_diff_whitespace", "text_lines", "json_zip", "json_concat",
         "split_bill",
-        "board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play", "tide_drop", "tide_hint", "timesheet_total", "subnet_calc", "permission_mode", "permission_umask", "workday_calc", "json_rank", "json_pointer_page", "json_set", "text_diff_ranges", "image_size_calc", "weighted_average", "compare_unit_prices", "compare_lists", "cron_preview", "recipe_scale", "trip_cost",
+        "board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play", "tide_drop", "tide_hint", "timesheet_total", "subnet_calc", "permission_mode", "permission_compare", "permission_umask", "permission_apply_umask", "workday_calc", "json_rank", "json_pointer_page", "json_set", "text_diff_ranges", "image_size_calc", "image_print_size", "weighted_average", "compare_unit_prices", "compare_lists", "cron_preview", "recipe_scale", "trip_cost", "raid_capacity", "energy_cost", "url_inspect", "json_rank_grouped",
+        "data_verify_checksum_entry", "uuid_filter", "timestamp_zoned", "percentage_calc",
     ];
     const LIMIT: usize = 16384;
     let (payload, names) = match payload.strip_prefix("workspace\t") {
@@ -474,6 +592,12 @@ fn apple_guest_tools_are_scoped_and_share_mcp_schemas() -> Result<()> {
     assert_eq!(invalid["argument_issues"]["suggested_choices"]["mode"], "sort");
     assert_eq!(invalid["dispatched"], false);
     assert!(!invalid.to_string().contains("private-input"));
+    assert!(names.contains("data_verify_checksum_entry"));
+    let checksum = json!({"text":"abc","from":"utf8","manifest":format!("{}  sample","0".repeat(64)),"filename":"sample"});
+    assert_eq!(invoke(&format!("data_verify_checksum_entry\t{checksum}"))?["matches"], false);
+    assert!(names.contains("json_rank_grouped"));
+    let grouped = json!({"text":"[2,3,2,1]","from":"array","rows_pointer":"","pointer":"","group_pointer":"","order":"asc","limit":"1"});
+    assert_eq!(invoke(&format!("json_rank_grouped\t{grouped}"))?["text"], "[2,3,1]");
     assert!(names.contains("json_rank"));
     let rank = json!({"text":"[2,3,1]","from":"array","rows_pointer":"","pointer":"","order":"asc","limit":"2"});
     assert_eq!(invoke(&format!("json_rank\t{rank}"))?["text"], "[1,2]");
@@ -493,6 +617,10 @@ fn apple_guest_tools_are_scoped_and_share_mcp_schemas() -> Result<()> {
     assert!(names.contains("split_bill"));
     let bill = json!({"request":r#"{"decimals":0,"people":[{"name":"甲","paid":"101"},{"name":"乙","paid":"0"}]}"#});
     assert_eq!(invoke(&format!("split_bill\t{bill}"))?["transfers"][0]["amount"], "50");
+    assert!(names.contains("permission_compare"));
+    assert_eq!(invoke("permission_compare\t{\"before\":\"0644\",\"after\":\"2750\"}")?["added"]["octal"], "2110");
+    assert!(names.contains("permission_apply_umask"));
+    assert_eq!(invoke("permission_apply_umask\t{\"mode\":\"2775\",\"mask\":\"027\"}")?["result"]["octal"], "2750");
     assert!(names.contains("permission_mode") && names.contains("permission_umask"));
     assert_eq!(invoke("permission_mode\t{\"mode\":\"rwsr-x--T\"}")?["octal"], "5750");
     assert_eq!(invoke("permission_umask\t{\"mask\":\"027\"}")?["file"]["octal"], "0640");
@@ -573,7 +701,7 @@ static FIND: std::sync::LazyLock<Tool> = std::sync::LazyLock::new(|| {
     Tool::new(
         "desktop",
         "find_tools",
-        "搜尋此連線可用的工具及參數。可用 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort）、完整工具名稱、用途或 cli:、desktop:、system: 前綴。用 multi:文字統計 | 計算機 同查最多六個用途，結果交錯去重。task_offsets 依序列出每項首個候選從 0 起算的全域位置，無符合項為 null。用 is:transformable 篩選支援結果轉換的工具，is:core 篩選 Agent 核心工具。用 name:json_*,table_query 比對任一短名稱，逗號分隔最多 16 項，每項最多一個星號。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可在用途前加 param:參數、param:參數=選項 或 param:*=選項（任一參數）。呼叫時使用 mcp_name。",
+        "搜尋此連線可用的工具及參數。查詢前加 brief: 只列 id、mcp_name 和參數名 params，選定後以 id 重新查完整規格。可用 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort，單一套件也可用操作簡稱如 app:development.json list keys）、完整工具名稱、用途或 cli:、desktop:、system: 前綴。用 multi:文字統計 | 計算機 同查最多六個用途，結果交錯去重。將 multi: 換成 first: 可只取各項首選，重複的工具只列一次。task_offsets 依序列出每項首個候選從 0 起算的全域位置，無符合項為 null。用 is:checkable 篩選支援數值預檢的工具，is:transformable 篩選支援結果轉換的工具，is:core 篩選 Agent 核心工具。用 name:json_*,table_query 比對任一短名稱，逗號分隔最多 16 項，每項最多一個星號。用 exclude:json_tools,table_* 依相同規則排除工具。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可在用途前加 param:參數、param:參數=選項 或 param:*=選項（任一參數）。呼叫時使用 mcp_name。",
         &["query"],
     )
 });
@@ -581,7 +709,7 @@ static LIST: std::sync::LazyLock<Tool> = std::sync::LazyLock::new(|| {
     Tool::new(
         "desktop",
         "list_tools",
-        "依 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort）、關鍵字或命名空間列出此連線可用的工具。用 multi:文字統計 | 計算機 同查最多六個用途，結果交錯去重。task_offsets 依序列出每項首個候選從 0 起算的全域位置，無符合項為 null。用 is:transformable 篩選支援結果轉換的工具，is:core 篩選 Agent 核心工具。用 name:json_*,table_query 比對任一短名稱，逗號分隔最多 16 項，每項最多一個星號。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可用 param:參數、param:參數=選項 或 param:*=選項（任一參數）篩選。query 可留空，offset 從 0 開始。用 next_offset 續查，mcp_names 可直接用於 tools/call。",
+        "依 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*（可接參數條件及用途，例如 app:development.json param:mode=sort，單一套件也可用操作簡稱如 app:development.json list keys）、關鍵字或命名空間列出此連線可用的工具。用 multi:文字統計 | 計算機 同查最多六個用途，結果交錯去重。將 multi: 換成 first: 可只取各項首選，重複的工具只列一次。task_offsets 依序列出每項首個候選從 0 起算的全域位置，無符合項為 null。用 is:checkable 篩選支援數值預檢的工具，is:transformable 篩選支援結果轉換的工具，is:core 篩選 Agent 核心工具。用 name:json_*,table_query 比對任一短名稱，逗號分隔最多 16 項，每項最多一個星號。用 exclude:json_tools,table_* 依相同規則排除工具。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。可用 param:參數、param:參數=選項 或 param:*=選項（任一參數）篩選。query 可留空，offset 從 0 開始。用 next_offset 續查，mcp_names 可直接用於 tools/call。查詢前加 brief: 會附上與 tools 順序相同的參數名稱陣列 params。",
         &["query", "offset"],
     )
 });
@@ -667,20 +795,22 @@ struct Policy {
     desktop_agent: bool,
 }
 
+const DESKTOP_TOOLS: &str = concat!(
+    "desktop.find_tools,desktop.list_tools,desktop.local_time,desktop.system_info,",
+    "desktop.list_apps,desktop.list_hardware,desktop.local_ai_status,",
+    "lscpu,cpu_activity,memory_status,gpu_status,gpu_activity,gpu_adapter_status,",
+    "hardware_sensors,system_pressure,boot_status,clock_status,filesystem_usage,",
+    "power_status,provider_profile,chat_web_status,local_ai_pool_status,",
+    "local_image_generate,host_file_present,terminal_open,terminal_tabs,terminal_focus_tab,terminal_place_tab,",
+    "file_manager_tabs,file_closed_tabs,terminal_reopen_status,desktop_browser_open,desktop_browser_open_tabs,desktop_browser_status,desktop_browser_wait,desktop_browser_performance,",
+    "calculate,convert_all_units,estimate_transfer,timestamp_convert,timestamp_zoned,text_stats,data_codec,cron_preview,",
+    "compare_lists,json_compare_records,split_bill,recipe_scale,weighted_average,percentage_calc,compare_unit_prices,trip_cost,raid_capacity,energy_cost,url_inspect,workday_calc,timesheet_total"
+);
+
 impl Policy {
     fn parse(args: &[String], server: bool) -> Result<Self> {
         if server && args == ["--desktop-agent"] {
             // 此模式不可與其他選項合併，避免放寬帳號 Agent 的權限。
-            const DESKTOP_TOOLS: &str = concat!(
-                "desktop.find_tools,desktop.list_tools,desktop.local_time,desktop.system_info,",
-                "desktop.list_apps,desktop.list_hardware,desktop.local_ai_status,",
-                "lscpu,cpu_activity,memory_status,gpu_status,gpu_activity,gpu_adapter_status,",
-                "hardware_sensors,system_pressure,boot_status,clock_status,filesystem_usage,",
-                "power_status,provider_profile,chat_web_status,local_ai_pool_status,",
-                "local_image_generate,host_file_present,terminal_open,terminal_tabs,terminal_focus_tab,terminal_place_tab,",
-                "calculate,convert_all_units,estimate_transfer,timestamp_convert,text_stats,data_codec,cron_preview,",
-                "compare_lists,json_compare_records,split_bill,recipe_scale,weighted_average,compare_unit_prices,trip_cost,workday_calc,timesheet_total"
-            );
             // 各平台編入的工具不同。只公開本機具備的允許項目，空集合不能退回全開。
             let catalog = super::tool_catalog(&[], true, false);
             let allow: std::collections::BTreeSet<String> = DESKTOP_TOOLS.split(',')
@@ -778,6 +908,7 @@ impl Policy {
 #[derive(Clone, Copy, Default)]
 struct Execution<'a> {
     preview: Option<&'a std::cell::OnceCell<String>>,
+    office_images: Option<&'a std::cell::Cell<bool>>,
     stop: Option<&'a AtomicBool>,
     notify: Option<&'a dyn Fn(f64, usize, &str) -> Result<()>>,
     steps: usize,
@@ -799,6 +930,28 @@ struct Service {
     session: uuid::Uuid,
 }
 impl Service {
+    fn catalog<'a>(&self, kernel: &'a [Tool]) -> super::ToolCatalog<'a> {
+        let mut tools = local_catalog(kernel);
+        if self.policy.desktop_agent {
+            // 在建立目錄時套用桌面限制，讓查詢、參數比對、提示及派送使用同一份規格。
+            static DESKTOP_CLI: std::sync::LazyLock<Vec<Tool>> = std::sync::LazyLock::new(|| {
+                let names: std::collections::BTreeSet<_> = DESKTOP_TOOLS.split(',').collect();
+                catalog::tools().iter().filter(|tool| names.contains(tool.name())).cloned()
+                    .map(|mut tool| {
+                        if tool.name() == "host_file_present" {
+                            tool.description = "使用者要求開啟圖片（含 SVG）或 PDF 時，在本機桌面以看圖軟體或 PDF 閱讀器顯示。action 固定為 preview，path 為桌面帳號個人目錄下的檔案絕對路徑。".into();
+                            tool.description_terms = Default::default();
+                            tool.params.insert("action".into(), vec!["preview".into()]);
+                        }
+                        tool
+                    }).collect()
+            });
+            tools.cli = &DESKTOP_CLI;
+        }
+        tools
+    }
+
+
     fn new(bridge: Bridge, policy: Policy) -> Self {
         Self {
             bridge,
@@ -838,10 +991,6 @@ impl Service {
         let mut value = mcp_schema(tool);
         if self.policy.desktop_agent {
             let preview = tool.id() == ("cli", "host_file_present");
-            if preview {
-                value["description"] = json!("使用者要求開啟圖片（含 SVG）或 PDF 時，在本機桌面以看圖軟體或 PDF 閱讀器顯示。action 固定為 preview，path 為桌面帳號個人目錄下的檔案絕對路徑。");
-                value["inputSchema"]["properties"]["action"]["enum"] = json!(["preview"]);
-            }
             let read_only = !preview && !matches!(tool.id(),
                 ("cli", "local_image_generate" | "terminal_open" | "terminal_focus_tab" | "terminal_place_tab"));
             value["annotations"] = json!({"readOnlyHint":read_only, "destructiveHint":false, "openWorldHint":false});
@@ -863,7 +1012,7 @@ impl Service {
         } else {
             self.kernel()?
         };
-        let catalog = local_catalog(&kernel);
+        let catalog = self.catalog(&kernel);
         Ok(catalog.get(ns, tool)
             .filter(|t| name(t) == key && self.policy.permits(t) && catalog::available(t))
             .map(|t| self.schema(t)))
@@ -879,7 +1028,7 @@ impl Service {
             return Ok(cursor.is_none().then(deferred::listing));
         }
         let kernel = self.kernel()?;
-        let catalog = local_catalog(&kernel);
+        let catalog = self.catalog(&kernel);
         let tools = self.visible(&catalog);
         let size = self.policy.page_size.unwrap_or(usize::MAX);
         let offset = if let Some(token) = cursor {
@@ -969,16 +1118,18 @@ impl Service {
         let start = super::retrieval::catalog_offset(offset.unwrap_or("0"))
             .context("無效的工具清單位置")?;
         let limit = if browse { 16 } else { 6 };
-        let (page, next, tasks) = self.page(catalog, query, start, limit);
+        let normalized = super::retrieval::query_width(query);
+        let (brief, text) = super::retrieval::brief_query(&normalized);
+        let (page, next, tasks) = self.page(catalog, text, start, limit);
         if browse {
-            return Ok(tasks.attach(json!({"query":query,"next_offset":next,
-                "tools":page.iter().map(|t|format!("{}.{}",t.namespace,t.name())).collect::<Vec<_>>(),
-                "mcp_names":page.iter().map(|t|name(t)).collect::<Vec<_>>() })));
+            let mut result = super::retrieval::browse_page(query, &page, next);
+            result["mcp_names"] = json!(page.iter().map(|t| name(t)).collect::<Vec<_>>());
+            return Ok(tasks.attach(result));
         }
         let matches = page
             .iter()
             .map(|t| {
-                let mut item = t.lookup_schema();
+                let mut item = if brief { super::retrieval::signature(t) } else { t.lookup_schema() };
                 item["mcp_name"] = Value::String(name(t));
                 item
             })
@@ -998,19 +1149,14 @@ impl Service {
     fn dispatch_tool(&self, key: &str, args: Value, run: Execution<'_>) -> Result<Value> {
         self.resolve_tool(key, args, Some(run))
     }
-    // 預檢與正式呼叫共用工具篩選及參數驗證。沒有執行環境時，到此為止。
-    fn resolve_tool(&self, key: &str, args: Value, execution: Option<Execution<'_>>) -> Result<Value> {
-        let (ns, tool) = key.split_once('.').unwrap_or(("cli", key));
-        let kernel = if ns == "cli" || key == "desktop.local_time" {
-            vec![]
-        } else {
-            self.kernel()?
-        };
-        let catalog = local_catalog(&kernel);
-        let definition = catalog
-            .get(ns, tool)
+    fn permitted_tool<'a>(&self, catalog: &'a super::ToolCatalog<'_>, ns: &str, tool: &str)
+        -> Result<&'a Tool> {
+        catalog.get(ns, tool)
             .filter(|t| self.policy.permits(t) && catalog::available(t))
-            .context("未知或無法使用的工具")?;
+            .context("未知或無法使用的工具")
+    }
+    fn validate_arguments(&self, definition: &Tool, args: Value)
+        -> Result<std::collections::BTreeMap<String, String>> {
         #[allow(unused_mut)]
         let mut args = checked_arguments(definition, args)?;
         #[cfg(target_os = "linux")]
@@ -1026,6 +1172,19 @@ impl Service {
                 "請選擇個人目錄內的圖片或 PDF");
             args.insert("path".into(), path.to_str().context("檔案路徑編碼錯誤")?.to_owned());
         }
+        Ok(args)
+    }
+    // 預檢與正式呼叫共用工具篩選及參數驗證。沒有執行環境時，到此為止。
+    fn resolve_tool(&self, key: &str, args: Value, execution: Option<Execution<'_>>) -> Result<Value> {
+        let (ns, tool) = key.split_once('.').unwrap_or(("cli", key));
+        let kernel = if ns == "cli" || key == "desktop.local_time" {
+            vec![]
+        } else {
+            self.kernel()?
+        };
+        let catalog = self.catalog(&kernel);
+        let definition = self.permitted_tool(&catalog, ns, tool)?;
+        let args = self.validate_arguments(definition, args)?;
         let Some(run) = execution else {
             return Ok(json!({
                 "tool":name(definition), "schema_valid":true,
@@ -1046,6 +1205,9 @@ impl Service {
                 self.bridge.public_query(tool, json!(args))
             }
             "cli" => {
+                if tool == "office_read" && run.steps == 0 && let Some(flag) = run.office_images {
+                    flag.set(true);
+                }
                 let report = |fraction| run.report(fraction, "正在校驗檔案");
                 catalog::run_observed(tool, &args, None, run.stop, run.notify.map(|_| &report as _), run.preview)
             }
@@ -1119,6 +1281,37 @@ pub(crate) fn desktop(agent: &mut super::Agent<'_>, request: Request) -> Result<
     Ok(value)
 }
 
+// 文字只列頁碼與圖片位置，避免把 PNG 當文字餵給模型。原始 JSON 仍供既有客戶端取用。
+fn office_content(result: &mut Value) -> Vec<Value> {
+    let mut content = vec![Value::Null];
+    let mut images = Vec::new();
+    let mut collect = |page: &mut Value, index: Option<usize>| {
+        let Some(preview) = page.get_mut("preview").and_then(Value::as_object_mut) else { return };
+        if !preview.get("png").is_some_and(Value::is_string) { return; }
+        let data = preview.remove("png").unwrap();
+        preview.insert("image_index".into(), json!(content.len()));
+        images.push((index, content.len()));
+        content.push(json!({"type":"image","mimeType":"image/png","data":data}));
+    };
+    collect(result, None);
+    if let Some(pages) = result.get_mut("preview_pages").and_then(Value::as_array_mut) {
+        for (i, page) in pages.iter_mut().enumerate() {
+            collect(page, Some(i));
+        }
+    }
+    content[0] = json!({"type":"text","text":result.to_string()});
+    for (index, image) in images {
+        let page = match index {
+            Some(i) => &mut result["preview_pages"][i],
+            None => &mut *result,
+        };
+        let preview = page["preview"].as_object_mut().unwrap();
+        preview.remove("image_index");
+        preview.insert("png".into(), content[image]["data"].clone());
+    }
+    content
+}
+
 fn failed_result(value: &Value) -> bool {
     value.get("error").is_some_and(|e| !e.is_null())
         || value.get("exit_code").and_then(Value::as_i64).is_some_and(|n| n != 0)
@@ -1173,11 +1366,15 @@ fn respond(
             };
             *state = State::Starting;
             let mut hello = json!({"protocolVersion":version,"capabilities":{"tools":{},"resources":{},"prompts":{}},"serverInfo":{"name":"agenticos","version":env!("CARGO_PKG_VERSION")}});
+            hello["capabilities"]["experimental"]["agenticos/checkTools"] =
+                preflight::capabilities();
+            hello["capabilities"]["experimental"]["agenticos/describeTools"] =
+                json!({"maxNames":preflight::MAX_CHECKS});
             if bridge.policy.desktop_agent {
                 hello["instructions"] = json!(concat!(
                     "此連線是目前的 AgenticOS 桌面。查詢本機現況請使用這台設備的工具，依實測結果回答。",
                     "要求開啟終端機或 CMD 請用 terminal_open，draft 可留空或填單行待確認指令，使用者自行按 Enter 與輸入密碼。不要讀取密碼。",
-                    "查分頁用 terminal_tabs，依 tab_id 用 terminal_focus_tab 切換分頁或窗格、terminal_place_tab 排序，再以 terminal_tabs 確認。",
+                    "檔案管理員只查詢時使用 file_manager_tabs，最近關閉的分頁用 file_closed_tabs。終端機可還原的分頁數用 terminal_reopen_status。查終端機分頁用 terminal_tabs，依 tab_id 用 terminal_focus_tab 切換分頁或窗格、terminal_place_tab 排序，再以 terminal_tabs 確認。",
                     "CPU 型號用 lscpu，使用率用 cpu_activity（cursor=0、mode=sample），",
                     "RAM 用 memory_status，顯示卡用 gpu_status（cursor=0，列出各張卡），短時負載用 gpu_activity（cursor=0），",
                     "使用者要本機生圖或改圖時，直接呼叫 local_image_generate，request 是包含 prompt 的 JSON 字串，",
@@ -1259,6 +1456,14 @@ fn respond(
                 Err(e) => return Some(error(id, -32603, &e.to_string())),
             }
         }
+        "agenticos/describeTools" => match bridge.describe_batch(params, run) {
+            Ok(value) => value,
+            Err(e) => return Some(error(id, -32602, &e.to_string())),
+        },
+        "agenticos/checkTools" => match bridge.check_batch(params, run) {
+            Ok(value) => value,
+            Err(e) => return Some(error(id, -32602, &e.to_string())),
+        },
         "tools/call" => {
             // 預檢旗標放錯層級時，不能當作一般執行請求。
             if request.get("check_only").is_some() || params.get("check_only").is_some() {
@@ -1268,7 +1473,8 @@ fn respond(
                 return Some(error(id, -32602, "未知的本機工具"));
             };
             let preview = std::cell::OnceCell::new();
-            let run = Execution { preview: Some(&preview), ..run };
+            let office_images = std::cell::Cell::new(false);
+            let run = Execution { preview: Some(&preview), office_images: Some(&office_images), ..run };
             match bridge.invoke_observed(
                 tool,
                 params
@@ -1279,12 +1485,16 @@ fn respond(
             ) {
                 Ok(value) => {
                     let failed = failed_result(&value);
-                    let structured = if value.is_object() {
+                    let mut structured = if value.is_object() {
                         value
                     } else {
                         json!({"result":value})
                     };
-                    let mut content = vec![json!({"type":"text","text":structured.to_string()})];
+                    let mut content = if !failed && office_images.get() {
+                        office_content(&mut structured)
+                    } else {
+                        vec![json!({"type":"text","text":structured.to_string()})]
+                    };
                     if !failed && let Some(data) = preview.into_inner() {
                         content.push(json!({"type":"image","mimeType":"image/png","data":data}));
                     }
@@ -1313,7 +1523,7 @@ fn cli_output(value: impl std::fmt::Display) -> Result<()> {
 }
 
 pub fn cli(bridge: Bridge, mode: &str, args: &[String]) -> Result<()> {
-    let help = "agenticos --local-tool --prompts [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --prompt 範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --check-prompt 唯讀範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --run-prompt 唯讀範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --mcp --desktop-agent  提供官方 Agent 本機查詢、生圖、圖片及 PDF 預覽工具\nagenticos --mcp [--parallel-queries] [--defer-tools] [--allow 工具清單] [--deny 工具清單] [--page-size 1..128]\nagenticos --local-tool --describe 工具名稱 [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --list [--names] [--defer-tools] [--allow 工具清單] [--deny 工具清單]\n--parallel-queries 依負載與積壓量同時執行最多四筆，額外名額限小型純計算，請按 id 配對回覆。\n以 resources/read 讀取 agenticos://mcp/queue 可查看此連線的排隊量與調度預算。\n按需模式 --defer-tools 須明列 --allow，只列出 agenticos.search 和 agenticos.call，--page-size 控制搜尋筆數（預設 3）。\n工具名稱以逗號分隔，排除優先。省略清單時使用全部可用工具。\nagenticos --local-tool [--check] 工具名稱 [參數JSON|-]\n--check 只檢查工具可用性、欄位、字串型別與列舉選項，不執行工具。\n省略參數或指定 - 時從標準輸入讀取 JSON 物件。";
+    let help = "agenticos --local-tool --describe-batch [--allow 工具清單] [--deny 工具清單]  從標準輸入讀取 names 陣列，依序索引 1 至 16 個工具規格，不執行工具。\nagenticos --local-tool --check-batch [--strict] [--allow 工具清單] [--deny 工具清單]  從標準輸入批次預檢 calls，限 1 至 16 筆，每筆提供 name、arguments，可選填 steps 預檢轉換。check_values 可啟用純計算試算，--strict 在任一要求未通過時回傳非零結束碼。\nagenticos --local-tool --prompts [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --prompt 範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --check-prompt 唯讀範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --run-prompt 唯讀範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --mcp --desktop-agent  提供官方 Agent 本機查詢、生圖、圖片及 PDF 預覽工具\nagenticos --mcp [--parallel-queries] [--defer-tools] [--allow 工具清單] [--deny 工具清單] [--page-size 1..128]\nagenticos --local-tool --describe 工具名稱 [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --list [--names] [--defer-tools] [--allow 工具清單] [--deny 工具清單]\n--parallel-queries 依負載與積壓量同時執行最多四筆，額外名額限小型純計算，請按 id 配對回覆。\n以 resources/read 讀取 agenticos://mcp/queue 可查看此連線的排隊量與調度預算。\n按需模式 --defer-tools 須明列 --allow，只列出 agenticos.search 和 agenticos.call，--page-size 控制搜尋筆數（預設 3）。\n工具名稱以逗號分隔，排除優先。省略清單時使用全部可用工具。\nagenticos --local-tool [--check] 工具名稱 [參數JSON|-]\n--check 只檢查工具可用性、欄位、字串型別與列舉選項，不執行工具。\n省略參數或指定 - 時從標準輸入讀取 JSON 物件。";
     if args == ["--help"] {
         return cli_output(help);
     }
@@ -1327,6 +1537,25 @@ pub fn cli(bridge: Bridge, mode: &str, args: &[String]) -> Result<()> {
     if args.first().is_some_and(|a| a == "--prompts") {
         let service = Service::new(bridge, Policy::parse(&args[1..], false)?);
         return cli_output(service.prompt_list());
+    }
+    if matches!(args.first().map(String::as_str), Some("--check-batch" | "--describe-batch")) {
+        let strict = args[0] == "--check-batch" && args.get(1).is_some_and(|s| s == "--strict");
+        let options = if strict { &args[2..] } else { &args[1..] };
+        let service = Service::new(bridge, Policy::parse(options, false)?);
+        let mut raw = String::new();
+        io::stdin().take(LIMIT + 1).read_to_string(&mut raw)?;
+        ensure!(raw.len() as u64 <= LIMIT, "參數超過 256 KiB");
+        let params = serde_json::from_str(&raw)?;
+        let report = if args[0] == "--describe-batch" {
+            service.describe_batch(&params, Execution::default())?
+        } else {
+            service.check_batch(&params, Execution::default())?
+        };
+        let failed = strict && (report["schema_valid"] != true
+            || (params["check_values"] == true && report["value_summary"]["all_valid"] != true));
+        cli_output(report)?;
+        ensure!(!failed, "批次預檢未全部通過，請查閱 JSON 報告");
+        return Ok(());
     }
     if args.first().is_some_and(|a| a == "--describe") {
         let key = args.get(1).context("請提供 MCP 工具名稱")?;
@@ -1342,7 +1571,7 @@ pub fn cli(bridge: Bridge, mode: &str, args: &[String]) -> Result<()> {
                     .map(|t| t["name"].as_str().unwrap().to_owned()).collect()
             } else {
                 let kernel = service.kernel()?;
-                service.visible(&local_catalog(&kernel)).into_iter().map(name).collect()
+                service.visible(&service.catalog(&kernel)).into_iter().map(name).collect()
             };
             return if keys.is_empty() { Ok(()) } else { cli_output(keys.join("\n")) };
         }

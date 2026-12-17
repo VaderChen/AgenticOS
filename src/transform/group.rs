@@ -1,6 +1,7 @@
 //! 依多欄統計，保留第一次出現的順序及數字原文。
 use super::{LIMIT, coalesce::Selector};
-use anyhow::{Result, ensure};
+use crate::tool_result::FieldStats;
+use anyhow::{Context, Result, ensure};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -14,6 +15,7 @@ struct Distinct<'a> {
 
 pub(super) struct Groups<'a> {
     distinct: Option<Distinct<'a>>,
+    stats: Option<(Vec<String>, Vec<FieldStats>)>,
     // 只有要求明細時才借用各列，依群組首次出現的序號保存。
     rows: Option<Vec<Vec<&'a str>>>,
     columns: Vec<(String, Selector)>,
@@ -27,22 +29,9 @@ impl<'a> Groups<'a> {
         columns: Vec<(String, Selector)>,
         include_rows: bool,
         distinct_pointer: Option<&str>,
+        stats_pointer: Option<&str>,
     ) -> Result<Self> {
-        ensure!(
-            columns.iter().all(|(name, _)| name != "\"count\""),
-            "分組欄名不可使用 count"
-        );
-        ensure!(
-            !include_rows || columns.iter().all(|(name, _)| name != r#""rows""#),
-            "保留明細時分組欄名不可使用 rows"
-        );
         let distinct = if let Some(pointer) = distinct_pointer {
-            ensure!(
-                columns
-                    .iter()
-                    .all(|(name, _)| name != r#""distinct_count""#),
-                "統計不同值時分組欄名不可使用 distinct_count"
-            );
             Some(Distinct {
                 path: super::pointer_path(pointer)?,
                 seen: HashSet::new(),
@@ -53,6 +42,10 @@ impl<'a> Groups<'a> {
         };
         Ok(Self {
             distinct,
+            stats: stats_pointer
+                .map(super::pointer_path)
+                .transpose()?
+                .map(|path| (path, Vec::new())),
             rows: include_rows.then(Vec::new),
             columns,
             counts: HashMap::new(),
@@ -86,6 +79,32 @@ impl<'a> Groups<'a> {
                 values.totals[order] += 1;
             }
         }
+        if let Some((path, summaries)) = &mut self.stats {
+            if summaries.len() == order {
+                // 先計入最短輸出，避免大量不同鍵使統計資料無限制成長。
+                self.bytes +=
+                    r#","stats":{"count":1,"non_numeric":0,"min":0,"max":0,"mean":0}"#.len();
+                ensure!(self.bytes <= LIMIT, "分組結果超過 256 KiB");
+                summaries.push(FieldStats::default());
+            }
+            let raw =
+                super::lookup(row, path).with_context(|| format!("第 {index} 列數值統計欄"))?;
+            // 只解碼數字，字串及容器均計入 non_numeric。
+            let value = if raw.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
+                let number: serde_json::Number = serde_json::from_str(raw)
+                    .with_context(|| format!("第 {index} 列數字超出範圍"))?;
+                ensure!(
+                    !number.is_f64() || raw.contains(['.', 'e', 'E']) || raw == "-0",
+                    "第 {index} 列整數超出統計範圍"
+                );
+                serde_json::Value::Number(number)
+            } else {
+                serde_json::Value::Null
+            };
+            summaries[order]
+                .add(value)
+                .with_context(|| format!("第 {index} 列數值統計欄"))?;
+        }
         if let Some(rows) = &mut self.rows {
             if order == rows.len() {
                 self.bytes += r#","rows":[]"#.len();
@@ -109,6 +128,9 @@ impl<'a> Groups<'a> {
             if let Some(values) = &self.distinct {
                 write!(output, r#","distinct_count":{}"#, values.totals[order])?;
             }
+            if let Some((_, summaries)) = &self.stats {
+                write!(output, r#","stats":{}"#, summaries[order].summary())?;
+            }
             if let Some(rows) = &self.rows {
                 output.push_str(r#","rows":["#);
                 for (i, raw) in rows[order].iter().enumerate() {
@@ -127,7 +149,7 @@ impl<'a> Groups<'a> {
 }
 
 // 相同文字的不同跳脫寫法共用鍵值，數值沿用原始詞元。
-fn scalar_key(raw: &str) -> Result<Cow<'_, str>> {
+pub(super) fn scalar_key(raw: &str) -> Result<Cow<'_, str>> {
     if raw.starts_with('"') && raw.contains('\\') {
         let decoded: String = serde_json::from_str(raw)?;
         Ok(Cow::Owned(serde_json::to_string(&decoded)?))

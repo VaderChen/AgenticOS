@@ -18,6 +18,19 @@
 - `json-string` 讀寫含雙引號的單一 JSON 字串。可處理引號、反斜線、換行及 Unicode 跳脫字元。解碼時拒絕物件、陣列與不完整的代理對。
 - `raw` 僅適用於命令列，可直接處理二進位檔。
 
+## 解讀郵件主旨
+
+選擇「MIME · 郵件主旨」作為輸入、UTF-8 作為輸出。只貼上主旨值，省略欄名 `Subject:`。例如下列指令會輸出「Re: 你 好」。
+
+```sh
+printf '%s' 'Re: =?UTF-8?Q?=E4=BD=A0_?= =?UTF-8?B?5aW9?=' | agenticos --codec mime-subject utf8
+agenticos --local-tool data_codec '{"from":"utf8","to":"mime-subject","text":"週四會議 🧩"}'
+```
+
+本機工具、MCP 與轉換管線的 `codec` 步驟均使用 `mime-subject`。讀取時接受一般 ASCII 文字和以空白隔開的 UTF-8、US-ASCII 編碼詞，支援 B 和 Q。相鄰編碼詞之間的分隔空白會略過，Q 編碼內的底線代表空格。可讀取以空格或定位字元起頭的折行。每個編碼詞須獨立完整，最長 75 個 ASCII 字元。
+
+反向轉換時請輸入單行文字。輸出採 UTF-8 B 編碼，長主旨按完整字元分段，以 CRLF 和空格連接。工具拒絕內嵌換行及定位字元以外的控制字元。不處理完整郵件、地址清單或附件檔名。格式參考 [RFC 2047](https://www.rfc-editor.org/rfc/rfc2047.html)。
+
 ## 解讀郵件本文
 
 郵件原始碼中若有 `Content-Transfer-Encoding: quoted-printable`，可在輸入格式選擇「Quoted-Printable · 郵件本文」，貼上該段本文。若字元集為 UTF-8，輸出選「UTF-8」。請略過郵件標頭和 MIME 分隔線。主旨的編碼方式不同，這個選項會保留底線。

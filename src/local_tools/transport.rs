@@ -436,7 +436,7 @@ pub(super) fn serve(
             if state == State::Ready
                 && let Ok(header) = serde_json::from_slice::<Header>(&line)
                 && header.jsonrpc == "2.0"
-                && matches!(header.method.as_str(), "tools/list" | "tools/call")
+                && matches!(header.method.as_str(), "tools/list" | "tools/call" | "agenticos/checkTools" | "agenticos/describeTools")
                 && (header.id.is_string() || header.id.is_u64() || header.id.is_i64())
             {
                 let query = queries.is_some() && independent(&line, bridge.policy.deferred);
@@ -463,7 +463,7 @@ pub(super) fn serve(
                 && request.get("id").is_some()
                 && matches!(
                     request["method"].as_str(),
-                    Some("tools/call" | "tools/list")
+                    Some("tools/call" | "tools/list" | "agenticos/checkTools" | "agenticos/describeTools")
                 )
             {
                 send(output, error(&Value::Null, -32600, "無效的工具要求"))?;

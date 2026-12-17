@@ -39,11 +39,15 @@ impl Slice {
         }
     }
 
-    pub(super) fn extract(&self, input: &str) -> Result<String> {
+    pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             self.pointer.is_empty() || matches!(self.from, Source::Array),
-            "只有陣列可指定 pointer"
+            super::InvalidSetting("pointer", "只有陣列可指定 pointer".into())
         );
+        super::setting("pointer", super::check_path(&self.pointer))
+    }
+
+    pub(super) fn extract(&self, input: &str) -> Result<String> {
         match self.from {
             Source::Text => {
                 let start = self.start(|| Ok(input.chars().count()))?;

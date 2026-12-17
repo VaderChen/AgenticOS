@@ -18,7 +18,7 @@ static struct {
   size_t picks[CLIPBOARD_HISTORY_LIMIT], picked, bytes;
   bool copy_failed;
   uint64_t revision;
-  bool pinned_only, matched_pinned_only;
+  enum ClipboardScope scope, matched_scope;
   struct ScrollBarInput scroll;
 } view;
 
@@ -31,7 +31,7 @@ static struct ControlRect history_action(int w,enum ClipboardAction action) {
   return control_quick_button(w-14-CONTROL_QUICK_WIDTH-slot*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP),10);
 }
 static struct ControlRect search_box(int w) {
-  return (struct ControlRect){14,9,history_action(w,!view.pinned_only && clipboard_history_count() ? CLEAR_HISTORY : DISABLE_HISTORY).x-22,38};
+  return (struct ControlRect){14,9,history_action(w,view.scope==CLIP_ALL && clipboard_history_count() ? CLEAR_HISTORY : DISABLE_HISTORY).x-22,38};
 }
 bool clipboard_view_input_hit(int x,int y,int w) {
   struct ControlRect field=search_box(w);
@@ -78,16 +78,18 @@ static struct ControlRect pick_button(int w,bool copy) {
 }
 static bool update_results(void) {
   uint64_t revision = clipboard_history_revision();
-  if (view.revision == revision && view.matched_pinned_only==view.pinned_only &&
+  if (view.revision == revision && view.matched_scope==view.scope &&
       !strcmp(view.query,view.matched_query)) return false;
-  view.matched_pinned_only=view.pinned_only;
+  view.matched_scope=view.scope;
   if (view.revision!=revision) reset_picks();
   view.revision = revision;
   memcpy(view.matched_query,view.query,sizeof view.query);
   view.count = view.top = view.selected = 0;
   view.scroll = (struct ScrollBarInput){0};
-  size_t count=view.pinned_only ? clipboard_history_pinned_count() : clipboard_history_count();
-  for (size_t i = 0; i < count; ++i) {
+  size_t pinned=clipboard_history_pinned_count();
+  size_t first=view.scope==CLIP_UNPINNED ? pinned : 0;
+  size_t end=view.scope==CLIP_PINNED ? pinned : clipboard_history_count();
+  for (size_t i = first; i < end; ++i) {
     const char *text = clipboard_history_text(i);
     const char *match = *view.query ? strcasestr(text,view.query) : text;
     if (!match) continue;
@@ -97,12 +99,12 @@ static bool update_results(void) {
   return true;
 }
 static struct ControlRect scope_bar(int w) {
-  return (struct ControlRect){14,54,w>326 ? 218 : w-98,34};
+  return (struct ControlRect){14,54,w>398 ? 300 : w-98,34};
 }
-void clipboard_view_filter(bool pinned_only) {
-  if (!clipboard_history_enabled()) return;
-  if (view.pinned_only!=pinned_only) reset_picks();
-  view.pinned_only=pinned_only;
+void clipboard_view_filter(enum ClipboardScope scope) {
+  if (!clipboard_history_enabled() || (unsigned)scope>=CLIP_SCOPE_COUNT) return;
+  if (view.scope!=scope) reset_picks();
+  view.scope=scope;
   update_results();
   desktop_invalidate();
 }
@@ -122,7 +124,7 @@ static struct ControlRect enable_button(int w,int h) {
 }
 static bool can_clear_unpinned(void) {
   size_t pinned = clipboard_history_pinned_count();
-  return !view.pinned_only && pinned && pinned < clipboard_history_count();
+  return view.scope==CLIP_ALL && pinned && pinned < clipboard_history_count();
 }
 static struct ControlRect row_action(struct ControlRect row,int slot) {
   return (struct ControlRect){row.x+row.w-ROW_ACTION*(slot+1),row.y,ROW_ACTION,row.h};
@@ -168,7 +170,7 @@ static void pin_at(size_t row,int h) {
   if (!clipboard_history_set_pinned(index,index >= clipboard_history_pinned_count())) return;
   size_t top = view.top;
   update_results();
-  if (view.pinned_only) {
+  if (view.scope!=CLIP_ALL) {
     if (view.count) select_at(row<view.count ? row : view.count-1,h);
     desktop_invalidate();
     return;
@@ -208,13 +210,14 @@ void clipboard_view_draw(int w,int h) {
   control_field(field.x,field.y,field.w,field.h,focused);
   linux_icon(IC_SEARCH,field.x+10,field.y+10,18,DIM,0);
   input_draw_line(field.x+34,field.y+11,control_search_end(field,*view.query,T_hint_clear_search),view.query,tr(T_clipboard_history_search),focused);
-  if (!view.pinned_only && clipboard_history_count())
+  if (view.scope==CLIP_ALL && clipboard_history_count())
     control_icon_action(history_action(w,CLEAR_HISTORY),IC_DELETE,T_clipboard_history_clear,false);
   if (can_clear_unpinned())
     control_icon_action(history_action(w,CLEAR_UNPINNED),IC_TIME,T_clipboard_history_clear_unpinned,false);
   control_icon_action(history_action(w,DISABLE_HISTORY),IC_CLOSE,T_clipboard_history_disable,false);
   const size_t pinned = clipboard_history_pinned_count();
-  size_t total=view.pinned_only ? pinned : clipboard_history_count();
+  size_t total=view.scope==CLIP_PINNED ? pinned : clipboard_history_count();
+  if (view.scope==CLIP_UNPINNED) total-=pinned;
   if (view.picked) {
     struct ControlRect copy=pick_button(w,true);
     bool over=view.bytes>=CLIPBOARD_CAPACITY;
@@ -226,9 +229,9 @@ void clipboard_view_draw(int w,int h) {
     if (!over) control_icon_action(copy,IC_COPY,T_clipboard_join_copy,true);
     control_icon_action(pick_button(w,false),IC_CLOSE,T_cancel_action,false);
   } else {
-    const unsigned titles[]={T_clipboard_scope_all,T_clipboard_scope_pinned};
+    const unsigned titles[]={T_clipboard_scope_all,T_clipboard_scope_pinned,T_clipboard_scope_unpinned};
     struct ControlRect scope=scope_bar(w);
-    control_segments(scope,titles,2,view.pinned_only);
+    control_segments(scope,titles,CLIP_SCOPE_COUNT,view.scope);
     control_hint(scope,T_clipboard_scope_hint);
     char counter[32];
     snprintf(counter,sizeof counter,"%zu / %zu",view.count,*view.query ? total : (size_t)CLIPBOARD_HISTORY_LIMIT);
@@ -242,11 +245,12 @@ void clipboard_view_draw(int w,int h) {
   if (!view.count) {
     bool searching=*view.query && total;
     unsigned title=searching ? T_clipboard_history_no_match :
-                   view.pinned_only ? T_clipboard_pinned_empty : T_clipboard_history_empty;
+                   view.scope==CLIP_PINNED ? T_clipboard_pinned_empty :
+                   view.scope==CLIP_UNPINNED ? T_clipboard_unpinned_empty : T_clipboard_history_empty;
     unsigned help=searching ? T_search_try_shorter :
-                  view.pinned_only ? T_clipboard_pin_help : T_clipboard_history_memory;
+                  view.scope==CLIP_PINNED ? T_clipboard_pin_help : T_clipboard_history_memory;
     control_status_card((struct ControlRect){14,TOP,w-28,h-TOP-10},searching ? IC_SEARCH :
-                        view.pinned_only ? IC_PIN : IC_PASTE,title,help,false);
+                        view.scope ? IC_PIN : IC_PASTE,title,help,false);
     return;
   }
   struct ListView list = rows(w,h);
@@ -282,6 +286,18 @@ void clipboard_view_draw(int w,int h) {
   }
   scroll_bar_draw(scrollbar(w,h),&view.scroll);
 }
+// 拖曳已勾選的列時依勾選順序分享，保留原剪貼簿與歷史記錄。
+bool clipboard_view_share(int x,int y,int w,int h,char out[CLIPBOARD_CAPACITY]) {
+  if (!clipboard_history_enabled() || update_results()) return false;
+  struct ListView list=rows(w,h);
+  int row=list_view_hit(list,x,y);
+  if (row<0 || view.top+(size_t)row>=view.count || x>=row_action(list_view_row(list,row),2).x)
+    return false;
+  size_t index=view.matches[view.top+(size_t)row].index;
+  if (pick_number(index)) return clipboard_history_snapshot(view.picks,view.picked,view.revision,out);
+  return clipboard_history_snapshot(&index,1,view.revision,out);
+}
+
 void clipboard_view_tap(int x,int y,int w,int h) {
   if (!clipboard_history_enabled()) {
     if (control_contains(enable_button(w,h),x,y)) enable(true);
@@ -297,7 +313,11 @@ void clipboard_view_tap(int x,int y,int w,int h) {
   } else if (view.picked && control_contains(pick_button(w,true),x,y)) {
     if (view.bytes<CLIPBOARD_CAPACITY) copy_picks();
   } else if (!view.picked && control_contains(scope,x,y)) {
-    clipboard_view_filter(control_contains(control_segment(scope,1,2),x,y));
+    for (int i=0;i<CLIP_SCOPE_COUNT;++i)
+      if (control_contains(control_segment(scope,i,CLIP_SCOPE_COUNT),x,y)) {
+        clipboard_view_filter((enum ClipboardScope)i);
+        break;
+      }
   } else if (*view.query && control_contains(control_search_clear_box(search_box(w)),x,y)) {
     desktop_discard_input();
     explicit_bzero(view.query,sizeof view.query);
@@ -305,7 +325,7 @@ void clipboard_view_tap(int x,int y,int w,int h) {
     input_caret_reset();
     desktop_invalidate();
   } else if (control_contains(history_action(w,DISABLE_HISTORY),x,y)) enable(false);
-  else if (!view.pinned_only && control_contains(history_action(w,CLEAR_HISTORY),x,y) && clipboard_history_count()) {
+  else if (view.scope==CLIP_ALL && control_contains(history_action(w,CLEAR_HISTORY),x,y) && clipboard_history_count()) {
     clipboard_history_clear();
     desktop_invalidate();
   } else if (can_clear_unpinned() && control_contains(history_action(w,CLEAR_UNPINNED),x,y)) {
@@ -357,7 +377,9 @@ bool clipboard_view_key(unsigned key,bool down,bool shift,int h) {
     case KEY_DELETE: remove_at(view.selected); break;
     case KEY_F8: toggle_pick(view.selected); break;
     case KEY_F6: pin_at(view.selected,h); break;
-    case KEY_F7: clipboard_view_filter(!view.pinned_only); break;
+    case KEY_F7:
+      clipboard_view_filter((view.scope+(shift ? CLIP_SCOPE_COUNT-1 : 1))%CLIP_SCOPE_COUNT);
+      break;
     default: return !(key == KEY_BACKSPACE || key == KEY_F2 || key == KEY_CAPSLOCK || text_key(key,shift) >= 32);
   }
   return true;

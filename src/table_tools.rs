@@ -34,9 +34,9 @@ filter 和 sort 皆可使用 1 至 8 個物件的陣列。filter_mode 為 all（
 lag、lead 如 [3] 取同區前、後 shift 列的原文，附加 lag_3、lead_3，越界留空。shift 預設 1，可選 1 至 32768，空白也計入列數。排序去重後、分頁前計算。
 partition_sum、partition_avg、partition_min、partition_max、partition_range 如 [3] 在各筆明細附加分區合計、平均、最小值、最大值與全距（最大值減最小值）。partition_by 可省略，忽略空白，全部空白留空，分頁前計算。
 frequency、occurrence 如 [2] 分別附加同值總次數和本列為第幾次出現。依原文比較，包含空值，支援 partition_by，排序去重後分頁前計算。
-rank、dense_rank 如 [3] 由大至小計算一般與密集名次，支援 partition_by。並列如 1、1、3 或 1、1、2，略過空白並保持列序，先排名再分頁。
+rank、dense_rank 如 [3] 由大至小計算一般與密集名次，rank_asc、dense_rank_asc 則由小至大，支援 partition_by。並列如 1、1、3 或 1、1、2，略過空白並保持列序，先排名再分頁。
 moving_nonblank、moving_blank 如 [3] 按分區計算最近 window 列非空白與空白格數，含本列，文字與零皆為非空白。
-moving_min、moving_max 如 [3] 按分區計算最近 window 列最小值、最大值，附加 moving_min_3、moving_max_3。空白占列，全空留空。
+moving_min、moving_max、moving_range 如 [3] 按分區計算最近 window 列最小值、最大值與全距（最大值減最小值），附加 moving_min_3、moving_max_3、moving_range_3。空白占列，全空留空。
 moving_sum 如 [3] 按最近 window 列精確加總，附加 moving_sum_3。可與 moving_avg 共用視窗及分區，平均欄在前。全空白時留空。
 moving_avg 如 [3] 搭配 window 指定最近幾列（含本列，預設 3，範圍 1 至 32768），附加 moving_avg_3。支援 partition_by。空白占一列但不算入平均，無值時留空，四捨五入到小數第六位。
 delta 如 [3] 附加 delta_3，為同區本筆減前筆有效數值。首筆及空白留空，空白不重設前值。可與 running_sum 同用。
@@ -47,7 +47,7 @@ sort.numeric 設為 true 可依十進位數值排序，空白與非數值置後�
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(&json!({
- "format":1,"revision":5,"id":ID,"category":"development",
+ "format":1,"revision":6,"id":ID,"category":"development",
  "name":{"en":"Table Tools","zh-TW":"表格工具","ja":"表ツール","ko":"표 도구"},
  "fields":[],"actions":[],
  "view":{"type":"web","html":include_str!("../apps/table-tools/index.html"),"script":include_str!("../apps/table-tools/table.bundle.js")}
@@ -63,7 +63,7 @@ pub(crate) fn trusted(package: &crate::apps::Package) -> bool {
 }
 
 type Rows = Vec<Vec<String>>;
-fn delimited(input: &str, separator: char) -> Result<Rows> {
+pub(crate) fn delimited(input: &str, separator: char) -> Result<Rows> {
     let mut rows = Rows::new();
     let mut chars = input.chars().peekable();
     let mut cells = 0;
@@ -141,10 +141,13 @@ pub(crate) struct Query {
     moving_sum: Option<Vec<usize>>,
     moving_min: Option<Vec<usize>>,
     moving_max: Option<Vec<usize>>,
+    moving_range: Option<Vec<usize>>,
     moving_nonblank: Option<Vec<usize>>,
     moving_blank: Option<Vec<usize>>,
     rank: Option<Vec<usize>>,
     dense_rank: Option<Vec<usize>>,
+    rank_asc: Option<Vec<usize>>,
+    dense_rank_asc: Option<Vec<usize>>,
     frequency: Option<Vec<usize>>,
     occurrence: Option<Vec<usize>>,
     partition_sum: Option<Vec<usize>>,
@@ -801,7 +804,7 @@ struct MovingExtreme {
 }
 
 impl MovingExtreme {
-    fn push(&mut self, value: Option<Decimal>, window: usize, maximum: bool, budget: &mut usize) -> Result<String> {
+    fn push(&mut self, value: Option<Decimal>, window: usize, maximum: bool) {
         let pos = self.position;
         self.position += 1;
         if self.candidates.front().is_some_and(|(at, _)| at + window <= pos) {
@@ -815,15 +818,16 @@ impl MovingExtreme {
             }
             self.candidates.push_back((pos, value));
         }
-        let text = self.candidates.front().map_or_else(String::new, |(_, n)| n.text());
-        *budget = budget.checked_sub(text.len()).context("移動統計數字總位數超過上限")?;
-        Ok(text)
+    }
+
+    fn front(&self) -> Option<&Decimal> {
+        self.candidates.front().map(|(_, value)| value)
     }
 }
 
 // 依資料出現順序逐筆累計，交錯的鍵共用同一份餘額，不改變輸出順序。
-fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], fields: &[usize], deltas: &[usize], averages: &[usize], totals: &[usize], minima: &[usize], maxima: &[usize], nonblank: &[usize], blank: &[usize], window: usize) -> Result<()> {
-    ensure!(rows.len() * (width + fields.len() + deltas.len() + averages.len() + totals.len() + minima.len() + maxima.len() + nonblank.len() + blank.len()) <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
+fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], fields: &[usize], deltas: &[usize], averages: &[usize], totals: &[usize], minima: &[usize], maxima: &[usize], ranges: &[usize], nonblank: &[usize], blank: &[usize], window: usize) -> Result<()> {
+    ensure!(rows.len() * (width + fields.len() + deltas.len() + averages.len() + totals.len() + minima.len() + maxima.len() + ranges.len() + nonblank.len() + blank.len()) <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
     if start == 1 {
         let names: HashSet<_> = rows[0].iter().map(String::as_str).collect();
         let extra: Vec<_> = fields.iter().map(|col| format!("running_sum_{}", col + 1))
@@ -832,11 +836,30 @@ fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], 
             .chain(totals.iter().map(|col| format!("moving_sum_{}", col + 1)))
             .chain(minima.iter().map(|col| format!("moving_min_{}", col + 1)))
             .chain(maxima.iter().map(|col| format!("moving_max_{}", col + 1)))
+            .chain(ranges.iter().map(|col| format!("moving_range_{}", col + 1)))
             .chain(nonblank.iter().map(|col| format!("moving_nonblank_{}", col + 1)))
             .chain(blank.iter().map(|col| format!("moving_blank_{}", col + 1))).collect();
         ensure!(!extra.iter().any(|name| names.contains(name.as_str())), "逐筆計算欄名與原欄名重複");
         rows[0].extend(extra);
     }
+    // 同欄的全距與極值共用佇列。預先建立索引，逐列只更新一次。
+    let mut slots = HashMap::new();
+    let mut changes = Vec::new();
+    let mut queues = 0;
+    let mut slot = |col: usize, maximum: bool| {
+        let index = *slots.entry(col).or_insert_with(|| {
+            changes.push((col, [None; 2]));
+            changes.len() - 1
+        });
+        *changes[index].1[usize::from(maximum)].get_or_insert_with(|| {
+            queues += 1;
+            queues - 1
+        })
+    };
+    let mut outputs = Vec::new();
+    for &col in minima { outputs.push((slot(col, false), None)); }
+    for &col in maxima { outputs.push((slot(col, true), None)); }
+    for &col in ranges { outputs.push((slot(col, true), Some(slot(col, false)))); }
     let mut groups = HashMap::new();
     // 限制反覆格式化長位數小數的成本，即使正負相抵也計入。
     let mut budget = 4 * MAX_BYTES;
@@ -846,7 +869,7 @@ fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], 
             Vec::from_iter(fields.iter().map(|_| Sum::default())),
             vec![None; deltas.len()],
             Vec::from_iter(averages.iter().chain(totals).map(|_| MovingWindow::default())),
-            Vec::from_iter(minima.iter().chain(maxima).map(|_| MovingExtreme::default())),
+            Vec::from_iter((0..queues).map(|_| MovingExtreme::default())),
             vec![(VecDeque::new(), 0usize); nonblank.len() + blank.len()],
         ));
         for (&col, sum) in fields.iter().zip(sums) {
@@ -878,8 +901,32 @@ fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], 
         for (i, (&col, state)) in averages.iter().chain(totals).zip(moving).enumerate() {
             row.push(state.push(read(&row[col], col)?, window, i < averages.len(), &mut budget)?);
         }
-        for (i, (&col, state)) in minima.iter().chain(maxima).zip(extremes).enumerate() {
-            row.push(state.push(read(&row[col], col)?, window, i >= minima.len(), &mut budget)?);
+        for &(col, [low, high]) in &changes {
+            let value = read(&row[col], col)?;
+            if let Some(index) = low {
+                if high.is_none() {
+                    extremes[index].push(value, window, false);
+                    continue;
+                }
+                extremes[index].push(value.clone(), window, false);
+            }
+            if let Some(index) = high {
+                extremes[index].push(value, window, true);
+            }
+        }
+        for &(index, lower) in &outputs {
+            let text = match (extremes[index].front(), lower) {
+                (None, _) => String::new(),
+                (Some(n), None) => n.text(),
+                (Some(high), Some(low)) => {
+                    let mut difference = Sum::default();
+                    difference.add(high);
+                    difference.accumulate(extremes[low].front().context("移動全距缺少最小值")?, -1);
+                    difference.text(None)
+                }
+            };
+            budget = budget.checked_sub(text.len()).context("移動統計數字總位數超過上限")?;
+            row.push(text);
         }
         // 只保留每格是否符合條件，無須複製儲存格文字或重掃整個視窗。
         for (i, (&col, (queue, count))) in nonblank.iter().chain(blank).zip(presence).enumerate() {
@@ -897,7 +944,7 @@ fn running_metrics(rows: &mut Rows, start: usize, width: usize, keys: &[usize], 
 
 // 先把分區編成索引。各欄只排序數值和列號，避免重排或複製整列。
 fn append_partition_columns(rows: &mut Rows, start: usize, keys: &[usize],
-    ranks: &[usize], dense: &[usize], counts: [&[usize]; 2], per_group: [&[usize]; 7], shift: usize) -> Result<()> {
+    rank_fields: [&[usize]; 4], counts: [&[usize]; 2], per_group: [&[usize]; 7], shift: usize) -> Result<()> {
     let data = &mut rows[start..];
     let partitions: Vec<usize> = {
         let mut ids = HashMap::new();
@@ -907,31 +954,58 @@ fn append_partition_columns(rows: &mut Rows, start: usize, keys: &[usize],
             *ids.entry(key).or_insert(next)
         }).collect()
     };
-    for (&col, compact) in ranks.iter().map(|c| (c, false)).chain(dense.iter().map(|c| (c, true))) {
-        let name = format!("{}_{}", if compact { "dense_rank" } else { "rank" }, col + 1);
-        if start == 1 {
-            ensure!(!rows[0].contains(&name), "逐筆計算欄名與原欄名重複");
-            rows[0].push(name);
+    // 相同來源欄只排序一次。正反走訪共用索引，輸出仍依查詢的欄序排列。
+    let mut slots = std::collections::BTreeMap::<usize, [Option<usize>; 4]>::new();
+    let mut names = Vec::new();
+    let prefixes = ["rank", "dense_rank", "rank_asc", "dense_rank_asc"];
+    for (mode, cols) in rank_fields.into_iter().enumerate() {
+        for &col in cols {
+            slots.entry(col).or_default()[mode] = Some(names.len());
+            names.push(format!("{}_{}", prefixes[mode], col + 1));
         }
-        let data = &mut rows[start..];
+    }
+    let count = names.len();
+    if count > 0 && start == 1 {
+        let existing: HashSet<_> = rows[0].iter().collect();
+        ensure!(names.iter().all(|n| !existing.contains(n)), "逐筆計算欄名與原欄名重複");
+        rows[0].extend(names);
+    }
+    let data = &mut rows[start..];
+    if count > 0 {
+        for row in data.iter_mut() {
+            row.resize(row.len() + count, String::new());
+        }
+    }
+    for (col, offsets) in slots {
         let mut sorted = Vec::new();
-        for (idx, row) in data.iter_mut().enumerate() {
+        for (idx, row) in data.iter().enumerate() {
             if !is_blank(&row[col]) {
                 let value = decimal(&row[col]).with_context(|| format!("第 {} 欄含非十進位數值", col + 1))?;
-                sorted.push((partitions[idx], std::cmp::Reverse(value), idx));
+                sorted.push((partitions[idx], value, idx));
             }
-            row.push(String::new());
         }
         sorted.sort_unstable();
-        let (mut first, mut rank) = (0, 0);
-        for (pos, (group, value, idx)) in sorted.iter().enumerate() {
-            if pos == 0 || *group != sorted[pos - 1].0 {
-                first = pos;
-                rank = 1;
-            } else if *value != sorted[pos - 1].1 {
-                rank = if compact { rank + 1 } else { pos - first + 1 };
+        for (direction, pair) in offsets.chunks_exact(2).enumerate() {
+            if pair == [None, None] { continue; }
+            let (mut first, mut rank, mut dense) = (0, 0, 0);
+            let mut previous = None;
+            for pos in 0..sorted.len() {
+                let i = if direction == 0 { sorted.len() - 1 - pos } else { pos };
+                let (group, value, idx) = &sorted[i];
+                if previous.is_none_or(|(g, _)| g != group) {
+                    first = pos;
+                    rank = 1;
+                    dense = 1;
+                } else if previous.is_some_and(|(_, v)| v != value) {
+                    rank = pos - first + 1;
+                    dense += 1;
+                }
+                previous = Some((group, value));
+                let row = &mut data[*idx];
+                let base = row.len() - count;
+                if let Some(slot) = pair[0] { row[base + slot] = rank.to_string(); }
+                if let Some(slot) = pair[1] { row[base + slot] = dense.to_string(); }
             }
-            *data[*idx].last_mut().unwrap() = rank.to_string();
         }
     }
     // 每個來源欄獨立計數，分區和原文組成鍵。以索引保留次序，不複製儲存格。
@@ -1117,7 +1191,7 @@ impl Query {
         }
         let window = self.window.unwrap_or(3);
         let has_window = self.moving_avg.is_some() || self.moving_sum.is_some()
-            || self.moving_min.is_some() || self.moving_max.is_some()
+            || self.moving_min.is_some() || self.moving_max.is_some() || self.moving_range.is_some()
             || self.moving_nonblank.is_some() || self.moving_blank.is_some();
         ensure!(self.window.is_none() || has_window, "視窗列數需搭配移動統計欄");
         ensure!((1..=MAX_CELLS).contains(&window), "視窗列數須為 1 至 {MAX_CELLS}");
@@ -1129,7 +1203,8 @@ impl Query {
         ensure!(self.shift.is_none() || neighbors, "跨列距離需搭配前列或後列");
         ensure!((1..=MAX_CELLS).contains(&shift), "跨列距離須為 1 至 {MAX_CELLS}");
         let width = if counts || summaries || neighbors || self.running_sum.is_some() || self.delta.is_some() || has_window
-            || self.rank.is_some() || self.dense_rank.is_some() {
+            || self.rank.is_some() || self.dense_rank.is_some()
+            || self.rank_asc.is_some() || self.dense_rank_asc.is_some() {
             let resolve = |list: &Option<Vec<usize>>| -> Result<Vec<usize>> {
                 Ok(list.as_deref().map(|cols| indices(cols, width)).transpose()?.unwrap_or_default())
             };
@@ -1140,10 +1215,12 @@ impl Query {
             let totals = resolve(&self.moving_sum)?;
             let minima = resolve(&self.moving_min)?;
             let maxima = resolve(&self.moving_max)?;
+            let ranges = resolve(&self.moving_range)?;
             let nonblank = resolve(&self.moving_nonblank)?;
             let blank = resolve(&self.moving_blank)?;
-            let ranks = resolve(&self.rank)?;
-            let dense = resolve(&self.dense_rank)?;
+            let ranks = [resolve(&self.rank)?, resolve(&self.dense_rank)?,
+                resolve(&self.rank_asc)?, resolve(&self.dense_rank_asc)?];
+            let rank_count = ranks.iter().map(Vec::len).sum::<usize>();
             let frequency = resolve(&self.frequency)?;
             let occurrence = resolve(&self.occurrence)?;
             let grouped = [
@@ -1151,14 +1228,14 @@ impl Query {
                 resolve(&self.partition_min)?, resolve(&self.partition_max)?, resolve(&self.partition_range)?,
                 resolve(&self.lag)?, resolve(&self.lead)?,
             ];
-            let running = fields.len() + deltas.len() + averages.len() + totals.len() + minima.len() + maxima.len() + nonblank.len() + blank.len();
-            let result_width = width + running + ranks.len() + dense.len() + frequency.len() + occurrence.len() + grouped.iter().map(Vec::len).sum::<usize>();
+            let running = fields.len() + deltas.len() + averages.len() + totals.len() + minima.len() + maxima.len() + ranges.len() + nonblank.len() + blank.len();
+            let result_width = width + running + rank_count + frequency.len() + occurrence.len() + grouped.iter().map(Vec::len).sum::<usize>();
             ensure!(rows.len() * result_width <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
             if running != 0 {
-                running_metrics(rows, start, width, &keys, &fields, &deltas, &averages, &totals, &minima, &maxima, &nonblank, &blank, window)?;
+                running_metrics(rows, start, width, &keys, &fields, &deltas, &averages, &totals, &minima, &maxima, &ranges, &nonblank, &blank, window)?;
             }
-            if counts || summaries || neighbors || !ranks.is_empty() || !dense.is_empty() {
-                append_partition_columns(rows, start, &keys, &ranks, &dense, [&frequency, &occurrence], grouped.each_ref().map(Vec::as_slice), shift)?;
+            if counts || summaries || neighbors || rank_count > 0 {
+                append_partition_columns(rows, start, &keys, ranks.each_ref().map(Vec::as_slice), [&frequency, &occurrence], grouped.each_ref().map(Vec::as_slice), shift)?;
             }
             result_width
         } else {

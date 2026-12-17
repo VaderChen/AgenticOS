@@ -27,6 +27,23 @@ with TemporaryDirectory() as folder:
     assert meta["rows"] == meta["top"] == meta["columns"] == meta["left"] == 2, meta
     assert [meta["headers"][r][c] for r,c in [(0,0),(1,2),(2,1)]] == ["表頭","第二列","第二欄"]
     assert result["cells"][0][0]["display"] == "20"
+    positions = [dict(row=r,column=13) for r in (29,57,85)]
+    batch = mcp("spreadsheet_read", book, dict(adjacent_pages=positions,**op))
+    assert batch["adjacent_pages"][0] == result
+    assert len(batch["adjacent_pages"]) == 3
+    for item,pos in zip(batch["adjacent_pages"],positions):
+        single = command("read",book,include_names=True,**pos,**op)
+        assert item == single, [(k,str(item.get(k))[:90],str(single.get(k))[:90]) for k in item.keys()|single.keys() if item.get(k)!=single.get(k)]
+    for invalid in [[dict(row=0,column=1)], [dict(row=1,column=1)], positions*2, positions[:1]*2]:
+        command("read",book,fail=True,adjacent_pages=invalid,**op)
+    command("update",book,fail=True,adjacent_pages=positions,**op)
+    guarded = Path(folder)/"受保護.xlsx"
+    with ZipFile(guarded,"w") as archive:
+        for name, body in original.items():
+            if name.startswith("xl/worksheets/"):
+                body = body.replace(b"</sheetData>",b'</sheetData><sheetProtection sheet="1"/>')
+            archive.writestr(name,body)
+    command("read",guarded,fail=True,revision=command("read",guarded)["revision"],sheet_ops=[freeze])
     assert parts(book) == original
     assert mcp("spreadsheet_update", book, op)["saved"]
     changed = parts(book)

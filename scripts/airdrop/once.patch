@@ -1,0 +1,47 @@
+--- a/crates/owly-cli/src/airdrop.rs
++++ b/crates/owly-cli/src/airdrop.rs
+@@ -66,6 +66,9 @@
+     /// The firewall has to let it in on the interface (NET-4).
+     #[arg(long, default_value_t = RECEIVE_PORT)]
+     port: u16,
++    /// 互動模式完成一次傳輸後離開，讓呼叫端歸還無線介面。
++    #[arg(long, conflicts_with = "json")]
++    once: bool,
+     /// Accept every request without asking (ASK-3).
+     #[arg(long)]
+     accept: bool,
+@@ -679,6 +682,7 @@
+         dir,
+         port,
+         accept,
++        once,
+         no_mdns,
+         flags,
+         ..
+@@ -766,7 +770,7 @@
+                     request.accept();
+                     continue;
+                 }
+-                eprint!("accept? [y/N] ");
++                eprint!("接受這次傳送？ [y/N] ");
+                 // ASK-2: the receiver declines by itself after 15 s.
+                 let answer = tokio::time::timeout(Duration::from_secs(15), stdin.next_line()).await;
+                 match answer {
+@@ -781,10 +785,16 @@
+                 for u in urls {
+                     println!("{u:?}");
+                 }
++                if once {
++                    break;
++                }
+             }
+             ReceiverEvent::Received { paths, .. } => {
+                 for p in paths {
+-                    println!("{}", p.display());
++                    println!("已儲存 {p:?}");
++                }
++                if once {
++                    break;
+                 }
+             }
+             ReceiverEvent::Failed { reason, .. } => eprintln!("transfer failed: {reason}"),

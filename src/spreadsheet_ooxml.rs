@@ -15,7 +15,7 @@ use quick_xml::{
     events::{BytesStart, Event},
     name::ResolveResult,
 };
-pub(super) use sheets::{restructure, valid_sheet_name};
+pub(super) use sheets::{check_freeze, restructure, valid_sheet_name};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Cursor, Read, Write},

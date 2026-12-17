@@ -13,6 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+// 使用同一次 stat 取樣的第 5、6 欄，避免額外查詢期間 PID 已被重用。
+fn job_ids(fields: &str) -> Option<(u32, u32)> {
+    let mut values = fields.split_ascii_whitespace().skip(2);
+    Some((values.next()?.parse().ok()?, values.next()?.parse().ok()?))
+}
+
 pub(super) fn split_stat(stat: &str) -> Option<(&str, &str)> {
     stat.split_once('(')?.1.rsplit_once(')')
 }
@@ -274,7 +280,8 @@ fn sample(
             }
             Ok(text) => text,
         };
-        let Some(p) = split_stat(&text).and_then(|stat| parse(pid, stat, hz, page_kib)) else {
+        let Some((p, fields)) = split_stat(&text)
+            .and_then(|stat| parse(pid, stat, hz, page_kib).map(|p| (p, stat.1))) else {
             writeln!(out, "U\t{pid}")?;
             continue;
         };
@@ -310,6 +317,16 @@ fn sample(
             write!(out, "\t{uid}")?;
         }
         writeln!(out)?;
+        // 獨立附加記錄，讓舊桌面仍能讀取原本程序列的有效 UID。
+        if !virtual_procfs {
+            if let Some((pgid, sid)) = job_ids(fields) {
+                writeln!(out, "P\tjob\t{pid}\t{}\t{pgid}\t{sid}", p.start_ticks)?;
+            }
+            let faults = page_faults(fields);
+            if let (Some(minor), Some(major)) = (faults.minor, faults.major) {
+                writeln!(out, "P\tfaults\t{pid}\t{}\t{minor}\t{major}", p.start_ticks)?;
+            }
+        }
         if index % 32 == 0 {
             out.flush()?;
         }
@@ -777,7 +794,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(buf)?,
             format!(
-                "BEGIN\n{resources}P\tactions\t1\nP\tsuspend\t1\nP\t431\t56\t2\tS\t3\t-2\t-1\t0\t8\t3\ta) b\nEND\n"
+                "BEGIN\n{resources}P\tactions\t1\nP\tsuspend\t1\nP\t431\t56\t2\tS\t3\t-2\t-1\t0\t8\t3\ta) b\nP\tfaults\t431\t56\t0\t0\nEND\n"
             )
         );
         let mut buf = Vec::new();

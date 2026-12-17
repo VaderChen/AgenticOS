@@ -79,6 +79,7 @@ enum SortKey {
     Name,
     Kind,
     Size,
+    Allocated,
     Modified,
     Natural,
 }
@@ -154,14 +155,19 @@ fn natural_name_order(a: &OsStr, b: &OsStr) -> Ordering {
 
 impl Sort {
     fn parse_search(value: &OsStr) -> Option<Self> {
-        Self::parse(value).filter(|sort| sort.key != SortKey::Kind)
+        Self::parse_field(value, true)
     }
 
     fn parse(value: &OsStr) -> Option<Self> {
+        Self::parse_field(value, false)
+    }
+
+    fn parse_field(value: &OsStr, search: bool) -> Option<Self> {
         let (field, direction) = value.to_str()?.split_once(':')?;
         let key = match field {
             "name" => SortKey::Name,
-            "kind" => SortKey::Kind,
+            "kind" if !search => SortKey::Kind,
+            "allocated" if search => SortKey::Allocated,
             "size" => SortKey::Size,
             "modified" => SortKey::Modified,
             "natural" => SortKey::Natural,
@@ -219,6 +225,7 @@ impl Sort {
                         (a, b) => b.is_some().cmp(&a.is_some()),
                     }
                 }),
+                SortKey::Allocated => unreachable!("配置空間僅用於搜尋結果"),
                 SortKey::Size => self.compare_field(
                     (a.kind == 'f').then_some(a.size),
                     (b.kind == 'f').then_some(b.size),
@@ -281,6 +288,7 @@ enum FileMatch {
     Size(u64, std::cmp::Ordering),
     Modified((i64, i64), std::cmp::Ordering),
     ModifiedDay(chrono::NaiveDate),
+    ModifiedPeriod(search::Bounds<chrono::NaiveDate>),
 }
 
 impl FileMatch {
@@ -294,6 +302,7 @@ impl FileMatch {
         meta.is_file() && match self {
             Self::Size(size, order) => meta.len().cmp(size) == *order,
             Self::Modified(time, order) => (meta.mtime(), meta.mtime_nsec()).cmp(time) == *order,
+            Self::ModifiedPeriod(range) => Self::local_day(meta).is_some_and(|day| range.contains(day)),
             Self::ModifiedDay(day) => Self::local_day(meta) == Some(*day),
         }
     }
@@ -904,6 +913,74 @@ fn folders(path: &Path, start: usize, hide_dotfiles: bool, out: &mut impl Write)
     Ok(())
 }
 
+fn image_path_json(found: &Path) -> serde_json::Value {
+    let mut result = serde_json::json!({"path": found.to_string_lossy()});
+    if found.to_str().is_none() {
+        result["path_hex"] = serde_json::Value::String(hex(found.as_os_str()));
+    }
+    result
+}
+
+// 單向導覽只查詢可能更近的候選檔。完整查詢只保留兩側各一個檔名。
+fn adjacent_image(path: &Path, direction: Option<Ordering>, ui: bool, out: &mut impl Write) -> io::Result<()> {
+    let current = path.file_name().ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let directory = fs::canonicalize(parent)?;
+    let mut previous: Option<OsString> = None;
+    let mut next: Option<OsString> = None;
+    let (mut before, mut total, mut present) = (0_u64, 0_u64, false);
+    for item in fs::read_dir(&directory)? {
+        let item = item?;
+        let name = item.file_name();
+        if !show_name(&name, true) {
+            continue;
+        }
+        let Some(ext) = Path::new(&name).extension() else { continue };
+        if !["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg"].iter().any(|s| ext.eq_ignore_ascii_case(s)) {
+            continue;
+        }
+        let order = natural_name_order(&name, current);
+        if direction.is_some_and(|d| d != order) {
+            continue;
+        }
+        let best = if order == Ordering::Less { &mut previous } else { &mut next };
+        let closer = best.as_ref().is_none_or(|b| natural_name_order(b, &name) == order);
+        if direction.is_some() && !closer {
+            continue;
+        }
+        match item.file_type() {
+            Ok(kind) if kind.is_file() => {}
+            Ok(_) => continue,
+            Err(err) if err.kind() == ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        }
+        total += 1;
+        before += u64::from(order == Ordering::Less);
+        if order == Ordering::Equal {
+            present = true;
+        } else if closer {
+            *best = Some(name);
+        }
+    }
+    let Some(direction) = direction else {
+        let describe = |name: OsString| image_path_json(&directory.join(name));
+        let summary = serde_json::json!({
+            "previous": previous.map(describe), "next": next.map(describe),
+            "position": present.then_some(before + 1), "total": total,
+        });
+        return writeln!(out, "{summary}");
+    };
+    let neighbor = if direction == Ordering::Greater { next } else { previous };
+    let Some(name) = neighbor else {
+        return writeln!(out, "{}", if ui { "N" } else { "null" });
+    };
+    let found = directory.join(name);
+    if ui {
+        return writeln!(out, "I\t{}", hex(found.as_os_str()));
+    }
+    writeln!(out, "{}", image_path_json(&found))
+}
+
 fn preview_page(
     path: &Path,
     current: &Entry,
@@ -1393,8 +1470,7 @@ fn rename(path: &Path, name: &OsStr) -> io::Result<Option<(PathBuf, rustix::fs::
 }
 
 fn list_trash(query: &str, start: usize, out: &mut impl Write, ui: bool) -> io::Result<()> {
-    let items = trash::search(query)?;
-    let total = items.len();
+    let (items, total) = trash::search_prefix(query, start.saturating_add(PAGE))?;
     let last = total.saturating_sub(1);
     let start = if ui && start <= last {
         start
@@ -1442,8 +1518,7 @@ fn list_trash(query: &str, start: usize, out: &mut impl Write, ui: bool) -> io::
 
 fn trash_json(query: &str, start: usize, out: &mut impl Write) -> io::Result<()> {
     const JSON_PAGE: usize = 8;
-    let items = trash::search(query)?;
-    let total = items.len();
+    let (items, total) = trash::search_prefix(query, start.saturating_add(JSON_PAGE))?;
     let start = start.min(total);
     let end = (start + JSON_PAGE).min(total);
     let entries: Vec<_> = items[start..end]
@@ -1492,7 +1567,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 Some("search" | "search-name-json" | "search-filtered" | "search-filtered-json" | "search-content" | "search-content-json") => Sort::parse_search(value),
                 Some("list") => Sort::parse(value),
                 Some("prefix-json") if !ui => Sort::parse(value),
-                Some("reveal-entry" | "prefix-entry" | "open" | "preview-next" | "preview-previous" | "select-entries" | "select-inverse" | "select-extension" | "select-category" | "select-size" | "select-larger" | "select-smaller" | "select-newer" | "select-older" | "select-day" | "select-stem" | "select-files" | "select-folders") if ui => Sort::parse(value),
+                Some("reveal-entry" | "prefix-entry" | "open" | "preview-next" | "preview-previous" | "select-entries" | "select-inverse" | "select-extension" | "select-category" | "select-size" | "select-larger" | "select-smaller" | "select-newer" | "select-older" | "select-day" | "select-stem" | "select-files" | "select-folders" | "select-empty" | "select-today" | "select-yesterday" | "select-thisweek" | "select-lastweek" | "select-thismonth" | "select-lastmonth" | "select-noext" | "select-hidden" | "select-links") if ui => Sort::parse(value),
                 _ => None,
             };
             (Some(parsed.ok_or_else(invalid)?), rest)
@@ -1517,7 +1592,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                     | "recent"
                     | "select-entries"
                     | "select-inverse"
-                    | "select-extension" | "select-category" | "select-size" | "select-larger" | "select-smaller" | "select-newer" | "select-older" | "select-day" | "select-stem" | "select-files" | "select-folders"
+                    | "select-extension" | "select-category" | "select-size" | "select-larger" | "select-smaller" | "select-newer" | "select-older" | "select-day" | "select-stem" | "select-files" | "select-folders" | "select-empty" | "select-today" | "select-yesterday" | "select-thisweek" | "select-lastweek" | "select-thismonth" | "select-lastmonth" | "select-noext" | "select-hidden" | "select-links"
             )
         )
     {
@@ -1533,6 +1608,13 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         desktop: ui,
     };
     match args {
+        [cmd, path] if cmd == "image-next" || cmd == "image-previous" => {
+            let order = if cmd == "image-next" { Ordering::Greater } else { Ordering::Less };
+            adjacent_image(Path::new(path), Some(order), ui, out)
+        }
+        [cmd, path] if !ui && cmd == "image-neighbors" => {
+            adjacent_image(Path::new(path), None, false, out)
+        }
         [cmd, path] if matches!(cmd.to_str(), Some("tags" | "tags-json")) => {
             tags::read(Path::new(path), ui, cmd == "tags-json", out)
         }
@@ -1640,10 +1722,31 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, dir, anchor] if ui && matches!(cmd.to_str(), Some("select-extension" | "select-category" | "select-size" | "select-larger" | "select-smaller" | "select-newer" | "select-older" | "select-day" | "select-stem")) => {
             select_related_files(cmd, Path::new(dir), anchor, out, view)
         }
-        [cmd, dir] if ui && (cmd == "select-files" || cmd == "select-folders") => {
-            let wanted = if cmd == "select-files" { 'f' } else { 'd' };
+        [cmd, dir] if ui && matches!(cmd.to_str(), Some("select-files" | "select-folders" | "select-empty" | "select-today" | "select-yesterday" | "select-thisweek" | "select-lastweek" | "select-thismonth" | "select-lastmonth" | "select-noext" | "select-hidden" | "select-links")) => {
+            let wanted = match cmd.to_str() {
+                Some("select-folders") => 'd',
+                Some("select-links") => 'l',
+                _ => 'f',
+            };
             let entries = directory_entries_matching(
-                Path::new(dir), view, SELECTION_LIMIT + 1, |_| true, |kind| kind == wanted, None,
+                Path::new(dir), view, SELECTION_LIMIT + 1,
+                |name| match cmd.to_str() {
+                    Some("select-hidden") => name.as_bytes().starts_with(b"."),
+                    Some("select-noext") => Path::new(name).extension().is_none_or(OsStr::is_empty),
+                    _ => true,
+                },
+                |kind| cmd == "select-hidden" || kind == wanted,
+                match cmd.to_str() {
+                    Some("select-empty") => Some(FileMatch::Size(0, std::cmp::Ordering::Equal)),
+                    // 與搜尋共用當地日曆，整次選取只讀取一次日期。
+                    Some(period @ ("select-today" | "select-yesterday" | "select-thisweek"
+                        | "select-lastweek" | "select-thismonth" | "select-lastmonth")) => {
+                        let today = chrono::Local::now().date_naive();
+                        let range = search::calendar_period(&period["select-".len()..], today)?;
+                        Some(FileMatch::ModifiedPeriod(range))
+                    }
+                    _ => None,
+                },
             )?;
             write_selection(entries.iter().map(|e| e.name.as_os_str()), None, out)
         }
@@ -1787,6 +1890,16 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             Ok(())
         }
         [cmd, name] if cmd == "saved-search-run" => saved_searches::run(name, out, ui),
+        [cmd, path, query, options @ ..] if cmd == "archive-search-json" => {
+            let (first, expected) = match options {
+                [] => (0, None),
+                [first, revision] => (first.to_str().and_then(|v| v.parse().ok()).ok_or_else(invalid)?,
+                    Some(revision.to_str().ok_or_else(invalid)?)),
+                _ => return Err(invalid()),
+            };
+            archive::listing(Path::new(path), first, expected,
+                archive::Listing::Search(query.to_str().ok_or_else(invalid)?), out)
+        }
         [cmd, path, options @ ..] if (ui && (cmd == "archive-list" || cmd == "archive-page")) || cmd == "archive-list-json" => {
             let (first, expected) = match options {
                 [] => (0, None),
@@ -1803,6 +1916,16 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 _ => archive::Listing::Json,
             };
             archive::listing(Path::new(path), first, expected, output, out)
+        }
+        [cmd, path, expected, args @ ..] if !ui && (cmd == "archive-add" || cmd == "archive-remove") => {
+            archive::edit(Path::new(path), expected.to_str().ok_or_else(invalid)?, cmd == "archive-remove", args, out)
+        }
+        [cmd, path, expected, selection, destination] if !ui && cmd == "archive-extract-to" => {
+            archive::extract_to(Path::new(path), expected.to_str().ok_or_else(invalid)?, selection, Path::new(destination), out)
+        }
+        [cmd, path, index, expected] if cmd == "archive-preview" => {
+            let index = index.to_str().and_then(|s| s.parse().ok()).ok_or_else(invalid)?;
+            archive::preview(Path::new(path), index, expected.to_str().ok_or_else(invalid)?, out)
         }
         [cmd, path, index, expected] if cmd == "archive-extract" => {
             let index = index.to_str().and_then(|s| s.parse().ok()).ok_or_else(invalid)?;
@@ -2396,6 +2519,8 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     if args.is_empty() || (args.len() == 1 && (args[0] == "--help" || args[0] == "-h")) {
         writeln!(out, "{HELP}")?;
+        writeln!(out, "agenticos --files image-neighbors 圖片路徑  查詢前後圖片、位置與總張數。")?;
+        writeln!(out, "agenticos --files image-next|image-previous 圖片路徑  依自然檔名順序查詢相鄰圖片，邊界輸出 null。")?;
         writeln!(out, "\nAgenticOS 資料夾排序\n  agenticos --files --sort natural:asc list 目錄 [起始索引]\n  可依 name、natural、kind、size、modified 排序，方向為 asc 或 desc。\n  natural 依檔名中的數值排序，例如第2集排在第10集前。")?;
         writeln!(out, "\nAgenticOS 檔名定位\n  agenticos --files prefix-json 目錄 檔名開頭 [--show-hidden]\n  可在命令前加上 --sort。找不到項目時輸出 null。")?;
         writeln!(out, "\nAgenticOS 圖片縮圖\n  agenticos --files thumbnail-png 圖片 [最大邊長] > 縮圖.png\n  預設 128 像素，可指定 1 至 512。")?;
@@ -2413,7 +2538,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nPDF 工具\n  pdfinfo ./文件.pdf                       顯示頁數與文件資訊\n  pdftotext ./文件.pdf -                   將文字輸出至標準輸出\n  pdftoppm -f 1 -l 1 -singlefile -png ./文件.pdf 預覽   將第一頁匯出為 PNG")?;
         writeln!(out, "\nAgenticOS 圖片資訊與匯出\n  agenticos --files image-info 圖片\n  agenticos --files image-transform 來源 新檔案 JSON（crop 或 aspect [寬,高] 搭配可選 anchor [水平%,垂直%]、rotate、flip、fit、contrast 對比、brightness 亮度、saturation 飽和度（各為 -100 至 100 整數）、filter 可用 grayscale、sepia、invert，strength 為 0 至 100）\n  agenticos --files image-export 來源 新檔案 [最大寬x最大高]\n  以目的檔副檔名選擇 PNG、JPEG 或 WebP。省略尺寸沿用原尺寸，輸出 JSON。")?;
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
-        writeln!(out, "\nAgenticOS 封存檔（ZIP、TAR、TAR.GZ、TGZ、TAR.ZST、TZST）\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  agenticos --files archive-unpack 封存檔 [版本識別碼]\n  agenticos --files archive-test 封存檔\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。驗證以 JSON 輸出已檢查的項目數與位元組。")?;
+        writeln!(out, "\nAgenticOS 封存檔（ZIP、TAR、TAR.GZ、TGZ、TAR.ZST、TZST、7Z、TAR.XZ、TXZ、TAR.BZ2、TBZ、TBZ2）\n  agenticos --files archive-add 封存檔 版本識別碼 檔案...\n  agenticos --files archive-remove 封存檔 版本識別碼 逗號分隔的項目索引\n  agenticos --files archive-extract-to 封存檔 版本識別碼 all或逗號分隔的項目索引（最多64筆） 目的資料夾\n  agenticos --files archive-search-json 封存檔 關鍵字 [起始位置 版本識別碼]\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-preview 封存檔 項目索引 版本識別碼\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  agenticos --files archive-unpack 封存檔 [版本識別碼]\n  agenticos --files archive-test 封存檔\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。驗證以 JSON 輸出已檢查的項目數與位元組。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
         writeln!(out, "\nAgenticOS SHA-256 校驗清單\n  agenticos --files create-sha256 清單 相對路徑…\n  agenticos --files sha256-manifest 目錄 相對路徑…\n  agenticos --files sha256-manifest-json 目錄 相對路徑…\n  agenticos --files verify-sha256 SHA256SUMS\n  agenticos --files verify-sha256-json SHA256SUMS [明細筆數]\n  建立和驗證以清單所在目錄為基準。指定相對資料夾可包含其中的檔案。")?;
         writeln!(out, "\nAgenticOS 文字差異\n  diff -u -- 檔案一 檔案二\n  agenticos --files text-diff-summary 檔案一 檔案二")?;
@@ -2422,8 +2547,8 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files open-handlers 檔案（JSON）\n  agenticos --files default-app 檔案 [程式|system]\n  agenticos --files default-app-extension 副檔名 [--json|--choices|程式|system]\n  程式可選 preview、text-editor、document-editor、media-player、paint、spreadsheet、office、table。")?;
         writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-json [關鍵字]\n  agenticos --files recent-clear --yes")?;
         writeln!(out, "\nAgenticOS 彩色標籤\n  agenticos --files tags 檔案\n  agenticos --files tag-add 檔案 顏色\n  agenticos --files tag-remove 檔案 顏色\n  agenticos --files tags-batch 目錄 檔名…\n  agenticos --files tag-batch 目錄 add|remove 顏色 檔名…\n  agenticos --files search-tag 目錄 顏色\n  顏色為 red、orange、yellow、green、blue、purple、gray。批次命令、tags-json 和 search-tag-json 輸出 JSON。")?;
-        writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf ext:docx 季報'\n  glob:季報-????.pdf 比對完整檔名，* 代表零或多個字元，? 代表一個字元。可重複 glob:，-glob:\"舊 *\" 排除符合項目。\n  type:images 依副檔名分類，可重複指定任一類別。支援 images、documents、audio、video、archives、packages、disk-images、models、code、other。\n  suffix:none 找沒有副檔名的一般檔案，suffix:present 找有副檔名的一般檔案。單一開頭點或結尾點不算副檔名。\n  重複 ext: 可符合任一副檔名，-ext:bak 排除備份檔。\n  dir:src dir:\"舊 資料\" 只列出任一同名子資料夾內的項目，包含下層。\n  -dir:build -dir:\"舊 資料\" 略過同名子資料夾及其內容（不分大小寫）。\n  size:0B 找空檔案。可用 >、>=、<、<=、= 比較大小，例如 'size:>100MB'。MB 為十進位，MiB 為二進位。\n  perm:readonly 找沒有寫入位元的一般檔案，perm:executable 找有執行位元的一般檔案。並列時須同時符合。\n  storage:linked 找有多個硬連結的一般檔案，storage:compact 找配置空間小於檔案長度的一般檔案。兩者可搭配 size: 和 perm: 使用。\n  accessed: 依存取日期篩選，與 modified: 共用日期語法。存取紀錄受磁碟掛載設定影響。\n  日期可用 =、<、<=、>、>=，例如 'kind:file size:>100MB accessed:<last30d' 找最近 30 個日曆日之前存取的大檔案。\n  modified:thisweek 本週、modified:lastweek 上週、modified:thismonth 本月、modified:lastmonth 上月。每週從週一開始。\n  modified:thisquarter 本季、modified:lastquarter 上季、modified:thisyear 今年、modified:lastyear 去年。日曆季從 1、4、7、10 月開始，當期只到今天。\n  modified:today 今天、modified:yesterday 昨天、modified:last7d 近 7 個本地日曆日（含今天，1 至 36500 天）。\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
-        writeln!(out, "  agenticos --files --sort size:desc search 目錄 檔名\n  搜尋可依 name、natural、size、modified 排序，方向為 asc 或 desc。")?;
+        writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf ext:docx 季報'\n  glob:季報-????.pdf 比對完整檔名，* 代表零或多個字元，? 代表一個字元。可重複 glob:，-glob:\"舊 *\" 排除符合項目。\n  type:images 依副檔名分類，可重複指定任一類別。支援 images、documents、audio、video、archives、packages、disk-images、models、code、other。\n  suffix:none 找沒有副檔名的一般檔案，suffix:present 找有副檔名的一般檔案。單一開頭點或結尾點不算副檔名。\n  重複 ext: 可符合任一副檔名，-ext:bak 排除備份檔。\n  dir:src dir:\"舊 資料\" 只列出任一同名子資料夾內的項目，包含下層。\n  -dir:build -dir:\"舊 資料\" 略過同名子資料夾及其內容（不分大小寫）。\n  size:0B 找空檔案。可用 >、>=、<、<=、= 比較大小，例如 'size:>100MB'。MB 為十進位，MiB 為二進位。\n  perm:readonly 找沒有寫入位元的一般檔案，perm:executable 找有執行位元的一般檔案。並列時須同時符合。\n  allocated:100MiB.. 依一般檔案的已配置空間篩選，單位及範圍語法與 size: 相同，可同時使用。\n  storage:linked 找有多個硬連結的一般檔案，storage:compact 找配置空間小於檔案長度的一般檔案。兩者可搭配 size: 和 perm: 使用。\n  accessed: 依存取日期篩選，與 modified: 共用日期語法。存取紀錄受磁碟掛載設定影響。\n  日期可用 =、<、<=、>、>=，例如 'kind:file size:>100MB accessed:<last30d' 找最近 30 個日曆日之前存取的大檔案。\n  modified:thisweek 本週、modified:lastweek 上週、modified:thismonth 本月、modified:lastmonth 上月。每週從週一開始。\n  modified:thisquarter 本季、modified:lastquarter 上季、modified:thisyear 今年、modified:lastyear 去年。日曆季從 1、4、7、10 月開始，當期只到今天。\n  modified:today 今天、modified:yesterday 昨天、modified:last7d 近 7 個本地日曆日（含今天，1 至 36500 天）。\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
+        writeln!(out, "  agenticos --files --sort size:desc search 目錄 檔名\n  搜尋可依 name、natural、size、allocated（已配置空間）、modified 排序，方向為 asc 或 desc。")?;
         writeln!(out, "\nAgenticOS 內容搜尋選項\n  agenticos --files search-content 目錄 查詢 [--case-sensitive] [--regex|--whole-word] [--filter 'ext:log depth:2']\n  agenticos --files search-content-json 目錄 查詢 [--case-sensitive] [--regex|--whole-word] [--filter 條件]")?;
         writeln!(out, "\nAgenticOS 儲存的搜尋\n  agenticos --files saved-search-add 名稱 模式 目錄 查詢 visible|all\n  模式為 name、criteria、content、content-case、content-regex、content-regex-case、content-word 或 content-word-case。\n  內容搜尋可加上 --filter 條件。\n  agenticos --files saved-search-list\n  agenticos --files saved-search-run 名稱\n  agenticos --files saved-search-remove 名稱")?;
         out.flush()?;
@@ -2433,8 +2558,8 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
     let archive = commands.first().is_some_and(|cmd| {
         matches!(
             (ui, cmd.to_str()),
-            (true, Some("archive-list" | "archive-page" | "archive-list-json" | "archive-pack" | "archive-pack-set" | "archive-unpack" | "archive-extract" | "archive-test"))
-                | (false, Some("zip" | "archive-list-json" | "archive-unpack" | "archive-extract" | "archive-test"))
+            (true, Some("archive-list" | "archive-page" | "archive-search-json" | "archive-list-json" | "archive-pack" | "archive-pack-set" | "archive-unpack" | "archive-extract" | "archive-preview" | "archive-test"))
+                | (false, Some("zip" | "archive-add" | "archive-remove" | "archive-extract-to" | "archive-search-json" | "archive-list-json" | "archive-unpack" | "archive-extract" | "archive-preview" | "archive-test"))
         )
     });
     let favorite = ui && commands.first().is_some_and(|cmd| {

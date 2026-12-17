@@ -1,10 +1,10 @@
 "use strict";
 (()=>{
   const translations={
-    zh:"工作日計算機|區間統計|推算到期日|起始日|結束日|增減工作日（±10000）|每週休息日|額外放假|補班|用逗號或換行分隔日期。未預設國定假日。|點日期切換休息與上班。刪除線代表休息，圓點代表例外。|工作日|休息日|日曆天數|含起始日及結束日。|不計起始日，負數往前推算。|請檢查日期、範圍與工作日設定。|同一天不能同時放假與補班。|上個月|下個月|一 二 三 四 五 六 日|至少保留一個工作日。|日期清單過長。|每月明細|選取月份可回到月曆，調整放假或補班。|月份|上一頁|下一頁|工作日明細|每週明細|週次|週一至週日。選取週次可跳到該週的第一個查詢日。",
-    en:"Workday Calculator|Count days|Find due date|Start date|End date|Workday offset (±10000)|Weekly days off|Holidays|Extra workdays|Separate dates with commas or line breaks. No public holidays are preset.|Select a date to toggle its status. Crossed out days are off. Dots mark exceptions.|Workdays|Days off|Calendar days|Includes both dates.|Excludes the start date. Negative values count backwards.|Check dates, range and workdays.|A date cannot be both a holiday and an extra workday.|Previous month|Next month|Mo Tu We Th Fr Sa Su|Keep at least one workday.|Date list too long.|Monthly breakdown|Select a month to edit days off and extra workdays in the calendar.|Month|Previous|Next|Workday breakdown|Weekly breakdown|Week|Monday to Sunday. Select a week to jump to its first included date.",
-    ja:"営業日計算|日数の集計|期日の計算|開始日|終了日|営業日の増減（±10000）|毎週の休業日|臨時休業日|臨時営業日|日付はカンマまたは改行で区切ります。祝日は未設定です。|日付を押すと切り替わります。取消線は休業日、点は例外です。|営業日|休業日|暦日|開始日と終了日を含みます。|開始日を除き、負の数で過去に戻ります。|日付と営業日を確認してください。|同じ日を休業日と営業日に指定できません。|前月|翌月|月 火 水 木 金 土 日|営業日を一日以上残してください。|日付リストが長すぎます。|月別集計|月を選ぶとカレンダーで休業日と振替出勤日を変更できます。|月|前のページ|次のページ|営業日明細|週別集計|週|月曜から日曜まで。週を選ぶと集計対象の最初の日に移動します。",
-    ko:"영업일 계산기|기간 계산|기한 계산|시작일|종료일|영업일 증감 (±10000)|매주 쉬는 날|추가 휴일|추가 근무일|쉼표나 줄바꿈으로 구분하세요. 공휴일은 기본으로 포함되지 않습니다.|날짜를 눌러 변경하세요. 취소선은 휴일, 점은 예외입니다.|영업일|휴일|전체 일수|시작일과 종료일을 포함합니다.|시작일은 제외하며 음수는 과거로 계산합니다.|날짜와 영업일을 확인하세요.|휴일과 근무일이 겹칩니다.|이전 달|다음 달|월 화 수 목 금 토 일|영업일이 하루 이상 필요합니다.|날짜 목록이 너무 깁니다.|월별 내역|월을 선택하면 달력에서 휴일과 추가 근무일을 변경할 수 있습니다.|월|이전|다음|영업일 내역|주별 내역|주|월요일부터 일요일까지입니다. 주를 선택하면 해당 기간의 첫날로 이동합니다."
+    zh:"工作日計算機|區間統計|推算到期日|起始日|結束日|增減工作日（±10000）|每週休息日|額外放假|補班|用逗號或換行分隔日期。未預設國定假日。|點日期切換休息與上班。刪除線代表休息，圓點代表例外。|工作日|休息日|日曆天數|含起始日及結束日。|不計起始日，負數往前推算。|請檢查日期、範圍與工作日設定。|同一天不能同時放假與補班。|上個月|下個月|一 二 三 四 五 六 日|至少保留一個工作日。|日期清單過長。|每月明細|選取月份可回到月曆，調整放假或補班。|月份|上一頁|下一頁|工作日明細|每週明細|週次|週一至週日。選取週次可跳到該週的第一個查詢日。|每季明細|季度|每年明細|年度|選取期間可跳到該期第一個查詢日。",
+    en:"Workday Calculator|Count days|Find due date|Start date|End date|Workday offset (±10000)|Weekly days off|Holidays|Extra workdays|Separate dates with commas or line breaks. No public holidays are preset.|Select a date to toggle its status. Crossed out days are off. Dots mark exceptions.|Workdays|Days off|Calendar days|Includes both dates.|Excludes the start date. Negative values count backwards.|Check dates, range and workdays.|A date cannot be both a holiday and an extra workday.|Previous month|Next month|Mo Tu We Th Fr Sa Su|Keep at least one workday.|Date list too long.|Monthly breakdown|Select a month to edit days off and extra workdays in the calendar.|Month|Previous|Next|Workday breakdown|Weekly breakdown|Week|Monday to Sunday. Select a week to jump to its first included date.|Quarterly breakdown|Quarter|Annual breakdown|Year|Select a period to jump to its first included date.",
+    ja:"営業日計算|日数の集計|期日の計算|開始日|終了日|営業日の増減（±10000）|毎週の休業日|臨時休業日|臨時営業日|日付はカンマまたは改行で区切ります。祝日は未設定です。|日付を押すと切り替わります。取消線は休業日、点は例外です。|営業日|休業日|暦日|開始日と終了日を含みます。|開始日を除き、負の数で過去に戻ります。|日付と営業日を確認してください。|同じ日を休業日と営業日に指定できません。|前月|翌月|月 火 水 木 金 土 日|営業日を一日以上残してください。|日付リストが長すぎます。|月別集計|月を選ぶとカレンダーで休業日と振替出勤日を変更できます。|月|前のページ|次のページ|営業日明細|週別集計|週|月曜から日曜まで。週を選ぶと集計対象の最初の日に移動します。|四半期別集計|四半期|年別集計|年|期間を選ぶと対象期間の初日に移動します。",
+    ko:"영업일 계산기|기간 계산|기한 계산|시작일|종료일|영업일 증감 (±10000)|매주 쉬는 날|추가 휴일|추가 근무일|쉼표나 줄바꿈으로 구분하세요. 공휴일은 기본으로 포함되지 않습니다.|날짜를 눌러 변경하세요. 취소선은 휴일, 점은 예외입니다.|영업일|휴일|전체 일수|시작일과 종료일을 포함합니다.|시작일은 제외하며 음수는 과거로 계산합니다.|날짜와 영업일을 확인하세요.|휴일과 근무일이 겹칩니다.|이전 달|다음 달|월 화 수 목 금 토 일|영업일이 하루 이상 필요합니다.|날짜 목록이 너무 깁니다.|월별 내역|월을 선택하면 달력에서 휴일과 추가 근무일을 변경할 수 있습니다.|월|이전|다음|영업일 내역|주별 내역|주|월요일부터 일요일까지입니다. 주를 선택하면 해당 기간의 첫날로 이동합니다.|분기별 내역|분기|연간 내역|연도|기간을 선택하면 해당 기간의 첫날로 이동합니다."
   };
   const lang=navigator.language.split("-")[0], locale=Object.hasOwn(translations,lang)?lang:"en";
   const t=translations[locale].split("|"), $=id=>document.getElementById(id);
@@ -144,7 +144,7 @@
   ["0","1","-1"].forEach((v,i)=>direction.add(new Option(ordinal[i+1],v)));
   rank.setAttribute("aria-label",ordinal[4]);
   function setRanks(){
-    const maxRank=$("grouping").value==="week"?7:31;
+    const maxRank={week:7,month:31,quarter:92,year:366}[$("grouping").value];
     const current=Number(rank.value)||1;
     rank.replaceChildren();
     for(let i=1;i<=maxRank;i++)rank.add(new Option(i,i));
@@ -169,16 +169,58 @@
     ja:["連休の計画","使える休暇日数","休暇の候補日","休暇不要","休みなし"],
     ko:["연휴 계획","사용 가능한 휴가 일수","추천 휴가일","휴가 불필요","쉴 수 있는 날이 없습니다"]
   }[locale];
+  const requiredText={
+    zh:["指定連休日期","必含日期","連休至（選填）","請在統計區間內依序選擇日期","可請假天數不足以涵蓋指定日期"],
+    en:["Include specific dates","Required date","Through (optional)","Choose dates in order within the calculated range","Not enough leave for those dates"],
+    ja:["日付を指定","必ず含める日","終了日（任意）","集計範囲内で日付を順に選んでください","指定日に必要な休暇が足りません"],
+    ko:["특정 날짜 포함","필수 날짜","종료일 (선택)","계산 기간 안에서 날짜를 순서대로 선택하세요","지정한 날짜에 필요한 휴가가 부족합니다"]
+  }[locale];
+  const excludeText={
+    zh:["排除日期（選填）","必含日期與排除日期重疊，請調整日期。"],
+    en:["Dates to avoid (optional)","Required and excluded dates overlap."],
+    ja:["除外日（任意）","必須の日付と除外日が重複しています。"],
+    ko:["제외할 날짜 (선택)","필수 날짜와 제외 날짜가 겹칩니다."]
+  }[locale];
+  $("leave-exclude").previousElementSibling.textContent=excludeText[0];
   const planner=$("planner"),budget=$("leave-budget");
   planner.querySelector("summary").textContent=leaveText[0];
   planner.querySelector("label span").textContent=leaveText[1];
   for(let i=0;i<=31;i++)budget.add(new Option(String(i),String(i)));
   budget.value="1";
+  const required=document.createElement("input"),requiredLabel=document.createElement("label");
+  required.type="checkbox";
+  required.id="leave-required";
+  requiredLabel.append(required,requiredText[0]);
+  const fields=planner.querySelector(".required-dates"),a=$("leave-first"),b=$("leave-last");
+  fields.before(requiredLabel);
+  a.previousElementSibling.textContent=requiredText[1];
+  b.previousElementSibling.textContent=requiredText[2];
   planner.ontoggle=()=>{if(planner.open&&!$("breakdown").hidden)planLeave()};
   function planLeave(){
     if(!planner.open)return;
     const limit=Number(budget.value),edge=(limit+2)*(rotating?pattern.length:7);
-    const boundaries=[...off,...on].filter(d=>d>=from&&d<=to).sort((a,b)=>a-b);
+    const result=$("leave-result");
+    fields.hidden=!required.checked;
+    let startDay,endDay;
+    let excluded;
+    try{excluded=list("leave-exclude")}catch{result.textContent=t[16];return}
+    const points=new Set([...off,...on,...excluded]);
+    if(required.checked){
+      a.min=b.min=iso(from);
+      a.max=b.max=iso(to);
+      try{
+        startDay=parse(a.value);
+        endDay=b.value?parse(b.value):startDay;
+        if(startDay<from||endDay>to||startDay>endDay||b.validity.badInput)throw 16;
+      }catch{result.textContent=requiredText[3];return}
+      for(const d of excluded)if(d>=startDay&&d<=endDay){
+        result.textContent=excludeText[1];
+        return;
+      }
+      points.add(startDay);
+      points.add(endDay);
+    }
+    const boundaries=[...points].filter(d=>d>=from&&d<=to).sort((a,b)=>a-b);
     const leave=[];
     let cursor=from,left=from,begin=from,days=0,used=0;
     // 每個班表週期至少有一天上班。長段內重複的候選只檢查首尾。
@@ -186,10 +228,12 @@
       const skip=stop-cursor>2*edge;
       for(let d=cursor;d<=stop&&d<=to;d++){
         if(skip&&d===cursor+edge){d=left=stop-edge;leave.length=0}
+        if(d===stop&&excluded.has(d)){left=d+1;leave.length=0;break}
         if(working(d)){
           leave.push(d);
           if(leave.length>limit)left=leave.shift()+1;
         }
+        if(required.checked&&(left>startDay||d<endDay))continue;
         const length=d-left+1;
         if(length>days||(length===days&&leave.length<used)){
           days=length;begin=left;used=leave.length;
@@ -197,8 +241,7 @@
       }
       cursor=stop+1;
     }
-    const result=$("leave-result");
-    if(!days){result.textContent=leaveText[4];return}
+    if(!days){result.textContent=required.checked?requiredText[4]:leaveText[4];return}
     const range=button(iso(begin)+(days>1?" – "+iso(begin+days-1):""),()=>focusDate(begin));
     const count=document.createElement("strong");
     count.textContent=days+" "+(locale==="en"&&days===1?"day":labels[2]);
@@ -244,11 +287,12 @@
     const rows=$("months");
     rows.replaceChildren();
     if(!$("monthly").open||$("breakdown").hidden)return;
-    const weekly=$("grouping").value==="week";
-    $("period-heading").textContent=t[weekly?30:25];
-    $("period-note").textContent=t[weekly?31:24];
-    const base=weekly?0:monthIndex(from);
-    const last=weekly?(monday(to)-monday(from))/7:monthIndex(to);
+    const mode=$("grouping").value,weekly=mode==="week";
+    const stride={month:1,quarter:3,year:12}[mode];
+    $("period-heading").textContent=t[{week:30,month:25,quarter:33,year:35}[mode]];
+    $("period-note").textContent=t[weekly?31:mode==="month"?24:36];
+    const base=weekly?0:Math.floor(monthIndex(from)/stride);
+    const last=weekly?(monday(to)-monday(from))/7:Math.floor(monthIndex(to)/stride);
     const pages=Math.ceil((last-base+1)/12);
     page=Math.min(page,pages-1);
     $("pages").hidden=pages===1;
@@ -262,9 +306,9 @@
         next=m+7;
       }else{
         const date=new Date(0);
-        date.setUTCFullYear(Math.floor(i/12),i%12,1);
+        date.setUTCFullYear(Math.floor(i*stride/12),i*stride%12,1);
         m=date.getTime()/day;
-        date.setUTCMonth(date.getUTCMonth()+1);
+        date.setUTCMonth(date.getUTCMonth()+stride);
         next=date.getTime()/day;
       }
       const a=Math.max(m,from),b=Math.min(next-1,to);
@@ -273,7 +317,9 @@
       const count=workingDates.length;
       const row=rows.insertRow(),heading=document.createElement("th");
       heading.scope="row";
-      const open=button(weekly?weekLabel(m):iso(m).slice(0,7),()=>focusDate(a));
+      const label=weekly?weekLabel(m):mode==="month"?iso(m).slice(0,7):
+        iso(m).slice(0,4)+(mode==="quarter"?"-Q"+(i%4+1):"");
+      const open=button(label,()=>focusDate(a));
       open.title=iso(a)+" – "+iso(b);
       heading.append(open);
       const n=Number(direction.value)*Number(rank.value);
@@ -289,6 +335,45 @@
     }
   }
   $("monthly").ontoggle=renderPeriods;
+  const report=$("weekday-report");
+  const weekdayLabels={
+    zh:["按星期統計","星期","原排班"],en:["Workdays by weekday","Day","Scheduled"],
+    ja:["曜日別の集計","曜日","予定日数"],ko:["요일별 통계","요일","예정일"]
+  }[locale];
+  report.querySelector("summary").textContent=weekdayLabels[0];
+  for(const label of [weekdayLabels[1],weekdayLabels[2],t[11],t[12]]){
+    const th=document.createElement("th");
+    th.scope="col";
+    th.textContent=label;
+    report.querySelector("thead tr").append(th);
+  }
+  function renderWeekdays(){
+    if(!report.open||$("breakdown").hidden)return;
+    const rows=t[20].split(" ").map(name=>({name,days:0,scheduled:0,actual:0}));
+    const span=rotating?7*pattern.length:7;
+    for(let d=from;d<=to&&d<from+span;d++){
+      const row=rows[weekday(d)], repeats=1+Math.floor((to-d)/span);
+      row.days+=repeats;
+      if(regular(d))row.scheduled+=repeats;
+    }
+    for(const row of rows)row.actual=row.scheduled;
+    for(const d of off)if(d>=from&&d<=to&&regular(d))rows[weekday(d)].actual--;
+    for(const d of on)if(d>=from&&d<=to&&!regular(d))rows[weekday(d)].actual++;
+    const body=report.querySelector("tbody");
+    body.replaceChildren();
+    for(const {name,days,scheduled,actual} of rows){
+      const tr=body.insertRow(),th=document.createElement("th");
+      th.scope="row";
+      th.textContent=name;
+      tr.append(th);
+      tr.insertCell().textContent=scheduled;
+      const count=tr.insertCell();
+      count.textContent=actual;
+      count.classList.toggle("changed",actual!==scheduled);
+      tr.insertCell().textContent=days-actual;
+    }
+  }
+  report.ontoggle=renderWeekdays;
   $("earlier").onclick=()=>{page--;renderPeriods()};
   $("later").onclick=()=>{page++;renderPeriods()};
   function update(reset=false){
@@ -331,7 +416,7 @@
       from=lower;
       to=Math.max(start,end)-(shift&&end<start?1:0);
       $("breakdown").hidden=days===0;
-      if(days){streaks();planLeave()}
+      if(days){streaks();planLeave();renderWeekdays()}
       renderPeriods();
       $("message").textContent="";
       $("total").textContent=count;
@@ -353,6 +438,9 @@
       for(const id of ["prev","next","back","jump"])$(id).disabled=true;
     }
   }
-  document.querySelector("main").oninput=e=>update(e.target===$("start"));
+  document.querySelector("main").oninput=e=>{
+    if(planner.contains(e.target))planLeave();
+    else update(e.target===$("start"));
+  };
   update();
 })();

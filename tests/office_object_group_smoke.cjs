@@ -24,9 +24,7 @@ async function check(engine){
       if(cmd==="status")return JSON.stringify({pptx:true,docx:true});
       const q=JSON.parse(body);
       if(fail && q.slide_objects){fail=false;return JSON.stringify({error:"預覽失敗"});}
-      if(cmd==="page" && q.preview)last=q;
       const result=office(["read",path],{...q,preview:true});
-      if(result.slide_geometry) geometry=result.slide_geometry;
       if(lock) result.slide_geometry.objects.find(o=>o.id===100).lockAspect=true;
       return JSON.stringify(result);
     });
@@ -35,7 +33,12 @@ async function check(engine){
       .replace("<!-- AGENTIC_OFFICE_FIND -->",read("apps/office-suite/find.html")));
     await page.addStyleTag({content:read("linux/webview/controls.css")});
     await page.evaluate(()=>window.webkit={messageHandlers:{documentEditor:{postMessage:raw=>window.bridge(raw)}}});
-    for(const file of ["apps/office/office.bundle.js","linux/webview/controls.js"])await page.addScriptTag({content:read(file)});
+    // 復原可直接命中預覽快取。讀取畫面實際使用的物件和草稿，不能依賴最後一次主機請求。
+    const source=["apps/office-suite/edit-history.js","apps/office/office.js",
+      "apps/office-suite/ribbon.js","apps/office-suite/find.js"].map(read).join("\n");
+    await page.addScriptTag({content:"(()=>{\n"+source+
+      "\nwindow.snapshot=()=>[view.slide_geometry,JSON.parse(payload({}))];window.clearReads=resetPageReads;})();"});
+    await page.addScriptTag({content:read("linux/webview/controls.js")});
     await page.click("#open");
     const shape=n=>page.locator('#slide-objects [data-object="'+n+'"]');
     await shape(102).waitFor();
@@ -48,9 +51,14 @@ async function check(engine){
     const selected=()=>page.locator("#slide-objects .object-selected").count();
     assert.equal(await selected(),3);
     assert(await page.isDisabled("#object-w"));
+    const settled=async()=>{
+      await page.waitForSelector("#open:enabled",{state:"attached"});
+      [geometry,last]=await page.evaluate(()=>window.snapshot());
+      last.slide_objects??=[];
+    };
     const act=async (name,count=3)=>{
       await page.click("#"+name);
-      await page.waitForSelector("#open:enabled",{state:"attached"});
+      await settled();
       assert.equal(await selected(),count);
     };
     fail=true;
@@ -76,19 +84,45 @@ async function check(engine){
       gaps.push(extent-end);
       assert(Math.min(...gaps)>=0 && Math.max(...gaps)-Math.min(...gaps)<=1);
       await page.selectOption("#object-match","spread-"+axis);
-      await page.waitForSelector("#open:enabled",{state:"attached"});
+      await settled();
+      assert.deepEqual(coords(geometry),expected);
+      await act("undo");
+      assert.deepEqual(coords(geometry),original);
+    }
+    for(const anchor of ["top-left","top-right","bottom-left","bottom-right"]){
+      const aligned=office(["read",path],{part:1,revision:reqGrid.revision,
+        slide_align:{part:1,ids:[102,100,101],anchor}}).slide_geometry;
+      const dx=anchor.endsWith("left")?-900000:aligned.width-8000000;
+      const dy=anchor.startsWith("top")?-1500000:aligned.height-5600000;
+      const expected=original.map(([x,y,w,h])=>[x+dx,y+dy,w,h]);
+      assert.deepEqual(coords(aligned),expected);
+      await page.selectOption("#object-match","slide-"+anchor);
+      await settled();
+      assert.equal(await selected(),3);
       assert.deepEqual(coords(geometry),expected);
       await act("undo");
       assert.deepEqual(coords(geometry),original);
     }
     for(const axis of ["x","y","both"]){
+      const centered=office(["read",path],{part:1,revision:reqGrid.revision,
+        slide_center:{part:1,ids:[102,100,101],axis}}).slide_geometry;
+      const dx=axis==="y"?0:Math.round((centered.width-8900000)/2);
+      const dy=axis==="x"?0:Math.round((centered.height-7100000)/2);
+      const group=original.map(([x,y,w,h])=>[x+dx,y+dy,w,h]);
+      assert.deepEqual(coords(centered),group);
+      await page.selectOption("#object-match",{x:"slide-horizontal",y:"slide-vertical",both:"slide-center"}[axis]);
+      await settled();
+      assert.equal(await selected(),3);
+      assert.deepEqual(coords(geometry),group);
+      await act("undo");
+      assert.deepEqual(coords(geometry),original);
       const mirrored=office(["read",path],{part:1,revision:reqGrid.revision,
         slide_mirror:{part:1,ids:[102,100,101],axis}});
       const expected=original.map(([x,y,w,h])=>[
         axis==="y"?x:8900000-x-w,axis==="x"?y:7100000-y-h,w,h]);
       assert.deepEqual(coords(mirrored.slide_geometry),expected);
       await page.selectOption("#object-match","mirror-"+axis);
-      await page.waitForSelector("#open:enabled",{state:"attached"});
+      await settled();
       assert.equal(await selected(),3);
       assert.deepEqual(coords(geometry),expected);
       await act("undo");
@@ -99,7 +133,7 @@ async function check(engine){
     assert.deepEqual(coords(preview.slide_geometry),expectedGrid);
     const arrangeGrid=async columns=>{
       await page.selectOption("#object-match","grid-"+columns);
-      await page.waitForSelector("#open:enabled",{state:"attached"});
+      await settled();
       assert.equal(await selected(),3);
     };
     await arrangeGrid(2);
@@ -169,10 +203,10 @@ async function check(engine){
     await page.mouse.down();
     await page.mouse.move(box.x-210,box.y+10,{steps:5});
     await page.mouse.up();
-    await page.waitForSelector("#open:enabled",{state:"attached"});
+    await settled();
     assert.deepEqual([100,101,102].map(id=>item(id).x),[0,0,0]);
     await page.keyboard.press("ArrowRight");
-    await page.waitForSelector("#open:enabled",{state:"attached"});
+    await settled();
     assert.deepEqual([100,101,102].map(id=>item(id).x),[36000,36000,36000]);
     await act("undo");
     await act("undo");
@@ -188,14 +222,14 @@ async function check(engine){
     await page.click("#object-multi");
     await page.selectOption("#object-picker","100");
     await page.selectOption("#object-match","swap");
-    await page.waitForSelector("#open:enabled",{state:"attached"});
+    await settled();
     assert.deepEqual([item(102).y,item(100).y,item(100).w],[1500000,5100000,600000]);
     await act("undo",2);
     assert.equal(item(100),undefined);
     await page.selectOption("#object-picker","101");
     const match=async key=>{
       await page.selectOption("#object-match",key);
-      await page.waitForSelector("#open:enabled",{state:"attached"});
+      await settled();
       assert.equal(await selected(),3);
       assert.equal(await page.inputValue("#object-match"),"");
     };
@@ -209,12 +243,14 @@ async function check(engine){
     assert.equal(item(100),undefined);
     assert.equal(item(101).w,800000);
     lock=true;
+    await page.evaluate(()=>window.clearReads());
     await act("redo");
     await act("undo");
     const previous=last;
     await match("both");
-    assert.equal(last,previous);
+    assert.deepEqual(last,previous);
     lock=false;
+    await page.evaluate(()=>window.clearReads());
     await match("w");
     assert.equal(item(100).h,666667);
     await act("undo");

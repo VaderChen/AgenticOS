@@ -50,13 +50,17 @@ fn field(text: &str, min: u32, max: u32, names: &str) -> Result<u64> {
     Ok(bits)
 }
 
-fn slots(mut bits: u64) -> impl Iterator<Item = u32> {
+fn slots(mut bits: u64, previous: bool) -> impl Iterator<Item = u32> {
     std::iter::from_fn(move || {
         if bits == 0 {
             return None;
         }
-        let n = bits.trailing_zeros();
-        bits &= bits - 1;
+        let n = if previous {
+            63 - bits.leading_zeros()
+        } else {
+            bits.trailing_zeros()
+        };
+        bits &= !(1u64 << n);
         Some(n)
     })
 }
@@ -68,11 +72,16 @@ pub(crate) fn preview(expression: &str, after: &str, count: &str) -> Result<Valu
         (1..=9999).contains(&start.year()) && start.format("%Y-%m-%dT%H:%M").to_string() == after,
         "起點須為 YYYY-MM-DDTHH:MM"
     );
-    ensure!(count.bytes().all(|c| c.is_ascii_digit()), "筆數須為 1–32");
+    let previous = count.starts_with('-');
+    let count = count.strip_prefix('-').unwrap_or(count);
+    ensure!(
+        !count.is_empty() && count.bytes().all(|c| c.is_ascii_digit()),
+        "筆數須為 1 至 32 或 -1 至 -32"
+    );
     let count = count.parse::<usize>()?;
-    ensure!((1..=32).contains(&count), "筆數須為 1–32");
+    ensure!((1..=32).contains(&count), "筆數須為 1 至 32 或 -1 至 -32");
     // 一個公曆週期已含全部星期與閏年組合。
-    let (rule, either, runs) = occurrences(expression, start, count, 146097)?;
+    let (rule, either, runs) = occurrences(expression, start, count, 146097, previous)?;
     Ok(
         json!({"expression":rule,"after":after,"runs":runs,"complete":runs.len()==count,"day_match":if either {"or"}else{"and"}}),
     )
@@ -81,7 +90,7 @@ pub(crate) fn preview(expression: &str, after: &str, count: &str) -> Result<Valu
 // 監視器每次最多讀取 256 項工作。只找第一筆，限制無效日期的掃描成本。
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn next_local(expression: &str, start: NaiveDateTime) -> Option<String> {
-    let (_, _, mut runs) = occurrences(expression, start, 1, 8 * 366).ok()?;
+    let (_, _, mut runs) = occurrences(expression, start, 1, 8 * 366, false).ok()?;
     runs.pop()
 }
 
@@ -90,6 +99,7 @@ fn occurrences(
     start: NaiveDateTime,
     count: usize,
     days: usize,
+    previous: bool,
 ) -> Result<(String, bool, Vec<String>)> {
     ensure!(
         expression.is_ascii() && expression.len() <= 256,
@@ -120,10 +130,13 @@ fn occurrences(
         let d = dates & (1 << date.day()) != 0;
         let w = weekdays & (1 << dow) != 0 || (dow == 0 && weekdays & (1 << 7) != 0);
         if months & (1 << date.month()) != 0 && if either { d || w } else { d && w } {
-            for h in slots(hours) {
-                for m in slots(minutes) {
-                    if date == start.date() && (h, m) <= (start.hour(), start.minute()) {
-                        continue;
+            for h in slots(hours, previous) {
+                for m in slots(minutes, previous) {
+                    if date == start.date() {
+                        let pivot = (start.hour(), start.minute());
+                        if (h, m) == pivot || ((h, m) < pivot) != previous {
+                            continue;
+                        }
                     }
                     runs.push(format!("{date}T{h:02}:{m:02}"));
                     if runs.len() == count {
@@ -132,8 +145,13 @@ fn occurrences(
                 }
             }
         }
-        date = date.succ_opt().unwrap();
-        if date.year() > 9999 {
+        date = if previous {
+            date.pred_opt()
+        } else {
+            date.succ_opt()
+        }
+        .unwrap();
+        if !(1..=9999).contains(&date.year()) {
             break;
         }
     }
@@ -143,7 +161,7 @@ fn occurrences(
 pub fn cli(args: &[String]) -> Result<()> {
     if matches!(args,[s] if s=="--help" || s=="-h") {
         println!(
-            "agenticos --cron-preview '0 9 * * MON-FRI' 2026-12-16T08:00 [筆數]\n預覽起點之後的時刻，預設 8 筆，最多 32 筆。按輸入的鐘面時間計算，未套用夏令時間。"
+            "agenticos --cron-preview '0 9 * * MON-FRI' 2026-12-16T08:00 [筆數]\n正數往後、負數往前，起點不計，最近的排程時刻排在前面。預設 8 筆，最多 32 筆。按輸入的鐘面時間計算，未套用夏令時間。"
         );
         return Ok(());
     }

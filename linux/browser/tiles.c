@@ -90,6 +90,17 @@ static inline bool paint_subrect(uint32_t *tile, unsigned stride, unsigned tw,
   unsigned w = (shape >> 4) + 1, h = (shape & 15) + 1;
   if (dx + w > tw || dy + h > th)
     return false;
+  /* 字形邊緣常有短橫線，直接寫入兩端，避免逐像素迴圈。 */
+  if (h == 1 && w <= 4) {
+    uint32_t *row = tile + (size_t)dy * stride + dx;
+    row[0] = color;
+    row[w - 1] = color;
+    if (w > 2) {
+      row[1] = color;
+      row[w - 2] = color;
+    }
+    return true;
+  }
   fill(tile, stride, dx, dy, w, h, color);
   return true;
 }
@@ -124,9 +135,15 @@ bool rfb_hextile(uint32_t *pixels, unsigned w, unsigned h, unsigned stride,
         const uint8_t *rows = take(input, row_bytes * th);
         if (!rows)
           return false;
-        for (unsigned j = 0; j < th; j++)
-          __builtin_memcpy(pixels + (size_t)(y + j) * stride + x,
-                           rows + j * row_bytes, row_bytes);
+        uint32_t *dst = pixels + (size_t)y * stride + x;
+        /* 文字和照片常以原始格傳送。完整列固定為 64 位元組，讓編譯器直接向量搬移。 */
+        if (tw == 16) {
+          for (unsigned j = 0; j < th; j++)
+            __builtin_memcpy(dst + (size_t)j * stride, rows + j * 64, 64);
+        } else {
+          for (unsigned j = 0; j < th; j++)
+            __builtin_memcpy(dst + (size_t)j * stride, rows + j * row_bytes, row_bytes);
+        }
         have_fg = have_bg = false;
         continue;
       }

@@ -7,12 +7,13 @@ binary = sys.argv[1]
 names = "host_filtered_search"
 content = "host_filtered_text_search"
 queries = {
-    names: ["suffix:none", "SUFFIX:present", "找出無副檔名的檔案", "find extensionless files",
+    names: ["allocated:0", "ALLOCATED:..1MiB", "找出已配置空間較大的檔案", "find files by size on disk",
+            "ディスク上のサイズで検索", "할당된 공간 검색", "suffix:none", "SUFFIX:present", "找出無副檔名的檔案", "find extensionless files",
             "拡張子のないファイルを検索", "확장자 없는 파일 검색", "storage:linked", "PERM:readonly", "storage:compact", "搜尋硬連結",
             "找出稀疏檔案", "search sparse files", "find hard links", "ハードリンクを検索",
             "하드 링크 검색", "ext:pdf", "modified:thismonth", "kind:folder", "sort:size:desc",
             "cli:perm:executable", "搜尋唯讀檔案"],
-    content: ["搜尋沒有副檔名的檔案內容", "grep suffix:none", "在硬連結中搜尋文字", "找出唯讀檔案中包含的文字", "search text in sparse files",
+    content: ["grep allocated:>0", "搜尋沒有副檔名的檔案內容", "grep suffix:none", "在硬連結中搜尋文字", "找出唯讀檔案中包含的文字", "search text in sparse files",
               "ハードリンクの内容を検索", "하드 링크 내용 검색", "搜尋內容 storage:linked",
               "grep perm:readonly", "find text in read-only files", "ext:log 搜尋文字"],
 }

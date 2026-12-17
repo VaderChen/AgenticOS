@@ -1,0 +1,6 @@
+# MT7925 獨占模式。必須有 hostapd、支援頻道 149 且允許暫停 Wi-Fi。
+[devices."14c3:7925"]
+status = "untested"
+mode = "exclusive"
+channels = [149]
+mt76_pm_off = true

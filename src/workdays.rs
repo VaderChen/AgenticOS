@@ -1,5 +1,5 @@
 //! 以公曆日期計算工作日，週一是 1，週日是 7。不套用裝置時區或地區假日。
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use chrono::{Datelike, NaiveDate};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,9 +25,15 @@ struct Request {
     end: Option<String>,
     offset: Option<i32>,
     month_page: Option<u32>,
+    quarter_page: Option<u32>,
+    year_page: Option<u32>,
     week_page: Option<u32>,
     nth_workday: Option<i32>,
     leave_budget: Option<u8>,
+    leave_include: Option<Vec<String>>,
+    leave_exclude: Option<Vec<String>>,
+    #[serde(default)]
+    by_weekday: bool,
     weekend: Option<Vec<u8>>,
     #[serde(default)]
     holidays: Vec<String>,
@@ -48,9 +54,17 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
     ensure!(input.len() <= 16384, "資料超過 16 KiB");
     let req: Request = serde_json::from_str(input)?;
     let start = date(&req.start)?;
+    // 週以外的明細共用月索引，直接定位到指定頁，不掃過先前年度。
+    let mut reports = [
+        (req.week_page, 0, 7, "week", "weekly", "total_weeks"),
+        (req.month_page, 1, 31, "month", "monthly", "total_months"),
+        (req.quarter_page, 3, 92, "quarter", "quarterly", "total_quarters"),
+        (req.year_page, 12, 366, "year", "yearly", "total_years"),
+    ].into_iter().filter(|entry| entry.0.is_some());
+    let report = reports.next();
+    ensure!(reports.next().is_none(), "每週、每月、每季、每年明細只能擇一");
     if let Some(n) = req.nth_workday {
-        ensure!(req.month_page.is_some() || req.week_page.is_some(), "指定第幾個工作日須搭配每月或每週明細");
-        let limit = if req.week_page.is_some() { 7 } else { 31 };
+        let limit = report.context("指定第幾個工作日須搭配明細")?.2;
         ensure!((1..=limit).contains(&n.unsigned_abs()), "工作日序號的絕對值須為 1 至 {limit}");
     }
     // 每週與輪班共用週期計算，固定錨點讓跨月或反向查詢不會重新起算。
@@ -133,8 +147,48 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
         Some(_) if days > 0 => (start.succ_opt().unwrap(), end),
         _ => (start, end),
     };
+    if req.by_weekday {
+        // 星期與輪班在七個班表週期後必然重合，最多檢查 217 天。
+        let span = 7 * period;
+        let mut calendar = [0_i64; 7];
+        let mut scheduled = [0_i64; 7];
+        let weekday = |d: NaiveDate| d.weekday().num_days_from_monday() as usize;
+        for i in 0..days.min(span) {
+            let d = lo + chrono::Days::new(i as u64);
+            let repeats = 1 + (days - 1 - i) / span;
+            calendar[weekday(d)] += repeats;
+            if regular(d) {
+                scheduled[weekday(d)] += repeats;
+            }
+        }
+        let mut actual = scheduled;
+        if days > 0 {
+            for &d in off.range(lo..=hi).chain(on.range(lo..=hi)) {
+                actual[weekday(d)] += i64::from(working(d)) - i64::from(regular(d));
+            }
+        }
+        result["by_weekday"] = Value::Array((0..7).map(|i| json!({
+            "weekday": i + 1, "scheduled_days": scheduled[i], "working_days": actual[i],
+            "days_off": calendar[i] - actual[i], "calendar_days": calendar[i]
+        })).collect());
+    }
+    ensure!(req.leave_include.is_none() || req.leave_budget.is_some(), "指定連休日期時須提供 leave_budget");
+    ensure!(req.leave_exclude.is_none() || req.leave_budget.is_some(), "排除連休日期時須提供 leave_budget");
     if let Some(budget) = req.leave_budget {
+        let excluded = dates(req.leave_exclude.unwrap_or_default())?;
         ensure!(budget <= 31, "可請假天數須為 0 至 31");
+        let required = match req.leave_include.as_deref() {
+            None => None,
+            Some([one]) => {
+                let d = date(one)?;
+                Some((d, d))
+            }
+            Some([a, b]) => Some((date(a)?, date(b)?)),
+            _ => bail!("leave_include 請提供一天或起訖兩天"),
+        };
+        if let Some((a, b)) = required {
+            ensure!(days > 0 && lo <= a && a <= b && b <= hi, "指定連休日期須依先後順序且落在統計區間內");
+        }
         // 以工作日佇列維護可連休的最早起點。每個完整週期至少一天上班，
         // 沒有例外的長區段只需檢查兩端，中間的候選日期可整週期往前平移。
         let mut leave = std::collections::VecDeque::new();
@@ -143,9 +197,14 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
         let edge = period * (i64::from(budget) + 2);
         let mut cursor = lo;
         let stop = lo + chrono::Days::new(days as u64);
-        for boundary in off.union(&on).copied().filter(|&d| d >= lo && d < stop)
-            .chain(std::iter::once(stop))
-        {
+        // 固定日期不可平移。將它視為分界，避免長區間略過必須涵蓋的日期。
+        let mut boundaries: BTreeSet<_> = off.union(&on).copied()
+            .filter(|&d| d >= lo && d < stop).collect();
+        if let Some((a, b)) = required {
+            boundaries.extend([a, b]);
+        }
+        boundaries.extend(excluded.range(lo..stop).copied());
+        for boundary in boundaries.into_iter().chain(std::iter::once(stop)) {
             let mut d = cursor;
             let skip = (boundary - cursor).num_days() > 2 * edge;
             while d <= boundary && d < stop {
@@ -154,6 +213,12 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
                     leave.clear();
                     left = d;
                 }
+                // 排除日切斷連休，即使當天原本休息也不可跨過。
+                if d == boundary && excluded.contains(&d) {
+                    leave.clear();
+                    left = d.succ_opt().unwrap();
+                    break;
+                }
                 if working(d) {
                     leave.push_back(d);
                     if leave.len() > usize::from(budget) {
@@ -161,12 +226,14 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
                     }
                 }
                 let length = (d - left).num_days() + 1;
-                if length > best.0 || (length == best.0 && leave.len() < best.1) {
+                if required.is_none_or(|(a, b)| left <= a && d >= b)
+                    && (length > best.0 || (length == best.0 && leave.len() < best.1))
+                {
                     best = (length, leave.len(), left);
                 }
                 d = d.succ_opt().unwrap();
             }
-            cursor = d;
+            cursor = d.max(left);
         }
         result["leave_plan"] = if best.0 == 0 {
             Value::Null
@@ -223,15 +290,14 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
             json!({"start":begin.to_string(),"end":finish.to_string(),"days":length})
         };
     }
-    ensure!(req.month_page.is_none() || req.week_page.is_none(), "請選擇按月或按週明細");
-    if let Some(page) = req.month_page.or(req.week_page) {
-        let weekly = req.week_page.is_some();
+    if let Some((Some(page), stride, _, column, section, total_key)) = report {
+        let weekly = stride == 0;
         // 公曆 0001-01-01 是週一，按週索引可直接定位任意頁。
         let index = |d: NaiveDate| {
             if weekly {
                 (d.num_days_from_ce() as u32 - 1) / 7
             } else {
-                d.year() as u32 * 12 + d.month0()
+                (d.year() as u32 * 12 + d.month0()) / stride
             }
         };
         let periods = if days == 0 { 0 } else { index(hi) - index(lo) + 1 };
@@ -245,8 +311,14 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
                 let monday = NaiveDate::from_num_days_from_ce_opt((key * 7 + 1) as i32).unwrap();
                 (monday, monday + chrono::Days::new(7), monday.format("%G-W%V").to_string())
             } else {
-                let month = NaiveDate::from_ymd_opt((key / 12) as i32, key % 12 + 1, 1).unwrap();
-                (month, month + chrono::Months::new(1), month.format("%Y-%m").to_string())
+                let month_index = key * stride;
+                let begin = NaiveDate::from_ymd_opt((month_index / 12) as i32, month_index % 12 + 1, 1).unwrap();
+                let label = match stride {
+                    12 => begin.format("%Y").to_string(),
+                    3 => format!("{:04}-Q{}",begin.year(),begin.month0()/3+1),
+                    _ => begin.format("%Y-%m").to_string(),
+                };
+                (begin, begin + chrono::Months::new(stride), label)
             };
             let from = begin.max(lo);
             let to = next.pred_opt().unwrap().min(hi);
@@ -255,7 +327,7 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
             let mut row = json!({"start":from.to_string(), "end":to.to_string(),
                 "working_days":working_days, "days_off":calendar_days-working_days,
                 "calendar_days":calendar_days});
-            row[if weekly { "week" } else { "month" }] = json!(label);
+            row[column] = json!(label);
             if let Some(n) = req.nth_workday {
                 // 每頁只檢查當頁涵蓋的日期，不將缺少的工作日延伸至下一期。
                 let target = if n > 0 { i64::from(n) } else { working_days + i64::from(n) + 1 };
@@ -270,8 +342,8 @@ pub(crate) fn calculate(input: &str) -> Result<Value> {
             rows.push(row);
         }
         let mut detail = json!({"page":page,"pages":pages,"rows":rows});
-        detail[if weekly { "total_weeks" } else { "total_months" }] = json!(periods);
-        result[if weekly { "weekly" } else { "monthly" }] = detail;
+        detail[total_key] = json!(periods);
+        result[section] = detail;
     }
     Ok(result)
 }
@@ -283,9 +355,10 @@ pub fn cli(args: &[String]) -> Result<()> {
             r#"agenticos --workdays [JSON|-]
 統計含起訖日的工作天數  {"start":"2026-12-01","end":"2026-12-31","holidays":["2026-12-25"]}
 推算工作日，不計起始日  {"start":"2026-12-01","offset":-5,"weekend":[6,7],"workdays":["2026-11-28"]}
+連休規劃可加 "leave_budget":2，選填 "leave_include":["2026-12-12","2026-12-13"] 指定必須連休的區間，單日只填一個日期。可用 "leave_exclude":["2026-12-11"] 排除不能連休的日期，不影響原班表。
 做二休二可加 "cycle":{"anchor":"2026-12-01","pattern":"1100"}，基準日為週期首日，1 上班、0 休息，共 2 至 31 天，與 weekend 互斥。
-按月明細可加 "month_page":1，或改用 "week_page":1 按週一至週日統計，兩者擇一，每頁最多 12 筆，依日期遞增。
-明細可加 "nth_workday":-1 找各期最後一個工作日，正數從頭數，負數從尾數，僅計查詢範圍。每週限 1 至 7，每月限 1 至 31，日期不足時 workday_date 為 null。
+按月明細可加 "month_page":1，或改用 "week_page":1 按週一至週日統計，也可用 "quarter_page":1 或 "year_page":1，四者擇一，每頁最多 12 筆，依日期遞增。
+明細可加 "nth_workday":-1 找各期最後一個工作日，正數從頭數，負數從尾數，僅計查詢範圍。每週限 1 至 7，每月限 1 至 31，每季限 1 至 92，每年限 1 至 366，日期不足時 workday_date 為 null。
 週一至週日為 1 至 7，預設週六、日休息。offset 為正負 10000 以內的整數，0 保留原日期。省略輸入時讀取標準輸入。"#
         );
         return Ok(());

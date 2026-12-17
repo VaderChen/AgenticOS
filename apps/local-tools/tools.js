@@ -189,12 +189,37 @@
     };
   }else if(time){
     const labels=[
-      "UTC|Unix (s)|Unix (ms)|ISO week date|Ordinal date",
-      "世界協調時間 UTC|Unix 秒|Unix 毫秒|ISO 週日期|年序日",
-      "UTC|Unix 秒|Unix ミリ秒|ISO 週日付|年間通算日",
-      "UTC|Unix 초|Unix 밀리초|ISO 주차 날짜|연중 일자"
+      "UTC|Unix (s)|Unix (ms)|ISO week date|Ordinal date|Unix (µs)|Unix (ns)",
+      "世界協調時間 UTC|Unix 秒|Unix 毫秒|ISO 週日期|年序日|Unix 微秒|Unix 奈秒",
+      "UTC|Unix 秒|Unix ミリ秒|ISO 週日付|年間通算日|Unix マイクロ秒|Unix ナノ秒",
+      "UTC|Unix 초|Unix 밀리초|ISO 주차 날짜|연중 일자|Unix 마이크로초|Unix 나노초"
     ][lang].split("|");
-    const format=select(source,[labels[1],labels[2],"RFC 3339",labels[3],labels[4]]);
+    const format=select(source,[labels[1],labels[2],"RFC 3339",labels[3],labels[4],labels[5],labels[6]]);
+    const zone=document.createElement("select");
+    zone.id="zone";
+    zone.setAttribute("aria-label",["Time zone","時區","タイムゾーン","시간대"][lang]);
+    zone.add(new Option(["UTC only","僅顯示 UTC","UTC のみ","UTC만 표시"][lang],""));
+    const local=Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if(local)zone.add(new Option(["System","系統","システム","시스템"][lang]+" · "+local,local));
+    for(const [id,city] of JSON.parse(groups)){
+      zone.add(new Option(city[lang]+" · "+id,id));
+    }
+    bar.append(zone);
+    let formatter;
+    zone.onchange=()=>{formatter=null};
+    function zoned(ms,utc){
+      formatter??=new Intl.DateTimeFormat("en-US",{
+        timeZone:zone.value,year:"numeric",month:"2-digit",day:"2-digit",era:"short",
+        hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"
+      });
+      const p=Object.fromEntries(formatter.formatToParts(ms).map(x=>[x.type,x.value]));
+      if(p.era!=="AD"||Number(p.year)>9999)throw Error();
+      const wall=p.year.padStart(4,"0")+"-"+p.month+"-"+p.day+"T"+p.hour+":"+p.minute+":"+p.second;
+      const seconds=Date.parse(wall+"Z")/1000-Math.floor(ms/1000);
+      if(!Number.isFinite(seconds))throw Error();
+      const n=Math.abs(seconds),pad=x=>String(x).padStart(2,"0");
+      return wall+utc.slice(19,-1)+(seconds<0?"-":"+")+pad(Math.floor(n/3600))+":"+pad(Math.floor(n/60)%60)+(n%60?":"+pad(n%60):"");
+    }
     const day=86400000;
     const weekday=ms=>new Date(ms).getUTCDay()||7;
     const yearStart=year=>Date.parse(year+"-01-01T00:00:00Z");
@@ -219,28 +244,56 @@
     }
     function current(){
       const ms=Date.now();
-      input.value=[Math.floor(ms/1000),ms,new Date(ms).toISOString(),...calendar(ms)][format.selectedIndex];
+      input.value=[Math.floor(ms/1000),ms,new Date(ms).toISOString(),...calendar(ms),
+        BigInt(ms)*1000n,BigInt(ms)*1000000n][format.selectedIndex];
+    }
+    function decimal(ns,digits){
+      const s=String(ns<0n?-ns:ns).padStart(digits+1,"0");
+      return (ns<0n?"-":"")+s.slice(0,-digits)+("."+s.slice(-digits)).replace(/\.?0+$/,"");
+    }
+    function parseDate(raw){
+      const parts=/^(\d{4}-\d\d-\d\d)[Tt ]((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9})0*)?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(raw);
+      if(!parts||new Date(parts[1]).toISOString().slice(0,10)!==parts[1])throw Error();
+      const ms=Date.parse(parts[1]+"T"+parts[2]+parts[4].toUpperCase());
+      return BigInt(ms)*1000000n+BigInt((parts[3]||"").padEnd(9,"0"));
     }
     current();
     render=()=>{
       const raw=input.value.trim(), i=format.selectedIndex;
-      const ms=i>=3?parseCalendar(raw,i):i===2?parseDate(raw):/^[+-]?\d+$/.test(raw)?Number(raw)*(i?1:1000):NaN;
-      if(!Number.isSafeInteger(ms)||ms< -62135596800000||ms>253402300799999)throw Error();
-      const dates=calendar(ms);
-      if(i>=3&&dates[i-3]!==raw)throw Error();
-      show(labels,[new Date(ms).toISOString(),ms/1000,ms,...dates]);
+      const dateOnly=i===3||i===4;
+      let ns;
+      if(dateOnly)ns=BigInt(parseCalendar(raw,i))*1000000n;
+      else if(i===2)ns=parseDate(raw);
+      else{
+        if(!/^[+-]?\d+$/.test(raw))throw Error();
+        const digits=raw.replace(/^[+-]?0*/,"");
+        if(digits.length>21)throw Error();
+        ns=BigInt(digits||"0")*(raw[0]==="-"?-1n:1n)*[1000000000n,1000000n,null,null,null,1000n,1n][i];
+      }
+      // 1970 年以前也要取前一個完整毫秒，再拼回剩餘的奈秒。
+      const tail=(ns%1000000n+1000000n)%1000000n;
+      const ms=Number((ns-tail)/1000000n);
+      if(ms< -62135596800000||ms>253402300799999)throw Error();
+      const dates=calendar(ms),utc=new Date(ms).toISOString();
+      if(dateOnly&&dates[i-3]!==raw)throw Error();
+      const precise=i>=5||tail;
+      const keys=precise?[0,1,2,5,6,3,4].map(index=>labels[index]):labels.slice();
+      const values=precise?[utc.slice(0,-1)+String(tail).padStart(6,"0")+"Z",
+          decimal(ns,9),decimal(ns,6),decimal(ns,3),String(ns),...dates]:[utc,ms/1000,ms,...dates];
+      if(zone.value){
+        keys.splice(1,0,zone.value);
+        values.splice(1,0,zoned(ms,values[0]));
+      }
+      show(keys,values);
     };
     function hint(){
       const i=format.selectedIndex;
-      $("#hint").textContent=i>=3?labels[i]+" · "+(i===3?"2020-W53-5":"2021-001")+" · 00:00 UTC":"RFC 3339  ·  2026-01-01T08:00:00+08:00";
+      $("#hint").textContent=["Unix · 1767225600","Unix · 1767225600000",
+        "RFC 3339 · 2026-01-01T08:00:00.123456789+08:00",labels[3]+" · 2020-W53-5 · 00:00 UTC",
+        labels[4]+" · 2021-001 · 00:00 UTC","Unix · 1767225600123456 µs","Unix · 1767225600123456789 ns"][i];
     }
     format.onchange=hint;
     hint();
-    function parseDate(raw){
-      const parts=/^(\d{4}-\d\d-\d\d)[Tt ]([01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3}0*)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(raw);
-      if(!parts||new Date(parts[1]).toISOString().slice(0,10)!==parts[1])return NaN;
-      return Date.parse(raw);
-    }
     reset.onclick=()=>{current();update();};
   }else{
     const sets=JSON.parse(groups);

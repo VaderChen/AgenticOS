@@ -108,6 +108,10 @@ static void test_idle(const char *user,const char *password) {
     assert(blank_calls == initial+2 && !screen_guard_active() && screen_idle_was_automatic());
     assert(!unlink(OWNER_FILE) && !unlink(IDLE_CONFIG));
 }
+static void result(void *ctx,bool ok) {
+    assert(!screen_guard_active() && !*secret);
+    *(int *)ctx+=ok?10:1;
+}
 int main(int argc,char **argv) {
     assert(argc==2);
     char pass[128]; assert(fgets(pass,sizeof pass,stdin)); pass[strcspn(pass,"\r\n")]=0;
@@ -247,6 +251,23 @@ int main(int argc,char **argv) {
     clock_ms=retry_at;
     enter(pass);
     assert(!screen_guard_active() && authorized == 1 && access(LOCK_MARK,F_OK));
+    int decisions=0;
+    assert(screen_guard_request(T_services_start,"test",&decisions,result));
+    assert(!screen_guard_request(T_services_start,"test",&decisions,result));
+    screen_guard_cancel_request(pass);
+    enter(pass);
+    assert(decisions==10);
+    assert(screen_guard_request(T_services_start,"test",&decisions,result));
+    screen_guard_key(KEY_ESCAPE,true);
+    assert(decisions==11);
+    assert(screen_guard_request(T_services_start,"test",&decisions,result));
+    screen_guard_cancel_request(&decisions);
+    screen_guard_cancel_request(&decisions);
+    assert(decisions==12);
+    assert(screen_guard_request(T_services_start,"test",&decisions,result));
+    clock_ms+=90001;
+    screen_guard_poll(clock_ms);
+    assert(decisions==13);
     assert(!unlink(OWNER_FILE));
     /* 既有裝置只有一個可登入使用者。 */
     assert(screen_lock_session() == SCREEN_LOCK_OK && screen_guard_active() && !strcmp(owner,argv[1]));

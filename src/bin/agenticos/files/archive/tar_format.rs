@@ -20,12 +20,16 @@ pub(super) fn parse_error(error: io::Error) -> io::Error {
 
 #[derive(Clone, Copy)]
 pub(super) enum Compression {
+    Xz,
+    Bzip,
     Gzip,
     Zstandard,
 }
 
 pub(super) fn decoder(input: impl Read + 'static, compression: Compression) -> io::Result<Box<dyn Read>> {
     match compression {
+        Compression::Xz => Ok(Box::new(lzma_rust2::XzReader::new(BufReader::new(input), true))),
+        Compression::Bzip => Ok(Box::new(bzip2::read::MultiBzDecoder::new(BufReader::new(input)))),
         Compression::Gzip => Ok(Box::new(MultiGzDecoder::new(BufReader::new(input)))),
         Compression::Zstandard => {
             let mut decoder = zstd::stream::read::Decoder::new(input).map_err(parse_error)?;
@@ -36,7 +40,7 @@ pub(super) fn decoder(input: impl Read + 'static, compression: Compression) -> i
     }
 }
 
-fn preview_row<R: Read>(index: usize, entry: &Entry<'_, R>) -> Member {
+pub(super) fn preview_row<R: Read>(index: usize, entry: &Entry<'_, R>) -> Member {
     let kind = entry.header().entry_type();
     let code = if kind.is_dir() {
         'd'
@@ -56,39 +60,42 @@ fn preview_row<R: Read>(index: usize, entry: &Entry<'_, R>) -> Member {
     )
 }
 
-fn index<R: Read>(entries: Entries<'_, R>, first: usize) -> io::Result<MemberPage> {
+fn index<R: Read>(entries: Entries<'_, R>, first: usize, query: &str) -> io::Result<MemberPage> {
     let mut page = Vec::new();
     let mut previous = None;
     let mut total = 0;
     let end = first.saturating_add(PAGE);
-    for entry in entries {
+    for (original, entry) in entries.enumerate() {
         let entry = entry.map_err(parse_error)?;
-        if total == MAX_ENTRIES {
+        if original == MAX_ENTRIES {
             return Err(ErrorKind::FileTooLarge.into());
         }
+        if !query.is_empty() && !String::from_utf8_lossy(&entry.path_bytes()).to_lowercase().contains(query) {
+            continue;
+        }
         if total < first {
-            previous = Some(entry);
+            previous = Some((original, entry));
         } else if total < end {
-            page.push(preview_row(total,&entry));
+            page.push(preview_row(original,&entry));
         }
         total += 1;
     }
     if page.is_empty()
-        && let Some(entry) = previous
+        && let Some((original, entry)) = previous
     {
-        page.push(preview_row(total-1,&entry));
+        page.push(preview_row(original,&entry));
     }
     Ok((first.min(total.saturating_sub(1)), total, page))
 }
 
-pub(super) fn listing(file: File, first: usize) -> io::Result<MemberPage> {
+pub(super) fn listing(file: File, first: usize, query: &str) -> io::Result<MemberPage> {
     let mut archive = Archive::new(BufReader::new(file));
-    index(archive.entries_with_seek().map_err(parse_error)?, first)
+    index(archive.entries_with_seek().map_err(parse_error)?, first, query)
 }
 
-pub(super) fn listing_compressed(file: File, first: usize, compression: Compression) -> io::Result<MemberPage> {
+pub(super) fn listing_compressed(file: File, first: usize, compression: Compression, query: &str) -> io::Result<MemberPage> {
     let mut archive = Archive::new(decoder(file, compression)?);
-    let page = index(archive.entries().map_err(parse_error)?, first)?;
+    let page = index(archive.entries().map_err(parse_error)?, first, query)?;
     // TAR 讀到結束標頭就會停止，繼續驗證壓縮串流結尾。
     io::copy(&mut archive.into_inner(), &mut io::sink()).map_err(parse_error)?;
     Ok(page)
@@ -103,6 +110,11 @@ fn extract<R: Read>(archive: &mut Archive<R>, result: &mut Extraction) -> io::Re
         let entry = entry.map_err(parse_error)?;
         if index == MAX_ENTRIES {
             return Err(ErrorKind::FileTooLarge.into());
+        }
+        if !result.include(index) { continue; }
+        let ty = entry.header().entry_type();
+        if result.pending.is_some() && !(ty.is_file() || ty.is_gnu_sparse()) {
+            return Err(ErrorKind::Unsupported.into());
         }
         let name = entry_path(OsStr::from_bytes(&entry.path_bytes()))?;
         let header = entry.header();

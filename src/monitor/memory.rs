@@ -45,6 +45,8 @@ pub struct MemoryStatus {
     pub swap_in_bytes: Option<u64>,
     pub swap_out_bytes: Option<u64>,
     pub swap: Option<Swap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ram_cache: Option<RamCache>,
     pub pressure: Option<Pressure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_dispatch: Option<super::dispatch::Budget>,
@@ -129,6 +131,38 @@ fn parse(meminfo: &str, psi: Option<&str>) -> Result<MemoryStatus> {
     Ok(status)
 }
 
+#[derive(Serialize)]
+pub struct RamCache {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+    pub noswap: bool,
+}
+
+// 以同一個描述符的掛載 ID 和容量取樣，避免誤報上層 /run。
+#[cfg(target_os = "linux")]
+fn read_ram_cache() -> Option<RamCache> {
+    use rustix::fs::{Mode, OFlags, fstatvfs, open};
+    let dir = "/run/.agenticos-cache";
+    let fd = open(dir, OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()).ok()?;
+    let id = super::mount_info::fd_mount_id(&fd).ok()??.to_string();
+    let mounts = fs::read("/proc/self/mountinfo").ok()?;
+    let noswap = mounts.split(|b| *b == b'\n').find_map(|line| {
+        let (left, right) = std::str::from_utf8(line).ok()?.split_once(" - ")?;
+        let mut parts = left.split_ascii_whitespace();
+        if parts.next()? != id || parts.nth(3)? != dir { return None; }
+        let opts = right.strip_prefix("tmpfs agenticos-cache ")?;
+        Some(opts.split(',').any(|opt| opt == "noswap"))
+    })?;
+    let stat = fstatvfs(fd).ok()?;
+    Some(RamCache {
+        total_bytes: stat.f_blocks.checked_mul(stat.f_frsize)?,
+        used_bytes: stat.f_blocks.checked_sub(stat.f_bfree)?.checked_mul(stat.f_frsize)?,
+        available_bytes: stat.f_bavail.checked_mul(stat.f_frsize)?,
+        noswap,
+    })
+}
+
 pub fn read() -> Result<MemoryStatus> {
     let proc = Path::new("/proc");
     let meminfo = fs::read_to_string(proc.join("meminfo")).context("讀取 /proc/meminfo")?;
@@ -149,6 +183,8 @@ pub fn read() -> Result<MemoryStatus> {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    { memory.ram_cache = read_ram_cache(); }
     Ok(memory)
 }
 
@@ -180,6 +216,14 @@ impl MemoryStatus {
         }
         if let Some(budget) = &self.agent_dispatch {
             rows.push(budget.metric());
+        }
+        if let Some(cache) = &self.ram_cache {
+            for (key, label, bytes) in [
+                ("ram_cache_used", "暫存快取已用", cache.used_bytes),
+                ("ram_cache_total", "暫存快取上限", cache.total_bytes),
+            ] {
+                rows.push(Metric::text(key, label, &bytes.to_string(), "B"));
+            }
         }
         let swap = self.swap.as_ref();
         for (key, label, value) in [

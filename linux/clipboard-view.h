@@ -1,11 +1,15 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "clipboard.h"
+
+bool clipboard_view_share(int x,int y,int w,int h,char out[CLIPBOARD_CAPACITY]);
 
 char *clipboard_view_editor(void);
 bool clipboard_view_input_hit(int x,int y,int w);
 void clipboard_view_close(void);
-void clipboard_view_filter(bool pinned_only);
+enum ClipboardScope { CLIP_ALL, CLIP_PINNED, CLIP_UNPINNED, CLIP_SCOPE_COUNT };
+void clipboard_view_filter(enum ClipboardScope scope);
 void clipboard_view_draw(int w,int h);
 void clipboard_view_tap(int x,int y,int w,int h);
 bool clipboard_view_key(unsigned key,bool down,bool shift,int h);

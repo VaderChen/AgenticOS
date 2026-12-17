@@ -9,6 +9,7 @@ use serde_json::Value;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Break {
+    weekdays: Option<Vec<u8>>,
     start: String,
     end: String,
 }
@@ -143,16 +144,10 @@ fn date(value: &str) -> Result<NaiveDate> {
     Ok(NaiveDate::parse_from_str(value, "%Y-%m-%d")?)
 }
 
-pub(super) fn search(events: &[Event], request: Value) -> Result<(Slots, Option<Vec<String>>, Option<String>)> {
-    let q: Search = serde_json::from_value(request)?;
-    let meeting = q.meeting.map(zones::Meeting::resolve).transpose()?;
-    let first = date(&q.from)?;
-    let last = date(q.to.as_deref().unwrap_or(&q.from))?;
-    let days = (last - first).num_days() + 1;
-    ensure!((1..=31).contains(&days), "查詢範圍限 1 至 31 天");
+fn weekday_mask(weekdays: Option<Vec<u8>>, weekdays_only: bool) -> Result<[bool; 7]> {
     let mut selected = [true; 7];
-    if let Some(days) = q.weekdays {
-        ensure!(!q.weekdays_only, "自訂星期不可同時啟用 weekdays_only");
+    if let Some(days) = weekdays {
+        ensure!(!weekdays_only, "自訂星期不可同時啟用 weekdays_only");
         ensure!((1..=7).contains(&days.len()), "請指定 1 至 7 個星期值");
         selected.fill(false);
         for day in days {
@@ -161,9 +156,20 @@ pub(super) fn search(events: &[Event], request: Value) -> Result<(Slots, Option<
             ensure!(!*enabled, "星期值不可重複");
             *enabled = true;
         }
-    } else if q.weekdays_only {
+    } else if weekdays_only {
         selected[5..].fill(false);
     }
+    Ok(selected)
+}
+
+pub(super) fn search(events: &[Event], request: Value) -> Result<(Slots, Option<Vec<String>>, Option<String>)> {
+    let q: Search = serde_json::from_value(request)?;
+    let meeting = q.meeting.map(zones::Meeting::resolve).transpose()?;
+    let first = date(&q.from)?;
+    let last = date(q.to.as_deref().unwrap_or(&q.from))?;
+    let days = (last - first).num_days() + 1;
+    ensure!((1..=31).contains(&days), "查詢範圍限 1 至 31 天");
+    let selected = weekday_mask(q.weekdays, q.weekdays_only)?;
     let start = minute(q.start.as_deref().unwrap_or("09:00"))?;
     let end = minute(q.end.as_deref().unwrap_or("18:00"))?;
     let duration = q.minutes.unwrap_or(30);
@@ -184,21 +190,27 @@ pub(super) fn search(events: &[Event], request: Value) -> Result<(Slots, Option<
     ensure!(q.buffer_minutes <= 1440 && before <= 1440 && after <= 1440,
         "行程前後緩衝各須在 0 至 1440 分鐘內");
     // 每日保留時段依查詢範圍裁切，與忙碌行程一起合併，不額外套用會議緩衝。
-    ensure!(q.breaks.len() <= 8, "每日排除時段最多 8 段");
-    let mut reserved = Vec::new();
+    ensure!(q.breaks.len() <= 8, "排除時段最多 8 段");
+    let mut busy = vec![Vec::new(); days as usize];
+    let first_weekday = first.weekday().num_days_from_monday() as usize;
     for period in q.breaks {
-        if let Some(range) = period.clipped(start, end)? {
-            reserved.push(range);
+        let range = period.clipped(start, end)?;
+        let weekdays = weekday_mask(period.weekdays, false)?;
+        if let Some(range) = range {
+            for (i, intervals) in busy.iter_mut().enumerate() {
+                if weekdays[(first_weekday + i) % 7] {
+                    intervals.push(range);
+                }
+            }
         }
     }
-    let mut busy = vec![reserved; days as usize];
     // 全天排除的日期不參與共同空檔交集。仍保留該日行程延伸到相鄰日期的占用。
     ensure!(q.exceptions.len() <= 31, "指定日期的排除條件最多 31 筆");
     let mut skipped = [false; 31];
     for exception in q.exceptions {
         let (day, period) = match exception {
             Exception::Day { date } => (date, None),
-            Exception::Period { date, start, end } => (date, Some(Break { start, end })),
+            Exception::Period { date, start, end } => (date, Some(Break { start, end, weekdays: None })),
         };
         let index = (date(&day)? - first).num_days();
         ensure!((0..days).contains(&index), "排除日期須在查詢範圍內");

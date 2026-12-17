@@ -3,6 +3,6 @@
 set -eu
 binary=${1:?請提供 agenticos 執行檔路徑}
 tests=$(dirname "$0")
-for suite in plan_checklist dispatch_mcp app_tool_discovery uuid_time mcp_deferred mcp_progress mcp_parallel mcp_cancel; do
+for suite in plan_checklist dispatch_mcp app_tool_discovery device_archive_discovery uuid_time mcp_deferred mcp_progress mcp_parallel mcp_cancel; do
     python3 -B "$tests/${suite}_smoke.py" "$binary"
 done

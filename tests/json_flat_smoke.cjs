@@ -17,12 +17,29 @@ const ordered={
 };
 const badSort=["[1,{}]","[[2]]","null","[true,]",String.raw`["\ud800"]`];
 const cases=Object.entries({...modes,...ordered}).map(([mode,want])=>[mode,want,mode in modes?raw:scalar,mode in modes?invalid:badSort]);
+cases.push(
+  ["percentiles",'{"count":100,"p50":50,"p90":90,"p95":95,"p99":99}',
+    JSON.stringify(Array.from({length:100},(_,i)=>100-i)),["[]","[null]",'[2,"1"]',"[false]","[{}]","[[1]]","{}","[2,]"]],
+  ["percentiles",'{"count":3,"p50":9007199254740993,"p90":1e99999999999999999999,"p95":1e99999999999999999999,"p99":1e99999999999999999999}',
+    "[1e99999999999999999999,9007199254740993,9007199254740992]",[]],
+  ["percentiles",'{"count":4,"p50":-0,"p90":1.00,"p95":1.00,"p99":1.00}',"[-0,0,1.00,-2]",[]],
+  ["percentiles",'{"count":1,"p50":1.50,"p90":1.50,"p95":1.50,"p99":1.50}',"[1.50]",[]],
+  ["argsort-asc","[8,3,14,16,6,11,15,4,1,10,17,12,7,2,5,9,13,0]",scalar,badSort],
+  ["argsort-desc","[0,13,5,9,2,7,12,1,10,17,4,11,15,6,16,14,3,8]",scalar,badSort],
+  ["argsort-asc","[]","[]",[]],
+  ["argsort-desc","[1,0,2]","[1,2,1.00]",[]],
+  ["number-range",'{"count":5,"min":-0,"min_index":2,"max":9007199254740993,"max_index":1}',
+    '[9007199254740992,9007199254740993,-0,0,9007199254740993.0]',["[]","[1,null]",'[2,"1"]',"[false]","[{}]","[[1]]","{}","[2,]"]],
+  ["number-range",'{"count":3,"min":-1e99999999999999999999,"min_index":1,"max":1e-99999999999999999999,"max_index":0}',
+    '[1e-99999999999999999999,-1e99999999999999999999,-2]',[]],
+  ["number-range",'{"count":1,"min":1.00,"min_index":0,"max":1.00,"max_index":0}',"[1.00]",[]]
+);
 const view=JSON.parse(JSON.parse(run(["--bundled-apps-json"])).find(a=>a.id==="development.json").package).view;
 const digest=require("node:crypto").createHash("sha256").update(JSON.stringify(view)).digest("hex");
 const updates=require("node:fs").readFileSync("apps/bundled-view-updates.tsv","utf8").split("\n").filter(r=>r.startsWith("development.json\t"));
 assert(updates.length && updates.every(row=>row.split("\t")[2]===digest));
 if(!process.argv.includes("--gui")){
-  for(const query of ["JSON 陣列排序","sort JSON array","JSON 配列の並べ替え","JSON 배열 정렬","展平 JSON 陣列","flatten JSON arrays","JSON 配列を平坦化","JSON 배열 평탄화"]){
+  for(const query of ["JSON 百分位數","JSON percentiles","JSON パーセンタイル","JSON 백분위수","JSON 排序索引","JSON argsort","JSON ソートのインデックス","JSON 정렬 인덱스","JSON 數值範圍","JSON array min max","JSON 配列の最大値と最小値","JSON 배열 최댓값 최솟값","JSON 陣列排序","sort JSON array","JSON 配列の並べ替え","JSON 배열 정렬","展平 JSON 陣列","flatten JSON arrays","JSON 配列を平坦化","JSON 배열 평탄화"]){
     const top=JSON.parse(run(["--find-tools",query,"--limit","1","--json"])).matches[0].tool;
     assert.equal(top.name,"json_tools",query);
     for(const [key] of cases)assert(top.parameters.properties.mode.enum.includes(key));

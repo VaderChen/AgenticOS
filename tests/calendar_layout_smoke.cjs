@@ -22,7 +22,7 @@ async function check(browser,locale,engine){
         if(input.event.id==="0")events[0]={...events[0],title:"Review updated"};
         return JSON.stringify({error:"calendar_changed"});
       }
-      return JSON.stringify({events,revision:"r1",overlap_ids:["1","2","3"],same_start_ids:["1","2"]});
+      return JSON.stringify({events,revision:"r1",repeat_limit:52,overlap_ids:["1","2","3"],same_start_ids:["1","2"]});
     }}}};
   });
   await page.addScriptTag({content:read("apps/calendar/calendar.js")});
@@ -56,11 +56,26 @@ async function check(browser,locale,engine){
     await page.click(".month-card:nth-child(2)");await page.click("#today");
   }
   await size(320);
+  await page.click("#add");
+  await page.fill("#name","例會");
+  assert.ok(await page.isHidden("#repeat-count"));
+  await page.selectOption("#repeat","monthly");
+  await page.fill("#repeat-count","53");
+  assert.ok(!await page.locator("#form").evaluate(e=>e.checkValidity()));
+  await page.fill("#repeat-count","3");
+  assert.ok(await page.locator("#editor").evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  await shot("repeat");
+  await page.click("#save");
+  const series=await page.evaluate(()=>window.lastSave);
+  assert.deepEqual(series.repeat,{frequency:"monthly",count:3});
+  assert.equal(series.revision,"r1");
+  await page.click("#cancel");
   await page.check("#overlaps");
   await view(1);
   assert.equal(await page.locator("#detail .event-name").count(),3);
   await bounds("重疊");
   await page.locator("#detail button").first().click();
+  assert.ok(await page.isHidden("#repeat-fields"));
   assert.equal(await page.inputValue("#end"),"14:00");
   assert.ok(await page.locator("#editor").evaluate(e=>e.scrollWidth<=e.clientWidth+1));
   await page.fill("#end","11:30");
@@ -83,6 +98,7 @@ async function check(browser,locale,engine){
   assert.ok(await page.evaluate(()=>window.lastSave.previous));
   await page.click("#save");
   const copy=await page.evaluate(()=>window.lastSave);
+  assert.ok(!copy.repeat);
   assert.equal(copy.revision,"r1");
   assert.equal(copy.previous,undefined);
   assert.deepEqual(copy.event,{id:"",title:"Next meeting",time:"11:30",end:"14:00",category:1,date:"2028-03-07"});

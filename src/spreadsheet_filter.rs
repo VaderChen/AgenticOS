@@ -43,6 +43,8 @@ enum FrequencyMode {
 struct Criterion {
     column: i32,
     values: Vec<String>,
+    #[serde(default)]
+    exclude: bool,
 }
 
 #[derive(Deserialize)]
@@ -75,13 +77,31 @@ impl SortColumn {
     }
 }
 
+// 只排列這一頁。呼叫端以先前的排名打破同值，分割後仍保留次要欄與原列順序。
+fn sort_window<T>(values: &mut [T], offset: usize, compare: impl Fn(&T, &T) -> Ordering) {
+    if offset >= values.len() {
+        return;
+    }
+    if offset > 0 {
+        values.select_nth_unstable_by(offset, &compare);
+    }
+    let tail = &mut values[offset..];
+    let count = PAGE_ROWS as usize;
+    if tail.len() > count {
+        tail.select_nth_unstable_by(count, &compare);
+        tail[..count].sort_unstable_by(compare);
+    } else {
+        tail.sort_unstable_by(compare);
+    }
+}
+
 impl FilterRange {
     fn sort_rows(&self, book: &Workbook, indices: &mut [i32]) -> Result<()> {
         // 先排次要欄，再穩定排序主要欄。每輪只保留一欄鍵值，不複製整張表。
-        for key in self.sort.iter().rev() {
+        for (column_index, key) in self.sort.iter().enumerate().rev() {
             let mut bytes = 0;
             let mut values = Vec::with_capacity(indices.len());
-            for &row in indices.iter() {
+            for (rank, &row) in indices.iter().enumerate() {
                 let raw = book
                     .model
                     .get_cell_value_by_index(self.sheet, row, key.column)
@@ -96,11 +116,25 @@ impl FilterRange {
                     }
                     other => other,
                 };
-                values.push((row, value));
+                values.push((row, rank as u32, value));
             }
-            values.sort_by(|a, b| key.compare(&a.1, &b.1));
-            for (index, (row, _)) in indices.iter_mut().zip(values) {
-                *index = row;
+            if column_index == 0 {
+                sort_window(&mut values, self.offset, |a, b| {
+                    key.compare(&a.2, &b.2).then_with(|| a.1.cmp(&b.1))
+                });
+                for (index, item) in indices
+                    .iter_mut()
+                    .zip(&values)
+                    .skip(self.offset)
+                    .take(PAGE_ROWS as usize)
+                {
+                    *index = item.0;
+                }
+            } else {
+                values.sort_by(|a, b| key.compare(&a.2, &b.2));
+                for (index, item) in indices.iter_mut().zip(values) {
+                    *index = item.0;
+                }
             }
         }
         Ok(())
@@ -155,13 +189,12 @@ impl FilterRange {
                     && rule.values.iter().all(|text| text.len() <= CELL_LIMIT),
                 "每欄請指定一組 1 至 256 個篩選值"
             );
-            conditions.insert(
-                rule.column,
-                rule.values
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<HashSet<_>>(),
-            );
+            let values = rule
+                .values
+                .iter()
+                .map(String::as_str)
+                .collect::<HashSet<_>>();
+            conditions.insert(rule.column, (values, rule.exclude));
         }
         let value = |row, col| -> Result<String> {
             let text = book
@@ -180,66 +213,88 @@ impl FilterRange {
         let mut clipped = false;
         let query = self.query.to_lowercase();
         let mut bytes = 0;
-        for row in self.row + 1..=self.bottom {
-            let mut current = true;
-            let mut other = true;
-            for (&col, allowed) in &conditions {
-                if !allowed.contains(value(row, col)?.as_str()) {
-                    if Some(col) == self.choices {
-                        current = false;
-                    } else {
-                        other = false;
-                        break;
+        let target = self
+            .choices
+            .or_else(|| self.frequency.as_ref().map(|rule| rule.column));
+        let rows = self.row + 1..=self.bottom;
+        // 未套用條件時直接取當頁列號，頁數可由選區高度算出。
+        if target.is_none() && conditions.is_empty() && self.sort.is_empty() {
+            matches = height as usize;
+            indices.extend(rows.skip(self.offset).take(PAGE_ROWS as usize));
+        } else {
+            for row in rows {
+                let mut displayed = None;
+                let mut current = true;
+                let mut other = true;
+                for (&col, (values, exclude)) in &conditions {
+                    let text = value(row, col)?;
+                    let accepted = values.contains(text.as_str()) != *exclude;
+                    if Some(col) == target {
+                        displayed = Some(text);
+                    }
+                    if !accepted {
+                        if Some(col) == self.choices {
+                            current = false;
+                        } else {
+                            other = false;
+                            break;
+                        }
                     }
                 }
-            }
-            if !other {
-                continue;
-            }
-            // 展開某一欄時仍可選取該欄目前排除的值，其他欄的條件繼續生效。
-            if let Some(col) = self.choices {
-                let text = value(row, col)?;
-                if query.is_empty() || text.to_lowercase().contains(&query) {
-                    if let Some(n) = choices.get_mut(&text) {
-                        *n += 1;
-                    } else if choices.len() < 256 && bytes + text.len() <= 128 * 1024 {
-                        bytes += text.len();
-                        choices.insert(text, 1);
-                    } else {
-                        clipped = true;
-                    }
-                }
-            }
-            if !current {
-                continue;
-            }
-            if let Some(rule) = &self.frequency {
-                let key = value(row, rule.column)?;
-                if key.is_empty() {
+                if !other {
                     continue;
                 }
-                if let Some(&index) = first.get(&key) {
-                    repeated[index] = true;
-                    repeated.push(true);
-                } else {
-                    bytes += key.len();
-                    ensure!(
-                        bytes <= 16 * 1024 * 1024,
-                        "次數篩選文字超過 16 MiB，請縮小範圍"
-                    );
-                    first.insert(key, indices.len());
-                    repeated.push(false);
+                // 展開某一欄時仍可選取該欄目前排除的值，其他欄的條件繼續生效。
+                if let Some(col) = self.choices {
+                    let text = match displayed.take() {
+                        Some(text) => text,
+                        None => value(row, col)?,
+                    };
+                    if query.is_empty() || text.to_lowercase().contains(&query) {
+                        if let Some(n) = choices.get_mut(&text) {
+                            *n += 1;
+                        } else if choices.len() < 256 && bytes + text.len() <= 128 * 1024 {
+                            bytes += text.len();
+                            choices.insert(text, 1);
+                        } else {
+                            clipped = true;
+                        }
+                    }
                 }
-                indices.push(row);
-                continue;
+                if !current {
+                    continue;
+                }
+                if let Some(rule) = &self.frequency {
+                    let key = match displayed {
+                        Some(text) => text,
+                        None => value(row, rule.column)?,
+                    };
+                    if key.is_empty() {
+                        continue;
+                    }
+                    if let Some(&index) = first.get(&key) {
+                        repeated[index] = true;
+                        repeated.push(true);
+                    } else {
+                        bytes += key.len();
+                        ensure!(
+                            bytes <= 16 * 1024 * 1024,
+                            "次數篩選文字超過 16 MiB，請縮小範圍"
+                        );
+                        first.insert(key, indices.len());
+                        repeated.push(false);
+                    }
+                    indices.push(row);
+                    continue;
+                }
+                if self.choices.is_none()
+                    && (!self.sort.is_empty()
+                        || (matches >= self.offset && indices.len() < PAGE_ROWS as usize))
+                {
+                    indices.push(row);
+                }
+                matches += 1;
             }
-            if self.choices.is_none()
-                && (!self.sort.is_empty()
-                    || (matches >= self.offset && indices.len() < PAGE_ROWS as usize))
-            {
-                indices.push(row);
-            }
-            matches += 1;
         }
         if let Some(rule) = &self.frequency {
             let duplicate = matches!(rule.mode, FrequencyMode::Duplicate);
@@ -279,5 +334,85 @@ impl FilterRange {
             result["rows"] = Value::Array(rows);
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn window_matches_stable_sort() {
+        for size in [0usize, 1, 27, 28, 29, 56, 127, 999] {
+            for descending in [false, true] {
+                let key = SortColumn {
+                    column: 1,
+                    descending,
+                };
+                let source = || {
+                    (0..size)
+                        .map(|rank| {
+                            let value = match rank % 9 {
+                                0 => CellValue::None,
+                                1 => CellValue::Boolean(rank % 2 == 1),
+                                2 => CellValue::String((rank % 7).to_string()),
+                                _ => CellValue::Number((rank * 71 % 17) as f64),
+                            };
+                            (rank, value)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let mut expected = source();
+                expected.sort_by(|a, b| key.compare(&a.1, &b.1));
+                for offset in
+                    (0..=size + 1)
+                        .step_by(7)
+                        .chain([size.saturating_sub(1), size, size + 1])
+                {
+                    let mut actual = source();
+                    sort_window(&mut actual, offset, |a, b| {
+                        key.compare(&a.1, &b.1).then_with(|| a.0.cmp(&b.0))
+                    });
+                    let page = |v: &[(usize, CellValue)]| {
+                        v.iter()
+                            .skip(offset)
+                            .take(PAGE_ROWS as usize)
+                            .map(|p| p.0)
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(page(&expected), page(&actual));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_page_comparisons() {
+        let source: Vec<_> = (0u32..100_000)
+            .map(|i| (i.wrapping_mul(2654435761) % 10007, i))
+            .collect();
+        let full = Cell::new(0usize);
+        let mut expected = source.clone();
+        expected.sort_by(|a, b| {
+            full.set(full.get() + 1);
+            a.0.cmp(&b.0)
+        });
+        for offset in [0, 50000, 99972] {
+            let count = Cell::new(0usize);
+            let mut actual = source.clone();
+            sort_window(&mut actual, offset, |a, b| {
+                count.set(count.get() + 1);
+                a.cmp(b)
+            });
+            let range = offset..offset + PAGE_ROWS as usize;
+            assert_eq!(actual[range.clone()], expected[range]);
+            println!(
+                "位移 {offset}，完整排序比較 {} 次，當頁比較 {} 次",
+                full.get(),
+                count.get()
+            );
+            assert!(count.get() < full.get());
+        }
     }
 }

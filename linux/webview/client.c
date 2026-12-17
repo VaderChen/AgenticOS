@@ -54,13 +54,13 @@ static struct WebClient {
   bool game_request_ready;
   char *editor_input, *editor_request;
   unsigned editor_request_id;
-  bool allow_slide_bookmark, allow_editor, allow_editor_open, allow_slides, allow_jump, allow_range, allow_slide_pointer, allow_slide_ink, allow_slide_color, allow_slide_highlight, allow_slide_history, allow_slide_redo, allow_slide_shuffle;
+  bool allow_slide_reverse, allow_slide_bookmark, allow_editor, allow_editor_open, allow_slides, allow_jump, allow_range, allow_slide_pointer, allow_slide_ink, allow_slide_color, allow_slide_highlight, allow_slide_history, allow_slide_redo, allow_slide_shuffle;
   uint8_t partial_run[2 * sizeof(uint32_t)];
   uint32_t decoded_pixels;
   unsigned frame_width, frame_height, desired_width, desired_height;
   bool failed;
   bool ready, attached, allow_delta, allow_raw_delta, allow_raw_spans, raw_base;
-  bool allow_control_key, allow_hover, allow_reduced_motion;
+  bool allow_drop_text, allow_control_key, allow_hover, allow_reduced_motion;
   bool allow_theme;
   int hover_x, hover_y;
   bool frames_visible, frame_ack_pending;
@@ -145,10 +145,10 @@ static void disconnect(void) {
   wc->game_request_ready = false;
   wc->ready = false;
   wc->allow_delta = false;
-  wc->allow_control_key = wc->allow_hover = wc->allow_reduced_motion = false;
+  wc->allow_drop_text = wc->allow_control_key = wc->allow_hover = wc->allow_reduced_motion = false;
   wc->allow_theme = false;
   wc->hover_x = wc->hover_y = -1;
-  wc->allow_slide_bookmark = wc->allow_editor = wc->allow_editor_open = wc->allow_slides = wc->allow_jump = wc->allow_range = wc->allow_slide_pointer = wc->allow_slide_ink = wc->allow_slide_color = wc->allow_slide_highlight = wc->allow_slide_history = wc->allow_slide_redo = wc->allow_slide_shuffle = false;
+  wc->allow_slide_reverse = wc->allow_slide_bookmark = wc->allow_editor = wc->allow_editor_open = wc->allow_slides = wc->allow_jump = wc->allow_range = wc->allow_slide_pointer = wc->allow_slide_ink = wc->allow_slide_color = wc->allow_slide_highlight = wc->allow_slide_history = wc->allow_slide_redo = wc->allow_slide_shuffle = false;
   wc->allow_raw_delta = wc->allow_raw_spans = wc->raw_base = false;
   wc->frame_ack_pending = false;
 }
@@ -432,6 +432,11 @@ void webview_resize_after_frame(unsigned w, unsigned h) {
   if (wc->frame_width == wc->desired_width && wc->frame_height == wc->desired_height)
     webview_resize(w, h);
 }
+bool webview_drop_text(unsigned x,unsigned y,const char *text,bool drop) {
+  if (!wc->allow_drop_text || !wc->attached || wc->failed || !*text ||
+      strlen(text)>WEB_DROP_TEXT_LIMIT || x>=wc->frame_width || y>=wc->frame_height) return false;
+  return !drop || command(WEB_DROP_TEXT,x,y,text);
+}
 void webview_tap(unsigned x, unsigned y) { command(WEB_TAP, x, y, NULL); }
 void webview_hover(int x,int y) {
   if (!wc->allow_hover || !wc->attached || !wc->front || (x == wc->hover_x && y == wc->hover_y)) return;
@@ -494,6 +499,7 @@ bool webview_slide_action(const char *action) {
   if (!wc->allow_slide_bookmark && (!strcmp(action,"bookmark") || !strcmp(action,"unbookmark") ||
                                       !strcmp(action,"nextmark") || !strcmp(action,"prevmark"))) return false;
   if ((!wc->allow_slide_redo || !wc->allow_slide_ink) && !strcmp(action,"redoink")) return false;
+  if (!wc->allow_slide_reverse && !strcmp(action,"reverse")) return false;
   if (!wc->allow_slide_shuffle && (!strcmp(action,"shuffle") || !strcmp(action,"ordered"))) return false;
   if (!wc->allow_slide_history && (!strcmp(action,"back") || !strcmp(action,"forward"))) return false;
   if (!wc->allow_slide_highlight && !strcmp(action,"highlighter")) return false;
@@ -538,22 +544,15 @@ static ssize_t receive_runs(size_t have) {
   memcpy(wc->partial_run, bytes + complete, trailing);
   return got;
 }
-static bool same_frame(void) {
-  /* 文字游標、按鈕和動畫通常連續更新同一區，先核對上次變色的位置。 */
-  static unsigned last_difference;
+/* 完整原始畫格與分段解碼後的色段共用相同的像素邊界。
+   尺寸不同時沿用整層重繪，即使像素總數未變。 */
+static bool full_frame_changed(void) {
   if (!wc->front || wc->header.x != wc->frame_width || wc->header.y != wc->frame_height)
-    return false;
-  unsigned count = wc->frame_width * wc->frame_height, first = 0;
-  if (last_difference < count && wc->front[last_difference] != wc->back[last_difference])
-    return false;
-  while (count - first >= 64 && same_pixels(wc->front + first, wc->back + first, 64))
-    first += 64;
-  while (first < count && wc->front[first] == wc->back[first])
-    first++;
-  if (first == count)
     return true;
-  last_difference = first;
-  return false;
+  struct WebPixelSpan span = web_changed_pixels(wc->front, wc->back, wc->frame_width * wc->frame_height);
+  if (!span.count) return false;
+  wc->frame_damage = span;
+  return true;
 }
 /* 兩份編碼合計最多半張像素畫布。高密度色段仍以 16 KiB 分段展開。 */
 static bool compact_frame(void) {
@@ -567,21 +566,87 @@ static bool valid_runs(const uint32_t *runs, unsigned words, unsigned pixels) {
   }
   return !pixels;
 }
-static void paint_runs(const uint32_t *runs, unsigned words, unsigned start, bool *changed) {
-  for (unsigned i = 0; i < words; i += 2) {
-    unsigned n = runs[i];
-    uint32_t color = runs[i + 1];
+/* 色段被分割或合併時，兩端仍可能有大片同色區域。只讀已驗證的色段表，
+   依像素數比較前後綴，不必先展開整張畫布。反向從尾端後一格開始。 */
+static unsigned matching_edge(const uint32_t *a, const uint32_t *b, unsigned limit, bool reverse) {
+  unsigned equal=0, left=0, right=0;
+  while (equal<limit) {
+    if (!left) {
+      if (reverse) a-=2;
+      left=a[0];
+    }
+    if (!right) {
+      if (reverse) b-=2;
+      right=b[0];
+    }
+    if (a[1]!=b[1]) break;
+    unsigned step=left<right ? left : right;
+    if (step>=limit-equal) return limit;
+    equal+=step;
+    left-=step;
+    right-=step;
+    if (!reverse) {
+      if (!left) a+=2;
+      if (!right) b+=2;
+    }
+  }
+  return equal;
+}
+
+static void paint_runs(const uint32_t *restrict runs, unsigned words, unsigned start, unsigned length,
+                       const uint32_t *old, unsigned old_words, bool *changed) {
+  if (old) {
+    unsigned skip=matching_edge(runs,old,length,false);
+    if (skip==length) return;
+    length-=skip;
+    unsigned tail=matching_edge(runs+words,old+old_words,length,true);
+    length-=tail;
+    start+=skip;
+    *changed=true;
+    wc->frame_damage=(struct WebPixelSpan){start,length};
+    // 只裁切兩端，讓中間的色段沿用連續寫入。
+    while (skip>=runs[0]) { skip-=runs[0]; runs+=2; words-=2; }
+    while (tail>=runs[words-2]) { tail-=runs[words-2]; words-=2; }
+    if (skip) {
+      unsigned n=runs[0]-skip;
+      if (n>length) n=length;
+      for (unsigned j=0; j<n; ++j) wc->front[start+j]=runs[1];
+      start+=n;
+      length-=n;
+      runs+=2;
+      words-=2;
+      if (!length) return;
+    }
+    if (tail) {
+      words-=2;
+      unsigned n=runs[words]-tail;
+      uint32_t *last=wc->front+start+length-n;
+      for (unsigned j=0; j<n; ++j) last[j]=runs[words+1];
+    }
+    uint32_t *out=wc->front+start;
+    for (unsigned i=0; i<words; i+=2) {
+      unsigned n=runs[i];
+      uint32_t color=runs[i+1];
+      for (unsigned j=0; j<n; ++j) out[j]=color;
+      out+=n;
+    }
+    return;
+  }
+  // 從原始畫格轉成色段時沒有舊色段表，仍須核對已有的像素。
+  const struct WebPixelSpan damage={start,length};
+  for (unsigned i=0; i<words; i+=2) {
+    unsigned n=runs[i];
+    uint32_t color=runs[i+1];
     if (!*changed) {
-      uint32_t different = 0;
-      for (unsigned j = 0; j < n; j++)
-        different |= wc->front[start + j] ^ color;
-      *changed = different != 0;
+      uint32_t different=0;
+      for (unsigned j=0; j<n; ++j) different|=wc->front[start+j]^color;
+      *changed=different!=0;
     }
     if (*changed)
-      for (unsigned j = 0; j < n; j++)
-        wc->front[start + j] = color;
-    start += n;
+      for (unsigned j=0; j<n; ++j) wc->front[start+j]=color;
+    start+=n;
   }
+  if (*changed) wc->frame_damage=damage;
 }
 /* 收齊的封包先驗證，再修改可見畫布。相同的首尾色段已由前一幀驗過。 */
 static bool apply_compact_frame(unsigned words, bool *changed) {
@@ -589,10 +654,10 @@ static bool apply_compact_frame(unsigned words, bool *changed) {
   unsigned begin = 0, end = words, left = 0, right = count;
   bool same_size = wc->front && wc->header.x == wc->frame_width && wc->header.y == wc->frame_height;
   *changed = !same_size;
+  unsigned old_end = wc->last_run_words;
   if (same_size && wc->last_runs) {
     if (words == wc->last_run_words && same_pixels(wc->back, wc->last_runs, words))
       return true;
-    unsigned old_end = wc->last_run_words;
     while (begin < end && begin < old_end && wc->back[begin] == wc->last_runs[begin] &&
            wc->back[begin + 1] == wc->last_runs[begin + 1]) {
       left += wc->back[begin];
@@ -613,8 +678,9 @@ static bool apply_compact_frame(unsigned words, bool *changed) {
       return false;
     wc->front = next;
   }
-  paint_runs(wc->back + begin, end - begin, left, changed);
-  if (same_size && *changed) wc->frame_damage = (struct WebPixelSpan){left,right-left};
+  const uint32_t *old_runs = same_size && wc->last_runs ? wc->last_runs + begin : NULL;
+  paint_runs(wc->back + begin, end - begin, left, right - left, old_runs, old_end - begin, changed);
+  if (!same_size) wc->frame_damage = (struct WebPixelSpan){0};
   uint32_t *old = wc->last_runs;
   wc->back_bytes = wc->last_run_capacity * sizeof *wc->last_runs;
   wc->last_runs = wc->back;
@@ -670,13 +736,13 @@ static bool apply_delta_frame(bool *changed) {
     wc->last_runs = next;
     wc->last_run_capacity = words;
   }
+  // 重排舊表之前計算差異。驗證和配置都已成功，後續不再有失敗路徑。
+  paint_runs(runs, replacement, left, length, wc->last_runs + part.prefix, removed, changed);
   if (part.suffix && part.prefix + replacement != old_end)
     memmove(wc->last_runs + part.prefix + replacement, wc->last_runs + old_end,
             part.suffix * sizeof *wc->last_runs);
   memcpy(wc->last_runs + part.prefix, runs, replacement * sizeof *wc->last_runs);
   wc->last_run_words = words;
-  paint_runs(runs, replacement, left, changed);
-  if (*changed) wc->frame_damage = (struct WebPixelSpan){left,length};
   return true;
 }
 
@@ -760,7 +826,8 @@ bool webview_poll_frame(void) {
         wc->ready = true;
         wc->opened = hal.millis();
         unsigned features = wc->header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RAW_DELTA_SUPPORT |
-                                        WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT);
+                                        WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT | WEB_DROP_TEXT_SUPPORT);
+        wc->allow_drop_text = (features & WEB_DROP_TEXT_SUPPORT) != 0;
         wc->allow_delta = (features & WEB_RLE_SUPPORT) && (wc->header.x & WEB_RLE_DELTA_SUPPORT);
         wc->allow_raw_delta = (features & WEB_RAW_DELTA_SUPPORT) != 0;
         wc->allow_raw_spans = wc->allow_raw_delta && (wc->header.x & WEB_RAW_SPANS_SUPPORT);
@@ -770,6 +837,7 @@ bool webview_poll_frame(void) {
         wc->allow_editor = (features & WEB_EDITOR_SUPPORT) != 0;
         wc->allow_slides = wc->allow_editor && (wc->header.x & WEB_SLIDE_SUPPORT);
         wc->allow_slide_shuffle = wc->allow_slides && (wc->header.x & WEB_SLIDE_SHUFFLE_SUPPORT);
+        wc->allow_slide_reverse = wc->allow_slides && (wc->header.x & WEB_SLIDE_REVERSE_SUPPORT);
         wc->allow_slide_bookmark = wc->allow_slides && (wc->header.x & WEB_SLIDE_BOOKMARK_SUPPORT);
         wc->allow_slide_redo = wc->allow_slides && (wc->header.x & WEB_SLIDE_REDO_SUPPORT);
         wc->allow_slide_history = wc->allow_slides && (wc->header.x & WEB_SLIDE_HISTORY_SUPPORT);
@@ -904,7 +972,7 @@ bool webview_poll_frame(void) {
           failure();
           return false;
         }
-        changed = !same_frame();
+        changed = full_frame_changed();
         if (changed) {
           uint32_t *old = wc->front;
           wc->front = wc->back;

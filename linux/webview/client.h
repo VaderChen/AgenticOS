@@ -31,6 +31,7 @@ struct WebPixelSpan;
 struct WebPixelSpan webview_frame_damage(void);
 void webview_resize(unsigned w, unsigned h);
 void webview_resize_after_frame(unsigned w, unsigned h);
+bool webview_drop_text(unsigned x,unsigned y,const char *text,bool drop);
 void webview_tap(unsigned x, unsigned y);
 void webview_hover(int x,int y);
 void webview_key(unsigned code, unsigned symbol, bool down);

@@ -384,16 +384,26 @@ pub fn file_tab_id(id: &str) -> bool {
 }
 
 pub fn file_tab_request(action: &str, id: &str, position: &str) -> Option<String> {
+    if action == "focus" && position == "0" && matches!(id, "first" | "last" | "previous" | "next" | "recent") {
+        return Some(format!("j{id}"));
+    }
     if !file_tab_id(id) {
         return None;
     }
     let code = match (action, position.as_bytes()) {
         ("focus", b"0") => 'f',
+        ("close-id", b"0") => 'c',
+        ("reopen-id", b"0") => 'r',
         ("duplicate-id", b"0") => 'd',
         ("move-id", [b'1'..=b'8']) => 'm',
+        ("move-id", b"left") => 'L',
+        ("move-id", b"right") => 'R',
+        ("move-id", b"first") => 'F',
+        ("move-id", b"last") => 'E',
         _ => return None,
     };
-    Some(format!("i{code}{position}{id}"))
+    let slot = if code.is_ascii_uppercase() { "0" } else { position };
+    Some(format!("i{code}{slot}{id}"))
 }
 
 pub fn file_tab_confirmed(
@@ -412,8 +422,32 @@ pub fn file_tab_confirmed(
         return false;
     }
     match action {
+        "focus" if !file_tab_id(id) => {
+            let Some(count @ 1..=8) = value["tab_count"].as_u64() else { return false };
+            let Some(before @ 1..=8) = value["previous_position"].as_u64() else { return false };
+            value["active"] == true && value["selector"] == id && before <= count && slot <= count &&
+                match id {
+                    "first" => slot == 1,
+                    "last" => slot == count,
+                    "next" => slot == before % count + 1,
+                    "previous" => slot == (before + count - 2) % count + 1,
+                    "recent" => slot != before,
+                    _ => false,
+                }
+        }
         "focus" => actual == id && value["active"] == true,
-        "duplicate-id" => actual != id && value["source_tab_id"] == id && value["active"] == true,
+        "close-id" => actual != id && value["closed_tab_id"] == id && value["active"] == true,
+        "duplicate-id" | "reopen-id" => actual != id && value["source_tab_id"] == id && value["active"] == true,
+        "move-id" if actual == id && matches!(position, "left" | "right" | "first" | "last") => {
+            let Some(count @ 2..=8) = value["tab_count"].as_u64() else { return false };
+            let Some(before @ 1..=8) = value["previous_position"].as_u64() else { return false };
+            before <= count && slot <= count && before != slot && match position {
+                "left" => slot + 1 == before,
+                "right" => slot == before + 1,
+                "first" => slot == 1,
+                _ => slot == count,
+            }
+        }
         "move-id" => actual == id && position == slot.to_string(),
         _ => false,
     }

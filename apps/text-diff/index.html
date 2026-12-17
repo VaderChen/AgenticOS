@@ -9,7 +9,7 @@ body{margin:0;padding:1em;background:var(--aos-canvas,#f6f9fc)}
 main{max-width:78em;margin:auto}
 header,nav,footer{display:flex;align-items:center;gap:.6em;flex-wrap:wrap}
 h1{font-size:1.32em;margin:0 auto 0 0}
-textarea,button,select,#hunks{font:inherit;border:1px solid var(--line);background:var(--paper);color:inherit;border-radius:.5em;padding:.42em .75em;max-width:100%}
+textarea,button,select,#patchPath,#hunks{font:inherit;border:1px solid var(--line);background:var(--paper);color:inherit;border-radius:.5em;padding:.42em .75em;max-width:100%}
 button,select{cursor:pointer}
 :focus-visible,button:enabled:hover{outline:2px solid var(--accent);outline-offset:1px}
 button:disabled{opacity:.5;cursor:default}
@@ -23,7 +23,10 @@ nav{margin-top:1em}
 #selection{display:flex;align-items:center;flex-wrap:wrap;gap:.65em;margin:.5em 0}
 #selection input{accent-color:var(--accent)}
 #hunks{width:10em;font-variant-numeric:tabular-nums}
-#hunks[aria-invalid=true]{border-color:var(--aos-danger,#bf4234)}
+#pathRow{display:flex;gap:.6em;align-items:center;flex-wrap:wrap;margin-top:.6em}
+#patchPath{min-width:0;flex:1 1 15em}
+#pathError{color:var(--aos-danger,#bf4234)}
+#patchPath[aria-invalid=true],#hunks[aria-invalid=true]{border-color:var(--aos-danger,#bf4234)}
 #rangeError{color:var(--aos-danger,#bf4234);flex-basis:100%}
 #selection label{display:flex;gap:.35em;align-items:center;flex-wrap:wrap}
 article{border:1px solid var(--line);border-radius:.6em;background:var(--paper);overflow:auto;margin:.7em 0;max-height:45vh}
@@ -51,6 +54,9 @@ dialog footer{justify-content:flex-end;margin-top:.6em}
 <select id="whitespace"></select>
 <label><input type="checkbox" id="ignoreCase"> <span id="caseLabel"></span></label>
 <button id="compare" title="Ctrl / ⌘ + Enter"></button><select id="output"></select><button id="copy" disabled></button></header>
+<div id="pathRow"><label for="patchPath" id="pathTitle"></label>
+<input id="patchPath" placeholder="src/main.rs" autocomplete="off" spellcheck="false" aria-describedby="pathError">
+<small id="pathError" role="alert" hidden></small></div>
 <nav><output id="status"></output><button id="prev" disabled></button><button id="next" disabled></button></nav>
 <div id="selection" hidden><label><input type="checkbox" id="include"> <span id="includeLabel"></span></label>
 <output id="selected"></output><button id="toggle"></button><button id="invert"></button>

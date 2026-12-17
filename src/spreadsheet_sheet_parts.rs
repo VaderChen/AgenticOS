@@ -205,7 +205,16 @@ fn freeze_view(xml: &str, rows: i32, columns: i32) -> Result<String> {
     Ok(out)
 }
 
+pub(crate) fn check_freeze(source: &[u8], ops: &[SheetOp]) -> Result<()> {
+    ensure!(!ops.is_empty() && ops.iter().all(SheetOp::changes_view), "僅支援凍結窗格預覽");
+    restructure_inner(source, ops, true).map(|_| ())
+}
+
 pub(crate) fn restructure(source: &[u8], ops: &[SheetOp]) -> Result<Vec<u8>> {
+    restructure_inner(source, ops, false)
+}
+
+fn restructure_inner(source: &[u8], ops: &[SheetOp], preview: bool) -> Result<Vec<u8>> {
     let mut archive = Package::new(Cursor::new(source))?;
     let mut occupied: HashSet<_> = archive.file_names().map(str::to_lowercase).collect();
     ensure!(archive.len() == occupied.len(), "活頁簿含有重複檔名");
@@ -306,7 +315,13 @@ pub(crate) fn restructure(source: &[u8], ops: &[SheetOp]) -> Result<Vec<u8>> {
         let mut replaced = BTreeMap::new();
         for (path, (rows, columns)) in places {
             let xml = load_xml(&mut archive, path)?;
-            replaced.insert(path.clone(), freeze_view(&xml, rows, columns)?);
+            let updated = freeze_view(&xml, rows, columns)?;
+            if !preview {
+                replaced.insert(path.clone(), updated);
+            }
+        }
+        if preview {
+            return Ok(Vec::new());
         }
         return write_parts(archive, replaced, BTreeMap::new(), None);
     }

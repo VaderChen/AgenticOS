@@ -155,7 +155,25 @@ pub fn render(
     fit: (u32, u32),
     expected: Option<&str>,
 ) -> io::Result<Page> {
-    if number == 0 || !(1..=1600).contains(&fit.0) || !(1..=1200).contains(&fit.1) {
+    render_batch(path, &[number], fit, expected, || false, |_, page| Ok(page))?
+        .pop()
+        .ok_or_else(|| Failure::Invalid.into())
+}
+
+/// 首頁為必要頁，其餘頁可略過。共用檔案與頁數，在檢查版本前完成轉碼。
+pub(crate) fn render_batch<T: Send>(
+    path: &Path,
+    numbers: &[u32],
+    fit: (u32, u32),
+    expected: Option<&str>,
+    cancelled: impl Fn() -> bool,
+    encode: impl Fn(u32, Page) -> io::Result<T> + Sync,
+) -> io::Result<Vec<T>> {
+    if !(1..=4).contains(&numbers.len())
+        || numbers[0] == 0
+        || !(1..=1600).contains(&fit.0)
+        || !(1..=1200).contains(&fit.1)
+    {
         return Err(ErrorKind::InvalidInput.into());
     }
     let deadline = Instant::now() + TIMEOUT;
@@ -173,37 +191,77 @@ pub fn render(
         }
         // 描述元提供相同的檔案，但 Poppler 重新開啟後會從檔案開頭讀取。
         let count = page_count(file, deadline)?;
-        if number > count {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        let scale = fit.0.max(fit.1);
-        let args = [
-            "-q",
-            "-f",
-            &number.to_string(),
-            "-l",
-            &number.to_string(),
-            "-singlefile",
-            "-scale-to",
-            &scale.to_string(),
-            INPUT,
-        ];
-        let limit = u64::from(scale + 1).pow(2) * 3 + 64 * 1024;
-        let output = command("pdftoppm", &args, file, limit, deadline)?;
-        let pixels = raster(output, scale + 1)?;
-        let (w, h) = pixels.dimensions();
-        let (max_w, max_h) = fit;
-        let pixels = if w > max_w || h > max_h {
-            let smaller =
-                image::DynamicImage::ImageRgb8(pixels).resize(max_w, max_h, FilterType::Triangle);
-            smaller.into_rgb8()
-        } else {
-            pixels
+        let draw = |number: u32| {
+            if number == 0 || number > count {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            let pixels = draw_page(file, number, fit, deadline)?;
+            encode(
+                number,
+                Page {
+                    pixels,
+                    count,
+                    revision: revision.clone(),
+                },
+            )
         };
-        Ok(Page {
-            pixels,
-            count,
-            revision,
-        })
+        let mut result = Vec::with_capacity(numbers.len());
+        for pair in numbers.chunks(2) {
+            if !result.is_empty() && (cancelled() || Instant::now() >= deadline) {
+                break;
+            }
+            // 最多兩張點陣圖同時在記憶體中。無法建立執行緒時依序處理。
+            std::thread::scope(|scope| -> io::Result<()> {
+                let other = pair.get(1).filter(|&&n| n <= count && !cancelled());
+                let draw = &draw;
+                let worker = other.and_then(|&n| {
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || draw(n))
+                        .ok()
+                });
+                match draw(pair[0]) {
+                    Ok(value) => result.push(value),
+                    Err(error) if result.is_empty() => return Err(error),
+                    Err(_) => {}
+                }
+                if let Some(&n) = other {
+                    let value = match worker {
+                        Some(job) => job.join().ok().and_then(Result::ok),
+                        None => draw(n).ok(),
+                    };
+                    result.extend(value);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(result)
     })
+}
+
+fn draw_page(file: &File, number: u32, fit: (u32, u32), deadline: Instant) -> io::Result<RgbImage> {
+    let scale = fit.0.max(fit.1);
+    let args = [
+        "-q",
+        "-f",
+        &number.to_string(),
+        "-l",
+        &number.to_string(),
+        "-singlefile",
+        "-scale-to",
+        &scale.to_string(),
+        INPUT,
+    ];
+    let limit = u64::from(scale + 1).pow(2) * 3 + 64 * 1024;
+    let output = command("pdftoppm", &args, file, limit, deadline)?;
+    let pixels = raster(output, scale + 1)?;
+    let (w, h) = pixels.dimensions();
+    let (max_w, max_h) = fit;
+    let pixels = if w > max_w || h > max_h {
+        let smaller =
+            image::DynamicImage::ImageRgb8(pixels).resize(max_w, max_h, FilterType::Triangle);
+        smaller.into_rgb8()
+    } else {
+        pixels
+    };
+    Ok(pixels)
 }

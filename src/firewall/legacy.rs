@@ -66,16 +66,23 @@ impl Family {
         let mut input_position = 0;
         let mut state = Chain::default();
         for line in output.lines() {
-            let (count, line) = line.strip_prefix('[')
+            let (count, line) = line
+                .strip_prefix('[')
                 .and_then(|line| line.split_once("] "))
                 .map_or((None, line), |(count, rule)| (count.split_once(':'), rule));
             if line.starts_with(DECLARATION) {
                 state.present = true;
             } else if let Some(rule) = line.strip_prefix(RULE) {
                 state.rules.push(rule.to_owned());
-                state.blocked = count.filter(|_| managed_drop(rule)).and_then(|(packets, bytes)| {
-                    Some(Blocked { packets: packets.parse().ok()?, bytes: bytes.parse().ok()? })
-                });
+                state.blocked =
+                    count
+                        .filter(|_| managed_drop(rule))
+                        .and_then(|(packets, bytes)| {
+                            Some(Blocked {
+                                packets: packets.parse().ok()?,
+                                bytes: bytes.parse().ok()?,
+                            })
+                        });
             } else if let Some(rule) = line.strip_prefix("-A INPUT ") {
                 input_position += 1;
                 if rule == HOOK
@@ -228,7 +235,9 @@ fn desired(enabled: bool, rules: &BTreeSet<Allowance>, v4: bool) -> Chain {
         write!(
             command,
             "-p {0} -m {0} --dport {1} -m comment --comment {2} -j RETURN",
-            rule.protocol, rule.ports(':'), rule.service
+            rule.protocol,
+            rule.ports(':'),
+            rule.service
         )
         .unwrap();
         commands.push(command);

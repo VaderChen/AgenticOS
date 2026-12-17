@@ -371,18 +371,18 @@
   const pageLabels=ui.paging[lang];
   paging.forEach((id,i)=>{caption(id+"Label",pageLabels[i]);$(id).title=pageLabels[3];});
   $("limit").placeholder=pageLabels[2];
-  const running=["running_sum","delta","partition_by","moving_avg","moving_sum","moving_min","moving_max","moving_nonblank","moving_blank","rank","dense_rank","frequency","occurrence","partition_sum","partition_avg","partition_min","partition_max","partition_range","lag","lead"];
-  const runningLabels=localized("累計加總欄|與前筆差額欄|分區欄（選填）|移動平均欄|最近列數|分區需搭配逐筆計算|逐筆計算欄名重複|請指定移動統計欄及列數 1–32768|排名欄（高至低）|密集排名欄|移動加總欄|移動最小值欄|移動最大值欄|前列取值欄|後列取值欄|跨列距離|請指定前後列欄位及距離 1–32768|出現次數欄|第幾次出現|分區合計欄|分區平均欄|分區最小值欄|分區最大值欄|分區全距欄|移動非空白數欄|移動空白數欄",
-    "Running sum|Change from previous|Partition by (optional)|Moving average|Window rows|Choose a running calculation|Duplicate result header|Select rolling columns and 1–32768 rows|Rank (highest first)|Dense rank|Moving sum|Moving minimum|Moving maximum|Lag columns|Lead columns|Row distance|Choose lag or lead and 1–32768 rows|Frequency|Occurrence|Partition sum|Partition average|Partition minimum|Partition maximum|Partition range|Rolling nonblank count|Rolling blank count",
-    "累計する列|前回差の列|区分列（任意）|移動平均の列|直近の行数|区分には計算列が必要です|列名が重複しています|移動統計の列と行数（1～32768）を指定してください|順位（降順）|密順位|移動合計の列|移動最小値の列|移動最大値の列|前の行の列|次の行の列|行間隔|対象列と行間隔 1–32768 を指定|出現回数|出現順|区分合計|区分平均|区分最小値|区分最大値|区分範囲差|直近の非空白数|直近の空白数",
-    "누적 합계 열|이전 값과의 차이|그룹 열 (선택)|이동 평균 열|최근 행 수|계산 열을 선택하세요|열 이름 중복|이동 통계 열과 행 수(1~32768)를 지정하세요|순위 (내림차순)|밀집 순위|이동 합계 열|이동 최솟값 열|이동 최댓값 열|이전 행 열|다음 행 열|행 간격|열과 간격 1–32768을 지정하세요|빈도|출현 순서|그룹 합계|그룹 평균|그룹 최솟값|그룹 최댓값|그룹 범위|최근 입력된 셀 수|최근 빈칸 수");
+  const running=["running_sum","delta","partition_by","moving_avg","moving_sum","moving_min","moving_max","moving_range","moving_nonblank","moving_blank","rank","dense_rank","rank_asc","dense_rank_asc","frequency","occurrence","partition_sum","partition_avg","partition_min","partition_max","partition_range","lag","lead"];
+  const runningLabels=localized("累計加總欄|與前筆差額欄|分區欄（選填）|移動平均欄|最近列數|分區需搭配逐筆計算|逐筆計算欄名重複|請指定移動統計欄及列數 1–32768|排名欄（高至低）|密集排名欄|移動加總欄|移動最小值欄|移動最大值欄|前列取值欄|後列取值欄|跨列距離|請指定前後列欄位及距離 1–32768|出現次數欄|第幾次出現|分區合計欄|分區平均欄|分區最小值欄|分區最大值欄|分區全距欄|移動非空白數欄|移動空白數欄|移動全距欄|排名欄（升冪）|密集排名欄（升冪）",
+    "Running sum|Change from previous|Partition by (optional)|Moving average|Window rows|Choose a running calculation|Duplicate result header|Select rolling columns and 1–32768 rows|Rank (highest first)|Dense rank|Moving sum|Moving minimum|Moving maximum|Lag columns|Lead columns|Row distance|Choose lag or lead and 1–32768 rows|Frequency|Occurrence|Partition sum|Partition average|Partition minimum|Partition maximum|Partition range|Rolling nonblank count|Rolling blank count|Moving range|Rank (ascending)|Dense rank (ascending)",
+    "累計する列|前回差の列|区分列（任意）|移動平均の列|直近の行数|区分には計算列が必要です|列名が重複しています|移動統計の列と行数（1～32768）を指定してください|順位（降順）|密順位|移動合計の列|移動最小値の列|移動最大値の列|前の行の列|次の行の列|行間隔|対象列と行間隔 1–32768 を指定|出現回数|出現順|区分合計|区分平均|区分最小値|区分最大値|区分範囲差|直近の非空白数|直近の空白数|移動範囲|順位（昇順）|密順位（昇順）",
+    "누적 합계 열|이전 값과의 차이|그룹 열 (선택)|이동 평균 열|최근 행 수|계산 열을 선택하세요|열 이름 중복|이동 통계 열과 행 수(1~32768)를 지정하세요|순위 (내림차순)|밀집 순위|이동 합계 열|이동 최솟값 열|이동 최댓값 열|이전 행 열|다음 행 열|행 간격|열과 간격 1–32768을 지정하세요|빈도|출현 순서|그룹 합계|그룹 평균|그룹 최솟값|그룹 최댓값|그룹 범위|최근 입력된 셀 수|최근 빈칸 수|이동 범위|순위 (오름차순)|밀집 순위 (오름차순)");
   const runningBox=element("div");
   $("dedup").after(runningBox);
   [...running,"windowRows","shift"].forEach((id,i)=>{
     const label=element("label"), input=element("input");
     input.id=id;input.autocomplete="off";input.placeholder=id==="partition_by"?"1":"3, 4";
     if(i>=running.length)Object.assign(input,{type:"number",min:1,max:32768,placeholder:id==="shift"?1:3});
-    label.append(runningLabels[[0,1,2,3,10,11,12,24,25,8,9,17,18,19,20,21,22,23,13,14,4,15][i]],input);
+    label.append(runningLabels[[0,1,2,3,10,11,12,26,24,25,8,9,27,28,17,18,19,20,21,22,23,13,14,4,15][i]],input);
     runningBox.append(label);
   });
   const windowRows=$("windowRows");
@@ -685,7 +685,7 @@
       for(const row of data){
         const key=stringify(parts.map(i=>row[i]));
         if(!balances.has(key))balances.set(key,{totals:sums.map(newStats),previous:[],
-          moving:moving.map(()=>({...newStats(),values:[],next:0}))});
+          extremes:new Map(),position:0,moving:moving.map(()=>({...newStats(),values:[],next:0}))});
         const state=balances.get(key);
         if(grouped)(state.rows??=[]).push(row);
         sums.forEach((col,i)=>{
@@ -707,6 +707,23 @@
           addDecimal(diff,before,-1);
           row.push(totalText(diff,null));
         });
+        const pos=state.position++;
+        // 同欄的極值與全距共用單調佇列，空白也推進視窗。
+        function extreme(col,value,maximum){
+          const id=col*2+Number(maximum);
+          if(!state.extremes.has(id))state.extremes.set(id,{values:[],next:0});
+          const cursor=state.extremes.get(id), queue=cursor.values;
+          if(cursor.pos!==pos){
+            cursor.pos=pos;
+            if(queue[cursor.next]?.pos<=pos-span)cursor.next++;
+            if(cursor.next*2>queue.length){queue.splice(0,cursor.next);cursor.next=0;}
+            if(value){
+              while(queue.length>cursor.next&&compareDecimal(value,queue.at(-1).value,maximum?-1:1)<=0)queue.pop();
+              queue.push({pos,value});
+            }
+          }
+          return queue[cursor.next]?.value;
+        }
         moving.forEach(([op,col],i)=>{
           const avg=state.moving[i], queue=avg.values;
           if(op==="moving_blank"||op==="moving_nonblank"){
@@ -718,16 +735,13 @@
             return row.push(String(avg.count));
           }
           const value=isBlank(row[col])?null:decimal(row[col])||fail(totals[1]+(col+1));
-          if(op==="moving_min"||op==="moving_max"){
-            // 單調佇列只保留仍有可能成為極值的項目，空白也推進視窗。
-            const pos=avg.count++;
-            if(queue[avg.next]?.pos<=pos-span)avg.next++;
-            if(avg.next*2>queue.length){queue.splice(0,avg.next);avg.next=0;}
-            if(value){
-              while(queue.length>avg.next&&compareDecimal(value,queue.at(-1).value,op==="moving_min"?1:-1)<=0)queue.pop();
-              queue.push({pos,value});
-            }
-            const text=queue[avg.next]?decimalText(queue[avg.next].value):"";
+          if(op==="moving_min"||op==="moving_max"||op==="moving_range"){
+            const n=extreme(col,value,op!=="moving_min");
+            let text;
+            if(op==="moving_range"){
+              const min=extreme(col,value,false);
+              text=n?metricText({min,max:n,count:1},"range"):"";
+            }else text=n?decimalText(n):"";
             if((budget-=text.length)<0)fail(t[14]);
             return row.push(text);
           }
@@ -751,6 +765,7 @@
       }
       let summaryBudget=4*limit;
       for(const {rows} of balances.values()){
+        const rankOrders=new Map();
         for(const [id,cols] of partitionOps)for(const col of cols){
           if(id.startsWith("partition_")){
             const stats=newStats(), op=id.slice(10), field={col};
@@ -775,21 +790,27 @@
             rows.forEach((row,i)=>row.push(rows[i+(id==="lag"?-distance:distance)]?.[col]??""));
             continue;
           }
-          const scores=[];
-          for(const row of rows){
-            if(!isBlank(row[col])){
+          let scores=rankOrders.get(col);
+          if(!scores){
+            scores=[];
+            for(const row of rows){
+              if(isBlank(row[col]))continue;
               const value=decimal(row[col]);
               if(!value)fail(totals[1]+(col+1));
               scores.push({row,value});
             }
-            row.push("");
+            scores.sort((a,b)=>compareDecimal(a.value,b.value,1));
+            rankOrders.set(col,scores);
           }
-          const order=(a,b)=>compareDecimal(a.value,b.value,-1);
-          let n=0;
-          scores.sort(order).forEach((entry,i)=>{
-            if(!i||order(scores[i-1],entry))n=id==="rank"?i+1:n+1;
-            entry.row[entry.row.length-1]=String(n);
-          });
+          for(const row of rows)row.push("");
+          const asc=id.endsWith("_asc"), dense=id.startsWith("dense_");
+          let n=0,previous;
+          for(let i=0;i<scores.length;i++){
+            const {row,value}=scores[asc?i:scores.length-1-i];
+            if(!i||compareDecimal(previous,value,1))n=dense?n+1:i+1;
+            row[row.length-1]=String(n);
+            previous=value;
+          }
         }
       }
     }

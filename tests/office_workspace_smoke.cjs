@@ -42,7 +42,7 @@ async function check(browser,kind){
       return cache.get(input);
     }
     if(q.slide_step) return JSON.stringify({format:kind,name:"夏季營運.pptx",part,parts:4,offset:0,revision:"r1",
-      slide_order:q.slide_step.direction==="up"?[2,1,4,3]:[1,2,3,4],
+      slide_order:["title_asc","reverse"].includes(q.slide_step.direction) && !q.slide_order?[1,4,3,2]:q.slide_step.direction==="up"?[2,1,4,3]:[1,2,3,4],
       blocks:[{id:"slide/"+part+"/1/1",editable:true,text:titles[part-1],marks:[]}]});
     return JSON.stringify({format:kind,name:"夏季營運."+kind,part,parts:deck?4:1,offset:0,revision:"r1",
       blocks:[{id:deck?"slide/"+part+"/1/1":"body/1",editable:true,text:titles[part-1],marks:[]}]});
@@ -225,7 +225,27 @@ async function check(browser,kind){
     const chosen=()=>page.locator('#slide-list [aria-pressed=true]').evaluateAll(nodes=>nodes.map(b=>Number(b.value)));
     await page.click("#slide-multi");
     await thumb(4).click();
+    assert(await page.isDisabled("#slide-step-reverse"));
+    assert(await page.isDisabled("#slide-step-title_asc"));
     await thumb(2).click();
+    for(const direction of ["title_asc","title_desc"]){
+      await page.click("#slide-step-"+direction);
+      await page.waitForSelector("#slide-step-"+direction+":enabled");
+      const request=requests.findLast(q=>q.slide_step);
+      assert.deepEqual(request.slide_step,{direction,pages:[2,4]});
+      assert.equal(request.part,2);
+      assert.deepEqual(await chosen(),[2,4]);
+      if(direction==="title_desc") assert.deepEqual(request.slide_order,[1,4,3,2]);
+      if(direction==="title_asc" && process.env.OFFICE_SORT_SCREEN)
+        await page.screenshot({path:process.env.OFFICE_SORT_SCREEN});
+    }
+    await page.click("#slide-step-reverse");
+    await page.waitForSelector("#slide-step-reverse:enabled");
+    assert.deepEqual(requests.findLast(q=>q.slide_step).slide_step,{direction:"reverse",pages:[2,4]});
+    assert.deepEqual(await chosen(),[2,4]);
+    await page.click("#slide-step-reverse");
+    await page.waitForSelector("#slide-step-reverse:enabled");
+    assert.deepEqual(requests.findLast(q=>q.slide_step).slide_order,[1,4,3,2]);
     assert.deepEqual(await chosen(),[2,4]);
     await page.click("#slide-step-up");
     await page.waitForSelector("#slide-list [value='1'][aria-pressed=true]");
@@ -294,7 +314,7 @@ async function check(browser,kind){
 }
 (async()=>{
   for(const engine of [chromium,webkit]){
-    const browser=await engine.launch();
+    const browser=await engine.launch(engine===webkit?{executablePath:process.env.OFFICE_WEBKIT_BIN}:{});
     try {for(const kind of process.env.OFFICE_BOX_PAGING||process.env.OFFICE_SLIDE_STEP?["pptx"]:["pptx","docx","xlsx"]) await check(browser,kind);}
     finally {await browser.close();}
   }

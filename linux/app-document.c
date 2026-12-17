@@ -19,24 +19,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <strings.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum Operation { IDLE, PICK_REA, PICK_OPEN, PICK_QUERY, PICK_TABLE, PICK_TABLE_COPY, COPY_TABLE, PICK_COPY, READ_TEXT, READ_QUERY, READ_TABLE, WRITE_TEXT, COPY_TEXT, MARKDOWN,
+enum Operation { IDLE, PICK_ARCHIVE, PICK_PACK, PICK_EXTRACT, PICK_REA, PICK_OPEN, PICK_QUERY, PICK_TABLE, PICK_TABLE_COPY, COPY_TABLE, PICK_COPY, READ_TEXT, READ_QUERY, READ_TABLE, WRITE_TEXT, COPY_TEXT, MARKDOWN,
                  PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, IMPORT_BITMAP, EXPORT_BITMAP,
                  PICK_MAIL_ATTACH, PICK_MAIL_SAVE, PICK_CALENDAR_SAVE, MAIL, MAIL_SEND, MAIL_SAVE, CALENDAR, CALENDAR_SAVE, WEATHER, REA_HEX, REA_FILE, REGEX_TOOL, SPATIAL,
-                 PICK_SHEET, PICK_SHEET_COPY, PICK_SHEET_PDF, SHEET_OPEN, SHEET_PDF, SHEET_NEW, SHEET_PAGE, SHEET_SAVE, SHEET_UPDATE, OFFICE_STATUS };
+                 PICK_SHEET, PICK_SHEET_COPY, PICK_SHEET_PDF, SHEET_OPEN, SHEET_PDF, SHEET_NEW, SHEET_PAGE, SHEET_SAVE, SHEET_UPDATE, OFFICE_STATUS, ARCHIVE_OPEN, ARCHIVE_PAGE, ARCHIVE_VERIFY, ARCHIVE_PACK, ARCHIVE_EXTRACT, ARCHIVE_EDIT };
 enum { MAIL_ATTACHMENTS = 4 };
 #include "app-view.h"
+#include "app-uart.h"
+#include "archive-drop.h"
 static struct DocumentState {
+  struct UartSession uart;
+  struct ArchiveDrop drop;
   struct {
     char path[PATH_MAX], target[PATH_MAX], name[768], version[160], format, office_kind, next_kind;
     char *input, *output;
-    char rea_offset[12];
+    char rea_offset[12], archive_index[64 * 6];
     char table_extension[5];
     size_t length, sent, received, capacity;
-    int fd;
+    int fd, preview_cache;
     pid_t worker, retiring;
     uint64_t deadline;
     uint64_t clipboard_revision;
@@ -54,7 +59,7 @@ static struct DocumentState {
   bool spatial_live, spatial_ok;
 
 } documents[CONTENT_LIMIT] = {
-  [0 ... CONTENT_LIMIT-1] = {.doc={.fd=-1,.format='0'}}
+  [0 ... CONTENT_LIMIT-1] = {.uart={.fd=-1},.doc={.fd=-1,.preview_cache=-1,.format='0'}}
 };
 static struct DocumentState *ds=documents;
 void app_document_bind(unsigned slot) { ds=&documents[slot]; }
@@ -73,7 +78,7 @@ static void clear_image_input(void) {
 }
 
 bool app_document_busy(void) { return ds->doc.operation != IDLE; }
-int app_document_fd(void) { return ds->doc.fd; }
+int app_document_fd(void) { return ds->uart.fd>=0 ? ds->uart.fd : ds->doc.fd; }
 short app_document_events(void) { return POLLIN | (ds->doc.sent < ds->doc.length ? POLLOUT : 0); }
 
 static void release_buffers(void) {
@@ -101,7 +106,12 @@ static void reply(const char *message) {
   ds->doc.request = 0;
   ds->doc.spatial_stop = 0;
 }
+static void clear_preview_cache(void) {
+  if (ds->doc.preview_cache >= 0) close(ds->doc.preview_cache);
+  ds->doc.preview_cache = -1;
+}
 static void forget_file(void) {
+  clear_preview_cache();
   ds->doc.path[0] = ds->doc.name[0] = ds->doc.version[0] = 0;
   ds->doc.format = '0';
   ds->doc.office_kind = 'd';
@@ -111,6 +121,8 @@ static void clear_mail(void) {
   explicit_bzero(&ds->mail_files,sizeof ds->mail_files);
 }
 void app_document_reset(void) {
+  archive_drop_clear(&ds->drop);
+  uart_close(&ds->uart);
   ds->spatial_live = ds->spatial_ok = false;
   if (ds->doc.worker > 0) {
     kill(ds->doc.worker,SIGTERM);
@@ -129,6 +141,7 @@ void app_document_reset(void) {
 void app_document_mirror_clipboard(void) {
   if (clipboard_guest_available()) ds->mirror_revision = clipboard_files.revision;
 }
+static void launch_document_job(enum Operation operation,char **args);
 static void begin(enum Operation operation) {
   char length[24], format[] = {ds->doc.format,0};
   snprintf(length,sizeof length,"%zu",ds->doc.length);
@@ -209,11 +222,22 @@ static void begin(enum Operation operation) {
     break;
   default: return;
   }
+  launch_document_job(operation,args);
+}
+static void launch_document_job(enum Operation operation,char **args) {
   ds->doc.operation = operation;
   ds->doc.eof = false;
-  if (operation >= MAIL) ds->doc.deadline = hal.millis()+45000;
+  if (operation >= MAIL) ds->doc.deadline = hal.millis()+(operation>=ARCHIVE_OPEN ? 1800000 : 45000);
   const char *failure = operation == EXPORT_BITMAP ? "OK" : "E\tio";
-  ds->doc.worker = desktop_start_helper("/opt/agenticos/agenticos",args,&ds->doc.fd,false);
+  if (operation == SHEET_OPEN || operation == SHEET_NEW || operation == SHEET_UPDATE ||
+      operation == SHEET_SAVE) clear_preview_cache();
+  if (ds->doc.office && (operation == SHEET_OPEN || operation == SHEET_PAGE) && *args[3] == '/') {
+    if (ds->doc.preview_cache < 0)
+      ds->doc.preview_cache = memfd_create("agenticos-office",MFD_CLOEXEC);
+    ds->doc.worker = desktop_start_office_read(args,&ds->doc.fd,ds->doc.preview_cache);
+  } else {
+    ds->doc.worker = desktop_start_helper("/opt/agenticos/agenticos",args,&ds->doc.fd,false);
+  }
   if (ds->doc.worker <= 0) reply(failure);
   else if (fcntl(ds->doc.fd,F_SETFL,O_NONBLOCK) < 0) {
     kill(ds->doc.worker,SIGTERM);
@@ -515,6 +539,12 @@ static void rea_chosen(const char *path,void *unused) {
   strcpy(ds->doc.rea_offset,"0");
   begin(REA_FILE);
 }
+void app_document_uart_request(unsigned id,const char *request) {
+  if (app_document_busy() || screen_guard_active() || power_waiting())
+    webview_editor_reply(id,"E\tunavailable");
+  else if (!strncmp(request,"clip\n",5)) app_document_request(id,request);
+  else uart_send(&ds->uart,id,request);
+}
 void app_document_rea_request(unsigned id,const char *request) {
   if (app_document_busy() || screen_guard_active() || power_waiting()) {
     webview_editor_reply(id,"E\tunavailable");
@@ -721,7 +751,20 @@ static bool valid_version(const char *value) {
   return value && *value && strlen(value) < sizeof ds->doc.version &&
          value[strspn(value,"0123456789abcdef:")] == 0;
 }
+#include "app-archive.h"
 static void result(void) {
+  if (ds->doc.operation>=ARCHIVE_OPEN) {
+    if (ds->doc.operation==ARCHIVE_EDIT) files_text_created(ds->doc.path);
+    if (ds->doc.operation==ARCHIVE_OPEN) strcpy(ds->doc.path,ds->doc.target);
+    if (ds->doc.operation==ARCHIVE_PACK || ds->doc.operation==ARCHIVE_EXTRACT) {
+      if (ds->doc.received && ds->doc.output[ds->doc.received-1]=='\n')
+        ds->doc.output[ds->doc.received-1]=0;
+      if (!archive_path(ds->doc.output)) { reply("E\tio"); return; }
+      files_text_created(ds->doc.output);
+    }
+    reply(ds->doc.output);
+    return;
+  }
   if (ds->doc.operation == SHEET_PDF) {
     if (strncmp(ds->doc.output,"{\"error\":",9) && strstr(ds->doc.output,"\"exported\":true")) files_text_created(ds->doc.target);
     reply(ds->doc.output);
@@ -839,6 +882,7 @@ static void receive(void) {
 }
 void app_document_poll(void) {
   bool guarded = screen_guard_active() || power_waiting();
+  uart_poll(&ds->uart,guarded);
   if (guarded) {
     ds->mirror_revision = 0;
     clear_mail();
@@ -848,7 +892,7 @@ void app_document_poll(void) {
     pid_t waited = waitpid(ds->doc.retiring,NULL,WNOHANG);
     if (waited > 0 || (waited < 0 && errno == ECHILD)) ds->doc.retiring = 0;
   }
-  if ((ds->doc.operation == PICK_REA || ds->doc.operation == PICK_OPEN || ds->doc.operation == PICK_QUERY || ds->doc.operation == PICK_TABLE || ds->doc.operation == PICK_TABLE_COPY || ds->doc.operation == PICK_COPY || ds->doc.operation == PICK_IMAGE ||
+  if ((ds->doc.operation == PICK_ARCHIVE || ds->doc.operation == PICK_PACK || ds->doc.operation == PICK_EXTRACT || ds->doc.operation == PICK_REA || ds->doc.operation == PICK_OPEN || ds->doc.operation == PICK_QUERY || ds->doc.operation == PICK_TABLE || ds->doc.operation == PICK_TABLE_COPY || ds->doc.operation == PICK_COPY || ds->doc.operation == PICK_IMAGE ||
        ds->doc.operation == PICK_IMAGE_SAVE || ds->doc.operation == PICK_MAIL_ATTACH ||
        ds->doc.operation == PICK_MAIL_SAVE || ds->doc.operation == PICK_CALENDAR_SAVE || ds->doc.operation == PICK_SHEET ||
        ds->doc.operation == PICK_SHEET_COPY || ds->doc.operation == PICK_SHEET_PDF) && !file_picker_belongs_to(content_window((unsigned)(ds-documents)))) {

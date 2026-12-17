@@ -23,11 +23,35 @@ assert not search("is:transformable cli.unicode_character")["matches"]
 assert not search("is:invalid")["matches"]
 assert local("is:transformable app:JSON 工具 name:json_* param:mode=sort")["mcp_names"] == ["json_tools"]
 
+for scoped, expected in [
+    ("app:development.json rank","json_rank"),
+    ("app:JSON Tools compare records","json_compare_records"),
+    ("app:JSON 工具 列出鍵名","json_keys"),
+    ("app:JSON ツール キー一覧","json_keys"),
+    ("app:JSON 도구 키 목록","json_keys"),
+    ("app:development.table JOIN","table_join"),
+    ("app:development.uuid inspect","uuid_inspect"),
+    ("app:development.json find_key","json_find_key"),
+]:
+    assert [m["tool"]["name"] for m in search(scoped)["matches"]] == [expected], scoped
+    assert local(scoped)["mcp_names"] == [expected], scoped
+for rejected in ["app:development.json param:mode=sort list keys",
+                 "app:JSON Tools name:json_tools compare records",
+                 "system:app:development.json list keys"]:
+    assert not search(rejected)["matches"], rejected
+actions = "app:development.json multi:rank|list keys|compare records|rank"
+assert search(actions)["task_offsets"] == [0,1,2,0]
+assert [m["tool"]["name"] for m in search(actions,2)["matches"]] == ["json_compare_records"]
+
 batch = "cli:app:development.json name:json_keys,JSON_TOOL*,json_tools"
+assert local(batch + " exclude:*keys")["mcp_names"] == ["json_tools"]
+assert local("exclude:JSON_TOOLS " + batch[4:])["mcp_names"] == ["json_keys"]
+assert not search("app:development.json exclude:json_compare_records compare records")["matches"]
 assert local(batch)["mcp_names"] == ["json_tools", "json_keys"]
 assert local(batch + " param:mode=sort")["mcp_names"] == ["json_tools"]
 assert local("name:" + ",".join(["json_tools"] * 16))["mcp_names"] == ["json_tools"]
 for invalid in ["json_tools,", ",json_keys", "json_tools,,json_keys", "json_tools,*", "json_tools,a**", ",".join(["json_tools"] * 17)]:
+    assert not search("exclude:" + invalid)["matches"]
     assert not search("name:" + invalid)["matches"]
 query = "app:development.json"
 first = search(query)

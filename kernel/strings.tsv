@@ -266,6 +266,7 @@ tool_log_command_copy	Copy command	複製查閱指令	確認コマンドをコ�
 tool_log_watch_command	Copy live log command	複製追蹤工具紀錄指令	ツールログ追跡コマンドをコピー	도구 로그 추적 명령 복사
 tool_log_command_copied	Command copied	已複製指令	コマンドをコピーしました	명령 복사 완료
 tool_catalog_title	Agent tool catalog	Agent 工具目錄	Agent ツールカタログ	Agent 도구 카탈로그
+tool_catalog_checkable	Show tools with value preflight	只顯示支援數值預檢的工具	値を事前検証できるツールを表示	값 사전 검사를 지원하는 도구 표시
 tool_catalog_transformable	Show tools supporting result transformations	只顯示可轉換結果的工具	結果を変換できるツールを表示	결과를 변환할 수 있는 도구 표시
 tool_catalog_search	Task, name or app:ID	用途、名稱或 app:套件ID	用途、名前、app:ID	용도, 이름 또는 app:ID
 tool_catalog_parameters	Required parameters	必要參數	必須パラメータ	필수 매개변수
@@ -436,7 +437,9 @@ clipboard_history_unpin	Unpin copied text	取消釘選	テキストのピン留�
 clipboard_history_full	All items are pinned.	所有項目均已釘選。	すべての項目がピン留めされています。	모든 항목이 고정되어 있습니다.
 clipboard_scope_all	All	全部	すべて	전체
 clipboard_scope_pinned	Pinned	已釘選	ピン留め	고정됨
-clipboard_scope_hint	Switch between all and pinned items (F7)	切換全部與已釘選項目（F7）	すべてとピン留めを切り替え（F7）	전체와 고정 항목 전환 (F7)
+clipboard_scope_unpinned	Unpinned	未釘選	未固定	고정 안 됨
+clipboard_unpinned_empty	No unpinned items.	沒有未釘選的項目。	固定していない項目はありません。	고정하지 않은 항목이 없습니다.
+clipboard_scope_hint	Next filter (F7) · Previous (Shift+F7)	下一個篩選（F7）· 上一個（Shift+F7）	次のフィルター（F7）・前へ（Shift+F7）	다음 필터 (F7) · 이전 (Shift+F7)
 clipboard_pinned_empty	No pinned items.	尚無釘選項目。	ピン留めした項目はありません。	고정된 항목이 없습니다.
 clipboard_pin_help	Select an item in All and press F6 to pin it.	在「全部」選取項目後，按 F6 釘選。	「すべて」で項目を選び、F6 でピン留めします。	전체에서 항목을 선택하고 F6을 눌러 고정하세요.
 clipboard_history_search	Search copied text	搜尋已複製的文字	コピーしたテキストを検索	복사한 텍스트 검색
@@ -1368,6 +1371,9 @@ files_duplicate_tab	Duplicate tab	複製分頁	タブを複製	탭 복제
 files_close_other_tabs	Close other tabs	關閉其他分頁	ほかのタブを閉じる	다른 탭 닫기
 files_close_left_tabs	Close tabs to the left	關閉左側分頁	左側のタブを閉じる	왼쪽 탭 닫기
 files_close_right_tabs	Close tabs to the right	關閉右側分頁	右側のタブを閉じる	오른쪽 탭 닫기
+files_reopen_history_hint	Reopen last tab · Right-click for recently closed tabs	重開上一頁，按右鍵選擇最近關閉的分頁	最後のタブを復元、右クリックで履歴を表示	마지막 탭 복원, 오른쪽 클릭으로 닫은 탭 보기
+files_move_first	Move tab to start	分頁移到最前	タブを先頭に移動	탭을 맨 앞으로 이동
+files_move_last	Move tab to end	分頁移到最後	タブを末尾に移動	탭을 맨 뒤로 이동
 files_reopen_tab	Reopen last closed tab	重新開啟上次關閉的分頁	最後に閉じたタブを開き直す	마지막으로 닫은 탭 다시 열기
 files_layout_save	Save file tabs	儲存檔案分頁配置	ファイルのタブ配置を保存	파일 탭 레이아웃 저장
 files_layout_open	Replace tabs with saved layout	載入配置並取代分頁	保存済みの配置でタブを置き換える	저장한 레이아웃으로 탭 바꾸기
@@ -1440,6 +1446,7 @@ files_archive_verify	Verify archive	驗證封存檔	アーカイブを検証	압
 files_archive_verify_running	Verifying archive	正在驗證封存檔	アーカイブを検証中	압축 파일 검사 중
 files_archive_verify_crc	Archive CRC-32 verified	封存檔的 CRC-32 校驗通過	アーカイブの CRC-32 検証に成功しました	압축 파일 CRC-32 검사를 통과했습니다
 files_archive_verify_tar	TAR structure and data lengths verified	TAR 結構與資料長度檢查通過	TAR の構造とデータ長を確認しました	TAR 구조와 데이터 길이를 확인했습니다
+files_archive_verify_stream	Archive stream verified	封存檔串流檢查通過	アーカイブの検証に成功しました	압축 스트림 검사 통과
 files_archive_verify_zstd	TAR structure and Zstandard stream verified	TAR 結構與 Zstandard 串流檢查通過	TAR の構造と Zstandard ストリームを確認しました	TAR 구조와 Zstandard 스트림을 확인했습니다
 files_archive_verify_invalid	Archive structure or checksum is invalid.	封存檔結構、資料長度或校驗值有誤。	アーカイブの構造、データ長、またはチェックサムに異常があります。	압축 파일 구조, 데이터 길이 또는 체크섬에 오류가 있습니다.
 files_archive_verify_cancelled	Verification cancelled	已取消驗證	検証をキャンセルしました	검사를 취소했습니다
@@ -1874,6 +1881,16 @@ files_invalid	Enter a valid name or path.	請輸入有效的名稱或路徑。	�
 files_io	The file operation could not finish.	無法完成檔案操作。	ファイル操作を完了できませんでした。	파일 작업을 완료할 수 없습니다.
 files_select_all	Select all	全選	すべて選択	모두 선택
 files_select_files_only	Select files only	只選檔案	ファイルのみ選択	파일만 선택
+files_select_today	Select files modified today	選取今天修改的檔案	今日更新したファイルを選択	오늘 수정한 파일 선택
+files_select_yesterday	Select files modified yesterday	選取昨天修改的檔案	昨日更新したファイルを選択	어제 수정한 파일 선택
+files_select_this_week	Select files modified this week	選取本週修改的檔案	今週更新したファイルを選択	이번 주 수정한 파일 선택
+files_select_last_week	Select files modified last week	選取上週修改的檔案	先週更新したファイルを選択	지난주 수정한 파일 선택
+files_select_this_month	Select files modified this month	選取本月修改的檔案	今月更新したファイルを選択	이번 달 수정한 파일 선택
+files_select_last_month	Select files modified last month	選取上月修改的檔案	先月更新したファイルを選択	지난달 수정한 파일 선택
+files_select_empty_only	Select empty files	選取空檔案	空ファイルを選択	빈 파일 선택
+files_select_hidden_only	Select hidden items	選取隱藏項目	隠し項目を選択	숨김 항목 선택
+files_select_noext_only	Select files without extensions	選取無副檔名檔案	拡張子のないファイルを選択	확장자 없는 파일 선택
+files_select_links_only	Select symbolic links	選取符號連結	シンボリックリンクを選択	심볼릭 링크 선택
 files_select_folders_only	Select folders only	只選資料夾	フォルダーのみ選択	폴더만 선택
 files_select_stem	Select same base name	選取相同主檔名	拡張子を除く同名を選択	같은 기본 이름 선택
 files_select_extension	Select same extension	選取相同副檔名	同じ拡張子を選択	같은 확장자 선택
@@ -2245,7 +2262,7 @@ proc_zombie	Zombie	殭屍程序	ゾンビ	좀비
 proc_idle	Idle	閒置	アイドル	유휴
 proc_gone	Process is no longer listed	此程序已離開列表	このプロセスは一覧にありません	목록에서 사라진 프로세스
 proc_private	Details unavailable	無法取得詳細資料	詳細を取得できません	세부 정보를 볼 수 없음
-proc_threshold_hint	Name, PID, uid:1000 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s	名稱、PID、uid:1000 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s	名前、PID、uid:1000 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s	이름, PID, uid:1000 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s
+proc_threshold_hint	Name, PID, pid:123,456 · uid:1000 · pgid:123 · sid:123 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s · majflt>=1 · minflt>=1000	名稱、PID、pid:123,456 · uid:1000 · pgid:123 · sid:123 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s · majflt>=1 · minflt>=1000	名前、PID、pid:123,456 · uid:1000 · pgid:123 · sid:123 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s · majflt>=1 · minflt>=1000	이름, PID, pid:123,456 · uid:1000 · pgid:123 · sid:123 · age<=5m · cpu<=20% · rss>=128MiB rss<=1GiB · nice>=5 · threads>=8 · virt>=1GiB · time>=60s · majflt>=1 · minflt>=1000
 proc_search	Name, PID, uid:1000	名稱、PID、uid:1000	名前、PID、uid:1000	이름, PID, uid:1000
 proc_search_empty	No matching processes.	沒有符合的程序。	一致するプロセスがありません。	일치하는 프로세스가 없습니다.
 proc_tree	Process tree	程序樹	プロセスツリー	프로세스 트리
@@ -3792,3 +3809,23 @@ terminal_bar_rows	Horizontal	水平分割	横分割	가로 분할
 terminal_bar_settings	Terminal options	終端機設定	ターミナル設定	터미널 설정
 pdf_reader	PDF Reader	PDF 閱讀器	PDF リーダー	PDF 리더
 image_viewer	Image Viewer	看圖軟體	画像ビューア	이미지 뷰어
+settings_ram_cache	Temporary cache	暫存快取	一時キャッシュ	임시 캐시
+ram_cache_total	RAM disk limit	暫存快取上限	RAM ディスク上限	램디스크 한도
+ram_cache_used	RAM disk used	暫存快取已用	RAM ディスク使用量	램디스크 사용량
+ram_cache_saved	Cache limit saved	已儲存快取上限	上限を保存しました	한도를 저장했습니다
+ram_cache_busy	Free up cache space before reducing the limit	目前用量超過新上限，請先釋放快取	先にキャッシュを解放してください	먼저 캐시 공간을 확보하세요
+ram_cache_missing	RAM disk unavailable	暫存快取尚未掛載	RAM ディスク未接続	램디스크 사용 불가
+ram_cache_volatile	The system may clear temporary files at any time.	系統可隨時清除暫存檔案。	一時ファイルは随時削除される場合があります。	시스템이 언제든지 임시 파일을 삭제할 수 있습니다.
+reader_zoom_out	Zoom out (−)	縮小（−）	縮小（−）	축소 (−)
+reader_zoom_in	Zoom in (+)	放大（+）	拡大（+）	확대 (+)
+reader_fit	Fit to window (0)	符合視窗大小（0）	ウィンドウに合わせる（0）	창에 맞추기 (0)
+pdf_scroll_hint	Scroll or Space to read, Shift+Space to go back	滾輪或空白鍵往下讀，Shift＋空白鍵往回讀	スクロールまたはスペースで進む、Shift＋スペースで戻る	스크롤 또는 스페이스로 다음 화면, Shift+스페이스로 이전 화면
+reader_pan	Click to center or use arrow keys	點選位置置中，或用方向鍵平移	クリックで中央に移動、矢印キーでスクロール	클릭하여 가운데로 이동하거나 방향키로 이동
+reader_jump	Go to page (Ctrl+G)	跳至頁碼（Ctrl+G）	ページに移動（Ctrl+G）	페이지 이동 (Ctrl+G)
+reader_range	Enter 1 to %u	請輸入 1 至 %u	1～%u を入力	1~%u 입력
+pdf_fit_page	Fit page	符合整頁	ページ全体	페이지 맞춤
+pdf_fit_width	Fit width	符合頁寬	幅に合わせる	너비 맞춤
+pdf_zoom_mode	Zoom options	縮放模式	ズーム設定	확대/축소 설정
+reader_turn_left	Rotate left (L)	向左旋轉（L）	左に回転（L）	왼쪽 회전 (L)
+reader_turn_right	Rotate right (R)	向右旋轉（R）	右に回転（R）	오른쪽 회전 (R)
+reader_mirror	Flip horizontally (H)	水平鏡像（H）	左右反転（H）	좌우 반전 (H)

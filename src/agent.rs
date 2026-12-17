@@ -288,12 +288,12 @@ fn desktop_tools() -> Vec<Tool> {
         lang,
         make(
             "find_tools",
-            "Use multi:text stats | calculate to interleave distinct results for up to six tasks. task_offsets gives the zero-based first hit per task or null if unmatched. Search installed tools by task, keyword, CLI name, or app:PACKAGE_ID, app:FULL_DISPLAY_NAME or app:PREFIX* (e.g. app:development.*) followed by optional parameter filters and a task or tool ID (e.g. app:development.json param:mode=sort). Use a full tool ID for an exact lookup, or cli:, system:, or desktop: before keywords to filter. After the namespace, prefix with param:KEY or param:KEY=CHOICE to require a parameter or declared option (e.g. cli:param:mode=regex). Use param:*=CHOICE to match any parameter declaring that choice. Use is:transformable for result transformations or is:core for core tools. Match any of up to 16 short names with name:json_*,table_query (one wildcard per pattern). Use args:text,mode=sort for an exact set of argument names in any order, or args:() for no arguments. Matching tools and argument schemas become available on the next round. Use list_tools to browse more matches.",
+            "Use multi:text stats | calculate to interleave distinct results for up to six tasks. Use first: instead of multi: for only the top available tool per task, deduplicated. task_offsets gives the zero-based first hit per task or null if unmatched. Search installed tools by task, keyword, CLI name, or app:PACKAGE_ID, app:FULL_DISPLAY_NAME or app:PREFIX* (e.g. app:development.*) followed by optional parameter filters and a task or tool ID (e.g. app:development.json param:mode=sort). Use a full tool ID for an exact lookup, or cli:, system:, or desktop: before keywords to filter. After the namespace, prefix with param:KEY or param:KEY=CHOICE to require a parameter or declared option (e.g. cli:param:mode=regex). Use param:*=CHOICE to match any parameter declaring that choice. Use is:checkable for value preflight, is:transformable for result transformations or is:core for core tools. Match any of up to 16 short names with name:json_*,table_query (one wildcard per pattern). Use exclude:json_tools,table_* to skip alternatives already tried. Use args:text,mode=sort for an exact set of argument names in any order, or args:() for no arguments. Matching tools and argument schemas become available on the next round. Prefix with brief: to preview IDs and parameter names without loading tools, then search the chosen ID without the prefix. Use list_tools to browse more matches.",
             &["query"],
         ),
         make(
             "list_tools",
-            "Use multi:text stats | calculate for up to six tasks. task_offsets gives the zero-based first hit per task or null if unmatched. Browse installed tool IDs with app:PACKAGE_ID, app:FULL_DISPLAY_NAME, app:PREFIX* (e.g. app:games.*), a query or namespace prefix, or an empty query to list all tools. After an app name, optionally add filters then keywords. Filter with param:KEY, param:KEY=CHOICE or param:*=CHOICE. Use is:transformable for result transformations or is:core for core tools. Match any of up to 16 short names with name:json_*,table_query (one wildcard per pattern). Match all argument names exactly with args:text,mode or args:() for none. Use offset 0 to start, then use next_offset with the same query. Look up a listed ID with find_tools to load its arguments.",
+            "Use multi:text stats | calculate for up to six tasks. Use first: instead of multi: for only the top available tool per task, deduplicated. task_offsets gives the zero-based first hit per task or null if unmatched. Browse installed tool IDs with app:PACKAGE_ID, app:FULL_DISPLAY_NAME, app:PREFIX* (e.g. app:games.*), a query or namespace prefix, or an empty query to list all tools. After an app name, optionally add filters then keywords. Filter with param:KEY, param:KEY=CHOICE or param:*=CHOICE. Use is:checkable for value preflight, is:transformable for result transformations or is:core for core tools. Match any of up to 16 short names with name:json_*,table_query (one wildcard per pattern). Use exclude:json_tools,table_* to skip alternatives already tried. Match all argument names exactly with args:text,mode or args:() for none. Use offset 0 to start, then use next_offset with the same query. Prefix the query with brief: for params aligned with tools. Use find_tools on the selected ID to load its schema.",
             &["query", "offset"],
         ),
         make(
@@ -329,12 +329,12 @@ fn desktop_tools() -> Vec<Tool> {
         keyed,
         make(
             "transform_tool_result",
-            r#"在本機串接轉換，無須重抄結果。call_id 為目前對話的呼叫 ID 或已存 result_ref。steps 是含 1 至 8 步的 JSON 陣列字串。第一步讀取完整成功結果，後續步驟讀取上一步文字。coalesce 依 pointers（1 至 16 個 JSON Pointer）選首個存在且非 null 的值，保留 JSON 型別。skip_empty=true 也跳過空字串、空陣列和空物件。全缺時預設失敗，可用 default_json 字串指定 JSON 預設值。省略 from 處理整份輸入，指定 array 或 jsonl 則逐列選值，可用 rows_pointer。collect 的 items 指定 1 至 16 項，各用 pointer 取值，依序組成陣列。每項都加不同的 name 則組成物件。從 JSON 字串內再取值可加 json_pointer。collect 的 items 及 project、group_count、dedup 的 fields 每欄可改用 pointers 陣列依序取首個非 null 值，支援 skip_empty 和 default_json，不能與 pointer 混用。項目省略 call_id 時取本步輸入，指定時讀同對話的其他成功結果。例如 [{"op":"collect","items":[{"pointer":"/value"},{"call_id":"second","pointer":"/stdout","json_pointer":"/value"}]}]。範例 [{"op":"select","pointer":"/stdout"},{"op":"json","mode":"compact"},{"op":"sha256"}]。select 以 JSON Pointer 取值，字串自動解引號。slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。regex_values 和 regex_unique 以 pattern、group 字串擷取群組值陣列，後者依首次出現順序去重。regex_frequency 用 pattern、group 字串（0、群組編號或名稱）統計出現次數，回傳 value、count 陣列。regex_csv 依 pattern 群組順序輸出含欄名的 CSV，regex_records 用 pattern 擷取捕獲群組為物件陣列，regex_split 切分為字串陣列，regex_format 用 pattern 和 template 擷取符合內容並以換行串接，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行）。四者都需 pattern，可選 flags（ims）。pluck 以 pointer 從每筆取出單一值為 JSON 陣列，可選 from（array 或 jsonl）與 rows_pointer。lines=true 改為每行一個純量，拒絕內含換行的字串。text_lines 用 mode 指定 asc、desc、unique、duplicates、reverse、trim 或 nonblank。dedup 用 fields（各含 name 與 pointer）依純量欄位組合去重，keep 選 first（預設）或 last，依保留列的原順序輸出完整紀錄，支援 from 與 rows_pointer。group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，distinct_pointer 指定組內純量路徑，另回傳 distinct_count（null 算一種），include_rows 為 true 時另以 rows 陣列保留每組完整原列，支援 from 與 rows_pointer。rank 依 pointer 取數值最高的 limit 筆（1 至 4096），ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。project 從 JSON 陣列逐筆取欄，輸出物件陣列。from 可為 array（預設）或 jsonl，可用 rows_pointer 指定陣列路徑（例如 /data/items），JSONL 會依序合併每行指定的陣列。fields 為 1 到 16 個不重名欄位，例如 [{"name":"作者","pointer":"/user/name"}]。路徑相對於每筆資料，缺欄會失敗。lines 可指定 start、end（行號從 1 起，含首尾）、contains（字面搜尋）、ignore_case、before 和 after（前後各最多 100 行）、numbered（加行號）。json 支援 pretty、compact、validate。text_diff 可用 output 選 patch、added 或 removed。text_diff、json_set（mode 選 union、intersection、difference 或 symmetric-difference）、json_zip（等長陣列逐項配對）、json_concat（依序串接兩份陣列，可接 dedup 去重）或 json_patch（產生 JSON Patch）的 right、text_patch、json_apply（套用操作清單）或 json_merge（合併部分設定）的 patch、table_join 的 lookup 可傳字串、同一步輸入的 {"pointer":"/欄位"} 或同一對話成功結果的 {"call_id":"參照","pointer":"/stdout"}。例如 [{"op":"text_diff","pointer":"/stdout","right":{"call_id":"新版參照","pointer":"/stdout"},"context":3}] 輸出差異文字，text_patch 輸出套用後的新版，指定 "reverse":true 可由新版還原原文。table_join 另填 from、to、lookup_format 和 join 物件（left、right 欄號陣列及 mode）。table_query 用 from、to、query 物件（header、filter、filter_mode、sort、dedup、offset、limit、columns，欄號從 1 開始，filter 和 sort 可各傳 1 到 8 個物件的陣列，filter_mode 為 all 或 any）。table 用 from、to 指定 csv、tsv、json 二維字串陣列或 records 物件陣列，action 為 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left（填滿保留首列欄名）、trim（修剪每格首尾空白）、drop_blank_rows（移除全空列）、drop_blank_columns（移除全空欄）、clean（三項整理）。uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將英數轉半形，fullwidth 將英數轉全形。codec 以 from 和 to 指定 utf8、hex、base64、base64url、base32、base32hex、base58、ascii85、base85、z85、url、form（單一表單欄位）、json-string（含雙引號的 JSON 字串）、xml-text（XML 1.0 文字實體與數字參照）、codepoints（Unicode 碼位）、unicode-escape（UTF-16 跳脫碼）、binary、octal、json-bytes、hex-array、hex-escape、hexdump 或 quoted-printable。輸入與各步上限 256 KiB。回傳 text 和 bytes，只在當次回答保留。禁止讀取憑證金庫。"#,
+            r#"在本機串接轉換，無須重抄結果。call_id 為目前對話的呼叫 ID 或已存 result_ref。steps 是含 1 至 8 步的 JSON 陣列字串。第一步讀取完整成功結果，後續步驟讀取上一步文字。coalesce 依 pointers（1 至 16 個 JSON Pointer）選首個存在且非 null 的值，保留 JSON 型別。skip_empty=true 也跳過空字串、空陣列和空物件。全缺時預設失敗，可用 default_json 字串指定 JSON 預設值。省略 from 處理整份輸入，指定 array 或 jsonl 則逐列選值，可用 rows_pointer。collect 的 items 指定 1 至 16 項，各用 pointer 取值，依序組成陣列。每項都加不同的 name 則組成物件。從 JSON 字串內再取值可加 json_pointer。collect 的 items 及 project、group_count、dedup 的 fields 每欄可改用 pointers 陣列依序取首個非 null 值，支援 skip_empty 和 default_json，不能與 pointer 混用。項目省略 call_id 時取本步輸入，指定時讀同對話的其他成功結果。例如 [{"op":"collect","items":[{"pointer":"/value"},{"call_id":"second","pointer":"/stdout","json_pointer":"/value"}]}]。範例 [{"op":"select","pointer":"/stdout"},{"op":"json","mode":"compact"},{"op":"sha256"}]。select 以 JSON Pointer 取值，字串自動解引號。slice 指定 limit 筆數，offset 從 0 起算，負數從尾端算。from 選 array（預設，可加 pointer）、jsonl、lines 或 text（Unicode 碼點）。前兩者輸出 JSON 陣列。regex_values 和 regex_unique 以 pattern、group 字串擷取群組值陣列，後者依首次出現順序去重。regex_frequency 用 pattern、group 字串（0、群組編號或名稱）統計出現次數，回傳 value、count 陣列。regex_csv 依 pattern 群組順序輸出含欄名的 CSV，regex_records 用 pattern 擷取捕獲群組為物件陣列，regex_split 切分為字串陣列，regex_format 用 pattern 和 template 擷取符合內容並以換行串接，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行），before_context 和 after_context 分別覆寫前文與後文行數（各 0 至 20）。四者都需 pattern，可選 flags（imsl，l 以純文字搜尋和取代）。pluck 以 pointer 從每筆取出單一值為 JSON 陣列，可選 from（array 或 jsonl）與 rows_pointer。lines=true 改為每行一個純量，拒絕內含換行的字串。text_lines 用 mode 指定 asc、desc、unique、duplicates、reverse、trim 或 nonblank。dedup 用 fields（各含 name 與 pointer）依純量欄位組合去重，keep 選 first（預設）或 last，依保留列的原順序輸出完整紀錄，支援 from 與 rows_pointer。group_count 用 fields（各含 name 與 pointer）依純量欄位組合計數，輸出欄位與 count，stats_pointer 指定數值路徑，另回傳 stats（count、non_numeric、min、max、mean，非數值不轉型，缺欄報錯），distinct_pointer 指定組內純量路徑，另回傳 distinct_count（null 算一種），include_rows 為 true 時另以 rows 陣列保留每組完整原列，支援 from 與 rows_pointer。rank 依 pointer 取數值最高的 limit 筆（1 至 4096），選填 group_pointer 按純量分組各取 limit 筆，依組別首次出現順序平鋪，合計最多 4096 筆，ascending 為 true 改取最低，text 為 true 按文字排序。同分保留原順序，支援 from 與 rows_pointer。filter 以 pointer 指定每列欄位，value 一律填字串。test 選文字 eq、ne、contains、starts_with、ends_with 或十進位 num_eq、num_ne、gt、gte、lt、lte。支援 from（array 或 jsonl）與 rows_pointer，缺欄失敗。project 從 JSON 陣列逐筆取欄，輸出物件陣列。from 可為 array（預設）或 jsonl，可用 rows_pointer 指定陣列路徑（例如 /data/items），JSONL 會依序合併每行指定的陣列。fields 為 1 到 16 個不重名欄位，例如 [{"name":"作者","pointer":"/user/name"}]。路徑相對於每筆資料，缺欄會失敗。lines 可指定 start、end（行號從 1 起，含首尾）、contains（字面搜尋）、ignore_case、before 和 after（前後各最多 100 行）、numbered（加行號）。json 支援 pretty、compact、validate。text_diff 可用 output 選 patch、added 或 removed。text_diff、json_set（mode 選 union、intersection、difference 或 symmetric-difference）、json_zip（等長陣列逐項配對）、json_concat（依序串接兩份陣列，可接 dedup 去重）或 json_patch（產生 JSON Patch）的 right、text_patch、json_apply（套用操作清單）或 json_merge（合併部分設定）的 patch、table_join 的 lookup 可傳字串、同一步輸入的 {"pointer":"/欄位"} 或同一對話成功結果的 {"call_id":"參照","pointer":"/stdout"}。例如 [{"op":"text_diff","pointer":"/stdout","right":{"call_id":"新版參照","pointer":"/stdout"},"context":3}] 輸出差異文字，text_patch 輸出套用後的新版，指定 "reverse":true 可由新版還原原文。table_join 另填 from、to、lookup_format 和 join 物件（left、right 欄號陣列及 mode）。table_query 用 from、to、query 物件（header、filter、filter_mode、sort、dedup、offset、limit、columns，欄號從 1 開始，filter 和 sort 可各傳 1 到 8 個物件的陣列，filter_mode 為 all 或 any）。table 用 from、to 指定 csv、tsv、json 二維字串陣列或 records 物件陣列，action 為 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left（填滿保留首列欄名）、trim（修剪每格首尾空白）、drop_blank_rows（移除全空列）、drop_blank_columns（移除全空欄）、clean（三項整理）。uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將英數轉半形，fullwidth 將英數轉全形。codec 以 from 和 to 指定 utf8、hex、base64、base64url、base32、base32hex、base58、ascii85、base85、z85、url、form（單一表單欄位）、json-string（含雙引號的 JSON 字串）、xml-text（XML 1.0 文字實體與數字參照）、codepoints（Unicode 碼位）、unicode-escape（UTF-16 跳脫碼）、binary、octal、json-bytes、hex-array、hex-escape、hexdump、mime-subject 或 quoted-printable。輸入與各步上限 256 KiB。回傳 text 和 bytes，只在當次回答保留。禁止讀取憑證金庫。"#,
             &["call_id", "steps"],
         ),
         make(
             "list_tool_results",
-            "List tool results in this conversation, newest first. Prefix a scoped cursor with unresolved: to show only operations still needing review after retries, e.g. unresolved:turn:0, unresolved:latest:summary, unresolved:failed:question:3:0. Verify unknown outcomes before repeating actions. 統計時把游標最後的 0 改為 summary，例如 failed:latest:summary。回傳全部符合紀錄的狀態次數、已計時筆數、累計和最長耗時，以及次數最多的 12 種工具。 Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Use turn:0 for this question across the current and any resumed attempts, current:0 for only this answer, interrupted:0 for the preceding unanswered requests, latest:0 for the latest saved question, question:MESSAGE_INDEX:0 for a saved message (indices start at 1), or 0 for all saved results. Prefix the cursor with returned:, state_verified:, failed:, outcome_unknown:, or not_dispatched: to filter by state. Use next_cursor unchanged to continue below the last result, or restart from the first page to see newer results. Use result_ref with read_tool_result. requested_target identifies a file or app specified when the tool was called. Confirmed AgenticFS writes include file_path and file_bytes. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations support only the current answer.",
+            "List tool results in this conversation, newest first. Prefix a scoped cursor with unresolved: to show only operations still needing review after retries, e.g. unresolved:turn:0, unresolved:latest:summary, unresolved:failed:question:3:0. Use recovered:latest:0 or recovered:turn:summary for the replies that resolved earlier problems and have no outstanding failure. Verify unknown outcomes before repeating actions. 統計時把游標最後的 0 改為 summary，例如 failed:latest:summary。回傳全部符合紀錄的狀態次數、已計時筆數、累計和最長耗時，以及次數最多的 12 種工具。 Supply an exact tool name, a full tool ID such as cli.ip_route, or an empty string for all tools. Use turn:0 for this question across the current and any resumed attempts, current:0 for only this answer, interrupted:0 for the preceding unanswered requests, latest:0 for the latest saved question, question:MESSAGE_INDEX:0 for a saved message (indices start at 1), or 0 for all saved results. Prefix the cursor with returned:, state_verified:, failed:, outcome_unknown:, or not_dispatched: to filter by state. Use next_cursor unchanged to continue below the last result, or restart from the first page to see newer results. Use result_ref with read_tool_result. requested_target identifies a file or app specified when the tool was called. Confirmed AgenticFS writes include file_path and file_bytes. A not_dispatched call never ran. An outcome_unknown call may have run. Temporary conversations support only the current answer.",
             &["tool", "cursor"],
         ),
         make(
@@ -1545,7 +1545,7 @@ impl<'a> Agent<'a> {
             || self.revealed.contains(&tool.id())
     }
     fn reveal(&mut self, query: &str, limit: usize) -> Vec<&'a Tool> {
-        self.reveal_tasks(query, limit, &mut retrieval::TaskOffsets::default())
+        self.reveal_tasks(&retrieval::query_width(query), limit, &mut retrieval::TaskOffsets::default())
     }
     fn reveal_tasks(&mut self, query: &str, limit: usize, tasks: &mut retrieval::TaskOffsets) -> Vec<&'a Tool> {
         let mut available = cli::Availability::default();
@@ -1555,6 +1555,19 @@ impl<'a> Agent<'a> {
     }
     fn discover(&mut self, query: &str) -> Value {
         let mut tasks = retrieval::TaskOffsets::default();
+        let normalized = retrieval::query_width(query);
+        let (brief, query) = retrieval::brief_query(&normalized);
+        if brief {
+            let mut page = retrieval::matches_with_tasks(
+                &self.tools, query, 0, 7, &mut cli::Availability::default(), &mut tasks,
+            );
+            let next = (page.len() > 6).then_some(6);
+            page.truncate(6);
+            return tasks.attach(json!({
+                "matches": page.into_iter().map(retrieval::signature).collect::<Vec<_>>(),
+                "next_offset": next
+            }));
+        }
         let found = self.reveal_tasks(query, 6, &mut tasks);
         if !found.is_empty() {
             return tasks.attach(json!({"matches": found.iter().map(|t| t.lookup_schema()).collect::<Vec<_>>()}));
@@ -1571,15 +1584,12 @@ impl<'a> Agent<'a> {
         let offset = retrieval::catalog_offset(offset).context("invalid_tool_catalog_offset")?;
         let mut tasks = retrieval::TaskOffsets::default();
         let mut page = retrieval::matches_with_tasks(
-            &self.tools, query, offset, PAGE_SIZE + 1, &mut cli::Availability::default(), &mut tasks,
+            &self.tools, retrieval::brief_query(&retrieval::query_width(query)).1, offset, PAGE_SIZE + 1, &mut cli::Availability::default(), &mut tasks,
         );
         let more = page.len() > PAGE_SIZE;
         page.truncate(PAGE_SIZE);
-        Ok(tasks.attach(json!({
-            "query": query,
-            "tools": page.iter().map(|tool| format!("{}.{}", tool.namespace, tool.name())).collect::<Vec<_>>(),
-            "next_offset": more.then(|| offset + page.len())
-        })))
+        let next = more.then(|| offset + page.len());
+        Ok(tasks.attach(retrieval::browse_page(query, &page, next)))
     }
     fn model_tools(&self) -> Vec<&'a Tool> {
         let mut available = cli::Availability::default();
@@ -1670,7 +1680,7 @@ impl<'a> Agent<'a> {
             }))
         };
         let mut entries: Vec<_> = pending.iter()
-            .map(tool_outcome::Unresolved::receipt)
+            .map(tool_outcome::ReviewEntry::receipt)
             .filter_map(receipt)
             .take(RESUMED_RECEIPTS)
             .collect();
@@ -1931,8 +1941,11 @@ impl<'a> Agent<'a> {
     }
 
     fn filtered_tool_history(&self, tool: &str, cursor: &str, filter: Option<HistorySearch<'_>>) -> Result<Value> {
-        let review = cursor.strip_prefix("unresolved:");
-        let range = review.unwrap_or(cursor);
+        let (review, range) = match cursor.split_once(':') {
+            Some(("unresolved", rest)) => (Some(tool_outcome::Review::Unresolved), rest),
+            Some(("recovered", rest)) => (Some(tool_outcome::Review::Recovered), rest),
+            _ => (None, cursor),
+        };
         let (state, range) = range
             .split_once(':')
             .and_then(|(prefix, rest)| {
@@ -1940,7 +1953,7 @@ impl<'a> Agent<'a> {
             })
             .map_or((None, range), |(state, rest)| (Some(state), rest));
         let (scope, position) = range.rsplit_once(':').unwrap_or(("", range));
-        ensure!(review.is_none() || !scope.is_empty(), "待處理紀錄請指定 turn、current、latest、interrupted 或 question 範圍");
+        ensure!(review.is_none() || !scope.is_empty(), "重試紀錄請指定 turn、current、latest、interrupted 或 question 範圍");
         let anchor = position.strip_prefix('@');
         let stats = position == "stats";
         ensure!(!stats || matches!(&filter, Some(HistorySearch::Field(_))), "數值統計須指定 JSON 欄位");
@@ -1991,7 +2004,8 @@ impl<'a> Agent<'a> {
                     None => tool.is_empty() || entry.name.eq_ignore_ascii_case(tool),
                 }
         };
-        let remaining = review.map(|_| tool_outcome::review_filter(
+        let remaining = review.map(|mode| tool_outcome::review_filter(
+            mode,
             saved.iter().chain(pending).filter(|entry| matches_scope(entry))
         ));
         let matches_entry = |entry: &Observation| {
@@ -2233,7 +2247,7 @@ impl<'a> Agent<'a> {
             .send(if self.temporary.is_some() { b'_' } else { 0x1d }, "")
     }
 
-    fn unresolved_tools(&self, history: &[Value]) -> Vec<tool_outcome::Unresolved<'_>> {
+    fn unresolved_tools(&self, history: &[Value]) -> Vec<tool_outcome::ReviewEntry<'_>> {
         let current = history.iter().filter_map(|item| {
             if item["type"] != "function_call_output" {
                 return None;
@@ -2853,7 +2867,7 @@ impl<'a> Agent<'a> {
                 Some(("desktop_window", "請用 desktop_window_geometry 核對位置，確認前不要重送。")),
             "desktop_mail_compose" => Some(("desktop_mail", "請先核對郵件視窗，不要自動重送。此操作不會寄信。")),
             "desktop_add_alarm" | "desktop_edit_alarm" | "desktop_control_alarm" => Some(("desktop_alarm", "請用 desktop_alarms 核對編號、排程及響鈴狀態，未確認前勿重送。")),
-            "file_focus_tab" | "file_place_tab" | "file_duplicate_tab" => Some(("file_tab","請用 file_manager_tabs 核對分頁 ID、位置與選中狀態，未確認前勿重送。")),
+            "file_focus_tab" | "file_place_tab" | "file_duplicate_tab" | "file_close_tab" | "file_reopen_tab" => Some(("file_tab","請用 file_manager_tabs 核對分頁 ID、位置與選中狀態，未確認前勿重送。")),
             "terminal_focus_tab" => Some(("terminal_tab", "請用 terminal_tabs 核對 active 與 active_pane，未確認前勿重送。")),
             "desktop_control_screen_saver" => Some(("screen_saver", "請用 screen_saver 核對螢幕保護、播放場景與桌布，未確認前勿重送。")),
             "desktop_control_focus_timer" => Some(("desktop_focus_timer", "請用 desktop_focus_timer 核對番茄鐘狀態，未確認前勿重送。")),
@@ -3234,7 +3248,7 @@ impl<'a> Agent<'a> {
                 "desktop_set_widget" | "desktop_place_widget" | "desktop_set_onscreen_keyboard" | "desktop_set_input_method" |
                 "desktop_create_workspace" | "desktop_open_background" | "desktop_open_group" | "desktop_switch_workspace" | "desktop_close_workspace" |
                 "desktop_move_window" | "desktop_window_action" | "desktop_place_window" | "desktop_arrange_group" | "desktop_pair_windows" | "desktop_pair_ratio" | "desktop_split_windows" |
-                "desktop_mail_compose" | "android_open" | "host_file_present" | "host_file_open_at" | "terminal_place_tab" | "terminal_focus_tab" | "file_focus_tab" | "file_place_tab" | "file_duplicate_tab" |
+                "desktop_mail_compose" | "android_open" | "host_file_present" | "host_file_open_at" | "terminal_place_tab" | "terminal_focus_tab" | "file_focus_tab" | "file_place_tab" | "file_duplicate_tab" | "file_close_tab" | "file_reopen_tab" |
                 "media_set_modes" | "media_set_visual" | "media_set_speed" | "media_seek" | "media_seek_percent" | "media_set_playback" | "media_set_volume" | "media_set_fullscreen"
             )));
             if desktop_change.is_none() && (desktop_request || !matches!(tool, Some(("cli", _)))) {
@@ -4168,6 +4182,8 @@ mod tests {
                               ("desktop_timer_group","desktop_timers"),
                               ("desktop_control_timer","desktop_timers"),
                               ("file_duplicate_tab","file_manager_tabs"),
+                              ("file_close_tab","file_manager_tabs"),
+                              ("file_reopen_tab","file_manager_tabs"),
                               ("file_focus_tab","file_manager_tabs"),
                               ("file_place_tab","file_manager_tabs"),
                               ("desktop_set_input_method","desktop_language_settings"),
@@ -4695,23 +4711,33 @@ mod tests {
             arguments:format!("cli {}", json!({"id":i})), result:result.to_string(),
             guest_outcome:None, duration_ms:None, recorded_at_ms:None, not_dispatched:false,
         };
-        store.append_observations((0..14).map(|i|record(&first.run,i,json!({"error":"failed"}))))?;
+        store.append_observations((0..26).map(|i|record(&first.run,i,json!({"error":"failed"}))))?;
         store.recover_reply()?;
         let resumed=store.begin_reply_resume(&thread,&first.run)?.unwrap();
-        store.append_observations([record(&resumed.run,0,json!({"ok":true}))])?;
+        store.append_observations((13..26).map(|i|record(&resumed.run,i,json!({"ok":true}))))?;
         store.finish_reply(resumed,"完成".into())?;
         let (host,_peer)=UnixStream::pair()?;
         let mut wire=Wire::new(host)?;
         let agent=Agent::new(&mut store,&mut wire,&Value::Null,&[]);
         assert!(agent.tool_history("", "unresolved:0").is_err());
-        assert_eq!(agent.tool_history("", "failed:latest:summary")?["total"],14);
+        assert!(agent.tool_history("", "recovered:0").is_err());
+        assert_eq!(agent.tool_history("", "recovered:latest:summary")?["total"],13);
+        let fixed = agent.tool_history("cli.probe","recovered:returned:question:1:0")?;
+        assert!(fixed["entries"][0]["result_ref"].as_str().unwrap().ends_with(":call-25"));
+        let next = fixed["next_cursor"].as_str().context("恢復紀錄缺少分頁")?;
+        assert!(next.starts_with("recovered:returned:question:1:@"));
+        let tail = agent.tool_history("cli.probe", next)?;
+        assert_eq!(tail["entries"].as_array().unwrap().len(),1);
+        assert!(tail["entries"][0]["result_ref"].as_str().unwrap().ends_with(":call-13"));
+        assert!(tail["next_cursor"].is_null());
+        assert_eq!(agent.tool_history("", "failed:latest:summary")?["total"],26);
         assert_eq!(agent.tool_history("", "unresolved:latest:summary")?["total"],13);
         let first_page=agent.tool_history("cli.probe","unresolved:failed:question:1:0")?;
         let cursor=first_page["next_cursor"].as_str().context("缺少分頁")?;
         assert!(cursor.starts_with("unresolved:failed:question:1:@"));
         let last=agent.tool_history("cli.probe",cursor)?;
         assert_eq!(last["entries"].as_array().unwrap().len(),1);
-        assert!(last["entries"][0]["result_ref"].as_str().unwrap().ends_with(":call-1"));
+        assert!(last["entries"][0]["result_ref"].as_str().unwrap().ends_with(":call-0"));
         assert!(last["next_cursor"].is_null());
         Ok(())
     }
@@ -8050,10 +8076,32 @@ mod tests {
         let mut wire = Wire::new(socket)?;
         let kernel = kernel_tools("sample_a\tpath\t檔案\nsample_b\tcontent\t文字\n")?;
         let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &kernel);
+        let first = "first:system:name:sample_*|system.sample_a|cli.text_stats";
+        let compact = agent.discover(&format!("brief:{first}"));
+        assert_eq!(compact["task_offsets"], json!([0, 0, 1]));
+        assert_eq!(agent.discover("ｂｒｉｅｆ：ｆｉｒｓｔ：system：name：sample＿＊｜system．sample＿a｜cli．text＿stats"), compact);
+        assert_eq!(compact["matches"].as_array().unwrap().len(), 2);
+        assert!(agent.revealed.is_empty());
+        assert_eq!(retrieval::tool_catalog_frame(&format!("m\t4\t{first}"), &kernel, false).unwrap(),
+                   "c\t4\t2\t0\t112\nsystem.sample_a\ncli.text_stats\n");
         let query = String::from("multi:system:param:path|cli.text_stats|system.sample_a");
+        let preview = agent.discover(&format!("brief:{query}"));
+        assert_eq!(preview["task_offsets"], json!([0, 1, 0]));
+        assert_eq!(preview["matches"][0], json!({"id":"system.sample_a","params":["path"]}));
+        assert!(!agent.revealed(&kernel[0]));
+        assert_eq!(agent.discover("brief:cli:")["next_offset"], 6);
+        let continuation = agent.browse_tools("brief:system:name:sample_*", "1")?;
+        assert_eq!(continuation["tools"], json!(["system.sample_b"]));
+        let wide = agent.browse_tools("brief：system：name：sample＿＊", "1")?;
+        assert_eq!(wide["query"], "brief：system：name：sample＿＊");
+        assert_eq!(wide["tools"], continuation["tools"]);
+        assert_eq!(wide["params"], continuation["params"]);
+        assert_eq!(continuation["params"], json!([["content"]]));
+        assert!(agent.browse_tools("system:name:sample_*", "1")?.get("params").is_none());
+        assert!(agent.revealed.is_empty());
         let page = retrieval::tool_catalog_frame(&format!("c\t1\t{query}"), &kernel, false).unwrap();
         assert_eq!(page, "c\t1\t2\t0\nsystem.sample_a\ncli.text_stats\n");
-        let hits = agent.reveal("（１）system:param:path\n（２）cli.text_stats\n（３）system.sample_a", 6);
+        let hits = agent.reveal("（１）system：param：path\n（２）cli．text＿stats\n（３）system.sample_a", 6);
         assert_eq!(hits.iter().map(|t| t.name()).collect::<Vec<_>>(), ["sample_a", "text_stats"]);
         assert!(hits.iter().all(|t| agent.revealed(t)));
         assert!(!agent.revealed(&kernel[1]));
@@ -8280,6 +8328,12 @@ mod tests {
             {"op":"pluck","pointer":"/id"}
         ]))?;
         assert_eq!(combined["text"], "[1,2,1,2,1]");
+        let grouped = transform("rank-per-id", "history:snapshots:valid", json!([
+            {"op":"select","pointer":"/stdout"},
+            {"op":"rank","rows_pointer":"/events","group_pointer":"/id","pointer":"/id","limit":1}
+        ]))?;
+        assert_eq!(serde_json::from_str::<Value>(grouped["text"].as_str().unwrap())?,
+            json!([{"id":1,"v":"old"},{"id":2}]));
         let ranked = transform("rank-id", "history:snapshots:valid", json!([
             {"op":"select","pointer":"/stdout"},
             {"op":"rank","rows_pointer":"/rows","pointer":"/id","limit":1},

@@ -82,10 +82,13 @@ fn requested(query: &str) -> Vec<(&'static str, Value)> {
         "sharing status", "is sharing", "sharing enabled", "connection status", "is yourdesk sharing",
         "共有状態", "共有中", "接続状態", "공유 상태", "공유 중", "연결 상태",
     ]);
-    let storage = has(&[
+    let cache = has(&["暫存快取", "記憶體磁碟", "ram disk", "ramdisk", "ラムディスク", "램디스크"]);
+    let disks = ["記憶體磁碟", "ram disk", "ramdisk", "ラムディスク", "램디스크"]
+        .iter().fold(q.clone(), |text, name| text.replace(name, ""));
+    let storage = [
         "磁碟", "硬碟", "儲存空間", "檔案系統", "disk", "drive space", "storage space",
         "ディスク", "ストレージ", "디스크", "저장 공간",
-    ]) && has(&[
+    ].iter().any(|name| disks.contains(name)) && has(&[
         "可用", "剩", "還有", "使用率", "用了多少", "用量", "available", "free", "remaining",
         "disk usage", "空き", "남은", "사용량",
     ]);
@@ -103,7 +106,7 @@ fn requested(query: &str) -> Vec<(&'static str, Value)> {
         "network traffic", "upload speed", "download speed", "ネットワーク転送速度", "通信速度",
         "네트워크 처리량", "업로드 속도", "다운로드 속도",
     ]);
-    let resource_question = (sharing || storage || health || power || rates)
+    let resource_question = (cache || sharing || storage || health || power || rates)
         && (has(&["查詢", "查看", "檢查", "多少", "顯示", "show me", "check ", "how much",
                   "my ", "this device", "教えて", "確認", "알려", "확인"])
             || (has(&["?", "？"]) && !q.trim_start().starts_with("what is ")));
@@ -170,7 +173,7 @@ fn requested(query: &str) -> Vec<(&'static str, Value)> {
     // VRAM 與 VIDEO RAM 不是主記憶體。混合問題仍要保留獨立的 RAM 讀值。
     let ram = q.replace("video ram", " ").replace("gpu ram", " ")
         .split(|c: char| !c.is_ascii_alphabetic()).any(|w| w == "ram");
-    if ram || has(&[
+    if ram || cache || has(&[
         "大頁面", "巨大頁面", "huge pages", "hugepages", "hugetlb",
         "巨大ページ", "ヒュージページ", "대용량 페이지", "휴지 페이지",
         "活動頁面",
@@ -303,7 +306,7 @@ fn station_measurements_select_current_host_only() {
             [("cpu_activity", json!({"cursor":"0","mode":"sample"}))]
         );
     }
-    for query in ["本機匿名大頁面用量", "current HugeTLB pool", "この巨大ページの使用量", "현재 대용량 페이지 사용량"] {
+    for query in ["暫存快取還剩多少", "current RAM disk usage", "目前記憶體磁碟用量", "本機匿名大頁面用量", "current HugeTLB pool", "この巨大ページの使用量", "현재 대용량 페이지 사용량"] {
         assert_eq!(requested(query), [("memory_status", json!({}))]);
     }
     assert_eq!(requested("目前非活動頁面用量"), [("memory_status", json!({}))]);

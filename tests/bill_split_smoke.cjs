@@ -120,7 +120,40 @@ for(const invalid of [{beneficiary:" "},{beneficiary:"D"},{payer:"D"},{amount:"0
  const input=JSON.stringify({...JSON.parse(request),expenses:[{...expenses[0],...invalid}]});
  assert.equal(require("node:child_process").spawnSync(process.argv[2],["--split-bill",input]).status,1);
 }
-for(const [payload,expected] of [[routed,through],[assigned,direct],[individual,individualResult],[receipts,recorded],[receiptsPaid,paidResult],[sponsored,sponsoredResult],[weighted,byItem],[partial,remaining],[request,bill],[mixed,detailed],[reduced,optimized],[grouped,split]])for(const deferred of [false,true]){
+const statementCases=[];
+for(const raw of [partial,routed,reduced,weighted,assigned,receiptsPaid]){
+ const input=JSON.parse(raw),all=JSON.parse(run(["--split-bill"],raw));
+ for(const person of all.people){
+   const involved=entry=>entry.from===person.name||entry.to===person.name;
+   const expected={person,payments:(all.payments||[]).filter(involved),transfers:all.transfers.filter(involved)};
+   const payload=JSON.stringify({...input,statement_for:" "+person.name+" "});
+   assert.deepEqual(JSON.parse(run(["--split-bill"],payload)),expected);
+   if(person.name==="B")statementCases.push([payload,expected]);
+ }
+}
+const viaZero=route({statement_for:"A",people:["A","B","C"].map((name,i)=>({name,paid:["1","2","0"][i]}))});
+assert.equal(viaZero.person.balance,"0");
+assert.equal(viaZero.transfers.length,2);
+for(const statement_for of ["","   ","Missing",123]){
+ const invalid=JSON.stringify({...JSON.parse(request),statement_for});
+ assert.equal(require("node:child_process").spawnSync(process.argv[2],["--split-bill",invalid]).status,1);
+}
+const tableRequest=JSON.stringify({...JSON.parse(grouped),include_tsv:true});
+const withTable=JSON.parse(run(["--split-bill"],tableRequest));
+const body=withTable.tsv.split("\n").slice(1);
+assert.deepEqual(body,split.people.map(p=>["'"+p.name,p.shares,p.paid,p.personal,p.grouped,p.shared,p.owed,"0.00",p.balance].join("\t")));
+assert(!("tsv" in split)&&!("ledger_tsv" in split));
+const ledgerHeader="from\tto\tpaid\tpending";
+assert.deepEqual(withTable.ledger_tsv.split("\n"),[ledgerHeader,...split.transfers.map(t=>"'"+t.from+"\t'"+t.to+"\t0.00\t"+t.amount)]);
+const ledgerRequest=JSON.stringify({decimals:0,include_tsv:true,statement_for:"甲",
+ people:[{name:"甲",paid:"100"},{name:"乙",paid:"0"},{name:"丙",paid:"200"}],
+ payments:[{from:"乙",to:"丙",amount:"10"},{from:"乙",to:"甲",amount:"20"}]});
+const ledgerResult=JSON.parse(run(["--split-bill"],ledgerRequest));
+assert.equal(ledgerResult.ledger_tsv,ledgerHeader+"\n'乙\t'甲\t20\t0\n'甲\t'丙\t0\t20");
+const personalRequest=JSON.stringify({...JSON.parse(reduced),statement_for:"A",include_tsv:true});
+const personalTable=JSON.parse(run(["--split-bill"],personalRequest));
+assert.deepEqual(personalTable.tsv.split("\n").slice(1),["'A\t1\t13\t0\t0\t10\t10\t0\t3"]);
+for(const [payload,expected] of [...statementCases,[ledgerRequest,ledgerResult],[tableRequest,withTable],[personalRequest,personalTable],[routed,through],[assigned,direct],[individual,individualResult],[receipts,recorded],[receiptsPaid,paidResult],[sponsored,sponsoredResult],[weighted,byItem],[partial,remaining],[request,bill],[mixed,detailed],[reduced,optimized],[grouped,split]])for(const deferred of [false,true]){
  const params={name:"split_bill",arguments:{request:payload}};
  const msgs=[{method:"initialize",id:1,params:{protocolVersion:"2025-11-25"}},{method:"notifications/initialized"},{method:"tools/call",id:2,params:deferred?{name:"agenticos.call",arguments:params}:params}];
  const result=run(["--mcp","--allow","split_bill",...(deferred?["--defer-tools"]:[])],msgs.map(m=>JSON.stringify({jsonrpc:"2.0",...m})).join("\n")+"\n");
@@ -147,7 +180,7 @@ for(const [payload,expected] of [[routed,through],[assigned,direct],[individual,
    const box=p.locator("#expenses fieldset").last();
    await box.locator("input").first().fill(r.name);
    await box.locator(".payer").selectOption({label:r.payer});
-   await box.locator("input").last().fill(r.amount);
+   await box.locator("input").nth(1).fill(r.amount);
  }
  assert.equal(await p.textContent("#total"),recorded.total);
  assert.deepEqual(await p.locator(".transfer strong").allTextContents(),recorded.transfers.map(r=>r.amount));
@@ -155,6 +188,15 @@ for(const [payload,expected] of [[routed,through],[assigned,direct],[individual,
  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  const beneficiary=p.locator("#expenses .beneficiary").first();
  await beneficiary.selectOption({label:"B"});
+ const refund=p.locator("#expenses .refund").first();
+ await refund.fill("1.01");
+ assert(await p.isHidden("#result"));
+ await refund.fill("0.57");
+ const net=JSON.parse(directRequest());
+ function directRequest(){return run(["--split-bill"],JSON.stringify({...JSON.parse(request),expenses:[{...expenses[0],beneficiary:"B",refund:"0.57"},...expenses.slice(1)]}));}
+ assert.equal(await p.textContent("#total"),net.total);
+ assert.deepEqual(await p.locator(".transfer strong").allTextContents(),net.transfers.map(r=>r.amount));
+ await refund.fill("");
  assert.deepEqual(await p.locator(".transfer strong").allTextContents(),direct.transfers.map(r=>r.amount));
  assert((await p.textContent("#shared")).includes(direct.shared));
  await inputs.nth(3).fill("Bee");
@@ -201,6 +243,13 @@ for(const [payload,expected] of [[routed,through],[assigned,direct],[individual,
  assert.deepEqual(await p.locator(".transfer strong").allTextContents(),split.transfers.map(x=>x.amount));
  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  await p.evaluate(()=>{Object.defineProperty(window,"webkit",{configurable:true,value:{messageHandlers:{documentEditor:{postMessage(text){window.reportText=text;return "OK";}}}}});});
+ await p.click("#copyTable");
+ const copiedTable=await p.evaluate(()=>window.reportText.split("\n"));
+ assert.equal(copiedTable[0],"clip");
+ assert.equal(copiedTable[1].split("\t").length,9);
+ assert.deepEqual(copiedTable.slice(2),body);
+ await p.click("#copyLedger");
+ assert.deepEqual(await p.evaluate(()=>window.reportText.split("\n").slice(2)),withTable.ledger_tsv.split("\n").slice(1));
  await p.click("#copy");
  assert((await p.evaluate(()=>window.reportText)).includes("飲料\t1.01\tA, B"));
  const units=p.locator(".members").first().locator(".units");
@@ -241,17 +290,39 @@ for(const [payload,expected] of [[routed,through],[assigned,direct],[individual,
  assert.deepEqual(await p.locator(".transfer strong").allTextContents(),optimized.transfers.map(x=>x.amount));
  assert((await p.textContent("#saving")).endsWith("3 → 2"));
  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await p.selectOption("#statement",{label:"A"});
+ assert.equal(await p.locator("#breakdown .line").count(),2);
+ assert.deepEqual(await p.locator(".transfer span").allTextContents(),["D → A"]);
+ assert(await p.isHidden("#saving"));
+ await p.click("#copy");
+ const one=await p.evaluate(()=>window.reportText);
+ await p.click("#copyTable");
+ assert.deepEqual(await p.evaluate(()=>window.reportText.split("\n").slice(2)),personalTable.tsv.split("\n").slice(1));
+ await p.click("#copyLedger");
+ assert.deepEqual(await p.evaluate(()=>window.reportText.split("\n").slice(2)),["'D\t'A\t0\t3"]);
+ assert(one.includes("D → A 3")&&!one.includes("C → B")&&!one.includes("3 → 2"));
  await p.selectOption("#strategy",{index:2});
  assert.deepEqual(await p.locator(".transfer span").allTextContents(),through.transfers.map(x=>x.from+" → "+x.to));
  assert.deepEqual(await p.locator(".transfer strong").allTextContents(),through.transfers.map(x=>x.amount));
  assert(await p.isHidden("#saving"));
  await inputs.nth(0).fill("甲".repeat(32));
  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ assert.equal(await p.locator("#statement option:checked").textContent(),"甲".repeat(32));
  assert((await p.locator("#strategy option:checked").textContent()).endsWith("甲".repeat(32)));
  await inputs.nth(0).fill("A");
  await p.locator(".transfer button").first().click();
  assert.deepEqual(await p.locator(".transfer span").allTextContents(),["D → A","A → B"]);
+ await p.selectOption("#statement",{label:"C"});
+ assert.equal(await p.locator(".transfer").count(),0);
+ assert((await p.textContent("#history")).includes("C → A"));
+ await p.click("#copy");
+ const settled=await p.evaluate(()=>window.reportText);
+ await p.click("#copyLedger");
+ assert.deepEqual(await p.evaluate(()=>window.reportText.split("\n").slice(2)),["'C\t'A\t7\t0"]);
+ assert(settled.includes("C → A")&&!settled.includes("A → B")&&!settled.includes("D → A"));
+ await p.selectOption("#statement",{label:"A"});
  await p.locator("#people button").first().click();
+ assert.equal(await p.inputValue("#statement"),"");
  assert.equal(await p.inputValue("#strategy"),"ordered");
  await p.click("#reset");assert.equal(await p.inputValue("#strategy"),"ordered");
  await p.click("#add");await p.click("#addGroup");
@@ -274,7 +345,7 @@ for(const [payload,expected] of [[routed,through],[assigned,direct],[individual,
  await p.click("#add");
  await p.click("#addExpense");
  await p.locator("#expenses input").first().fill("Coffee");
- await p.locator("#expenses input").last().fill("5");
+ await p.locator("#expenses input").nth(1).fill("5");
  await p.selectOption("#expenses .payer",{index:1});
  await beneficiary.selectOption({index:2});
  assert(await p.isVisible("#result"));

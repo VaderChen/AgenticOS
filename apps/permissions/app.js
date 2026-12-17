@@ -34,7 +34,93 @@
     });
     return n;
   }
+  const [custom,removed]=({
+    zh:["目前選擇","移除位元"],en:["Selected","Bits removed"],
+    ja:["選択中","除外ビット"],ko:["선택한 권한","제거된 비트"]
+  })[lang]||["Selected","Bits removed"];
+  $("custom").textContent=custom;
+  const [label,remember,clear,added,lost,same,invalid]=({
+    zh:"比較基準|使用目前權限|清除|新增|移除|權限相同|請輸入八進位或權限符號",
+    en:"Compare against|Use current mode|Clear|Added|Removed|No changes|Enter octal or symbolic permissions",
+    ja:"比較元|現在の権限を使用|クリア|追加|削除|変更なし|8進数または権限記号を入力してください",
+    ko:"비교 기준|현재 권한 사용|지우기|추가|제거|변경 없음|8진수 또는 권한 기호를 입력하세요"
+  }[lang]||"Compare against|Use current mode|Clear|Added|Removed|No changes|Enter octal or symbolic permissions").split("|");
+  const base=$("baseline"),diff=$("diff");
+  $("baseline-label").textContent=label;
+  $("remember").textContent=remember;
+  $("clear-base").textContent=clear;
+  let selected=null;
+  function compare(){
+    const s=base.value.trim(),before=/^[0-7]{3,4}$/.test(s)?parseInt(s,8):parse(s);
+    $("remember").disabled=selected===null;
+    $("clear-base").disabled=!base.value;
+    base.setAttribute("aria-invalid",String(!!s && before===null));
+    diff.replaceChildren();
+    if(!s)return;
+    if(before===null){diff.textContent=invalid;return;}
+    if(selected===null)return;
+    if(selected===before){diff.textContent=same;return;}
+    for(const [name,bits] of [[added,selected&~before],[lost,before&~selected]]){
+      if(!bits)continue;
+      const line=document.createElement("div"),detail=document.createElement("small");
+      line.textContent=name+" · "+oct(bits)+"  "+symbols(bits);
+      detail.textContent=boxes.filter(([,bit])=>bits&bit).map(([box])=>box.getAttribute("aria-label")).join(" · ");
+      line.append(detail);
+      diff.append(line);
+    }
+  }
+  const expression=$("expression");
+  const [heading,previewLabel,hint,syntax]=({
+    zh:"chmod 預覽|預覽|依比較基準計算，留白時取目前權限。目錄請貼上 d 開頭的權限。只預覽，不修改檔案。|請指定對象和操作，例如 u+x,g=u,o=",
+    en:"chmod preview|Preview|Uses the baseline or current mode if blank. For directories, paste a mode starting with d. No files are changed.|Specify a class and action, e.g. u+x,g=u,o=",
+    ja:"chmod プレビュー|プレビュー|比較元が空なら現在の権限を使用。ディレクトリは d で始まる権限を入力。ファイルは変更しません。|対象と操作を指定してください。例 u+x,g=u,o=",
+    ko:"chmod 미리보기|미리보기|비교 기준이 비어 있으면 현재 권한을 사용합니다. 폴더는 d로 시작하는 권한을 입력하세요. 파일은 변경되지 않습니다.|대상과 작업을 지정하세요. 예 u+x,g=u,o="
+  })[labels[lang]?lang:"en"].split("|");
+  document.querySelector("#relative summary").textContent=heading;
+  expression.setAttribute("aria-label",heading);
+  $("relative-hint").textContent=hint;
+  $("preview-mode").textContent=previewLabel;
+  function relative(mode,directory,text){
+    if(text.length>256)return null;
+    for(const clause of text.split(",")){
+      const match=/^([ugoa]+)([+=-])([rwxXst]*|[ugo])$/.exec(clause);
+      if(!match)return null;
+      const [,who,op,value]=match;
+      const mask=[...who].reduce((m,c)=>m|({u:0o4700,g:0o2070,o:0o1007,a:0o7777})[c],0);
+      if((!value&&op!=="=")||(value.includes("s")&&!(mask&0o6000))||(value.includes("t")&&!(mask&0o1000)))return null;
+      const flags={r:0o444,w:0o222,x:0o111,X:directory||(mode&0o111)?0o111:0,s:0o6000,t:0o1000};
+      const bits=mask&(/^[ugo]$/.test(value)?((mode>>({u:6,g:3,o:0})[value])&7)*0o111:
+        [...value].reduce((n,c)=>n|flags[c],0));
+      mode=op==="+"?mode|bits:op==="-"?mode&~bits:(mode&~mask)|bits;
+    }
+    return mode;
+  }
+  function expressionError(message=""){
+    expression.setAttribute("aria-invalid",String(!!message));
+    $("relative-error").textContent=message;
+  }
+  expression.oninput=()=>expressionError();
+  expression.onkeydown=e=>{
+    if(e.key==="Enter"&&!e.isComposing)$("preview-mode").click();
+  };
+  $("preview-mode").onclick=()=>{
+    const source=base.value.trim()||fields[1].value.trim();
+    const mode=/^[0-7]{3,4}$/.test(source)?parseInt(source,8):parse(source);
+    if(mode===null){expressionError(invalid);return;}
+    const next=relative(mode,source.startsWith("d"),expression.value.trim());
+    if(next===null){expressionError(syntax);return;}
+    if(!base.value.trim())base.value=source.startsWith("d")?source:oct(mode);
+    show(next);
+  };
+  base.oninput=()=>{expressionError();compare();};
+  $("remember").onclick=()=>{base.value=oct(selected);compare();};
+  $("clear-base").onclick=()=>{base.value="";compare();};
   function show(n,source){
+    expressionError();
+    selected=n;
+    compare();
+    $("requested").textContent=n===null?"—":oct(n);
+    preview();
     const valid=n!==null;
     fields.forEach((input,i)=>{
       if(input!==source)input.value=valid?(i?symbols(n):oct(n)):"";
@@ -84,15 +170,18 @@
     };
   });
   const mask=$("mask");
-  mask.oninput=()=>{
+  function preview(){
     const s=mask.value.trim(), valid=/^0?[0-7]{3}$/.test(s);
     mask.setAttribute("aria-invalid",String(!valid));
     $("warning").textContent=valid?"":t[19];
-    for(const [id,base] of [["file",0o666],["directory",0o777]]){
-      const n=base&~parseInt(s,8);
-      $(id).textContent=valid?oct(n)+"  "+symbols(n):"—";
+    const bits=parseInt(s,8);
+    $("removed").textContent=valid&&selected!==null?removed+" · "+oct(selected&bits):"";
+    for(const [id,base] of [["result",selected],["file",0o666],["directory",0o777]]){
+      const n=base&~bits;
+      $(id).textContent=valid&&base!==null?oct(n)+"  "+symbols(n):"—";
     }
-  };
-  $("reset").onclick=()=>{show(0o644);mask.value="022";mask.oninput()};
+  }
+  mask.oninput=preview;
+  $("reset").onclick=()=>{base.value=expression.value="";$("relative").open=false;mask.value="022";show(0o644)};
   $("reset").click();
 })();

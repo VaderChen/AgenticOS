@@ -43,6 +43,18 @@ const $=selector=>document.querySelector(selector);
 
 const preset=$("#preset"), expression=$("#expression"), after=$("#after"), count=$("#count");
 const list=$("ol"), status=$("#status"), copy=$("#copy"), fallback=$("#fallback");
+const direction=$("#direction"),pages=$("#pages");
+const labels=({
+  zh:["方向","往後","往前","先前排程時刻","基準時間（不含）","上一頁","下一頁"],
+  en:["Direction","Forward","Backward","Earlier scheduled times","Reference time (excluded)","Previous","Next"],
+  ja:["方向","未来","過去","過去の予定時刻","基準日時（含まない）","前へ","次へ"],
+  ko:["방향","이후","이전","이전 예약 시각","기준 시각 (제외)","이전 페이지","다음 페이지"]
+})[strings[lang]?lang:"en"];
+$("label[for=direction]").textContent=labels[0];
+$("label[for=after]").textContent=labels[4];
+direction.add(new Option(labels[1],"next"));
+direction.add(new Option(labels[2],"previous"));
+$("#back").textContent=labels[5]; $("#more").textContent=labels[6];
 const presets=["","*/15 * * * *","0 * * * *","0 0 * * *","0 9 * * MON-FRI","0 9 * * MON","0 9 1 * *","0 0 1 1 *"];
 const aliases={"@hourly":presets[2],"@daily":presets[3],"@midnight":presets[3],"@weekly":"0 0 * * 0","@monthly":"0 0 1 * *","@yearly":presets[7],"@annually":presets[7]};
 t[13].split("|").forEach((name,i)=>preset.add(new Option(name,presets[i])));
@@ -75,30 +87,33 @@ function field(text,index){
   }
   return [...set].sort((a,b)=>a-b);
 }
-function upcoming(source,start,limit){
+function occurrences(source,start,limit,previous){
   if(/[^\x00-\x7f]/.test(source) || source.length>256)throw new Error(t[14]);
   const rule=source.trim(), parts=(Object.hasOwn(aliases,rule)?aliases[rule]:rule).split(/\s+/);
   if(parts.length!==5)throw new Error(t[14]);
   const [minutes,hours,dates,months,days]=parts.map(field);
+  if(previous){hours.reverse();minutes.reverse()}
   const either=!parts[2].startsWith("*") && !parts[4].startsWith("*");
   const runs=[], date=new Date(start.slice(0,10)+"T00:00:00Z");
   // 只使用 UTC 欄位推進公曆日期，避免瀏覽器自動調整夏令時間。
-  for(let i=0;i<146097 && date.getUTCFullYear()<=9999;i++,date.setUTCDate(date.getUTCDate()+1)){
+  for(let i=0;i<146097 && date.getUTCFullYear()>=1 && date.getUTCFullYear()<=9999;i++,date.setUTCDate(date.getUTCDate()+(previous?-1:1))){
     if(!months.includes(date.getUTCMonth()+1))continue;
     const weekday=date.getUTCDay(), w=days.includes(weekday)||(weekday===0&&days.includes(7)), d=dates.includes(date.getUTCDate());
     if(!(either?d||w:d&&w))continue;
     const day=date.toISOString().slice(0,10);
     for(const h of hours)for(const m of minutes){
       const run=day+"T"+pad(h)+":"+pad(m);
-      if(run>start)runs.push(run);
+      if(previous?run<start:run>start)runs.push(run);
       if(runs.length===limit)return runs;
     }
   }
   return runs;
 }
 
-let report="";
+let report="",anchors=[],nextAnchor="";
 function clear(){
+  anchors=[]; nextAnchor=""; pages.hidden=true;
+  $("#heading").textContent=direction.value==="previous"?labels[3]:t[8];
   for(const input of [expression,after,count]){
     input.setCustomValidity("");
     input.setAttribute("aria-invalid","false");
@@ -122,14 +137,27 @@ function preview(){
   if(!expression.validity.valid)return invalid(expression,t[14]);
   if(!after.validity.valid || after.value.length!==16)return invalid(after,t[16]);
   if(!count.validity.valid)return invalid(count,t[17]);
+  anchors.push(after.value);
+  showPage();
+}
+function showPage(){
+  const limit=count.valueAsNumber;
   let runs;
-  try { runs=upcoming(expression.value,after.value,count.valueAsNumber); }
+  try { runs=occurrences(expression.value,anchors.at(-1),limit+1,direction.value==="previous"); }
   catch(e){return invalid(expression,e.message)}
+  list.replaceChildren(); fallback.hidden=true; status.textContent="";
+  const more=runs.length>limit;
+  if(more)runs.pop();
+  nextAnchor=more?runs.at(-1):"";
+  pages.hidden=!more && anchors.length===1;
+  $("#back").disabled=anchors.length===1;
+  $("#more").disabled=!more;
+  $("#page").textContent=String(anchors.length);
   report=runs.join("\n");
   copy.disabled=!report;
   runs.forEach((time,i)=>{
     const li=document.createElement("li"), n=document.createElement("span"), day=document.createElement("time"), clock=document.createElement("strong");
-    n.textContent=pad(i+1);
+    n.textContent=pad((anchors.length-1)*limit+i+1);
     day.dateTime=time;
     day.textContent=time.slice(0,10)+" "+dayName.format(new Date(time+"Z"));
     clock.textContent=time.slice(11);
@@ -137,6 +165,8 @@ function preview(){
   });
   if(runs.length<count.valueAsNumber)status.textContent=t[18];
 }
+$("#more").onclick=()=>{if(nextAnchor){anchors.push(nextAnchor);showPage()}};
+$("#back").onclick=()=>{if(anchors.length>1){anchors.pop();showPage()}};
 $("form").onsubmit=e=>{e.preventDefault();preview()};
 $("form").oninput=clear;
 expression.oninput=()=>preset.value=presets.includes(expression.value)?expression.value:"";

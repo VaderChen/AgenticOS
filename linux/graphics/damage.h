@@ -88,6 +88,15 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *, const st
                                                 const uint32_t *pixels, const uint32_t *layer,
                                                 struct DamageRegions *, const struct DamageRegions *,
                                                 uint64_t layer_revision, struct LayerUpdate);
+/* 各面板分開保存，繞過一般提交入口改寫歷史像素時須清除 revision。 */
+struct LayerCoverage {
+  uint64_t revision;
+  struct DamageRegions visible;
+};
+void graphics_frame_regions(struct DamageHistory *, const struct FrameSpec *,
+                            const uint32_t *, const uint32_t *, struct DamageRegions *,
+                            const struct DamageRegions *, uint64_t, struct LayerUpdate,
+                            struct LayerCoverage *);
 /* 同步完整畫格的來源歷史，回傳整個面板範圍。 */
 struct Region graphics_damage_refresh(struct DamageHistory *, const struct FrameSpec *,
                                        const uint32_t *pixels, const uint32_t *layer,

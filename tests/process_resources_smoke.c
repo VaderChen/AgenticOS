@@ -136,6 +136,16 @@ static void verify_state_filters(void) {
     char line[100];
     snprintf(line,sizeof line,"P\t%u\t10\t0\t%c\t1\t0\t25\t512\t1024\t1\tjob%u\t%u",i+1,states[i],i,i%2 ? 1000u : 0u);
     assert(process_view_append(line));
+    if (i==1) {
+      assert(process_view_append("P\tjob\t2\t10\t41\t31"));
+      assert(process_view_append("P\tjob\t2\t9\t99\t99"));
+      assert(process_view_append("P\tjob\t1\t10\t99\t99"));
+      assert(process_view_append("P\tjob\t2\t10\t99\tbad"));
+      assert(process_view_append("P\tfaults\t2\t10\t4294967296\t0"));
+      assert(process_view_append("P\tfaults\t2\t9\t1\t7"));
+      assert(process_view_append("P\tfaults\t1\t10\t1\t7"));
+      assert(process_view_append("P\tfaults\t2\t10\t1\tinvalid"));
+    }
   }
   char hidden[]="U\t8";
   assert(process_view_append(hidden));
@@ -196,6 +206,26 @@ static void verify_state_filters(void) {
   assert(visible_processes()==7);
   process_view_tap(c.user+6,LIST_Y+10,left,right,h);
   assert(!strcmp(filter.text,"uid:1000 name:job") && visible_processes()==3);
+  strcpy(filter.text,"uid:1000 rss>=512KiB PGID:41");
+  assert(visible_processes()==1);
+  strcpy(filter.text,"SID:31");
+  assert(visible_processes()==1);
+  strcpy(filter.text,"uid:1000 PID:2,4,2,1");
+  assert(visible_processes()==2);
+  strcpy(filter.text,"pgid:99,41,41");
+  assert(visible_processes()==1);
+  strcpy(filter.text,"sid:31,99");
+  assert(visible_processes()==1);
+  strcpy(filter.text,"ppid:0,0");
+  assert(visible_processes()==7);
+  strcpy(filter.text,"pid:1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16");
+  assert(visible_processes()==8);
+  const char *invalid_jobs[]={"pid:1,","pid:,1","pid:1,,2","pid:1, 2","pid:1,4294967296",
+    "pid:1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17","sid:0","pgid:0","pgid:99","sid:99","sid:-1","pgid:","sid:4294967296"};
+  for (unsigned i=0;i<sizeof invalid_jobs/sizeof *invalid_jobs;i++) {
+    strcpy(filter.text,invalid_jobs[i]);
+    assert(!visible_processes());
+  }
   strcpy(filter.text,"ppid:0");
   assert(visible_processes()==7);
   strcpy(filter.text,"UID:0");
@@ -219,6 +249,12 @@ static void verify_state_filters(void) {
   }
   order=BY_PID;
   descending=false;
+  strcpy(filter.text,"uid:1000 MINFLT>=4294967296 majflt<=0 job");
+  assert(visible_processes()==1 && visible_process(0)->pid==2);
+  strcpy(filter.text,"majflt>=0");
+  assert(visible_processes()==1);
+  strcpy(filter.text,"minflt<=4294967295");
+  assert(!visible_processes());
   struct Process sample={.state='S',.cpu=-1,.rss=UINT64_MAX};
   strcpy(filter.text,"Nice>=-20 NICE<=-1");
   assert(!process_matches(&sample,process_filter()));
@@ -230,7 +266,7 @@ static void verify_state_filters(void) {
   strcpy(filter.text,"nice>=+19 nice<=19 threads<=1");
   assert(process_matches(&sample,process_filter()));
   sample.nice=0;
-  const char *invalid[]={"nice<=-21","nice>=20","nice>=1s","nice>=0 nice<=-1",
+  const char *invalid[]={"majflt>=1s","minflt>=18446744073709551616","majflt>=2 majflt<=1","nice<=-21","nice>=20","nice>=1s","nice>=0 nice<=-1",
     "nice>=-","nice<=+","nice>=--1","nice>=0 NICE>=0","age>=5 age<=4","age<=-1","AGE>=1 age>=2","cpu>=0","rss>=0","cpu<=50","rss<=200","threads<=2 threads<=1","time<=1 time>=2","threads>=-1","cpu>=2 cpu>=3","rss>=4294967296","time>=-1","virt>=3 virt>=2","time>=1 TIME>=2"};
   for (size_t i=0;i<sizeof invalid/sizeof *invalid;i++) {
     strcpy(filter.text,invalid[i]);

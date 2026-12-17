@@ -294,7 +294,8 @@ static struct Span changed_layer(const struct DamageHistory *d, const struct Fra
 /* 畫面的多數穩定區域有連續相同的像素。先檢查端點，長段再成批比對。 */
 static unsigned equal_prefix(const uint32_t *a, const uint32_t *b, unsigned count) {
   if (!count || a[0] != b[0]) return 0;
-  unsigned n = 1;
+  unsigned n = 0;
+  while (count - n >= 128 && same_pixels(a + n, b + n, 128)) n += 128;
   while (count - n >= 32 && same_pixels(a + n, b + n, 32)) n += 32;
   while (n < count && a[n] == b[n]) n++;
   return n;
@@ -302,7 +303,9 @@ static unsigned equal_prefix(const uint32_t *a, const uint32_t *b, unsigned coun
 
 static unsigned equal_suffix(const uint32_t *a, const uint32_t *b, unsigned count) {
   if (!count || a[count - 1] != b[count - 1]) return 0;
-  unsigned remaining = count - 1;
+  unsigned remaining = count;
+  while (remaining >= 128 && same_pixels(a + remaining - 128, b + remaining - 128, 128))
+    remaining -= 128;
   while (remaining >= 32 && same_pixels(a + remaining - 32, b + remaining - 32, 32))
     remaining -= 32;
   while (remaining && a[remaining - 1] == b[remaining - 1]) remaining--;
@@ -475,6 +478,25 @@ static bool fit_crossing(const struct Region *areas, unsigned n, unsigned i, uns
       saved = reduction;
     }
   }
+  /* 四區已滿時，也比較合併另外兩區、留三區給交叉部分的成本。
+     只有在合併框不碰兩條長帶時，兩邊的補畫面積才可直接比較。 */
+  if (n == 4) {
+    struct Region other[2];
+    unsigned count = 0;
+    for (unsigned k = 0; k < n; ++k)
+      if (k != i && k != j) other[count++] = areas[k];
+    struct Region group = graphics_bounds(other[0],other[1]);
+    unsigned extra = merge_expansion(other[0],other[1],group,intersection(other[0],other[1]));
+    if ((uint64_t)extra + saved + MAX_MERGE_EXPANSION < merge_expansion(a,b,box,shared) &&
+        !intersection(group,a).w && !intersection(group,b).w) {
+      struct Region trial[] = {a,b,group};
+      struct DamageRegions exact;
+      if (fit_disjoint(trial,3,&exact)) {
+        *out = exact;
+        return true;
+      }
+    }
+  }
   return saved > MAX_MERGE_EXPANSION;
 }
 
@@ -624,8 +646,9 @@ enum { NARROW_GAP = 32, MIN_SPLIT_WIDTH = NARROW_GAP + 2 };
 /* 先檢查中點、四分點，長列才加查各區段的中點。探測只定位候選空隙，
    仍須比對整段像素，不能由單一樣本判定整區不變。 */
 static unsigned gap_probe(unsigned length, unsigned probe) {
-  static const unsigned char eighths[] = {4,2,6,3,5,1,7};
-  return length * eighths[probe] / 8;
+  /* 依序取八分之 4、2、6、3、5、1、7，避免原生加速入口依賴外部查表位址。 */
+  unsigned eighth = (0x7153624u >> (probe * 4)) & 7u;
+  return length * eighth / 8;
 }
 
 /* 桌面與圖層同時變動或索引不連續時，原始像素相同仍可能需要重畫。 */
@@ -897,6 +920,47 @@ struct Region graphics_damage_refresh(struct DamageHistory *d, const struct Fram
   return (struct Region){0, 0, f->dw, f->dh};
 }
 
+/* 兩端為已知引用。每 32 像素抽查一次，碰到非引用才確認整段邊界。
+   找到短空隙後從下一個引用重新起算，避免重複檢查。 */
+static inline struct Span narrow_occlusion(const uint32_t *pixels, unsigned left, unsigned right) {
+  for (unsigned x = left + NARROW_GAP; x < right; x += NARROW_GAP) {
+    if (pixels[x] - GFX_LAYER_TAG < GFX_LAYER_INDEX_COUNT) continue;
+    unsigned start = layer_end(pixels, left, x, GFX_LAYER_INDEX_COUNT);
+    unsigned end = x + layer_prefix(pixels + x, right - x, GFX_LAYER_INDEX_COUNT);
+    if (end - start >= NARROW_GAP) return (struct Span){start, end};
+    x = end;
+  }
+  return (struct Span){0};
+}
+
+/* 由左至右確認遮擋，保留區域預算允許的最寬空隙。各段依座標排序，
+   讓相鄰列能合併，且不會漏掉兩段遮擋間僅一像素的可見區域。 */
+static unsigned layer_occlusions(const struct LayerRow *row, const uint32_t *pixels,
+                                 struct Span gaps[GFX_DAMAGE_MAX_REGIONS - 1]) {
+  if (row->ordered) return 0;
+  unsigned count = 0, left = row->left;
+  while (row->right - left >= MIN_SPLIT_WIDTH) {
+    struct Span gap = narrow_occlusion(pixels, left, row->right);
+    if (!gap.end) break;
+    left = gap.end;
+    if (count == GFX_DAMAGE_MAX_REGIONS - 1) {
+      unsigned smallest = 0;
+      for (unsigned i = 1; i < count; ++i)
+        if (gaps[i].end - gaps[i].start < gaps[smallest].end - gaps[smallest].start)
+          smallest = i;
+      unsigned minimum = gaps[smallest].end - gaps[smallest].start;
+      if (gap.end - gap.start <= minimum) {
+        if (row->right - left <= minimum + 2) break;
+        continue;
+      }
+      for (unsigned i = smallest + 1; i < count; ++i) gaps[i - 1] = gaps[i];
+      --count;
+    }
+    gaps[count++] = gap;
+  }
+  return count;
+}
+
 struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
                                                 const struct FrameSpec *f, const uint32_t *pixels,
                                                 const uint32_t *layer, struct DamageRegions *regions,
@@ -932,10 +996,21 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
       if (row->right > r) r = row->right;
       if (y < t) t = y;
       b = y + 1;
-      if (regions) add_line(regions, f, &bands[0], budget, y, row->left, row->right);
+      if (regions) {
+        struct Span gaps[GFX_DAMAGE_MAX_REGIONS - 1];
+        unsigned count = layer_occlusions(row, d->screen + (size_t)y * f->sw, gaps);
+        add_line(regions, f, &bands[0], budget, y, row->left, count ? gaps[0].start : row->right);
+        if (count) add_line(regions, f, &bands[1], budget, y, gaps[count-1].end, row->right);
+        for (unsigned i = 1; i < count; ++i)
+          add_line(regions, f, &bands[i + 1], budget, y, gaps[i - 1].end, gaps[i].start);
+      }
     }
     if (!r) return (struct Region){0};
-    if (regions) graphics_add_region(regions, project_damage(f, bands[0].area));
+    if (regions) {
+      graphics_add_region(regions, project_damage(f, bands[0].area));
+      for (unsigned i = 1; i < GFX_DAMAGE_MAX_REGIONS; ++i)
+        if (bands[i].area.h) graphics_add_region(regions, project_damage(f, bands[i].area));
+    }
     return project_damage(f, (struct Region){l, t, r-l, b-t});
   }
   bool projected_layer = source && !orb_changed && layer_update.projected && !retained &&
@@ -961,13 +1036,13 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
       size_t offset = (size_t)y * f->sw;
       const uint32_t *row = pixels + offset;
       uint32_t *previous = d->screen + offset;
-      /* 大片改寫通常已跨過列中點或起點，命中即可免掃整列。 */
-      unsigned mid = (written.start + written.end)/2;
-      bool same = !written.end || (row[mid] == previous[mid] &&
-                  row[written.start] == previous[written.start] &&
-                  same_pixels(row + written.start, previous + written.start, written.end - written.start));
       bool orb_row=orb_changed && (orb_covers_row(&old_orb, y) || orb_covers_row(&f->orb, y));
       bool raw_only = !orb_row && delta.start == delta.end;
+      /* 只有桌面像素需要比較時，直接找第一處差異，避免先比完整列再重掃兩端。 */
+      unsigned mid = (written.start + written.end)/2;
+      bool same = !written.end || (!raw_only && row[mid] == previous[mid] &&
+                  row[written.start] == previous[written.start] &&
+                  same_pixels(row + written.start, previous + written.start, written.end - written.start));
       if (f->layer_pixels && (!d->count ||
           (!raw_only && !same && (!source || written.end - written.start == f->sw ||
                                   affects_layer_row(&rows[y], row, written)))))
@@ -1073,6 +1148,37 @@ struct Region graphics_damage_with_layer_update(struct DamageHistory *d,
     }
   }
   return whole;
+}
+
+/* 可見範圍取決於畫布中的引用及面板投影。沒有改寫畫布時，空幀與
+   局部換幀都能保留整層投影，但只有整層換幀可以直接套用。 */
+void graphics_frame_regions(struct DamageHistory *d, const struct FrameSpec *f,
+                            const uint32_t *pixels, const uint32_t *layer,
+                            struct DamageRegions *regions, const struct DamageRegions *source,
+                            uint64_t revision, struct LayerUpdate update, struct LayerCoverage *cache) {
+  bool stable = source && !source->count && revision && d->layer_revision &&
+                d->count && d->layer && d->screen && f->layer_pixels == d->count &&
+                f->layer_rgba == d->rgba && f->sw == d->width && f->sh == d->height &&
+                f->dw == d->dw && f->dh == d->dh && f->rotation == d->rotation &&
+                f->bar_height == d->bar && !memcmp(&d->format, &f->format, sizeof d->format) &&
+                !memcmp(&d->orb, &f->orb, sizeof d->orb);
+  if (stable && revision == d->layer_revision) {
+    regions->count = 0;
+    return;
+  }
+  bool valid = stable && update.base_revision == d->layer_revision &&
+               update.first < update.end && update.end <= d->count;
+  bool full = valid && !update.first && update.end == d->count;
+  bool cached = valid && cache->revision == d->layer_revision;
+  if (full && cached) {
+    /* 仍同步被遮住的像素，省掉只為回傳外框而走訪所有列的成本。 */
+    store_layer(d, f, layer, revision, (struct Span){0, d->count});
+    *regions = cache->visible;
+  } else {
+    graphics_damage_with_layer_update(d, f, pixels, layer, regions, source, revision, update);
+    if (full) cache->visible = *regions;
+  }
+  cache->revision = full || cached ? revision : 0;
 }
 
 struct Region graphics_damage_from(struct DamageHistory *d, const struct FrameSpec *f,

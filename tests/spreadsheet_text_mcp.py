@@ -86,7 +86,21 @@ def check(folder):
         cells = [row[0] for row in command("read",path)["cells"][:5]]
         assert [c["display"] for c in cells] == expected + ["23","24"], cells
         assert cells[4]["formula"] and not cells[1].get("formula")
-    print("七種文字整理、加總、型別保留、版本防護與 MCP 預覽及更新通過")
+    path = folder / "產品清單.xlsx"
+    values = ["'jANE-dOE 42tH", "'\t=2+3", "'中文\nabc", "23", "=A4+1"]
+    command("save", "-", path, edits=[dict(sheet=0,row=i,column=1,input=v)
+                                      for i,v in enumerate(values,1)])
+    for mode, expected in [("clean", ["jANE-dOE 42tH","=2+3","中文abc"]),
+                           ("proper", ["Jane-Doe 42Th","=2+3","中文abc"])]:
+        rev = command("read",path)["revision"]
+        request = dict(revision=rev,text_transform=dict(area,mode=mode))
+        assert mcp("spreadsheet_read",path,request)["transformed"]["changes"]
+        assert command("read",path)["revision"] == rev
+        assert mcp("spreadsheet_update",path,request)["saved"]
+        cells = [row[0] for row in command("read",path)["cells"][:5]]
+        assert [c["display"] for c in cells] == expected + ["23","24"], cells
+        assert cells[4]["formula"] and not cells[1].get("formula")
+    print("九種文字整理、加總、型別保留、版本防護與 MCP 預覽及更新通過")
 
 
 if __name__ == "__main__":

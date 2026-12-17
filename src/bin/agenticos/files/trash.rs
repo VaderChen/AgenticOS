@@ -388,6 +388,19 @@ fn collect_matching(
     query: &str,
 ) -> io::Result<Vec<Item>> {
     let mut items = Vec::new();
+    visit_matching(trash, matches, query, |item| {
+        items.push(item);
+        items.len() != limit
+    })?;
+    Ok(items)
+}
+
+fn visit_matching(
+    trash: &[Trash],
+    matches: impl Fn(&OsStr) -> bool,
+    query: &str,
+    mut visit: impl FnMut(Item) -> bool,
+) -> io::Result<()> {
     for (index, directory) in trash.iter().enumerate() {
         let staging = directory.staging(false).ok().flatten();
         for (stored, staged) in [(&directory.files, false)]
@@ -427,7 +440,7 @@ fn collect_matching(
                     FileType::Symlink => 'l',
                     _ => 'o',
                 };
-                items.push(Item {
+                if !visit(Item {
                     name: name.to_os_string(),
                     key,
                     original,
@@ -436,25 +449,42 @@ fn collect_matching(
                     trash: index,
                     stored_name,
                     staged,
-                });
-                if items.len() == limit {
-                    return Ok(items);
+                }) {
+                    return Ok(());
                 }
             }
         }
     }
-    Ok(items)
+    Ok(())
+}
+
+fn display_order(a: &Item, b: &Item) -> std::cmp::Ordering {
+    b.date.cmp(&a.date)
+        .then_with(|| a.name.cmp(&b.name))
+        .then_with(|| a.key.cmp(&b.key))
+}
+
+// 仍遍歷所有磁碟以取得正確總數。每累積兩倍所需筆數，便淘汰不會進入這一頁的項目。
+pub(super) fn search_prefix(query: &str, keep: usize) -> io::Result<(Vec<Item>, usize)> {
+    let mut items = Vec::new();
+    let mut total = 0;
+    let threshold = keep.saturating_mul(2);
+    visit_matching(&locations()?, |_| true, &query.to_lowercase(), |item| {
+        total += 1;
+        items.push(item);
+        if items.len() >= threshold && items.len() > keep {
+            items.select_nth_unstable_by(keep, display_order);
+            items.truncate(keep);
+        }
+        true
+    })?;
+    items.sort_unstable_by(display_order);
+    items.truncate(keep);
+    Ok((items, total))
 }
 
 pub(super) fn search(query: &str) -> io::Result<Vec<Item>> {
-    let mut items = collect_matching(&locations()?, |_| true, usize::MAX, &query.to_lowercase())?;
-    items.sort_unstable_by(|a, b| {
-        b.date
-            .cmp(&a.date)
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.key.cmp(&b.key))
-    });
-    Ok(items)
+    Ok(search_prefix(query, usize::MAX)?.0)
 }
 
 pub(super) fn open_item(key: &OsStr) -> io::Result<(File, Option<PathBuf>, String)> {

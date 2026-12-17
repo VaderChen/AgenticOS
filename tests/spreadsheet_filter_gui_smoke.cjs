@@ -18,7 +18,7 @@ async function run(engine){
     data.forEach((input,i)=>edits.push({sheet:0,row,column:i+1,input}));
   }
   assert(cli("save",["-",file],{edits}).saved);
-  const browser=await engine.launch();
+  const browser=await engine.launch(engine===webkit && process.env.WEBKIT_BIN ? {executablePath:process.env.WEBKIT_BIN} : {});
   try {
     const errors=[],page=await browser.newPage({viewport:{width:960,height:610},locale:"zh-TW"});
     page.setDefaultTimeout(12000);
@@ -42,7 +42,22 @@ async function run(engine){
     const rows=page.locator("#filter-scroll tbody tr");
     await page.waitForSelector("#filter-col-1");
     assert.equal(await rows.count(),28);
+    await page.click("#filter-col-2");
+    await page.locator("#filter-values label").filter({hasText:"鍵盤"}).click();
+    await page.check("#filter-exclude");
+    await page.fill("#filter-search","滑鼠");
+    await page.waitForFunction(()=>document.querySelectorAll("#filter-values label").length===1);
+    await page.click("#filter-apply");
+    await page.waitForFunction(()=>document.querySelector("#filter-count").textContent.includes("/ 40 "));
+    assert(!(await page.textContent("#filter-scroll tbody")).includes("鍵盤"));
+    await page.click("#filter-col-2");
+    assert(await page.isChecked("#filter-exclude"));
+    assert(await page.locator("#filter-values label").filter({hasText:"鍵盤"}).locator("input").isChecked());
+    if(process.env.OFFICE_SCREENSHOTS) await page.screenshot({path:process.env.OFFICE_SCREENSHOTS+"/exclude-"+engine.name()+".png"});
+    await page.click("#filter-all");
+    await page.waitForFunction(()=>document.querySelector("#filter-reset").disabled);
     await page.click("#filter-col-4");
+    assert(!await page.isChecked("#filter-exclude"));
     await page.click("#filter-duplicate");
     await page.waitForFunction(()=>!document.querySelectorAll("#filter-scroll tbody tr").length);
     await page.click("#filter-col-4");
