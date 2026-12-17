@@ -7,7 +7,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
    for(const width of [375,1100]){
     const p=await browser.newPage({locale:width===375?"ko-KR":"ja-JP",viewport:{width,height:740}});
     p.setDefaultTimeout(4000);
-    const sent=[],images=[],edits=[];let waiting=false,remembered=false,polls=0;let profile={model:"Qwen4",image_model:"qwen-image-2.1-turbo",efforts:["none","low","high","xhigh"]};let hits=[{id:"abc",title:"測試"}];
+    const sent=[],images=[],edits=[];let unanswered=false,waiting=false,remembered=false,polls=0;let profile={model:"Qwen4",image_model:"qwen-image-2.1-turbo",efforts:["none","low","high","xhigh"]};let hits=[{id:"abc",title:"測試"}];
     await p.route("**/*",route=>{
      const req=route.request(),path=new URL(req.url()).pathname;
      if(req.url().startsWith("blob:"))return route.continue();
@@ -18,8 +18,9 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
       if(remembered){assert.equal(req.headers().authorization,undefined);if(q.op==="logout")remembered=false}
       else
       assert.equal(req.headers().authorization,"Bearer test");
+      if(q.op==="history"&&unanswered)return route.fulfill({json:{messages:[{role:"user",content:"查詢"}]}});
       if(q.op==="send"){sent.push(q);waiting=q.mode==="chat"&&!process.env.PLAN_CHAT_ONLY}
-      if(q.op==="live"&&waiting&&!polls++)return route.fulfill({json:{state:"running",thread_id:"abc",phase:"thinking",elapsed_ms:2100,reasoned:true}});
+      if(q.op==="live"&&waiting&&!polls++)return route.fulfill({json:{state:"running",thread_id:"abc",phase:"thinking",elapsed_ms:2100,reasoned:true,summary:"即時進度 <b>測試</b>"}});
       if(q.op==="live"&&waiting)return route.fulfill({json:{state:"running",thread_id:"abc",tools:[{name:"system_pressure"}],summary:"公開摘要",run_id:"run-1",question:{id:"52",prompt:"選擇",options:["A","B"]}}});
       if(q.op==="answer"){
        assert.deepEqual(q,{op:"answer",question:"52",thread:"abc",run:"run-1",text:"B"});waiting=false;
@@ -219,7 +220,9 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
      await p.click("#send");
      if(mode==="chat"){
       await p.waitForFunction(()=>document.querySelector("#activity")?.textContent.includes("正在推理 · 2 s"));
-      await p.waitForSelector("#summary:visible");
+      assert.equal(await p.textContent("#summary"),"即時進度 <b>測試</b>");
+      assert.equal(await p.locator("#summary b").count(),0);
+      await p.waitForFunction(()=>document.querySelector("#summary")?.textContent==="公開摘要");
       assert.equal(await p.locator("#pending>b").evaluate(el=>getComputedStyle(el).textAlign),"right");
       assert.equal(await p.innerText("#summary"),"公開摘要");
       assert((await p.innerText("#activity")).includes("system_pressure"));
@@ -265,6 +268,13 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     assert.equal(await p.locator(".markdown tr").count(),2);
     assert.equal(await p.locator(".markdown a").count(),0);
     assert.equal(await p.innerText(".markdown pre code"),"echo ok");
+    unanswered=true;
+    await p.evaluate(()=>refresh());
+    await p.waitForFunction(()=>document.querySelector("#status").textContent.includes("尚未收到回覆"));
+    assert.equal(await p.isDisabled("#send"),false);
+    unanswered=false;
+    await p.evaluate(()=>refresh());
+    await p.waitForFunction(()=>document.querySelector("#status").textContent==="已與桌面同步");
     await p.selectOption("#modes","chat");
     assert.equal(await p.inputValue("#model"),"Qwen4");
     await p.selectOption("#modes","generate");

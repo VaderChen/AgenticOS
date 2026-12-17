@@ -205,7 +205,10 @@ fn aliases(name: &str) -> &'static str {
         "sensors" => {
             "主機板感測器 風扇轉速 主機板電壓 硬體警報 hwmon lm-sensors fan rpm voltage voltages"
         }
-        "curl" => "wget http https api 網頁 網址 下載 網站 取得網頁 fetch download",
+        "network_toolkit" => "網路工具|網路工具包|常用網路工具|network tools|network toolkit|ネットワークツール|네트워크 도구",
+        "web_search" => "網路搜尋|Google|Google 搜尋|上網搜尋|請上網搜尋|搜尋網路|上網查詢|網路查詢|網路搜索|搜尋網站|查找資料|搜尋引擎|web search|search the web|internet search|ウェブ検索|웹 검색",
+        "download_file" => "下載|下載檔案|下載文件|下載到電腦|儲存檔案|wget|download file|download|ファイルをダウンロード|파일 다운로드",
+        "curl" => "http https api 網頁 網址 網站 取得網頁 fetch read page",
         "resolve_host" => {
             "主機名稱解析 名稱解析 網域解析 網域名稱查詢 解析主機名稱 查詢網域IP DNS解析 DNS查詢 dns hostname resolver getent ahosts dscacheutil"
         }

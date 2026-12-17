@@ -10,7 +10,7 @@ use std::{
     ptr,
 };
 
-fn desktop_account() -> Result<(u32, u32, PathBuf)> {
+pub(crate) fn desktop_account() -> Result<(u32, u32, PathBuf)> {
     let uid = unsafe { libc::geteuid() };
     let mut account = MaybeUninit::<libc::passwd>::uninit();
     let mut result = ptr::null_mut();

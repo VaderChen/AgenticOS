@@ -1,6 +1,7 @@
 "use strict";
 // 順序為繁體中文、英文、日文、韓文。僅翻譯介面，不修改訊息或使用者命名。
 const translations=new Map(`提問已結束，請重新整理。|Question closed. Refresh the chat.|質問は終了しました。更新してください。|질문이 종료되었습니다. 새로 고침하세요.
+這則提問尚未收到回覆，請確認執行結果後再試。|No reply yet. Check the results before trying again.|まだ回答がありません。実行結果を確認してから再試行してください。|아직 답변이 없습니다. 실행 결과를 확인한 후 다시 시도하세요.
 比較驗收|Compare verification|確認結果を比較|검증 비교
 查看計畫|List plans|計画一覧|계획 목록
 交接摘要|Handoff summary|引き継ぎ概要|인수인계 요약

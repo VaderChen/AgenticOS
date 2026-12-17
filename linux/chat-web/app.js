@@ -167,7 +167,8 @@ function syncAvailability(){
  if(!token||busy)return;
  const warning=featureWarning();
  $("send").disabled=stationRunning||!!warning;
- status(stationRunning?t("Agent 正在處理…"):warning||t("已與桌面同步"),!stationRunning&&!!warning);
+ const notice=warning||(thread&&unanswered?t("這則提問尚未收到回覆，請確認執行結果後再試。"):"");
+ status(stationRunning?t("Agent 正在處理…"):notice||t("已與桌面同步"),!stationRunning&&!!notice);
 }
 function updateModel(){
  const image=mode==="generate", picker=$("model");
@@ -254,7 +255,7 @@ $("chat").addEventListener("click",e=>{if(e.target!==$("menu"))$("sidebar").clas
 $("new").onclick=()=>choose("");
 $("sync").onclick=()=>{list().catch(report);refresh()};
 function choose(id,title=t("新對話")){
- epoch++;thread=id;previous="";clearTimeout(timer);clearImages();
+ epoch++;thread=id;previous="";unanswered=false;clearTimeout(timer);clearImages();
  $("sidebar").classList.remove("open");$("title").textContent=title;
  clearAttachment();$("composer").reset();$("planCommands").hidden=true;
  for(const key of ["keepFace","keepPose"])$(key).checked=setting(key,"0")==="1";
@@ -342,7 +343,7 @@ async function history(seq,before=0){
  const log=$("messages"),fingerprint=JSON.stringify(result);
  if(!before&&previous===fingerprint)return;
  const height=log.scrollHeight;
- if(!before){previous=fingerprint;clearImages();log.replaceChildren()}
+ if(!before){unanswered=result.messages.at(-1)?.role==="user";previous=fingerprint;clearImages();log.replaceChildren()}
  $("earlier")?.remove();
  const nodes=result.messages.map((m,i,items)=>message(m,seq,items[i-1]));
  if(result.next_before){
@@ -350,7 +351,7 @@ async function history(seq,before=0){
  }
  log.prepend(...nodes);log.scrollTop=before?log.scrollHeight-height:log.scrollHeight;
 }
-let refreshing=false;
+let refreshing=false,unanswered=false;
 async function refresh(){
  clearTimeout(timer);if(!token)return;
  if(refreshing){timer=setTimeout(refresh,700);return}

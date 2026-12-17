@@ -1,4 +1,4 @@
-//! 僅轉送模型公開摘要，在本次前景回覆結束時移除暫存檔。
+//! 轉送本機模型的即時推理文字或線上模型公開摘要，在本次前景回覆結束時移除暫存檔。
 use crate::responses::{Progress, SummarySink};
 use std::{
     path::PathBuf,
@@ -27,6 +27,7 @@ impl Summary {
             Progress::Answering => { self.phase = "answering"; "" }
             Progress::Summary(text) => text,
         };
+        let first = self.text.is_empty();
         self.text.push_str(part);
         if self.text.len() > 8192 {
             let cut = self.text.ceil_char_boundary(self.text.len() - 8192);
@@ -35,7 +36,7 @@ impl Summary {
         if self
             .saved
             .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
-            && !part.is_empty() && !part.ends_with('\n')
+            && !first && !part.is_empty() && !part.ends_with('\n')
         {
             return Ok(());
         }
@@ -81,6 +82,7 @@ fn web_conversation_summary_cleanup() -> anyhow::Result<()> {
     send(Progress::Thinking);
     assert_eq!(read()?["phase"],"thinking");
     send(Progress::Summary("準備中"));
+    assert_eq!(read()?["summary"], "準備中");
     send(Progress::Answering);
     assert_eq!(read()?["summary"], "準備中");
     assert_eq!(read()?["reasoned"], true);

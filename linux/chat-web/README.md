@@ -30,7 +30,7 @@ sudo /usr/local/sbin/agenticos-chat-web http off
 
 ## 回覆與進度
 
-網頁用隨附的 Marked 17.0.5 解析 Markdown，再依允許的元素建立內容。支援標題、粗體、清單、引用、表格和程式碼，原始 HTML 以文字呈現。送出後會顯示等待動畫，並依目前對話的即時工具名稱、等待輸入狀態和模型提供的公開摘要更新。模型只有推理事件時，網頁會顯示推理狀態和本次回覆已用秒數。開始輸出後顯示撰寫回覆的進度。公開摘要暫存在設備的 `/run`，不寫入對話紀錄。完成時以正式回覆取代等待區。
+網頁用隨附的 Marked 17.0.5 解析 Markdown，再依允許的元素建立內容。支援標題、粗體、清單、引用、表格和程式碼，原始 HTML 以文字呈現。送出後會顯示等待動畫，並依目前對話的即時工具名稱、等待輸入狀態和模型提供的進度更新。本機模型送出推理文字時，已登入且正在查看同一對話的頁面會顯示最近 8 KiB。推理文字可能包含提問或工具結果，請留意共用畫面。線上模型僅顯示公開摘要。沒有文字時仍顯示推理狀態與已用秒數。開始輸出後顯示撰寫回覆的進度。進度暫存在設備的 `/run`，不寫入對話紀錄。完成時以正式回覆取代等待區。
 
 ## 遠端使用設備
 
@@ -98,3 +98,18 @@ MCP 工具 `local_image_generate` 的 `request` 欄位接受以下內容序列�
 ```json
 {"source":"/tmp/photo.png","prompt":"把背景換成草地","keep_face":true,"keep_pose":true,"face_box":[2500,2000,7500,6000]}
 ```
+
+## 網路搜尋與下載
+
+- 說「請上網搜尋 Rust 官方教學並附來源」，代理可用 `web_search` 優先查詢 Google，未取得可用結果時改查 Yahoo! JAPAN 並標明來源，取得最多 10 筆標題、摘要與連結。請勿在關鍵字中放入密碼或私人資料。搜尋結果可能偏向日文，服務要求驗證或版面變更時可能無法取得結果。
+- 已知網址可用 `curl` 閱讀網頁或 API。每次最多預覽 32 KiB 文字。引用前請開啟來源確認內容。
+- 說「請下載這份 PDF，存成 說明.pdf」並提供公開 HTTPS 連結。Linux 的 `download_file` 會將檔案存入使用者家目錄下的 `Downloads/AgenticOS`，回報路徑、位元組數與 SHA-256。限制為 256 MiB、120 秒，對話剩餘時間較短時會提前停止。最多接受三次公開 HTTPS 轉址。已有同名檔案時請換檔名。下載完成後不自動開啟或執行。雜湊值可供核對，不能保證檔案安全。
+- 說「列出網路工具包」，`network_toolkit` 會分別列出本機終端指令與代理可呼叫的工具。Linux 工具包包含 DNS 查詢、連通性與 TLS 診斷。終端另可用 `openssl` 檢查憑證、`ethtool` 查看網卡及 `iperf3` 在自有設備間測量頻寬。預設不啟動測速服務。
+
+### 選用搜尋設定
+
+每次搜尋都依照桌面目前的系統語言設定搜尋偏好，不會根據關鍵字切換語系。獨立終端或 MCP 無法讀取桌面時，依序採用 `LC_ALL`、`LC_MESSAGES`、`LANG`，最後預設英文。搜尋服務仍可能回傳其他語言的內容。預設使用 Google 公開搜尋頁。若網頁要求 JavaScript 或驗證，代理會改用 Yahoo! JAPAN。結果中的 `provider` 是實際來源，`fallback_from` 表示原先使用的服務。搜尋連結本身不代表已讀取內容。
+
+若本機已有 [SearXNG](https://docs.searxng.org/dev/search_api.html)，開啟 JSON 輸出與 `google cse` 引擎，在執行 AgenticOS 的程序環境設定 `AGENTICOS_SEARXNG_PORT`。程式只會連到本機迴圈位址的指定埠，使用 Google CSE，並跟隨系統語言設定。此設定優先於 Google API。不需要時移除環境變數即可。系統不會自動安裝或啟動 SearXNG。
+
+若已有 [Google 自訂搜尋 API](https://developers.google.com/custom-search/v1/overview) 權限，可在受保護的服務環境同時設定 `AGENTICOS_GOOGLE_SEARCH_KEY` 與 `AGENTICOS_GOOGLE_SEARCH_CX`。不要將金鑰寫在對話、指令參數或原始碼中。更改設定後需重新啟動相應程序。

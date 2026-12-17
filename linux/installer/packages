@@ -139,7 +139,7 @@ while read -r component version package_arch; do
       done
       test -x "$root/$runtime/usr/libexec/git-core/git-remote-https"
       test -d "$root/$runtime/usr/share/git-core/templates"
-      for n in usr/bin/agenticos-ext4-copy sbin/e2fsck usr/sbin/e2image sbin/nstat \
+      for n in usr/bin/openssl usr/sbin/ethtool usr/bin/iperf3 usr/bin/agenticos-ext4-copy sbin/e2fsck usr/sbin/e2image sbin/nstat \
                usr/bin/taskset usr/bin/chrt usr/bin/ionice usr/bin/renice; do
         test -x "$root/$runtime/$n" || { echo "請重新建置含 $n 的系統工具包" >&2; exit 1; }
         link /usr/local/libexec/agenticos-net "usr/local/bin/${n##*/}"
