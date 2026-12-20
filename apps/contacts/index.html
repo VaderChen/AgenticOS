@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>聯絡人</title>
+<script defer src="/app.js"></script>
+<style>
+:root{
+ color-scheme:var(--aos-color-scheme,light);
+ --canvas:var(--aos-canvas,#f5f8fc);--surface:var(--aos-surface,#fff);
+ --ink:var(--aos-text,#182735);--muted:var(--aos-secondary,#526679);--line:var(--aos-border,#d2ddea);
+ --tint:var(--aos-selection,#dfeefe);--accent:var(--aos-accent,#1666b8);--on:var(--aos-on-accent,#fff);
+ --side:var(--aos-title-surface,#edf3fa);--danger:var(--aos-danger,#b52d34);
+ font:15px/1.45 system-ui,sans-serif;color:var(--ink);background:var(--canvas)
+}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,dl,dd{margin:0}
+[hidden]{display:none!important}
+button,input,textarea{color:inherit;background:var(--surface);font:inherit;border:1px solid var(--line);border-radius:8px;padding:7px 12px}
+button{display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;min-height:36px;font-weight:550}
+button:not(:disabled):hover{background:var(--tint)}
+button.primary{background:var(--accent);color:var(--on);border-color:transparent}
+button.primary:not(:disabled):hover{background:var(--accent);filter:brightness(1.1)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+:where(input,textarea):user-invalid{border-color:var(--danger)}
+svg{width:19px;height:19px;flex:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
+h1{font-size:1.18rem;display:flex;align-items:center;gap:9px}
+h1 svg{color:var(--accent);width:23px;height:23px}
+h2{font-size:1.45rem;line-height:1.25}
+.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.push{margin-inline-start:auto}
+.icon{width:36px;height:36px;padding:0}
+.flat,.rowButton{border-color:transparent;background:transparent}
+.flat{color:var(--muted)}
+#app{display:grid;grid-template-rows:1fr auto;height:100vh;height:100dvh}
+main{min-height:0;display:grid;grid-template-columns:clamp(266px,32%,355px) minmax(0,1fr)}
+aside{display:grid;grid-template-rows:auto auto auto minmax(0,1fr) auto;min-height:0;min-width:0;gap:10px;background:var(--side);border-inline-end:1px solid var(--line);padding:16px 12px 8px}
+aside header{padding-inline:4px}
+#add{padding:6px 10px;font-size:.94rem}
+.search{position:relative;display:flex;align-items:center}
+.search svg{position:absolute;left:12px;pointer-events:none;color:var(--muted)}
+#search{width:100%;padding-inline-start:38px}
+#filters{display:flex;padding:3px;border-radius:9px;background:var(--canvas);border:1px solid var(--line);gap:2px}
+#filters button{font-size:.88rem;flex:1;padding:3px;min-height:29px;border-radius:6px;background:transparent;border:1px solid transparent}
+#filters button[aria-pressed=true]{background:var(--surface);color:var(--accent);border-color:var(--line);box-shadow:0 1px 2px #15354a14}
+#filters button:hover{background:var(--tint)}
+#list{overflow:auto;min-height:0;padding:3px;margin:0 -3px;overscroll-behavior:contain}
+.rowButton{width:100%;justify-content:start;text-align:start;gap:11px;padding:10px 8px;margin-bottom:2px;border-radius:10px}
+.rowButton[aria-current=true]{background:var(--tint);border-color:color-mix(in srgb,var(--accent) 38%,var(--line))}
+.rowButton .info{min-width:0;flex:1}
+.info b,.info small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.info small{font-weight:400;color:var(--muted);margin-top:2px;font-size:.88rem}
+.avatar{width:40px;height:40px;display:grid;place-items:center;border-radius:50%;flex:none;background:var(--avatar,var(--accent));color:#fff;font-size:1.08rem;font-weight:650}
+.star,.favorite[aria-pressed=true] svg{fill:#f9bb38;stroke:#9a6509}
+.badge{font-size:.8rem;border-radius:6px;padding:2px 6px;color:var(--muted);border:1px solid var(--line);font-weight:400}
+.pager{justify-content:space-between;flex-wrap:nowrap;color:var(--muted);font-size:.87rem;padding-top:5px;border-top:1px solid var(--line)}
+#panel{min-width:0;overflow:auto;padding:16px 22px}
+#detail{max-width:710px;margin:0 auto;overflow-wrap:anywhere}
+#back{display:none}
+.profile{text-align:center;padding:clamp(12px,4vh,45px) 0 24px}
+.profile .avatar{width:90px;height:90px;font-size:2.35rem;margin:0 auto 14px;box-shadow:0 3px 9px #15446224}
+.profile h2{font-size:1.75rem}
+.profile p{margin-top:5px;color:var(--muted)}
+.profile .row{justify-content:center;margin-top:18px}
+dl{border-radius:13px;border:1px solid var(--line);background:var(--surface);padding:0 18px;box-shadow:0 2px 6px #16334b06}
+.field{display:grid;grid-template-columns:20px minmax(0,1fr) auto;align-items:center;gap:0 12px;padding:13px 0}
+.field+.field{border-top:1px solid var(--line)}
+.field>svg{grid-row:1/3;color:var(--muted)}
+.field dt{font-size:.83rem;color:var(--muted)}
+.field dd{grid-column:2;white-space:pre-wrap;margin-top:2px}
+.field button{grid-column:3;grid-row:1/3}
+#remove{color:var(--danger)}
+#notice{font-size:.92rem;padding:10px 12px;background:var(--tint);border-radius:9px;margin-bottom:12px}
+#blank{display:grid;justify-items:center;align-content:center;text-align:center;gap:14px;color:var(--muted);min-height:86%}
+#blank svg{width:48px;height:48px;stroke-width:1.5}
+#noRows{text-align:center;color:var(--muted);padding:22px 8px}
+footer{border-top:1px solid var(--line);padding:5px 15px;background:var(--surface);color:var(--muted);font-size:.83rem;display:flex;align-items:center;gap:8px;min-height:36px}
+footer svg{width:16px;height:16px}
+#refresh{font-size:inherit;padding:3px 7px;min-height:28px}
+dialog{background:var(--canvas);color:var(--ink);border:1px solid var(--line);border-radius:16px;box-shadow:0 16px 66px #0a234238;width:min(500px,94vw);padding:21px;overscroll-behavior:contain}
+dialog::backdrop{background:#081d364d;overflow:hidden;overscroll-behavior:contain}
+form{display:grid;gap:13px}
+form label{display:grid;gap:4px;font-size:.92rem;font-weight:550}
+form label.row{display:flex}
+form input,form textarea{width:100%;min-width:0;font-size:1rem;font-weight:400;resize:vertical}
+form input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);margin:0}
+.actions{justify-content:flex-end;margin-top:6px}
+#problem,#deleteProblem{color:var(--danger);font-size:.92rem;overflow-wrap:anywhere}
+#confirm{max-width:380px;overflow-wrap:anywhere}
+#confirm p{margin:16px 0}
+#delete{background:var(--danger);color:white}
+#notice{justify-content:space-between}
+#notice span{flex:1 1 165px}
+#notice button{color:var(--accent)}
+#merge{width:min(600px,94vw);max-height:92dvh;overflow-wrap:anywhere}
+#merge[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:14px}
+#mergeTitle{font-size:1.34rem}
+#mergeBody{overflow:auto;min-height:0;padding:4px;overscroll-behavior:contain}
+#mergeBody p{margin-bottom:12px;color:var(--muted)}
+#mergeBody .rowButton{padding:12px;align-items:center}
+#mergeBody .info :is(b,small){white-space:normal}
+#mergeBody .pager{margin-top:8px}
+#mergeChoices fieldset{border:0;padding:0;margin:0;min-width:0}
+#mergeChoices legend{font-size:.9rem;font-weight:600;padding:0;margin-bottom:6px}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.source{display:flex;align-items:center;gap:9px;padding:8px 10px;min-height:48px;background:var(--surface);border:1px solid var(--line);border-radius:9px}
+.source:has(:checked){background:var(--tint);border-color:var(--accent)}
+.source input{width:18px;height:18px;flex:none;margin:0;accent-color:var(--accent)}
+.source label{align-self:stretch;flex:1;display:flex;align-items:center;font-size:1rem;cursor:pointer}
+.pair .identity{display:flex;gap:9px;align-items:center}
+.pair .identity small{display:block;color:var(--muted)}
+#mergeResult dt{font-size:.9rem;color:var(--muted)}
+#mergeResult dd{white-space:pre-wrap}
+#mergeResult div{display:grid;grid-template-columns:minmax(6rem,24%) minmax(0,1fr);gap:12px;padding:7px 0}
+#mergeResult div+div{border-top:1px solid var(--line)}
+#mergeResult .star{width:16px;height:16px;vertical-align:-2px;margin-inline-start:6px}
+#mergeResult .note dd{line-height:1.35}
+#mergeProblem{color:var(--danger);font-size:.94rem}
+#mergeFooter{border-top:1px solid var(--line);padding-top:12px}
+#mergeFooter button{min-height:42px}
+@media(min-width:441px) and (max-height:580px){
+ #merge[open]{padding-block:14px;gap:8px}
+ #mergeBody p{margin-bottom:8px}
+ #mergeResult div{padding-block:5px}
+ #mergeFooter{padding-top:6px}
+}
+@media(max-width:440px){
+ #mergeResult div{grid-template-columns:minmax(0,1fr);gap:2px}
+ .pair:has(.source){grid-template-columns:minmax(0,1fr)}
+ .pair .identity{align-items:start;flex-direction:column}
+ #mergeFooter button{padding-inline:8px;min-height:48px}
+}
+@media(max-width:640px){
+ main{display:block}aside,#panel{height:100%}
+ main[data-detail=true] aside,main:not([data-detail=true]) #panel{display:none}
+ #back{display:inline-flex}
+ #panel{padding:12px}aside{border:0}
+ .profile .avatar{width:68px;height:68px;font-size:1.8rem}
+ footer{padding-inline:10px}dialog{padding:16px}
+}
+</style>
+</head>
+<body>
+<div id="app">
+<main>
+<aside>
+<header class="row"><h1 data-icon="book" data-t="title"></h1><button id="add" class="primary push" data-icon="plus" data-t="add"></button></header>
+<label class="search" data-icon="search"><input id="search" type="search" maxlength="120" autocomplete="off"></label>
+<nav id="filters"><button data-t="all" aria-pressed="true"></button><button data-t="favorites" aria-pressed="false"></button><button data-t="duplicates" aria-pressed="false"></button></nav>
+<div id="list"></div>
+<div class="row pager"><button id="prev" class="flat icon" data-icon="prev" data-label="prev" disabled></button><span id="count"></span><button id="next" class="flat icon" data-icon="next" data-label="next" disabled></button></div>
+</aside>
+<section id="panel">
+<div id="blank" data-icon="book"><span id="blankText" data-t="choose"></span><button class="primary" id="first" data-t="add" data-icon="plus"></button></div>
+<div id="detail" hidden>
+<div class="row">
+<button class="flat icon" id="back" data-icon="prev" data-label="back"></button>
+<button class="favorite push icon" id="star" data-icon="star" data-label="favorite" aria-pressed="false"></button>
+<button id="edit" data-icon="edit" data-t="edit"></button>
+<button id="remove" class="icon" data-icon="trash" data-label="remove"></button>
+</div>
+<div class="profile">
+<div class="avatar" id="initial" aria-hidden="true"></div>
+<h2 id="who" tabindex="-1"></h2><p id="org"></p>
+<div class="row"><button class="primary" data-icon="mail" id="mail" data-t="write"></button><button id="copy" data-icon="copy" data-t="copy"></button></div>
+</div>
+<div id="notice" class="row" hidden><span data-t="same"></span><button id="compare" data-t="compare"></button></div>
+<dl id="fields"></dl>
+</div>
+</section>
+</main>
+<footer data-icon="lock"><span id="status" role="status"></span><button id="refresh" class="flat push" data-icon="refresh" data-t="refresh"></button></footer>
+</div>
+<dialog id="editor" aria-labelledby="formTitle">
+<form id="form" autocomplete="off">
+<h2 id="formTitle"></h2>
+<label><span data-t="name"></span><input required name="name" maxlength="80" pattern=".*\S.*" autofocus></label>
+<label><span data-t="organization"></span><input name="organization" maxlength="100"></label>
+<label><span data-t="phone"></span><input type="tel" name="phone" maxlength="48"></label>
+<label><span data-t="email"></span><input type="email" name="email" maxlength="254"></label>
+<label><span data-t="note"></span><textarea rows="3" name="note" maxlength="512"></textarea></label>
+<label class="row"><input type="checkbox" name="favorite"><span data-t="favorite"></span></label>
+<p role="alert" id="problem" hidden></p>
+<div class="row actions"><button type="button" id="cancel" data-t="cancel"></button><button class="primary" id="save" type="submit" data-t="save"></button></div>
+</form>
+</dialog>
+<dialog id="confirm" aria-labelledby="deleteTitle" aria-describedby="deleteText">
+<h2 id="deleteTitle" data-t="remove"></h2><p id="deleteText"></p>
+<p role="alert" id="deleteProblem" hidden></p>
+<div class="row actions"><button id="keep" data-t="cancel" autofocus></button><button id="delete" data-t="remove"></button></div>
+</dialog>
+<dialog id="merge" aria-labelledby="mergeTitle">
+<h1 id="mergeTitle" tabindex="-1" autofocus></h1>
+<div id="mergeBody">
+<p id="mergeIntro"></p>
+<div id="matches" hidden></div>
+<form id="mergeChoices" method="dialog" aria-labelledby="mergeTitle" hidden></form>
+<dl id="mergeResult" hidden></dl>
+</div>
+<div id="mergeFooter">
+<p id="mergeProblem" role="alert" tabindex="-1" hidden></p>
+<div class="row actions">
+<button type="button" class="flat" id="mergeBack" data-t="previous" hidden></button>
+<button type="button" id="mergeSave" class="primary" data-t="mergeSave" hidden></button>
+<button type="button" class="push" id="mergeCancel" data-t="cancel"></button>
+<button type="submit" form="mergeChoices" id="mergeReview" class="primary" data-t="review" hidden></button>
+</div>
+</div>
+</dialog>
+</body>
+</html>

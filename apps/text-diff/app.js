@@ -41,15 +41,15 @@
   }
   // 與 CLI 相同的 Myers 對角線順序，限制追蹤矩陣的大小。
   const insert=(v,i)=>i===0 || (i<v.length && v[i-1]<v[i]);
-  function edits(a,b){
+  function edits(a,b,limit=1024){
     let start=0,end=0;
     while(start<a.length && a[start]===b[start]) start++;
     while(end<Math.min(a.length,b.length)-start && a[a.length-end-1]===b[b.length-end-1]) end++;
     const n=a.length-start-end,m=b.length-start-end;
     const pack=(ops,coarse=false)=>({ops:" ".repeat(start)+ops+" ".repeat(end),coarse});
-    if(n && m && Math.abs(n-m)<=1024){
+    if(n && m && Math.abs(n-m)<=limit){
       const trace=[[0]];
-      for(let d=1;d<=Math.min(1024,n+m);d++){
+      for(let d=1;d<=Math.min(limit,n+m);d++){
         const v=trace[d-1], next=new Uint32Array(d+1);
         for(let i=0;i<=d;i++){
           let x=insert(v,i)?v[i]:v[i-1]+1,y=x+d-2*i;
@@ -73,6 +73,84 @@
     return pack("-".repeat(n)+"+".repeat(m),n>0 && m>0);
   }
   const range=(pos,len)=>len===0?pos+",0":len===1?String(pos+1):(pos+1)+","+len;
+  // 只保留 UTF-16 切點和輸出用的碼點數，避免為長行建立完整字元陣列。
+  function annotate(rows,a,b){
+    const removed=[],added=[];
+    function finish(){
+      if(removed.length===added.length)for(let i=0;i<removed.length;i++){
+        const old=removed[i],now=added[i],x=old[2],y=now[2];
+        let start=1,column=1,end=x.length,last=y.length;
+        while(start<end&&start<last&&x.codePointAt(start)===y.codePointAt(start)){
+          start+=x.codePointAt(start)>65535?2:1;column++;
+        }
+        // 反向跨過完整代理對，同一字元不可同時屬於前綴和後綴。
+        const prev=(s,k)=>k-(/^[\uDC00-\uDFFF]$/.test(s[k-1])?2:1);
+        while(end>start&&last>start){
+          const j=prev(x,end),k=prev(y,last);
+          if(x.codePointAt(j)!==y.codePointAt(k))break;
+          end=j;last=k;
+        }
+        const old_lf=a[old[0]-1].endsWith("\n"),new_lf=b[now[1]-1].endsWith("\n");
+        old.span={start,end,column,now,old_lf,new_lf};
+        now.span={start,end:last,old};
+      }
+      removed.length=added.length=0;
+    }
+    for(const row of rows){
+      switch(row[2][0]){
+        case " ":finish();break;
+        case "-":removed.push(row);break;
+        case "+":added.push(row);break;
+      }
+    }
+    finish();
+  }
+  function scalarCount(row){
+    const {start,end}=row.span;
+    let count=0;
+    for(let i=start;i<end;count++)i+=row[2].codePointAt(i)>65535?2:1;
+    return count;
+  }
+  function segmentLine(row){
+    const {column,now,start,end}=row.span;
+    const old_chars=scalarCount(row),new_chars=scalarCount(now);
+    const single=coarse=>({segments:[{old_column:column,new_column:column,old_chars,new_chars}],coarse});
+    if(!old_chars||!new_chars)return single(false);
+    if(old_chars+new_chars>4096)return single(true);
+    const {ops,coarse}=edits(Array.from(row[2].slice(start,end)),Array.from(now[2].slice(start,now.span.end)),64);
+    if(coarse)return single(true);
+    const segments=[];
+    let old_column=column,new_column=column,run;
+    for(const op of ops){
+      if(op===" "){run=null;old_column++;new_column++;continue;}
+      if(!run){
+        run={old_column,new_column,old_chars:0,new_chars:0};
+        segments.push(run);
+      }
+      if(op==="-"){run.old_chars++;old_column++;}
+      else{run.new_chars++;new_column++;}
+    }
+    return {segments,coarse};
+  }
+  // 只為目前顯示的行轉換 UTF-16 切點，沿文字單向前進。
+  function highlight(cell,row){
+    const value=row[2],old=row.span.old||row;
+    const {segments}=segmentLine(old);
+    let offset=row.span.start,column=old.span.column,previous=0;
+    function advance(target){
+      while(column<target){offset+=value.codePointAt(offset)>65535?2:1;column++;}
+    }
+    for(const part of segments){
+      advance(row===old?part.old_column:part.new_column);
+      cell.append(value.slice(previous,offset));
+      const start=offset,mark=document.createElement("mark");
+      advance(column+(row===old?part.old_chars:part.new_chars));
+      mark.textContent=value.slice(start,offset);
+      cell.append(mark);
+      previous=offset;
+    }
+    cell.append(value.slice(previous));
+  }
   function compare(a,b,context){
     const mode=$("whitespace").value;
     const ignoreCase=$("ignoreCase").checked;
@@ -122,6 +200,7 @@
         rows.push([op==="+"?"":++x,op==="-"?"":++y,op+(s.endsWith("\n")?s.slice(0,-1):s)]);
         if(!s.endsWith("\n"))rows.push(["","","\\ No newline at end of file"]);
       }
+      if(!coarse)annotate(rows,a,b);
       chunk.rows=rows;
       chunk.header="@@ -"+range(old,x-old)+" +"+range(now,y-now)+" @@";
       chunk.old=old;
@@ -142,6 +221,7 @@
   output.setAttribute("aria-label",formats[0]);
   ["patch","added","removed","merged"].forEach((key,i)=>output.add(new Option(formats[i+1],key)));
   output.add(new Option(["Changed lines (JSONL)","變更行號 (JSONL)","変更行番号 (JSONL)","변경된 줄 번호 (JSONL)"][lang],"ranges"));
+  output.add(new Option(["Inline changes (JSONL)","行內變更 (JSONL)","行内の変更 (JSONL)","줄 내 변경 (JSONL)"][lang],"spans"));
   $("copy").textContent=formats[5];
   const patchPath=$("patchPath");
   $("pathTitle").textContent=["Git path (optional)","Git 相對路徑（選填）","Git 相対パス（任意）","Git 상대 경로 (선택)"][lang];
@@ -156,14 +236,25 @@
     $("pathError").hidden=!invalid;
     if(result?.chunks.length)updateSelection();
   };
+  output.add(new Option(["Change segments (JSONL)","分段變更 (JSONL)","変更箇所 (JSONL)","변경 구간 (JSONL)"][lang],"segments"));
   function selectedPatch(chunks){
-    if(output.value==="ranges"){
+    if(["ranges","spans","segments"].includes(output.value)){
       const records=[];
       for(const [i,c] of chunks.entries()){
         if(!c.include)continue;
         let x=c.old+1,y=c.now+1,run=null;
-        for(const [,,line] of c.rows){
-          const op=line[0];
+        for(const row of c.rows){
+          const op=row[2][0];
+          if(output.value!=="ranges"&&row.span){
+            if(op==="-"){
+              const {column,now,old_lf,new_lf}=row.span;
+              records.push({hunk:i+1,old_start:row[0],old_count:1,new_start:now[1],new_count:1,
+                column,old_chars:scalarCount(row),new_chars:scalarCount(now),old_lf,new_lf,
+                ...(output.value==="segments"?segmentLine(row):{})});
+              x++;
+            }else y++;
+            continue;
+          }
           if(op===" "){run=null;x++;y++;continue;}
           if(op!=="+" && op!=="-")continue;
           if(!run){
@@ -424,7 +515,9 @@
       row.className="line "+({"+":"add","-":"remove"}[data[2][0]]||"");
       for(const value of data){
         const cell=document.createElement("span");
-        cell.textContent=value;
+        if(data.span&&value===data[2]){
+          highlight(cell,data);
+        }else cell.textContent=value;
         row.append(cell);
       }
       fragment.append(row);

@@ -54,7 +54,7 @@ def main():
                 assert guest.seek(watch, 0, 0) == 0
                 assert b"\\040USB" in guest.read_data(guest.descriptor(watch), 2048)
                 assert guest.access(-100, name(path), 4) == 0
-                directory = guest.openat(-100, name(path), 0x10000, 0)
+                directory = guest.openat(-100, name(path), 0x4000, 0)
                 size = guest.getdents(directory, 0x11000, 4096)
                 assert "來源".encode() in guest.uc.mem_read(0x11000, size)
                 assert guest.statfs(name(path), 0x11000) == guest.fstatfs(directory, 0x11000) == 0
@@ -68,6 +68,19 @@ def main():
                 assert guest.write(fd, 0x11000, 9) == 9
                 assert guest.renameat(directory, name("資料/原名"), directory, name("資料/新名", 0x10100)) == 0
                 assert (disk / "資料/新名").read_bytes() == b"AgenticOS"
+                exclusive = guest.calls[276]
+                (disk / "資料/已有").symlink_to("不存在")
+                assert guest.invoke(exclusive, directory, name("資料/新名"), directory,
+                                    name("資料/已有", 0x10100), 1) == -errno.EEXIST
+                assert (disk / "資料/已有").is_symlink()
+                (disk / "資料/已有").unlink()
+                assert guest.invoke(exclusive, directory, name("資料/新名"), -100,
+                                    name("/移出", 0x10100), 1) == -errno.EXDEV
+                assert guest.invoke(exclusive, directory, name("資料/新名"), directory,
+                                    name("資料/日期", 0x10100), 1) == 0
+                assert (disk / "資料/日期").read_bytes() == b"AgenticOS"
+                assert guest.invoke(exclusive, directory, name("資料/日期"), directory,
+                                    name("資料/新名", 0x10100), 0) == 0
                 assert guest.renameat(directory, name("資料/新名"), -100, name("/移出", 0x10100)) == -errno.EXDEV
                 assert guest.umount(name(path), 8) == -errno.EBUSY
                 assert guest.unlinkat(directory, name("資料/新名"), 0) == 0

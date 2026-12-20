@@ -64,6 +64,11 @@ int main(void){
   home_mode=HOME_DESKTOP;
   paint("/tmp/wall.ppm");
   assert(screen_saver_wait(hal.millis()+50,500)==0);
+  uint64_t input=hal.millis();
+  screen_saver_input(input);
+  assert(screen_saver_wait(input+50,500)==100);
+  screen_saver_input(input+90);
+  assert(screen_saver_wait(input+150,500)==90 && screen_saver_wait(input+240,500)==0);
   screen_idle_start(hal.millis());
   assert(screen_saver_request("status",reply,sizeof reply));
   assert(strstr(reply,"freshwater") && strstr(reply,"\"wallpaper\":\"marine\""));

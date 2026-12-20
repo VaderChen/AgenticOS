@@ -142,6 +142,11 @@ async function check(browser,locale,width){
   await page.click("#copy");
   assert.equal(await page.evaluate(()=>window.copied),"😀\nERR 1\nnear\nERR 2\nend\n");
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.check("#numbers");
+  await page.click("#run");await ready();
+  await page.click("#copy");
+  assert.equal(await page.evaluate(()=>window.copied),"2-😀\n3:ERR 1\n4-near\n5:ERR 2\n6-end\n");
+  await page.uncheck("#numbers");
   await page.check("#separate");
   assert.equal(await page.inputValue("#after-context"),"1");
   await page.fill("#context","0");
@@ -158,10 +163,14 @@ async function check(browser,locale,width){
   assert(await page.isHidden("#context"));
   await page.click("#run");await ready();
   assert.equal(await page.textContent("#preview"),"skip\n😀\nnear\nend\nlast");
+  await page.check("#numbers");
+  await page.click("#run");await ready();
+  assert.equal(await page.textContent("#preview"),"1:skip\n2:😀\n4:near\n6:end\n7:last");
   assert.equal(await page.inputValue("#text"),log);
   await page.selectOption("#operation","keep");
   assert.equal(await page.inputValue("#context"),"1");
   await page.click("#sample");
+  assert(await page.isHidden("#numbers") && !(await page.isChecked("#numbers")));
   assert(await page.inputValue("#operation")==="replace" && await page.isVisible("#replacement"));
   await page.selectOption("#operation","frequency");
   await page.fill("#pattern","status=(?P<code>\\w+)");

@@ -26,7 +26,63 @@ static bool decode(unsigned encoding, uint32_t *pixels, unsigned w, unsigned h,
 static bool decode_packed(unsigned encoding, uint32_t *pixels, unsigned w, unsigned h) {
   return decode(encoding, pixels, w, h, w);
 }
+static unsigned sample(unsigned n) {
+  static uint32_t state = 1234567;
+  state = state * 1664525u + 1013904223u;
+  return (state >> 8) % n;
+}
+
+static void rre_plans(void) {
+  enum { WIDTH = 71, HEIGHT = 49 };
+  uint8_t wire[1 + 8 + 12 * (RFB_RRE_MAX_PARTS + 1) + 1] = {0};
+  uint8_t *data = wire + 1;
+  uint32_t reference[WIDTH * HEIGHT];
+  uint8_t covered[WIDTH * HEIGHT];
+  struct RfbTilePlan plan;
+  unsigned accepted = 0, fallback = 0;
+  for (unsigned test = 0; test < 5000; ++test) {
+    unsigned n = test % (RFB_RRE_MAX_PARTS + 2);
+    data[3] = n;
+    for (unsigned i = 0; i < n; ++i) {
+      uint8_t *part = data + 8 + i * 12;
+      part[0] = i + 1;
+      part[5] = sample(WIDTH);
+      part[7] = sample(HEIGHT);
+      part[9] = 1 + sample(WIDTH - part[5]);
+      part[11] = 1 + sample(HEIGHT - part[7]);
+    }
+    size_t bytes = 8 + n * 12;
+    assert(!rfb_rre_plan(&plan, WIDTH, HEIGHT, data, bytes - 1));
+    cursor = data;
+    left = bytes;
+    bool valid = decode_packed(2, reference, WIDTH, HEIGHT);
+    size_t used = rfb_rre_plan(&plan, WIDTH, HEIGHT, data, bytes + 1);
+    if (!used) {
+      assert(n >= 3 || !valid);
+      ++fallback;
+      continue;
+    }
+    assert(valid && used == bytes && n <= RFB_RRE_MAX_PARTS && !plan.details);
+    memset(covered, 0, sizeof covered);
+    for (unsigned i = 0; i < plan.bands; ++i) {
+      struct RfbBand b = plan.solid[i];
+      assert(b.w && b.h && b.x + b.w <= WIDTH && b.y + b.h <= HEIGHT);
+      for (unsigned y = b.y; y < b.y + b.h; ++y)
+        for (unsigned x = b.x; x < b.x + b.w; ++x) {
+          unsigned at = y * WIDTH + x;
+          assert(!covered[at] && reference[at] == b.color);
+          covered[at] = 1;
+        }
+    }
+    assert(!memchr(covered, 0, sizeof covered));
+    ++accepted;
+  }
+  assert(accepted && fallback);
+  printf("RRE 逐像素一致 %u 組，回退 %u 組。\n", accepted, fallback);
+}
+
 static void rre_smoke(void) {
+  rre_plans();
   static uint32_t picture[300 * 260];
   uint8_t encoded[] = {
       0, 0, 0, 2, 0x33, 0x22, 0x11, 0,
@@ -61,6 +117,11 @@ static void rre_smoke(void) {
   }
   cursor = overlapping; left = sizeof overlapping;
   assert(!decode_packed(2, picture, 3, 3));
+  struct RfbTilePlan plan;
+  assert(!rfb_rre_plan(&plan, 3, 3, overlapping, sizeof overlapping));
+  assert(!rfb_rre_plan(&plan, 300, 260, encoded, sizeof encoded));
+  encoded[0] = 0;
+  assert(!rfb_rre_plan(&plan, 300, 260, encoded, sizeof encoded));
   const uint8_t solid[] = {0, 0, 0, 0, 5, 6, 7, 0};
   cursor = solid; left = sizeof solid;
   assert(decode_packed(2, picture, 300, 260) && !left);

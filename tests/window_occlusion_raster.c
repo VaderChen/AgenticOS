@@ -39,6 +39,7 @@ void occlusion_begin(uint32_t *panel, int w, int h) {
   layer_blended = layer_refresh_pending = false;
   linux_protect_retained_regions();
   retained_damage.count = 0;
+  retained_canvas_written = false;
   memset(panel, 0, (size_t)w * h * sizeof *panel);
   rect(0, 0, width, height, NAV);
 }
@@ -87,7 +88,10 @@ void check_retained_layer(uint32_t *panel, int w, int h) {
   assert(!linux_refresh_image_layer(after, after, 4));
   assert(linux_layer_info(&count, &rgba, &next_revision) == before && next_revision == revision);
   linux_blend(12, 18, 0xffffff, 255);
-  assert(linux_refresh_image_layer_range(before, after, 4, 1, 2) && layer_refresh_pending);
+  struct LayerPatch parts[]={{1,1,1,1},{2,1,1,1}};
+  assert(linux_refresh_image_patches(before,after,4,1,2,parts,2) && layer_refresh_pending);
+  parts[0].first=0; /* 提交時不能再引用呼叫端的暫存。 */
+  assert(linux_layer_update().patch_count==2 && linux_layer_update().patches[0].first==1);
   struct LayerUpdate range = linux_layer_update();
   assert(range.base_revision == revision && range.first == 1 && range.end == 3);
   assert(linux_layer_info(&count, &rgba, &next_revision) == after && next_revision != revision);
@@ -97,6 +101,7 @@ void check_retained_layer(uint32_t *panel, int w, int h) {
   assert(linux_refresh_image_layer_range(after, after, 4, 0, 1));
   range = linux_layer_update();
   assert(range.base_revision == revision && range.first == 0 && range.end == 3);
+  assert(!range.patch_count && !range.patches);
   assert(linux_refresh_image_layer(after, after, 4));
   assert(!linux_layer_update().end);
   assert(linux_layer_info(&count, &rgba, &revision) == after && revision != next_revision);
@@ -153,14 +158,26 @@ void check_browser_layer(uint32_t *panel, int w, int h) {
   assert(linux_display_pixel(4,y) == 0x334455);
   assert(linux_refresh_browser_frame(source,2,2,&changed));
   struct LayerUpdate update = linux_layer_update();
+  assert(update.patch_count==1 && update.patches[0].first==1 && update.patches[0].stride==2);
   assert(update.base_revision == revision && update.first == 1 && update.end == 2 && update.projected);
+  source[3] = 0x876543;
+  const struct DamageRegions second = {.count=1,.areas={{1,1,1,1}}};
+  assert(linux_refresh_browser_frame(source,2,2,&second));
+  update = linux_layer_update();
+  assert(update.base_revision==revision && update.projected && update.first==1 && update.end==4);
+  assert(update.patch_count==2 && update.patches[0].first==1 && update.patches[1].first==3);
   linux_layer_info(&count,&rgba,&revision);
   struct DamageRegions dirty_rects = retained_damage;
   struct Region reported = graphics_damage_with_layer_update(&history,&frame,panel,snapshot,NULL,&dirty_rects,revision,update);
   struct Region compared = graphics_damage_from(&reference,&frame,panel,snapshot,NULL,NULL,revision);
   assert(reported.w && compared.w && reported.x <= compared.x && reported.y <= compared.y);
   assert(reported.x+reported.w >= compared.x+compared.w && reported.y+reported.h >= compared.y+compared.h);
-  assert(history.layer[1] == source[1]);
+  assert(history.layer[1] == source[1] && history.layer[3] == source[3]);
+  assert(linux_refresh_image_layer_range(snapshot,snapshot,count,0,1));
+  assert(!linux_layer_update().patch_count && !linux_layer_update().patches);
+  assert(!linux_layer_update().projected);
+  assert(linux_refresh_browser_frame(source,2,2,&changed));
+  assert(!linux_layer_update().projected);
   free(history.screen);
   free(history.layer);
   free(reference.screen);
@@ -190,6 +207,7 @@ void occlusion_finish(uint32_t *out) {
 struct DamageRegions occlusion_take_retained_damage(void) {
   struct DamageRegions damage = retained_damage;
   retained_damage.count = 0;
+  retained_canvas_written = false;
   return damage;
 }
 

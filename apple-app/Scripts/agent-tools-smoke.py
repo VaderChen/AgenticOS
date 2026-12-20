@@ -129,7 +129,40 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     print("Apple 客體多步資料轉換與失敗回覆通過", flush=True)
                     return
                 patch = "--- a/text\n+++ b/text\n@@ -1 +1 @@\n-舊\n+新\n"
+                sample_id = "3de9c9a3-7f2d-4d84-87f0-545a9b96378b"
                 cases = {
+                    "estimate_transfer": dict(a="1", unit_a="GB", b="100", unit_b="Mbps", percent="100"),
+                    "team_plan": dict(request=r'{"limit":20,"mode":"teams","offset":0,"rows":"小林\t設計\tin\n小安\t設計\tin\n阿杰\t研發\tin\n小雨\t研發\tin\n小明\t行銷\tin\n阿文\t行銷\tout","seed":0,"size":2,"spread":true}'),
+                    "frame_memory": dict(size="1920x1080", format="rgba8", alignment="256", buffers="3", fps="60"),
+                    "permission_compare": dict(before="0644", after="0600"),
+                    "permission_apply_umask": dict(mask="027", mode="0666"),
+                    "cron_preview": dict(expression="0 9 * * MON-FRI", after="2026-12-18T09:00", count="2"),
+                    "uuid_convert": dict(text=sample_id, format="compact"),
+                    "uuid_filter": dict(text=sample_id+"\n"+sample_id, format="standard", mode="unique"),
+                    "timestamp_zoned": {"text":"0", "from":"s", "zone":"Asia/Taipei"},
+                    "json_rank_grouped": {"from":"array", "text":'[{"id":"a","n":2},{"id":"a","n":1}]',
+                                          "group_pointer":"/id", "rows_pointer":"", "pointer":"/n",
+                                          "order":"desc", "limit":"1"},
+                    "image_print_size": dict(source="3600x2400", paper="300x200", ppi="300"),
+                    "break_even": dict(fixed="120", price="10", variable="4", target="30", units="20"),
+                    "weighted_average": dict(request='{"items":[{"name":"作業","weight":"3","score":"80"},'
+                                                     '{"name":"期末","weight":"2"}],"target":"85"}'),
+                    "compare_unit_prices": dict(request='{"items":[{"name":"A","price":"10","quantity":"250","unit":"g"},'
+                                                        '{"name":"B","price":"32","quantity":"1","unit":"kg"}]}'),
+                    "compare_lists": dict(request=json.dumps(dict(left="A\nB", right="A\nC", filter="different"))),
+                    "recipe_scale": dict(request='{"from":2,"to":3,"items":[{"name":"米","amount":"2","unit":"杯"}]}'),
+                    "trip_cost": dict(request='{"km":"120","people":2,"vehicle":{"unit":"km_per_l","rate":"12","price":"30"}}'),
+                    "raid_capacity": dict(request='{"size":"4","unit":"TB","drives":5,"spares":1}'),
+                    "expense_claim": dict(request=json.dumps(dict(rows="2028-02-29\t車票\t650\tpersonal\tA\n2028-03-01\t住宿\t1800\tcompany",advance="500"))),
+                    "sales_quote": dict(request=json.dumps(dict(rows="設計\t2.5\t800\t10\n印刷\t100\t3", tax_rate="5", inclusive=True))),
+                    "shift_plan": dict(request=r'{"end":"2028-03-01T06:00","issues_only":false,"limit":20,"minimum":2,"offset":0,"rows":"阿辰\t2028-02-29T22:00\t2028-03-01T02:00\n小林\t2028-02-29T22:00\t2028-03-01T00:00\n阿辰\t2028-03-01T01:00\t2028-03-01T03:00\n美玲\t2028-03-01T02:00\t2028-03-01T06:00\n文杰\t2028-03-01T03:00\t2028-03-01T06:00","start":"2028-02-29T22:00"}'),
+                    "purchase_plan": dict(request=json.dumps(dict(rows="文具行\tA4\t5\t2\t3\t20\t6\t4\t1.25"))),
+                    "subscription_calendar": dict(request='{"year":2028,"month":2,"items":[{"name":"甲","amount":"1.20","cycle":"monthly","start":"2028-01-31"}]}'),
+                    "energy_cost": dict(request='{"days":30,"rate":"3","items":[{"name":"螢幕","watts":"40","hours":"8"}]}'),
+                    "url_inspect": dict(request='{"url":"https://example.org/?a=1&utm_source=test","remove_tracking":true}'),
+                    "percentage_calc": dict(request='{"mode":"change","a":"80","b":"100","digits":2}'),
+                    "table_compare": dict(request=json.dumps(dict(before="ID,n\n01,2", after="n,ID\n3,01", keys=["ID"]))),
+                    "mail_merge": dict(request=json.dumps(dict(template="{{姓名}}好", data="姓名\n小美"))),
                     "data_pipeline": pipeline,
                     "convert_all_units": {"value":"1","from":"GiB"},
                     "find_meeting_time": dict(at="2026-12-16T00:00:00Z",minutes="30",cities="Asia/Taipei,Asia/Tokyo"),
@@ -187,6 +220,32 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     "uuid_inspect": dict(text=str(uuid.uuid4())),
                     "regex_test": dict(request='{"pattern":"abc","text":"abc"}'),
                 }
+                cases["cron_overlap"] = dict(cases["cron_preview"], other="0 9 * * MON")
+                cases["cron_windows"] = dict(cases["cron_overlap"], minutes="15", other_minutes="20")
+                reports = {
+                    "cashflow_report": dict(data="2028-01-01,甲,-20"),
+                    "budget_report": dict(data="甲,60,20"),
+                    "storage_report": dict(data="12,a.log"),
+                    "aging_report": dict(data="甲,A,2028-01-01,20", as_of="2028-01-31"),
+                    "reconcile_report": dict(ledger="A,20", statement="A,20"),
+                    "table_profile": dict(data="甲,乙\n1,2"),
+                    "table_mask": dict(format="csv",data="甲,乙\n1,2", columns=[dict(name="甲",action="keep")]),
+                    "usage_report": dict(records=[dict(model="A",input_tokens=7,output_tokens=4)]),
+                    "meeting_poll": dict(slots=["10:00"],people=[dict(name="甲",votes="Y")]),
+                    "meeting_windows": dict(at="2026-03-09T00:00:00Z",days=1,minutes=30,
+                                            people=[dict(name=name,zone=city,weekdays="12345",hours="09:00-17:00")
+                                                    for name,city in [("甲","台北"),("乙","東京")]]),
+                    "batch_plan": dict(capacity=10,items=[dict(name="甲",size=5)]),
+                    "env_compare": dict(base="REGION=west\nMODE=dev", target="MODE=prod"),
+                    "coverage_report": dict(current="SF:cart.ts\nDA:8,0\nend_of_record",baseline="SF:cart.ts\nDA:8,2\nend_of_record"),
+                    "junit_report": dict(current='<testsuite name="Store"><testcase name="checkout" time="0.21"><failure message="Expected 201"/></testcase><testcase name="search" time="0.28"/></testsuite>', baseline='<testsuite name="Store"><testcase name="checkout" time="0.15"/><testcase name="search" time="0.04"/></testsuite>'),
+                    "schema_migration": dict(before=True, after=dict(type="integer"), samples_jsonl='1\n"2"'),
+                    "output_check": dict(schema=dict(type="integer"),value=3),
+                    "output_eval": dict(suite=dict(cases=[dict(id="A")],expect=[dict(pointer="/n",gte=1)]),
+                                        outputs=dict(A=dict(n=2))),
+                    "xml_inspect": dict(xml="<r><a/></r>",format="list",query="a"),
+                }
+                cases.update({name:dict(request=json.dumps(value,ensure_ascii=False)) for name,value in reports.items()})
                 assert names == cases.keys(), (names - cases.keys(), cases.keys() - names)
                 results = {}
                 for tool in tools:
@@ -194,6 +253,59 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     assert tool["strict"] and set(tool["parameters"]["required"]) == cases[name].keys()
                     results[name] = call(name + "\t" + json.dumps(cases[name], ensure_ascii=False))
                     assert "error" not in results[name], (name, results[name])
+                assert results["estimate_transfer"]["seconds"] == 80
+                assert results["frame_memory"]["frame_bytes"] == 1920 * 1080 * 4
+                assert results["permission_compare"]["removed"]["octal"] == "0044"
+                assert results["permission_apply_umask"]["result"]["octal"] == "0640"
+                assert results["cron_preview"]["runs"] == ["2026-12-21T09:00", "2026-12-22T09:00"]
+                assert results["uuid_convert"]["values"] == [sample_id.replace("-", "")]
+                assert results["uuid_filter"]["values"] == [sample_id]
+                assert results["timestamp_zoned"]["local"] == "1970-01-01T08:00:00.000+08:00"
+                assert json.loads(results["json_rank_grouped"]["text"]) == [dict(id="a", n=2)]
+                assert results["image_print_size"]["fit"]["ppi"] == 304
+                assert results["break_even"]["break_even_units"] == 20
+                assert results["weighted_average"]["required_average"] == "92.50"
+                assert results["compare_unit_prices"]["items"][0]["name"] == "B"
+                assert results["compare_lists"]["different"] == 2
+                assert results["recipe_scale"]["items"][0]["scaled"] == "3"
+                assert results["trip_cost"]["vehicle"]["energy_cost"] == "300.00"
+                raid = {row["level"]: row["usable"] for row in results["raid_capacity"]["levels"]}
+                assert raid[5] == "12.000" and raid[6] == "8.000"
+                assert results["subscription_calendar"]["items"][0]["date"] == "2028-02-29"
+                assert results["env_compare"]["summary"]["missing"] == 1
+                assert results["env_compare"]["summary"]["changed"] == 1
+                assert results["coverage_report"]["summary"]["regressed"] == 1
+                assert results["coverage_report"]["summary"]["below"] is True
+                assert results["junit_report"]["summary"]["regressed"] == results["junit_report"]["summary"]["slower"] == 1
+                assert results["schema_migration"]["summary"]["regressed"] == 1
+                assert results["schema_migration"]["items"][1]["after"] == dict(pointer="",keyword="type")
+                assert results["expense_claim"]["due"] == "150.00" and results["expense_claim"]["total"] == "2450.00"
+                assert results["sales_quote"]["net"] == "2000.00" and results["sales_quote"]["tax"] == "100.00"
+                assert results["sales_quote"]["total"] == "2100.00"
+                # 用長品名跨越通道的單頁上限，核對續頁不漏列也不重複。
+                lines = ("林" * 64 + "\t3\t5\t10\n") * 50
+                offset = 0
+                while offset < 50:
+                    query = dict(rows=lines, limit=50, offset=offset)
+                    args = dict(request=json.dumps(query, ensure_ascii=False))
+                    page = call("sales_quote\t" + json.dumps(args, ensure_ascii=False))
+                    assert page["total"] == "675.00" and 0 < page["page_size"] < 50
+                    assert page["items"][0]["row"] == offset + 1
+                    offset += len(page["items"])
+                    assert page["next_offset"] == (None if offset == 50 else offset)
+                print("長品名報價跨頁與 Apple 16 KiB 通道通過")
+                assert results["team_plan"]["included"] == 5 and results["team_plan"]["excluded"] == 1
+                assert [p["row"] for p in results["team_plan"]["items"]] == [1, 3, 5, 2, 4, 6]
+                assert results["shift_plan"]["items"][2]["conflicts"] == [1, 3]
+                assert results["shift_plan"]["missing_person_minutes"] == 120
+                assert results["shift_plan"]["staffed_person_minutes"] == 840
+                assert results["purchase_plan"]["subtotal"] == "30.00"
+                assert results["subscription_calendar"]["annual_total"] == "14.40"
+                assert results["energy_cost"]["items"][0]["cost"] == "28.80"
+                assert results["url_inspect"]["output"] == "https://example.org/?a=1"
+                assert results["percentage_calc"]["value"] == "25.00"
+                assert results["table_compare"]["changes"][0]["after"] == ["01","3"]
+                assert results["mail_merge"]["items"][0]["text"] == "小美好"
                 assert results["workday_calc"]["end"] == "2024-03-04"
                 assert results["tide_hint"]["moves"] == ["right","right","right","drop"]
                 assert results["tide_drop"]["waves"] == [1]
@@ -241,7 +353,17 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     samples += 1
                     return memory.replace(b"normal", b"critical") if samples <= 2 else memory
 
-                with override.object(linuxarm64, "memory_info", side_effect=recovering):
+                # 比對工作有時比 250 ms 的壓力重查週期還快。只延後第一條客體工作執行緒
+                # 的起跑時間，讓客體自己重查額度，兩項工作仍完整執行並核對結果。
+                new_thread = linuxarm64.Thread
+                def delayed_worker(*args, **kwargs):
+                    thread = new_thread(*args, **kwargs)
+                    if samples == 1:
+                        thread.runnable_at = time.monotonic() + 0.5
+                    return thread
+
+                with override.object(linuxarm64, "memory_info", side_effect=recovering), \
+                     override.object(linuxarm64, "Thread", delayed_worker):
                     started = time.monotonic()
                     slow = submit("text_diff\t" + json.dumps(dict(left="a\n"*500, right="b\n"*500, context="0")))
                     quick = submit("text_stats\t" + json.dumps(cases["text_stats"]))

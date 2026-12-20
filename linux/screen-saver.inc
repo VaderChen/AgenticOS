@@ -10,7 +10,7 @@ static struct {
   unsigned mask,scene,delay,wall,playing,choice,focus;
   unsigned cursor;
   bool menu,panel,visible,used,failed;
-  uint64_t next;
+  uint64_t next, resume;
 } saver;
 static const char *const scenes[]={"off","freshwater","marine","day-cycle"};
 static bool installed_scene(unsigned scene) { return scene==DAY_SCENE || (scene && scene<=2 && (saver.mask&scene)); }
@@ -89,16 +89,21 @@ void screen_saver_thumbnail(int x,int y,int w,int h){
   if(saver.wall!=DAY_SCENE)saver.used=true;
   if(image)linux_image_blit_scaled(x,y,w,h,image,AQUA_W,AQUA_H);
 }
+/* 只延後動態桌布。閒置計時與全螢幕預覽不受輸入節流影響。 */
+void screen_saver_input(uint64_t now) {
+  if (!saver.playing && saver.visible) saver.resume=now+150;
+}
 void screen_saver_draw(int w,int h,bool fullscreen,bool animate) {
   unsigned scene=fullscreen?saver.playing:saver.wall;
   uint64_t now=hal.millis();
+  bool advance=animate && (fullscreen || now>=saver.resume);
   const uint32_t *image;
   if(scene==DAY_SCENE){
-    image=day_render(now,animate);
+    image=day_render(now,advance);
     saver.visible=animate || !image;
     saver.next=day_fd>=0?now+16:!image?now+1000:(now/125+1)*125;
   }else{
-    image=animate?aq_render(scene,now):aq_still(scene);
+    image=advance?aq_render(scene,now):aq_still(scene);
     saver.used=true;
     saver.visible=animate;
     saver.next=aq_frame_start(aq_frame_at(now)+1);
@@ -228,6 +233,8 @@ bool screen_saver_refresh(uint64_t now){
 }
 unsigned screen_saver_wait(uint64_t now,unsigned wait){
   if(!saver.visible)return wait;
-  if(now>=saver.next)return 0;
-  return saver.next-now<wait?(unsigned)(saver.next-now):wait;
+  uint64_t due=saver.next;
+  if(!saver.playing && due<saver.resume)due=saver.resume;
+  if(now>=due)return 0;
+  return due-now<wait?(unsigned)(due-now):wait;
 }

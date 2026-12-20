@@ -409,14 +409,61 @@ fn resolve_tip(repo: &Repository<'_>, revision: &str) -> Result<Option<String>> 
     Ok(Some(id.to_owned()))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryQuery {
+    pub filter: HistoryFilter,
+    pub message: Option<String>,
+    pub author: Option<String>,
+    #[serde(default)]
+    pub start: usize,
+    pub anchor: Option<String>,
+}
+
+impl HistoryQuery {
+    fn page(filter: HistoryFilter, start: usize, anchor: Option<&str>) -> Self {
+        Self {
+            filter,
+            message: None,
+            author: None,
+            start,
+            anchor: anchor.map(str::to_owned),
+        }
+    }
+
+    fn searching(&self) -> bool {
+        self.message.is_some() || self.author.is_some()
+    }
+
+    fn validate_search(&self, file: Option<&Path>) -> Result<()> {
+        if !self.searching() {
+            return Ok(());
+        }
+        // 先過濾提交可能略過更名所在的提交，讓 --follow 漏掉更名前的歷史。
+        ensure!(file.is_none(), "請在提交紀錄中搜尋，檔案歷史需保留更名鏈");
+        ensure!(
+            !matches!(self.filter, HistoryFilter::Branches | HistoryFilter::Remotes
+                | HistoryFilter::Tags | HistoryFilter::Stashes),
+            "分支、標籤與擱置清單不適用提交搜尋"
+        );
+        for term in [&self.message, &self.author].into_iter().flatten() {
+            ensure!(
+                !term.trim().is_empty() && term.len() <= 2048 && !term.contains(char::is_control),
+                "Git 搜尋條件須為非空白單行文字，最多 2048 位元組"
+            );
+        }
+        Ok(())
+    }
+}
+
 fn read(
     repo: &Repository<'_>,
-    start: usize,
-    pinned: Option<&str>,
     file: Option<&Path>,
     limit: usize,
-    filter: HistoryFilter,
+    query: &HistoryQuery,
 ) -> Result<History> {
+    query.validate_search(file)?;
+    let (filter, start, pinned) = (query.filter, query.start, query.anchor.as_deref());
     ensure!(
         file.is_none() || filter == HistoryFilter::All,
         "檔案歷史不可合併使用提交篩選"
@@ -508,6 +555,16 @@ fn read(
             command.arg("--");
         }
     } else {
+        // 直接由 Git 在分頁前比對，以固定字串避免設定或使用者輸入改變比對語法。
+        if query.searching() {
+            command.args(["--fixed-strings", "--regexp-ignore-case"]);
+            if let Some(text) = &query.message {
+                command.arg(format!("--grep={text}"));
+            }
+            if let Some(text) = &query.author {
+                command.arg(format!("--author={text}"));
+            }
+        }
         match filter {
             HistoryFilter::FirstParent => {
                 command.arg("--first-parent");
@@ -548,14 +605,15 @@ pub fn inspect_history(
     anchor: Option<&str>,
     filter: HistoryFilter,
 ) -> Result<History> {
-    read(
-        &Repository::open(path, false, None, None)?,
-        start,
-        anchor,
-        file,
-        PAGE,
-        filter,
-    )
+    inspect_history_query(path, file, &HistoryQuery::page(filter, start, anchor))
+}
+
+pub fn inspect_history_query(
+    path: &Path,
+    file: Option<&Path>,
+    query: &HistoryQuery,
+) -> Result<History> {
+    read(&Repository::open(path, false, None, None)?, file, PAGE, query)
 }
 
 pub(crate) fn filtered_history_as_desktop(
@@ -564,23 +622,8 @@ pub(crate) fn filtered_history_as_desktop(
     until: Option<Instant>,
     stop: Option<&AtomicBool>,
 ) -> Result<History> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Query {
-        filter: HistoryFilter,
-        #[serde(default)]
-        start: usize,
-        anchor: Option<String>,
-    }
-    let q: Query = serde_json::from_str(request).context("Git 提交篩選查詢格式錯誤")?;
-    read(
-        &Repository::open(path, true, until, stop)?,
-        q.start,
-        q.anchor.as_deref(),
-        None,
-        AGENT_PAGE,
-        q.filter,
-    )
+    let query: HistoryQuery = serde_json::from_str(request).context("Git 提交篩選查詢格式錯誤")?;
+    read(&Repository::open(path, true, until, stop)?, None, AGENT_PAGE, &query)
 }
 
 pub(crate) fn history_as_desktop(
@@ -614,11 +657,9 @@ pub(crate) fn history_as_desktop(
         .map_or((start, anchor), |q| (q.start, q.anchor.as_deref()));
     read(
         &Repository::open(path, true, until, stop)?,
-        start,
-        anchor,
         file.as_deref(),
         AGENT_PAGE,
-        HistoryFilter::All,
+        &HistoryQuery::page(HistoryFilter::All, start, anchor),
     )
 }
 
@@ -628,22 +669,24 @@ pub fn write_history_view(
     start: usize,
     anchor: Option<&str>,
     filter: HistoryFilter,
+    output: impl Write,
+) -> Result<()> {
+    write_history_view_query(file, path, &HistoryQuery::page(filter, start, anchor), output)
+}
+
+pub fn write_history_view_query(
+    file: Option<&Path>,
+    path: &Path,
+    query: &HistoryQuery,
     mut output: impl Write,
 ) -> Result<()> {
-    let report = read(
-        &Repository::open(path, false, None, None)?,
-        start,
-        anchor,
-        file,
-        VIEW_LIMIT,
-        filter,
-    )?;
+    let report = read(&Repository::open(path, false, None, None)?, file, VIEW_LIMIT, query)?;
     let continuation = match (report.more, report.next_start) {
         (false, _) => 0,
         (true, Some(_)) => 1,
         (true, None) => 2,
     };
-    if file.is_some() || filter != HistoryFilter::All {
+    if file.is_some() || query.filter != HistoryFilter::All || query.searching() {
         writeln!(
             output,
             "g2\t{continuation}\t{}",

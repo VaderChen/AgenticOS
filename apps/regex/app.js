@@ -35,6 +35,7 @@ const [separateLabel,beforeLabel,afterLabel]=({
   zh:["分開設定","前幾行","後幾行"],ja:["個別に設定","前の行数","後の行数"],
   ko:["따로 설정","앞 줄 수","뒤 줄 수"]
 })[lang]||["Set separately","Lines before","Lines after"];
+$("numbers-label").textContent=({zh:"輸出原文行號",ja:"元の行番号を付ける",ko:"원본 줄 번호 포함"})[lang]||"Include source line numbers";
 $("separate-label").textContent=separateLabel;
 $("after-label").textContent=afterLabel;
 $("separate").onchange=()=>{
@@ -74,6 +75,7 @@ function mode(){
   $("selection").hidden=$("only").disabled=!limited;
   $("template").hidden=!formatting&&!limited&&operation.value!=="replace";
   const separate=$("separate").checked;
+  $("numbers-box").hidden=$("numbers").disabled=!lineMode();
   $("around").hidden=$("context").disabled=operation.value!=="keep";
   $("separate-box").hidden=$("separate").disabled=$("context").disabled;
   $("context-label").textContent=separate?beforeLabel:around;
@@ -153,7 +155,7 @@ async function run(offset=0){
   busy=true;$("run").disabled=true;invalidate();const generation=version;
   status(t[17]);
   const options=lineMode()?{
-    lines:operation.value,
+    lines:operation.value,line_numbers:$("numbers").checked,
     ...($("context").disabled?{}:$("separate").checked?
       {before_context:$("context").valueAsNumber,after_context:$("after-context").valueAsNumber}:
       {context:$("context").valueAsNumber})

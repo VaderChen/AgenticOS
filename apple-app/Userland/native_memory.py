@@ -6,10 +6,12 @@ import json
 import mmap
 import os
 import struct
+import sys
 import time
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
+from weakref import finalize
 
 from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, UcError
 from unicorn.arm64_const import (UC_ARM64_REG_FP, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
@@ -58,14 +60,112 @@ if enable_linux_clocks is not None:
     linux_clock_calls.restype = ctypes.c_uint64
 
 HOST_PAGE_SIZE = mmap.PAGESIZE
+host_library = ctypes.CDLL(None)
 try:
-    host_library = ctypes.CDLL(None)
     host_copy = host_library.vm_copy
     task_port = ctypes.c_uint32.in_dll(host_library, "mach_task_self_").value
     host_copy.argtypes = (ctypes.c_uint32, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t)
     host_copy.restype = ctypes.c_int
 except (AttributeError, ValueError):
     host_copy = None
+
+host_mincore = getattr(host_library, "mincore", None) if host_copy is not None else None
+if host_mincore is not None:
+    host_mincore.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
+    host_mincore.restype = ctypes.c_int
+
+host_map = host_unmap = None
+if sys.platform in ("darwin", "ios"):
+    host_map = getattr(host_library, "mmap", None)
+    host_unmap = getattr(host_library, "munmap", None)
+if host_map is not None and host_unmap is not None:
+    host_map.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,
+                         ctypes.c_int, ctypes.c_int64)
+    host_map.restype = ctypes.c_void_p
+    host_unmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+    host_unmap.restype = ctypes.c_int
+
+
+def map_unlinked_shared_file(fd, size):
+    """只供已解除連結、可讀寫且由客體管理的共享暫存檔使用。"""
+    protection = mmap.PROT_READ | mmap.PROT_WRITE
+    if host_map is not None and host_unmap is not None and size > 0:
+        # Darwin 的 Python 檔案映射會先同步磁碟。暫存區只需要跨程序可見。
+        address = host_map(None, size, protection, mmap.MAP_SHARED, fd, 0)
+        if address is None:
+            host_unmap(address, size)
+        elif address != ctypes.c_void_p(-1).value:
+            try:
+                region = (ctypes.c_ubyte * size).from_address(address)
+                # 各程序的 Backing 持有同一物件，最後一個映射離開才歸還。
+                release = finalize(region, host_unmap, address, size)
+            except BaseException:
+                host_unmap(address, size)
+                raise
+            release.atexit = False
+            return region
+    return mmap.mmap(fd, size, flags=mmap.MAP_SHARED, prot=protection)
+
+
+def clone_private_mapping(source):
+    """複製匿名映射。回傳的私有頁可獨立寫入，也可在來源關閉後使用。"""
+    if host_copy is None:
+        return None
+    try:
+        target = mmap.mmap(-1, len(source), flags=mmap.MAP_PRIVATE,
+                           prot=mmap.PROT_READ | mmap.PROT_WRITE)
+    except (OSError, MemoryError):
+        return None
+    incoming = ctypes.addressof(ctypes.c_ubyte.from_buffer(source))
+    outgoing = ctypes.addressof(ctypes.c_ubyte.from_buffer(target))
+    if host_copy(task_port, incoming, len(source), outgoing) == 0:
+        return target
+    target.close()
+    return None
+
+
+def discard_private_pages(uc, address, length):
+    """以未觸碰的匿名頁取代完整宿主頁，回傳實際處理的客體區間。"""
+    if host_copy is None or ram_view is None or length < 3 * HOST_PAGE_SIZE:
+        return None
+    pointer = ram_view(uc._uch, address, length, UC_PROT_WRITE)
+    if not pointer:
+        return None
+    prefix = -pointer % HOST_PAGE_SIZE
+    amount = (length - prefix) // HOST_PAGE_SIZE * HOST_PAGE_SIZE
+    # 小範圍在 Apple Silicon 會直接複製內容，為一、兩頁建立暫存映射反而多耗記憶體。
+    if amount < 3 * HOST_PAGE_SIZE:
+        return None
+    # 沿用 fork 的 vm_copy。只取代引擎核准的可寫、不可執行範圍，不更動相鄰資料。
+    try:
+        with mmap.mmap(-1, amount, flags=mmap.MAP_PRIVATE,
+                       prot=mmap.PROT_READ | mmap.PROT_WRITE) as empty:
+            source = ctypes.addressof(ctypes.c_ubyte.from_buffer(empty))
+            if host_copy(task_port, source, amount, pointer + prefix) == 0:
+                return address + prefix, address + prefix + amount
+    except (OSError, MemoryError):
+        pass
+    return None
+
+
+def private_residency(uc, address, length, page):
+    """將 Darwin 的常駐位元投影到客體頁面，共用同一宿主頁時一併回報。"""
+    if host_mincore is None or ram_view is None or HOST_PAGE_SIZE % page:
+        return None
+    pointer = ram_view(uc._uch, address, length, UC_PROT_READ)
+    if not pointer or pointer % page:
+        return None
+    offset = pointer % HOST_PAGE_SIZE
+    count = (offset + length + HOST_PAGE_SIZE - 1) // HOST_PAGE_SIZE
+    flags = (ctypes.c_ubyte * count)()
+    if host_mincore(pointer - offset, offset + length, flags):
+        return None
+    ratio = HOST_PAGE_SIZE // page
+    bits = bytearray(count * ratio)
+    values = bytes(flag & 1 for flag in flags)
+    for index in range(ratio):
+        bits[index::ratio] = values
+    return bits[offset // page:(offset + length) // page]
 
 
 def snapshot_private_pages(source, destination, address, length):
@@ -269,13 +369,15 @@ class FontBitmap(NativeSubroutine):
     _fields_ = [("sources", FontSource * 8)]
 
 
-# AArch64 glibc 的 SIMD 複製與 ZVA 填值實作。以入口特徵搜尋，完整函式摘要
+# AArch64 glibc 的 SIMD 複製、比對與 ZVA 填值實作。以入口特徵搜尋，完整函式摘要
 # 符合才註冊。原生引擎每次執行前仍會核對實際指令及來源、目的頁權限。
 _LIBC_BULK = (
     ("memcpy", bytes.fromhex("1f2003d52400028b0500028b5f0002f1"), 316,
      "d53db6732487d09270dcd3f3095c410f4d2719ee5237ce4122cc9e69d9c6032b"),
     ("memset", bytes.fromhex("1f2003d5200c014e5f4000f1a3010054"), 272,
      "0e5981a339bf885442ec0082a88f7fd9685de987547070cd1b5623d7698527e3"),
+    ("memcmp", bytes.fromhex("1f2003d55f4000f143050054031440a9"), 456,
+     "aedd988e03163d9b148821683155901084f5c82ff3b4d8fc15a2f59f1a5c77cc"),
 )
 
 
@@ -393,18 +495,28 @@ class NativeMemory:
         install.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_uint64,
                             ctypes.POINTER(BulkOperation)]
         install.restype = ctypes.c_int
-        for name in ("memcpy", "memset"):
+        for name in ("memcpy", "memset", "memcmp"):
             try:
                 if name in self.operations:
                     continue
                 candidate = metadata[name]
                 address = candidate["entry"]
                 code = bytes.fromhex(candidate["code"])
+                register = install
+                if name == "memcmp":
+                    # 長區塊入口位於函式內部，僅允許已識別的 libc 版本。舊引擎照常直譯。
+                    register = getattr(uclib, "uc_aos_compare_install", None)
+                    if not library or not register or not any(
+                            op == name and len(code) == size and hashlib.sha256(code).hexdigest() == digest
+                            for op, _, size, digest in _LIBC_BULK):
+                        continue
+                    register.argtypes = install.argtypes
+                    register.restype = install.restype
                 if not code or uc.mem_read(address, len(code)) != code:
                     continue
                 operation = BulkOperation(code, len(code), 0, 0, name == "memset")
                 handle = ctypes.c_size_t()
-                if not install(uc._uch, ctypes.byref(handle), address, ctypes.byref(operation)):
+                if not register(uc._uch, ctypes.byref(handle), address, ctypes.byref(operation)):
                     self.operations[name] = (handle.value, operation)
                     if library:
                         self.library_bulk[name] = candidate

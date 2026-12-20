@@ -59,7 +59,20 @@ static const struct {
     {{WIN_WIFI, IC_WIFI}, T_net_title}, {{WIN_VOLUME, IC_VOLUME}, T_volume},
     {{WIN_DISPLAY, IC_DISPLAY}, T_display_panel}, {{WIN_POWER, IC_BATTERY}, T_battery},
     {{WIN_NOTIFICATIONS, IC_BELL}, T_notifications}};
-enum { KEYBOARD_INDICATOR = 3 };
+enum { KEYBOARD_INDICATOR = 3, POWER_INDICATOR = 11, PERCENT_WIDTH = 46 };
+static int charge = -1;
+static enum Icon power_icon = IC_BATTERY;
+
+unsigned shell_battery_update(int percent,const char *status) {
+  if (percent < 0 || percent > 100) percent = -1;
+  enum Icon icon = !strcmp(status,"Charging") || !strcmp(status,"Full") ? IC_BATTERY_CHARGING :
+                   !strcmp(status,"Not charging") ? IC_PLUGGED : IC_BATTERY;
+  if (charge == percent && icon == power_icon) return 0;
+  bool layout = (charge < 0) != (percent < 0);
+  charge = percent;
+  power_icon = icon;
+  return layout ? STATUS_ALL | STATUS_BATTERY : STATUS_BATTERY;
+}
 enum { MENU_ABOUT, MENU_SETTINGS, MENU_DESKTOP, MENU_CONVERSATION, MENU_AGENT, MENU_SWITCHER, MENU_SHOW_DESKTOP, MENU_OTHER_WINDOWS,
        MENU_QUICK_LAUNCH, MENU_SHORTCUTS, MENU_RECENT_FILES, MENU_NOTIFICATIONS, MENU_CLIPBOARD,
        MENU_FILES, MENU_EDITOR, MENU_APP_LIST, MENU_PLANS, MENU_CHROME, MENU_TERMINAL, MENU_MONITOR,
@@ -297,11 +310,18 @@ static struct MenuLayout menu_layout(int height) {
   return page_layout(menu.page,parent.box.x+parent.box.w,y,menu_width(),height,&menu.first,menu.selection);
 }
 
+static int battery_extra(void) { return charge >= 0 ? PERCENT_WIDTH : 0; }
 static int indicator_pitch(int w) {
-  int pitch = (w-SYSTEM_BUTTON-CLOCK_WIDTH)/LENGTH(indicators);
+  int pitch = (w-SYSTEM_BUTTON-CLOCK_WIDTH-battery_extra())/LENGTH(indicators);
   return pitch < 22 ? 22 : pitch > MAX_INDICATOR_PITCH ? MAX_INDICATOR_PITCH : pitch;
 }
-static int first_indicator(int w) { return w-CLOCK_WIDTH-LENGTH(indicators)*indicator_pitch(w); }
+static int first_indicator(int w) { return w-CLOCK_WIDTH-battery_extra()-LENGTH(indicators)*indicator_pitch(w); }
+/* 圖示、文字、觸控命中及局部重繪共用同一範圍，電量位數改變時不移動其他按鈕。 */
+static struct ControlRect indicator_rect(int w,int index) {
+  int pitch = indicator_pitch(w);
+  int x = first_indicator(w)+index*pitch+(index>POWER_INDICATOR ? battery_extra() : 0);
+  return (struct ControlRect){x,0,pitch+(index==POWER_INDICATOR ? battery_extra() : 0),LINUX_STATUS_HEIGHT};
+}
 static unsigned indicator_status_part(enum WinId id) {
   switch (id) {
   case WIN_INPUT: return STATUS_KEYBOARD;
@@ -329,11 +349,10 @@ static bool add_bar_span(struct DamageRegions *area,int left,int width) {
 struct DamageRegions shell_bar_regions(int w,unsigned *parts) {
   struct DamageRegions area = {0};
   if (*parts & STATUS_ALL) goto full_bar;
-  int pitch = indicator_pitch(w), first = first_indicator(w);
   for (int i=0; i<LENGTH(indicators); ++i) {
-    int left = first+i*pitch;
-    if (left >= SYSTEM_BUTTON && (*parts & indicator_status_part(indicators[i].panel.id)) &&
-        !add_bar_span(&area,left,pitch)) goto full_bar;
+    struct ControlRect box = indicator_rect(w,i);
+    if (box.x >= SYSTEM_BUTTON && (*parts & indicator_status_part(indicators[i].panel.id)) &&
+        !add_bar_span(&area,box.x,box.w)) goto full_bar;
   }
   if (*parts & STATUS_CLOCK) {
     int left = w > CLOCK_WIDTH ? w-CLOCK_WIDTH : 0;
@@ -354,17 +373,18 @@ static bool yourdesk_indicator(int w,int *left) {
   return *left>=SYSTEM_BUTTON && yourdesk_host_enabled();
 }
 static int indicator_at(int x,int w) {
-  int first = first_indicator(w), pitch = indicator_pitch(w);
-  if (x < SYSTEM_BUTTON || x < first || x >= w-CLOCK_WIDTH) return -1;
-  int index = (x-first)/pitch;
-  return first+index*pitch >= SYSTEM_BUTTON ? index : -1;
+  if (x < SYSTEM_BUTTON || x >= w-CLOCK_WIDTH) return -1;
+  for (int i=0;i<LENGTH(indicators);++i) {
+    struct ControlRect box = indicator_rect(w,i);
+    if (box.x >= SYSTEM_BUTTON && x >= box.x && x < box.x+box.w) return i;
+  }
+  return -1;
 }
 bool shell_bar_restores(enum WinId id,int width) {
   if (id == WIN_INPUT) return false;
-  int first = first_indicator(width), pitch = indicator_pitch(width);
   for (size_t i=0; i<sizeof indicators/sizeof indicators[0]; ++i)
     if (indicators[i].panel.id == id)
-      return indicator_at(first+(int)i*pitch+pitch/2,width) == (int)i;
+      return indicator_rect(width,(int)i).x >= SYSTEM_BUTTON;
   return false;
 }
 unsigned shell_bar_hint(int x,int w,struct ControlRect *hit) {
@@ -388,7 +408,8 @@ unsigned shell_bar_hint(int x,int w,struct ControlRect *hit) {
   }
   int index = indicator_at(x,w);
   if (index < 0) return 0;
-  *hit = (struct ControlRect){first_indicator(w)+index*pitch,top,pitch,LINUX_STATUS_HEIGHT};
+  *hit = indicator_rect(w,index);
+  hit->y = top;
   if (index == KEYBOARD_INDICATOR) {
     enum StickyKeysState sticky = linux_sticky_keys_state();
     if (sticky) return sticky == STICKY_KEYS_LOCKED ? T_sticky_keys_locked : T_sticky_keys_waiting;
@@ -401,12 +422,26 @@ bool shell_keyboard_hit(int x, int w) {
   int left = keyboard_left(w);
   return x >= left && x < left + indicator_pitch(w);
 }
+static void draw_battery(struct ControlRect box) {
+  bool powered = power_icon != IC_BATTERY;
+  unsigned ink = powered ? SUCCESS_INK : charge >= 0 && charge < 16 ? WARNING_INK : STATUS_TEXT;
+  int x = box.x + (box.w-22-battery_extra())/2;
+  linux_icon(power_icon,x,3,22,ink,charge);
+  if (charge >= 0) {
+    char text[8];
+    snprintf(text,sizeof text,"%d%%",charge);
+    int pixels = linux_font_pixels(15);
+    control_fit_caption((struct ControlRect){x+23,0,PERCENT_WIDTH-1,box.h},text,STATUS_TEXT,
+                        pixels > box.h-6 ? box.h-6 : pixels,true);
+  }
+}
 void shell_draw_locked_bar(int w) {
   int left = keyboard_left(w), pitch = indicator_pitch(w);
   linux_status_background(0,w,NAV,255);
   if (keyboard_visible()) rounded(left+3,2,pitch-6,LINUX_STATUS_HEIGHT-4,8,
                                  theme_is_dark(theme_drawing()) ? 0x55616c : STATUS_ACTIVE);
   linux_icon(IC_KEYBOARD,left+(pitch-22)/2,3,22,INK,0);
+  if (charge >= 0 || power_icon != IC_BATTERY) draw_battery(indicator_rect(w,POWER_INDICATOR));
   enum StickyKeysState sticky = linux_sticky_keys_state();
   if (sticky) rounded(left+pitch-9,4,6,6,3,sticky == STICKY_KEYS_LOCKED ? 0xffcf8a : 0x8bd8ff);
 }
@@ -449,7 +484,7 @@ static enum WinId desktop_bar_nav(int w,int hit,bool draw) {
   return WIN_NONE;
 }
 
-void shell_draw_bar(int w,const char *clock,bool wireless,int network,int charge,int volume,unsigned parts) {
+void shell_draw_bar(int w,const char *clock,bool wireless,int network,int volume,unsigned parts) {
   const unsigned background = STATUS_SURFACE;
   const enum ThemePreset style = theme_drawing();
   const bool night = theme_is_dark(style);
@@ -460,7 +495,7 @@ void shell_draw_bar(int w,const char *clock,bool wireless,int network,int charge
   const uint8_t opacity = theme_effect(THEME_TRANSLUCENCY) ?
                           (uint8_t)theme_drawing_spec(style).bar_opacity : 255;
   bool full = parts & STATUS_ALL;
-  int pitch = indicator_pitch(w), first = first_indicator(w);
+  int pitch = indicator_pitch(w);
   if (full) {
     linux_status_background(0,w,background,opacity);
     if (menu.open) rounded(6,2,36,LINUX_STATUS_HEIGHT-4,8,STATUS_ACTIVE);
@@ -478,14 +513,16 @@ void shell_draw_bar(int w,const char *clock,bool wireless,int network,int charge
   }
   for (int i = 0; i < LENGTH(indicators); ++i) {
     struct Panel p = indicators[i].panel;
-    int left = first+i*pitch;
+    struct ControlRect box = indicator_rect(w,i);
+    int left = box.x;
     if (left < SYSTEM_BUTTON || (!full && !(parts & indicator_status_part(p.id)))) continue;
-    if (!full) linux_status_background(left,left+pitch,background,opacity);
+    if (!full) linux_status_background(left,left+box.w,background,opacity);
     if (p.id == WIN_LANGUAGE) p.icon = linux_locale_icon(desktop_locale());
     if (i == KEYBOARD_INDICATOR ? keyboard_visible() : window_focus() == (p.id == WIN_VOLUME ? WIN_AUDIO_DEVICES : p.id))
-      rounded(left + 3, 2, pitch - 6, LINUX_STATUS_HEIGHT - 4, 8,
+      rounded(left + 3, 2, box.w - 6, LINUX_STATUS_HEIGHT - 4, 8,
               STATUS_ACTIVE);
-    int value = p.id == WIN_WIFI ? network : p.id == WIN_POWER ? charge : p.id == WIN_VOLUME ? volume : 0;
+    if (p.id == WIN_POWER) { draw_battery(box); continue; }
+    int value = p.id == WIN_WIFI ? network : p.id == WIN_VOLUME ? volume : 0;
     unsigned color = STATUS_TEXT;
     if (p.id == WIN_BLUETOOTH) {
       enum BluetoothIndicator bt = bluetooth_indicator();
@@ -497,8 +534,6 @@ void shell_draw_bar(int w,const char *clock,bool wireless,int network,int charge
       color = network >= 0 ? connected : (night ? 0xd9dee4 : muted);
     if (p.id == WIN_VOLUME && volume<=0)color=night ? 0xb6bec9 : muted;
     if (p.id == WIN_VOICE && desktop_recording())color=night ? 0x74efe1 : 0x125052;
-    if (p.id == WIN_POWER && charge >= 0 && charge < 16)
-      color = night ? 0xffc489 : warning;
     if (p.id == WIN_NOTIFICATIONS && notification_quiet()) value = -1;
     linux_icon(p.id == WIN_WIFI && !wireless ? IC_CABLE : p.icon, left + (pitch - 22) / 2, 3, 22, color, value);
     if ((p.id == WIN_PLANS && plan_active()) || (p.id == WIN_LANGUAGE && desktop_input_option()) ||

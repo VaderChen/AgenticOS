@@ -4,6 +4,8 @@
 #include "third_party/terminal-symbols.h"
 #include "browser/client.h"
 #include "clipboard.h"
+#include "clock-env.h"
+#include "clock-zone.h"
 #include "collection.h"
 #include "file-picker.h"
 #include "files-view.h"
@@ -1038,6 +1040,10 @@ static void start_pane(struct Terminal *tty,bool vault,const char *request,const
     bool shell_profile = !vault && !file && !access("/opt/agenticos/terminal-profile",R_OK) &&
         !stat("/bin/sh",&shell) && !stat("/bin/busybox",&busybox) &&
         shell.st_dev == busybox.st_dev && shell.st_ino == busybox.st_ino;
+    // POSIX 偏移可能對應多個城市。終端機查詢需同時保留桌面的城市與判定來源。
+    char city[160],source[64];
+    snprintf(city,sizeof city,"AGENTICOS_CLOCK_ZONE=%.127s",clock_zone_local_id());
+    snprintf(source,sizeof source,"AGENTICOS_CLOCK_SOURCE=%s",clock_zone_source());
     char *env[] = {home,
                    logname,
                    !vault && !tty->admin && !strcmp(user->pw_name,"agenticos") ?
@@ -1047,7 +1053,7 @@ static void start_pane(struct Terminal *tty,bool vault,const char *request,const
                    "COLORTERM=truecolor",
                    "LANG=C.UTF-8",
                    shell_profile ? "ENV=/opt/agenticos/terminal-profile" : "PS1=$ ",
-                   NULL};
+                   city, source, desktop_time_zone_env(), NULL};
     if (job) run_airdrop(job,env);
     if (vault) {
       const char *bin = "/opt/agenticos/agenticos";

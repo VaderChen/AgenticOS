@@ -83,11 +83,15 @@ bool wallpaper_motion_requested(void) {
 static bool native_video(void) {
   return getenv("AGENTICOS_NATIVE_WALLPAPER") != NULL;
 }
-static bool apple_shared_wallpaper(void) {
+enum AppleWallpaper { APPLE_NO_SHARE, APPLE_VIDEO, APPLE_IMAGE };
+static enum AppleWallpaper apple_shared_wallpaper(void) {
+  if (!wallpaper_has_video() || !native_video() || !graphics_supports_wallpaper_share()) return APPLE_NO_SHARE;
   const char *suffix = strrchr(current.path,'.');
-  return native_video() && graphics_supports_wallpaper_share() && suffix &&
-         (!strcasecmp(suffix,".mp4") || !strcasecmp(suffix,".mov") || !strcasecmp(suffix,".m4v") ||
-          (!strcasecmp(suffix,".gif") && getenv("AGENTICOS_METAL_GIF")));
+  if (!suffix) return APPLE_NO_SHARE;
+  if (!strcasecmp(suffix,".mp4") || !strcasecmp(suffix,".mov") || !strcasecmp(suffix,".m4v")) return APPLE_VIDEO;
+  if ((!strcasecmp(suffix,".gif") && getenv("AGENTICOS_METAL_GIF")) ||
+      (!strcasecmp(suffix,".svg") && getenv("AGENTICOS_METAL_SVG"))) return APPLE_IMAGE;
+  return APPLE_NO_SHARE;
 }
 static bool can_play_video(void) { return native_video() || media_view_available(); }
 static void free_frame(uint32_t **frame) {
@@ -95,7 +99,7 @@ static void free_frame(uint32_t **frame) {
   free(*frame);
   *frame = NULL;
 }
-static void stop_video(bool keep_frame) {
+static void stop_player(void) {
   if (video.fd >= 0) {
     close(video.fd);
     video.fd = -1;
@@ -107,6 +111,9 @@ static void stop_video(bool keep_frame) {
   video.deadline = 0;
   video.procedural = false;
   video.packet = (struct MediaPacket){0};
+}
+static void stop_video(bool keep_frame) {
+  stop_player();
   if (video.gpu_fd >= 0) close(video.gpu_fd);
   video.gpu_fd = -1;
   video.gpu_packet = (struct VideoFrame){0};
@@ -172,17 +179,18 @@ static enum VideoPath choose_video(char node[DISPLAY_GPU_RENDER_PATH]) {
   }
   return VIDEO_CPU;
 }
-static void start_video(int w,int h) {
+static void start_video(int w,int h,enum AppleWallpaper apple) {
   if (video.child > 0 || video.failed || !can_play_video()) return;
   char width[8],height[8];
   snprintf(width,sizeof width,"%d",w);
   snprintf(height,sizeof height,"%d",h);
   const char *native = getenv("AGENTICOS_NATIVE_WALLPAPER");
   video.patch_protocol = native && !strcmp(native,"delta-v1");
+  bool resume = video.backend == VIDEO_APPLE && video.owns_dma;
   bool share = video.patch_protocol && !video.requires_pixels && !video.webview && !(video.tried & (1u<<VIDEO_APPLE)) &&
-               !graphics_dma_active() && apple_shared_wallpaper();
-  const char *suffix = strrchr(current.path,'.');
-  video.holds_frames = share && suffix && !strcasecmp(suffix,".gif");
+               (resume || !graphics_dma_active()) && apple != APPLE_NO_SHARE;
+  if (resume && !share) stop_video(true);
+  video.holds_frames = share && apple == APPLE_IMAGE;
   char *args[] = {"agenticos-media","--wallpaper",current.path,width,height,
                   current.mode == VIDEO_FIT ? "fit" : "fill",
                   share ? "metal-v1" : video.patch_protocol ? "delta-v1" : NULL,NULL};
@@ -287,13 +295,14 @@ void wallpaper_video_poll(short events,uint64_t now,bool input_ready) {
     if (frame.type != MEDIA_WALLPAPER_SHARE || frame.first != (unsigned)video.w ||
         frame.second != (unsigned)video.h || !frame.third ||
         !graphics_share_wallpaper(frame.first,frame.second,frame.third)) goto failed;
+    if (video.front) free_frame(&video.front);
     video.owns_dma = true;
     video.gpu_w = frame.first;
     video.gpu_h = frame.second;
     ++video.frames;
     unsigned char ack = MEDIA_WALLPAPER_ACK;
     if (send(video.fd,&ack,1,MSG_NOSIGNAL) != 1) goto failed;
-    /* GIF 可長時間停在同一畫格，播放期間由 socket EOF 偵測解碼器結束。 */
+    /* GIF 或 SVG 可長時間停在同一畫格，首格後由 socket EOF 偵測播放器結束。 */
     video.deadline = video.holds_frames ? 0 : now+10000;
     if (!linux_refresh_dma_layer(frame.first*frame.second)) desktop_invalidate();
     return;
@@ -390,7 +399,7 @@ void wallpaper_set_active(bool active,int width,int height) {
   unsigned effects = (theme_effect(THEME_GLASS) ? THEME_GLASS : 0) |
                      (theme_effect(THEME_TRANSLUCENCY) ? THEME_TRANSLUCENCY : 0) |
                      (theme_effect(THEME_SHADOW) ? THEME_SHADOW : 0);
-  bool apple = apple_shared_wallpaper();
+  enum AppleWallpaper apple = apple_shared_wallpaper();
   bool graphics = graphics_supports_video() || apple;
   bool retry = effects != video.effects || (graphics && !video.graphics_ready);
   video.effects = effects;
@@ -419,7 +428,9 @@ void wallpaper_set_active(bool active,int width,int height) {
   if (video.procedural || video.w != w || video.h != h) stop_video(false);
   if (!active && video.wanted) video.requires_pixels = false;
   video.wanted = active && wallpaper_has_video();
-  if (video.wanted) start_video(w,h);
+  if (video.wanted) start_video(w,h,apple);
+  /* 暫停時只關閉播放器。共享畫格由合成器持有，恢復播放後再由首格替換。 */
+  else if (video.backend == VIDEO_APPLE && video.owns_dma && graphics_dma_active()) stop_player();
   else stop_video(true);
 }
 

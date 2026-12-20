@@ -5,7 +5,7 @@ use super::{
 };
 use chrono::{DateTime, Local, Utc};
 use rustix::{
-    fs::{self, AtFlags, Mode, OFlags, StatxFlags, open, readlinkat},
+    fs::{self, Mode, OFlags, open, readlinkat},
     process::{Gid, getegid, geteuid, getgroups},
 };
 use serde::Serialize;
@@ -187,10 +187,8 @@ fn write_metadata(file: &File, allow_edit: bool, out: &mut impl Write) -> io::Re
     )?;
     write_time(out, "modified", timestamp(meta.mtime(), meta.mtime_nsec()))?;
     write_time(out, "accessed", timestamp(meta.atime(), meta.atime_nsec()))?;
-    let created = fs::statx(file, c"", AtFlags::EMPTY_PATH, StatxFlags::BTIME)
-        .ok()
-        .filter(|stat| stat.stx_mask & StatxFlags::BTIME.bits() != 0)
-        .and_then(|stat| timestamp(stat.stx_btime.tv_sec, stat.stx_btime.tv_nsec.into()));
+    let created = super::creation_time(file).ok().flatten()
+        .and_then(|(seconds, nanos)| timestamp(seconds, nanos.into()));
     write_time(out, "created", created)?;
     if kind == 'l' {
         // O_PATH 描述元固定連結本身，讀取目標時不會跟隨它。

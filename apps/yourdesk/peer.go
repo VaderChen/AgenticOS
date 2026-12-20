@@ -517,6 +517,9 @@ func viewer(ctx context.Context, input io.Reader, out io.Writer) error {
 			if current.ready {
 				firstFrame.Stop()
 				switching = time.Time{}
+			} else {
+				// 缺少參考幀時立刻請求補幀，既有節流器會合併連續缺口。
+				requestFrame()
 			}
 		case command, ok := <-commands:
 			if !ok {

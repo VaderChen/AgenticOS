@@ -1,5 +1,6 @@
 //! 預設只檢查規格。選用的數值預檢只做記憶體內試算，絕不派送工具。
-use super::super::ToolCatalog;
+use super::super::{ToolCatalog, retrieval::Detail};
+use super::expect;
 use super::{ArgumentFailure, Execution, Service, name};
 use crate::transform::Pipeline;
 use anyhow::{Context, Result, ensure};
@@ -9,7 +10,7 @@ use std::sync::atomic::Ordering;
 pub(super) const MAX_CHECKS: usize = 16;
 
 pub(super) fn capabilities() -> Value {
-    json!({"maxCalls":MAX_CHECKS,"includeErrorSchemas":true,"checkValues":true,"valueSummary":true,"maxSteps":Pipeline::MAX_STEPS,
+    json!({"maxCalls":MAX_CHECKS,"includeErrorSchemas":true,"checkValues":true,"expect":expect::capabilities(),"valueSummary":true,"maxSteps":Pipeline::MAX_STEPS,
            "maxStepBytes":Pipeline::MAX_STEP_BYTES})
 }
 
@@ -94,23 +95,38 @@ fn check_values(
     tool: &str,
     args: &std::collections::BTreeMap<String, String>,
     steps: Vec<Pipeline>,
+    checks: &[expect::Expect<'_>],
     run: Execution<'_>,
+    capture: Option<&mut Value>,
 ) -> Value {
     let value = match super::catalog::pure_calculation(tool, args) {
         Ok(Some(value)) => value,
         Ok(None) => return json!({"status":"unsupported"}),
         Err(_) => return json!({"status":"invalid_input"}),
     };
-    if !steps.is_empty() {
+    let value = if steps.is_empty() {
+        value
+    } else {
         let mut text = value.to_string();
+        drop(value);
         for (index, step) in steps.into_iter().enumerate() {
             match step.apply_observed(&text, run.stop, |_| Ok(())) {
                 Ok(next) => text = next,
                 Err(_) => return json!({"status":"invalid_step_input","index":index}),
             }
         }
+        if checks.is_empty() && capture.is_none() {
+            return json!({"status":"valid"});
+        }
+        super::deferred::transformed(text)
+    };
+    let report = expect::verify(&value, checks);
+    if let Some(output) = capture
+        && report["status"] == "valid"
+    {
+        *output = value;
     }
-    json!({"status":"valid"})
+    report
 }
 
 impl Service {
@@ -148,8 +164,13 @@ impl Service {
                 !run.stop.is_some_and(|flag| flag.load(Ordering::Acquire)),
                 "預檢已取消"
             );
-            let mut result =
-                self.check_with_schemas(call, &catalog, schemas.as_mut(), values.then_some(run));
+            let mut result = self.check_with_schemas(
+                call,
+                &catalog,
+                schemas.as_mut(),
+                values.then_some(run),
+                None,
+            );
             ensure!(
                 !run.stop.is_some_and(|flag| flag.load(Ordering::Acquire)),
                 "預檢已取消"
@@ -198,10 +219,7 @@ impl Service {
         let desktop = names.any(|key| {
             self.batch_permits(key)
                 && (key.starts_with("system.") || key.starts_with("desktop."))
-                && !matches!(
-                    key,
-                    "desktop.local_time" | "desktop.find_tools" | "desktop.list_tools"
-                )
+                && !super::local_definition(key)
         });
         if desktop {
             self.kernel().unwrap_or_default()
@@ -215,10 +233,16 @@ impl Service {
         ensure!(
             fields
                 .keys()
-                .all(|k| matches!(k.as_str(), "names" | "_meta")),
-            "批次查詢僅接受 names 與 _meta"
+                .all(|k| matches!(k.as_str(), "names" | "detail" | "_meta")),
+            "批次查詢僅接受 names、detail 與 _meta"
         );
-        self.describe_page(&params["names"], 0, MAX_CHECKS, run)
+        let detail = match fields.get("detail").map(Value::as_str) {
+            None | Some(Some("full")) => Detail::Full,
+            Some(Some("schema")) => Detail::Schema,
+            Some(Some("options")) => Detail::Options,
+            _ => anyhow::bail!("detail 須為 full、schema 或 options"),
+        };
+        self.describe_page(&params["names"], 0, MAX_CHECKS, detail, run)
     }
 
     pub(super) fn describe_page(
@@ -226,6 +250,7 @@ impl Service {
         input: &Value,
         offset: usize,
         limit: usize,
+        detail: Detail,
         run: Execution<'_>,
     ) -> Result<Value> {
         let input = input.as_array().context("請提供 names 陣列")?;
@@ -265,7 +290,7 @@ impl Service {
                 if super::super::retrieval::transformable(tool) {
                     transformable.push(name(tool));
                 }
-                tools.push(self.schema(tool));
+                tools.push(self.search_item(tool, detail));
                 Some(tools.len() - 1)
             });
             indexes.push(*index);
@@ -282,15 +307,33 @@ impl Service {
     }
 
     pub(super) fn check_one(&self, call: &Value, catalog: &ToolCatalog<'_>) -> Value {
-        self.check_with_schemas(call, catalog, None, None)
+        self.check_with_schemas(call, catalog, None, None, None)
     }
 
-    fn check_with_schemas(
+    pub(super) fn check_with_schemas(
         &self,
         call: &Value,
         catalog: &ToolCatalog<'_>,
         schemas: Option<&mut serde_json::Map<String, Value>>,
         values: Option<Execution<'_>>,
+        capture: Option<&mut Value>,
+    ) -> Value {
+        self.inspect_call(call, catalog, schemas, values, capture, false)
+    }
+
+    // 僅供已核對引用方向的純計算流程使用。null 由流程規劃器標記，並非合法的外部參數。
+    pub(super) fn check_planned_call(&self, call: &Value, catalog: &ToolCatalog<'_>) -> Value {
+        self.inspect_call(call, catalog, None, None, None, true)
+    }
+
+    fn inspect_call(
+        &self,
+        call: &Value,
+        catalog: &ToolCatalog<'_>,
+        schemas: Option<&mut serde_json::Map<String, Value>>,
+        values: Option<Execution<'_>>,
+        capture: Option<&mut Value>,
+        planning: bool,
     ) -> Value {
         let invalid = || json!({"schema_valid":false,"error":"invalid_call"});
         let Some(key) = call["name"].as_str() else {
@@ -299,7 +342,7 @@ impl Service {
         if call.as_object().is_none_or(|o| {
             !o.contains_key("arguments")
                 || o.keys()
-                    .any(|k| !matches!(k.as_str(), "name" | "arguments" | "steps"))
+                    .any(|k| !matches!(k.as_str(), "name" | "arguments" | "steps" | "expect"))
         }) {
             return invalid();
         }
@@ -312,7 +355,34 @@ impl Service {
             return unavailable();
         };
         let mut result = json!({"schema_valid":true,"tool":name(definition)});
-        let args = self.validate_arguments(definition, call["arguments"].clone());
+        let args = if planning {
+            let Some(fields) = call["arguments"].as_object() else {
+                return invalid();
+            };
+            let known = fields
+                .iter()
+                .filter_map(|(key, value)| value.as_str().map(|s| (key.clone(), s.to_owned())))
+                .collect();
+            let mut issues = definition.argument_issues(&known);
+            issues
+                .missing
+                .retain(|key| !fields.get(key).is_some_and(Value::is_null));
+            issues.unexpected_count = fields
+                .keys()
+                .filter(|k| !definition.params.contains_key(*k))
+                .count();
+            if issues.missing.is_empty()
+                && issues.unexpected_count == 0
+                && issues.invalid_choices.is_empty()
+                && issues.invalid_json.is_empty()
+            {
+                Ok(known)
+            } else {
+                Err(ArgumentFailure(json!({"argument_issues":issues})).into())
+            }
+        } else {
+            self.validate_arguments(definition, call["arguments"].clone())
+        };
         let mut compiled = Vec::new();
         if let Err(err) = &args {
             let Some(ArgumentFailure(details)) = err.downcast_ref::<ArgumentFailure>() else {
@@ -354,11 +424,29 @@ impl Service {
                 }
             }
         }
+        let mut checks = Vec::new();
+        if let Some(spec) = call.get("expect") {
+            let parsed = if planning || values.is_some() {
+                expect::parse(spec)
+            } else {
+                Err(json!({"reason":"requires_check_values"}))
+            };
+            match parsed {
+                Ok(list) => checks = list,
+                Err(issues) => {
+                    result["schema_valid"] = json!(false);
+                    if result.get("error").is_none() {
+                        result["error"] = json!("invalid_expectations");
+                    }
+                    result["expect_issues"] = issues;
+                }
+            }
+        }
         if let (Some(run), Ok(args)) = (values, args)
             && result["schema_valid"] == true
         {
             result["value_check"] = if ns == "cli" {
-                check_values(tool, &args, compiled, run)
+                check_values(tool, &args, compiled, &checks, run, capture)
             } else {
                 json!({"status":"unsupported"})
             };

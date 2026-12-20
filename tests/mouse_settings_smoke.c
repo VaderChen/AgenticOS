@@ -52,11 +52,54 @@ static void report(unsigned index,const struct input_event *events,size_t count)
   close(stream[0]);
 }
 
+static void check_precision_wheel(void) {
+  const struct input_event half = {.type=EV_REL,.code=REL_WHEEL_HI_RES,.value=60};
+  const struct input_event both[] = {{.type=EV_REL,.code=REL_WHEEL,.value=1},half};
+  wheel = 0;
+  report(0,both,2);
+  report(1,&half,1);
+  assert(!wheel);
+  report(0,&half,1);
+  assert(wheel == LINUX_WHEEL_LINES);
+  const struct input_event drop[] = {{.type=EV_SYN,.code=SYN_DROPPED}};
+  report(1,drop,1);
+  wheel = 0;
+  report(1,&half,1);
+  assert(!wheel);
+  report(1,&half,1);
+  assert(wheel == LINUX_WHEEL_LINES);
+  const struct input_event reverse = {.type=EV_REL,.code=REL_WHEEL_HI_RES,.value=-240};
+  report(1,&reverse,1);
+  assert(wheel == -2*LINUX_WHEEL_LINES);
+
+  /* 最後一份報告跨越讀取上限，下輪才收到 SYN_REPORT，不可提前送出。 */
+  int stream[2];
+  assert(!pipe(stream));
+  struct input_event burst[INPUT_BATCH_LIMIT*32+1] = {0};
+  burst[INPUT_BATCH_LIMIT*32-1] = reverse;
+  assert(write(stream[1],burst,sizeof burst) == (ssize_t)sizeof burst);
+  close(stream[1]);
+  inputs[0].fd = stream[0];
+  inputs[0].readable = true;
+  wheel = 0;
+  poll_inputs();
+  assert(!wheel);
+  for (unsigned i=0;i<INPUT_BATCH_LIMIT && !wheel;i++) {
+    struct pollfd pending = {stream[0],POLLIN,0};
+    assert(poll(&pending,1,0) == 1 && pending.revents & POLLIN);
+    inputs[0].readable = true;
+    poll_inputs();
+  }
+  assert(wheel == -2*LINUX_WHEEL_LINES);
+  close(stream[0]);
+}
+
 static void check_inputs(void) {
   input_count = 3;
   retry_inputs = UINT64_MAX;
   screen.width = panel_w = var.xres = WIDTH;
   screen.height = panel_h = var.yres = HEIGHT;
+  check_precision_wheel();
   const struct input_event move[] = {
     {.type=EV_REL,.code=REL_X,.value=1}, {.type=EV_REL,.code=REL_Y,.value=-1},
     {.type=EV_REL,.code=REL_WHEEL,.value=1},

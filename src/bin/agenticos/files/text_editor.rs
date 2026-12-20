@@ -234,7 +234,10 @@ pub(super) fn save_copy(
         CopyFormat::Text(code) => (TextFormat::parse(code)?, false),
         CopyFormat::Table(extension) => {
             if !super::table_extension(path)
-                || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+                || !path.extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case(extension)
+                        || (extension == "jsonl" && ext.eq_ignore_ascii_case("ndjson"))
+                })
             {
                 return Err(ErrorKind::InvalidInput.into());
             }

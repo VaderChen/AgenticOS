@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent 工作範本</title>
+<script src="/app.js" defer></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);--page:var(--aos-background,#f3f6fa);--paper:var(--aos-surface,#fff);--ink:var(--aos-text,#182a40);--dim:var(--aos-muted,#50657e);--line:var(--aos-border,#cddae7);--blue:var(--aos-accent,#1765bf);--tint:var(--aos-selected,#e7f1ff);--soft:var(--aos-sidebar,#edf3f9);--good:#187259;--error:#b12f37;font:15px/1.48 system-ui,sans-serif}
+@media(prefers-color-scheme:dark){:root{--page:var(--aos-background,#131c29);--paper:var(--aos-surface,#1b2839);--ink:var(--aos-text,#eef5ff);--dim:var(--aos-muted,#adc0d7);--line:var(--aos-border,#3f5269);--soft:var(--aos-sidebar,#162233);--tint:var(--aos-selected,#193e66);--good:#6fe2c6;--error:#ff9c98}}
+*{box-sizing:border-box;min-width:0}
+body,h1,h2,h3,p,ol{margin:0}
+body{background:var(--page);color:var(--ink);overflow-wrap:anywhere}
+body>main{display:grid;grid-template-columns:clamp(14.5rem,27%,20rem) minmax(0,1fr);height:100vh;height:100dvh}
+button,input,textarea,select{color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:7px;font:inherit;padding:7px 11px}
+button{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.94rem;font-weight:520;cursor:pointer;min-height:35px}
+button:hover:enabled{border-color:var(--blue);background:var(--tint)}
+button:disabled{opacity:.54;cursor:default}
+button.primary{background:var(--blue);color:var(--aos-on-accent,#fff);border-color:transparent;font-weight:650}
+button.primary:hover:enabled{background:var(--blue);filter:brightness(.92)}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+input,textarea,select{width:100%;display:block;line-height:1.5}
+textarea{resize:vertical;min-height:6rem;tab-size:3}
+input:user-invalid,textarea:user-invalid{border-color:var(--error)}
+[hidden]{display:none!important}
+small,.muted,#count,.slug{font-size:.87rem;color:var(--dim)}
+svg{height:17px;width:17px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.push{margin-inline-start:auto}
+aside{background:var(--soft);border-inline-end:1px solid var(--line);padding:14px 10px 8px;display:flex;flex-direction:column;gap:10px;min-height:0}
+aside>header{padding-inline:5px}
+h1{font-size:1.13rem}h2{font-size:1.42rem;line-height:1.3}h3{font-size:.98rem}
+#reload{min-width:34px;padding:5px}
+search{display:block;position:relative;margin:0 4px}
+search svg{position:absolute;left:10px;top:11px;color:var(--dim);pointer-events:none}
+#filter{padding-inline-start:33px}
+#list{overflow:auto;flex:1;padding:3px}
+#list button{display:grid;gap:2px;justify-content:stretch;text-align:start;border:1px solid transparent;padding:9px 10px;background:transparent;width:100%;margin-bottom:3px}
+#list button:hover{background:var(--paper)}
+#list button[aria-current]{background:var(--tint);border-color:var(--line);box-shadow:inset 3px 0 var(--blue)}
+.slug{font-family:ui-monospace,monospace;font-size:.8rem;font-weight:400}
+#empty{padding:8px}
+article{overflow:auto;padding:19px 20px;min-height:0;container-type:inline-size}
+#description{color:var(--dim);margin:6px 0 14px}
+.steps{list-style:none;display:flex;gap:6px 16px;flex-wrap:wrap;padding:0 0 14px;color:var(--dim);font-size:.87rem}
+.steps li{display:flex;align-items:center;gap:6px}
+.steps b{display:grid;place-items:center;min-width:1.5rem;height:1.5rem;background:var(--tint);border-radius:50%;color:var(--ink);font-variant-numeric:tabular-nums}
+section{padding:14px;background:var(--paper);border:1px solid var(--line);border-radius:11px;margin-bottom:12px;box-shadow:0 1px 2px #132c4c08}
+.fields{display:grid;gap:12px;margin:11px 0 14px}
+label{display:block;font-weight:500;font-size:.93rem;margin-bottom:5px}
+.field.multiline:only-child,.field.wide{grid-column:1/-1}
+.actions{border-top:1px solid var(--line);padding-top:12px}
+#status{font-size:.92rem;color:var(--dim);margin:6px 1px 12px}
+#status[data-kind=error]{color:var(--error)}
+#status[data-kind=ok]{color:var(--good)}
+#output{max-width:100%}
+pre{white-space:pre-wrap;word-break:break-word;tab-size:2;font: .88rem/1.52 ui-monospace,monospace;background:var(--soft);border-radius:7px;padding:10px;margin:10px 0 0;max-height:23rem;overflow:auto}
+details{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+summary{cursor:pointer;font-size:.92rem;font-weight:550}
+.table{overflow:auto;margin-top:8px;max-height:19rem}
+table{border-collapse:collapse;font-size:.9rem;width:100%;font-variant-numeric:tabular-nums}
+td,th{border-bottom:1px solid var(--line);text-align:start;padding:6px 9px;white-space:nowrap;max-width:18rem;overflow:hidden;text-overflow:ellipsis}
+th{background:var(--soft);position:sticky;top:0}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr));gap:7px;margin:8px 0 10px}
+dl div{padding:8px 10px;border-radius:7px;background:var(--soft)}
+dl div:first-child dd{color:var(--blue)}
+#output>p{margin:8px 0;font-family:ui-monospace,monospace}
+#output details+p{border-top:1px solid var(--line);padding-top:10px;margin-top:15px}
+dt,dd{margin:0}
+dt{color:var(--dim);font-size:.84rem}dd{font-size:1.08rem;font-weight:630;font-variant-numeric:tabular-nums}
+#resultTitle{scroll-margin-top:14px}
+.memory-values dd{font-size:1rem}
+@media(prefers-color-scheme:dark){
+  .memory-values div:first-child dd{color:var(--ink);color:color-mix(in srgb,var(--blue) 38%,var(--ink))}
+  .memory-summary .meter i{background:var(--ink);background:color-mix(in srgb,var(--blue) 55%,var(--ink))}
+}
+.meter{display:block;height:6px;background:var(--line);border-radius:4px;overflow:hidden;margin-block:5px}
+.meter i{display:block;height:100%;background:var(--blue);border-radius:inherit}
+.ranking{table-layout:fixed;margin-block:12px}
+.ranking caption{text-align:start;color:var(--dim);font-size:.88rem;padding-block:0 8px}
+.ranking :is(td,th){white-space:normal;padding:7px 6px;overflow-wrap:anywhere}
+.ranking th:first-child{width:40%}
+.ranking :is(td,th):not(:first-child){text-align:end}
+.ranking tbody th{background:transparent;position:static;font-weight:520}
+.ranking small{display:block;font-size:.82rem;font-weight:400}
+.coverage{font-size:.9rem;border-inline-start:3px solid var(--blue);padding:4px 8px}
+@container (max-width:23rem){.ranking{font-size:.84rem}.ranking :is(td,th){padding-inline:3px}.ranking th:first-child{width:34%}}
+@media(forced-colors:active){.memory-summary .meter i{background:Highlight;forced-color-adjust:none}}
+@container (min-width:32rem){.fields{grid-template-columns:repeat(2,minmax(0,1fr))}.field.multiline textarea{min-height:7rem}}
+@supports(grid-template-rows:subgrid){.field{display:grid;grid-row:span 2;grid-template-rows:subgrid;align-items:start}.fields{row-gap:6px}.field label{margin:0;align-self:end}}
+@media(max-width:670px){body>main{display:block;height:auto}aside{border:0;border-bottom:1px solid var(--line);padding:9px;gap:6px}#list{display:flex;flex:none;gap:6px;overflow:auto}#list button{width:auto;flex:none;margin:0;padding:6px 10px}article{padding:14px 12px;overflow:visible}section{padding:11px}.actions button{flex:auto;margin:0}h2{font-size:1.25rem}}
+@media(pointer:coarse){button,input,select{min-height:44px}search svg{top:13px}}
+@media(forced-colors:active){#list button[aria-current]{border-color:Highlight}}
+</style>
+</head>
+<body>
+<main>
+<aside aria-labelledby="title">
+<header class="row"><h1 id="title">工作範本</h1><span id="count"></span>
+<button type="button" id="reload" class="push" aria-label="重新載入" title="重新載入"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg></button></header>
+<search><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="filter" name="filter" aria-label="搜尋範本或工具" placeholder="搜尋範本或工具" autocomplete="off"></search>
+<nav id="list" aria-label="工作範本"></nav><p class="muted" id="empty" hidden>找不到符合的範本</p>
+</aside>
+<article id="detail">
+<form id="workflow" aria-labelledby="heading" autocomplete="off" hidden>
+<h2 id="heading"></h2><p id="description"></p>
+<ol id="steps" class="steps" aria-label="工具順序"></ol>
+<section>
+<div class="row"><h3 id="inputTitle">輸入資料</h3><button type="button" class="push" id="sample">載入範例</button><button type="reset" id="reset">清除</button></div>
+<div class="fields" id="fields"></div>
+<div class="row actions">
+<button type="button" id="preview">預覽提示</button>
+<button type="button" class="push" id="check">檢查參數</button>
+<button type="submit" id="run" class="primary"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l13-8z"/></svg><span>執行範本</span></button>
+</div>
+</section>
+</form>
+<p id="status" role="status" aria-live="polite" aria-atomic="true">正在讀取本機範本…</p>
+<section id="result" hidden>
+<header class="row"><h3 id="resultTitle">執行結果</h3><button type="button" class="push" id="copy">複製結果</button></header>
+<div id="output"></div>
+</section>
+</article>
+</main>
+</body>
+</html>

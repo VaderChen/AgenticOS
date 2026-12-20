@@ -14,8 +14,9 @@ pub(crate) use condition::CheckOperator;
 use condition::Condition;
 mod field_page;
 pub(crate) use field_page::{field_page,json_page};
+pub mod profile;
 mod compare;
-pub(crate) use compare::{COMPARISON_ROWS, compare, compare_records, record_keys};
+pub(crate) use compare::{COMPARISON_ROWS, compare, compare_records, record_keys, suggest_record_keys};
 
 pub(crate) fn visible_name(record: &Observation) -> &str {
     const NAME_BYTES: usize = 64;
@@ -201,7 +202,7 @@ pub(crate) fn requested_target(record: &Observation) -> Option<RequestedTarget<'
     None
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FieldSource {
     Result,
@@ -240,6 +241,13 @@ pub(crate) fn validate_pointer(pointer: &str) -> Result<()> {
 
 struct SizeLimit(usize);
 
+/// 計算緊湊 JSON 位元組數，超限即停止，避免建立整份字串副本。
+pub(crate) fn bounded_json_size(value: &Value, limit: usize) -> Option<usize> {
+    let mut remaining = SizeLimit(limit);
+    serde_json::to_writer(&mut remaining, value).ok()?;
+    Some(limit - remaining.0)
+}
+
 impl io::Write for SizeLimit {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0 = self
@@ -254,7 +262,7 @@ impl io::Write for SizeLimit {
     }
 }
 
-fn field_document(result: &str, source: FieldSource) -> Result<Value> {
+pub(crate) fn field_document(result: &str, source: FieldSource) -> Result<Value> {
     ensure!(
         result.len() <= FIELD_INPUT_BYTES,
         "工具結果過大，請分段查閱原文"

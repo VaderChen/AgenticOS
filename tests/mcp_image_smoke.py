@@ -1,6 +1,7 @@
 """以離線 Linux 容器及固定的生圖引擎替身驗證 MCP 圖片傳輸，不需模型。"""
 import base64
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -38,6 +39,113 @@ def preview_row(rows, y):
     return prev
 
 
+def assert_failure(result, code):
+    details = result["structuredContent"]
+    assert result["isError"] and set(details) == {"code", "error", "hint"}, result
+    assert details["code"] == code and details["error"] and details["hint"], result
+    assert result["content"] == [{"type": "text", "text": details["error"] + details["hint"]}], result
+    assert "private-source" not in str(result) and "private-prompt" not in str(result)
+
+
+def check_sources(run, paths, deferred=False, desktop=False):
+    calls = [dict(id=1, method="initialize", params={"protocolVersion": "2025-11-25"}),
+             dict(method="notifications/initialized")]
+    for i, path in enumerate(paths, 2):
+        request = json.dumps(dict(prompt="private-prompt", source=str(path)))
+        params = dict(name="local_image_generate", arguments=dict(request=request))
+        if deferred:
+            params = dict(name="agenticos.call", arguments=params)
+        calls.append(dict(id=i, method="tools/call", params=params))
+    data = "".join(json.dumps(dict(jsonrpc="2.0", **m)) + "\n" for m in calls)
+    options = ["--desktop-agent"] if desktop else ["--allow", "local_image_generate"]
+    if deferred:
+        options.append("--defer-tools")
+    out = subprocess.check_output(run + ["--mcp", *options], input=data, text=True, timeout=30)
+    replies = {r["id"]: r["result"] for r in map(json.loads, out.splitlines())}
+    for i, code in enumerate(paths.values(), 2):
+        assert_failure(replies[i], code)
+
+
+def check_source_fd(binary, model):
+    """用同一個路徑分辨存取失敗、資料損壞與成功交付。"""
+    if os.geteuid() == 0:
+        raise SystemExit("請使用有 GPU 權限的一般帳號")
+    with tempfile.TemporaryDirectory() as home:
+        path = Path(home) / "貼上 原圖.png"
+        request = dict(source=str(path), prompt="Blue watercolor", size="512x512",
+                       model=model, seed=43)
+
+        def render(source=None):
+            env = {"HOME": home}
+            descriptors = ()
+            if source is not None:
+                descriptors = (source.fileno(),)
+                env["AGENTICOS_IMAGE_INPUT_FD"] = str(source.fileno())
+            return json.loads(subprocess.check_output(
+                [binary, "--session-image-worker"], input=json.dumps(request),
+                text=True, env=env, pass_fds=descriptors, timeout=120))
+
+        path.write_bytes(fixture())
+        with path.open("rb") as original:
+            path.chmod(0)
+            try:
+                with path.open("rb"):
+                    raise AssertionError("測試帳號仍可直接讀取原圖")
+            except PermissionError:
+                pass
+            denied = render()
+            assert denied.get("code") == "chat_source_access", denied.get("code")
+            # 以不完整的資料替換路徑，驗證生圖程序只讀取指定的檔案。
+            path.unlink()
+            path.write_bytes(fixture()[:24])
+            with path.open("rb") as partial:
+                invalid = render(partial)
+                assert invalid.get("code") == "chat_source_invalid", invalid.get("code")
+            result = render(original)
+            assert "path" in result, result.get("code", result.get("error"))
+            output = Path(result["path"]).resolve(strict=True)
+            assert output.is_relative_to(Path(home).resolve())
+            with output.open("rb") as image:
+                assert image.read(24) == fixture()[:24]
+            print("拒絕直接讀取、截斷圖判別與原圖交付通過", result["backend"], "512×512")
+
+
+if sys.argv[2] == "--source-fd":
+    check_source_fd(sys.argv[1], sys.argv[3])
+    sys.exit(0)
+
+
+if sys.argv[2] == "--source-errors":
+    # 已配置圖片模型的站台。所有輸入都應在啟動推論前遭拒。
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+        missing = Path(directory) / "private-source-missing.png"
+        broken = Path(directory) / "private-source-broken.png"
+        broken.write_bytes(b"broken")
+        paths = {missing: "chat_source_access", broken: "chat_source_invalid"}
+        denied = Path(directory) / "private-source-denied.png"
+        denied.write_bytes(fixture())
+        denied.chmod(0)
+        try:
+            with denied.open("rb"):
+                print("目前帳號可略過檔案權限，跳過拒絕讀取案例")
+        except PermissionError:
+            paths[denied] = "chat_source_access"
+            print("已驗證測試帳號無法開啟完整 PNG")
+        for mode in (False, True):
+            check_sources([sys.argv[1]], paths, deferred=mode)
+        if "--desktop-agent" in sys.argv[3:]:
+            check_sources([sys.argv[1]], paths, desktop=True)
+            print("桌面 Agent 背景生圖錯誤通過")
+        for path, code in paths.items():
+            args = json.dumps({"request": json.dumps(dict(prompt="private-prompt", source=str(path)))})
+            proc = subprocess.run([sys.argv[1], "--local-tool", "local_image_generate", args],
+                                  capture_output=True, text=True, timeout=15)
+            assert proc.returncode and code in proc.stderr and "請" in proc.stderr, proc.stderr
+            assert "private-" not in proc.stderr and not proc.stdout
+    print("CLI、標準及按需 MCP 缺檔、解碼失敗與內容保密通過")
+    sys.exit(0)
+
+
 def check(run, deferred):
     calls = [dict(id=1, method="initialize", params={"protocolVersion": "2025-11-25"}),
              dict(method="notifications/initialized")]
@@ -55,6 +163,7 @@ def check(run, deferred):
         ("local_image_generate", {"request": '{"prompt":"保留","source":"/red.png","seed":0,"keep_face":true,"keep_pose":true,"face_box":[2500,2500,7500,7500]}'}),
         ("local_image_generate", {"request": '{"prompt":"無原圖","keep_pose":true}'}),
         ("local_image_generate", {"request": '{"prompt":"越界","source":"/red.png","keep_face":true,"face_box":[0,0,10001,10000]}'}),
+        ("local_image_generate", {"request": '{"prompt":"無臉","source":"/red.png","seed":0,"keep_face":true}'}),
     ], 2):
         params = dict(name=name, arguments=args)
         if deferred:
@@ -66,12 +175,16 @@ def check(run, deferred):
         cmd.append("--defer-tools")
     out = subprocess.check_output(cmd, input=data, text=True, timeout=60)
     replies = {r["id"]: r["result"] for r in map(json.loads, out.splitlines())}
-    for i in (2, 5, 7, 8, 10, 12):
+    for i in (2, 5, 7, 8, 10, 12, 15):
         result = replies[i]
         assert not result["isError"], result["content"][0]
         text, image = result["content"]
         meta = result["structuredContent"]
-        assert json.loads(text["text"]) == meta and set(meta) == {"path", "model", "backend", "seed", "width", "height"}
+        fields = {"path", "model", "backend", "seed", "width", "height"}
+        if i in (12, 15):
+            fields.add("face_masks")
+            assert meta["face_masks"] == (1 if i == 12 else 0)
+        assert json.loads(text["text"]) == meta and set(meta) == fields
         assert (meta["width"], meta["height"]) == {7: (768, 432), 8: (432, 768), 10: (768, 432)}.get(i, (512, 512))
         assert type(meta["seed"]) is int and 0 <= meta["seed"] <= 2147483647
         if i == 5:
@@ -180,6 +293,8 @@ esac
     print("兩個文生圖模型的 MCP 參數與編碼器通過")
     for mode in (False, True):
         check(command, mode)
+        check_sources(command, {"/private-source.png": "chat_source_access",
+                                "/engine": "chat_source_invalid"}, deferred=mode)
     print(sys.argv[2], "一般與按需 MCP 圖片、錯誤隔離及文字工具通過")
 
     request = json.dumps({"request": json.dumps({"prompt": "茶壺", "seed": 42})})
@@ -290,6 +405,10 @@ esac
         for rid, (scenario, expected) in enumerate(scenarios.items(), 2):
             result = replies[rid]
             assert result["isError"] == (expected is None), (scenario, result["content"][0])
+            if limit and scenario == "retry":
+                assert_failure(result, "out_of_memory")
+            if scenario == "invalid":
+                assert "structuredContent" not in result
             if expected:
                 assert result["structuredContent"]["seed"] == 2147483647
                 assert result["structuredContent"]["backend"] == expected

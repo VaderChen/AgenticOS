@@ -5,9 +5,6 @@ const rememberDuration=location.protocol==="https:"?"7 天":"8 小時";
 $("station").textContent=location.host;
 $("duration").textContent=t(rememberDuration);
 $("warning").hidden=location.protocol==="https:";
-function node(tag,text,cls){
- const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el;
-}
 function status(text,error=false){$("status").textContent=text;$("status").classList.toggle("error",error)}
 function clearImages(){urls.forEach(u=>URL.revokeObjectURL(u));urls=[]}
 let accountKey="",attachmentURL="",attachment=null;
@@ -91,7 +88,7 @@ function clearAttachment(){
  faceBox=null;if($("region").open)$("region").close();
  if(attachmentURL)URL.revokeObjectURL(attachmentURL);
  attachmentURL="";$("preview").removeAttribute("src");$("attachment").hidden=true;
- attachment=null;$("file").value="";$("filename").textContent="";editControls();
+ attachment=null;$("file").value="";$("filename").textContent="";updateModel();
 }
 function reset(){
  accountKey="";clearAttachment();
@@ -170,6 +167,8 @@ function syncAvailability(){
  const notice=warning||(thread&&unanswered?t("這則提問尚未收到回覆，請確認執行結果後再試。"):"");
  status(stationRunning?t("Agent 正在處理…"):notice||t("已與桌面同步"),!stationRunning&&!!notice);
 }
+function imageEditing(){return mode==="generate"&&attachment&&canEdit(attachment)}
+function modelKey(){return imageEditing()?"model.edit":"model."+mode}
 function updateModel(){
  const image=mode==="generate", picker=$("model");
  const active=(image?profile?.image_model:profile?.model)||"";
@@ -179,7 +178,10 @@ function updateModel(){
  picker.replaceChildren(...names.map(n=>new Option(agent&&agent!==n?agent+" · "+n:n,n)));
  if(!names.length)picker.add(new Option(image?t("尚未設定生圖模型"):"—",""));
  picker.disabled=names.length<2;
- restoreSelect(picker,"model."+mode,active||names[0]||"");
+ const editModel=profile?.image_edit_model||legacyEditModel;
+ const automatic=imageEditing()&&(profile?.automatic_edit_model||(
+  setting("model.generate","")===editModel?editModel:""));
+ restoreSelect(picker,modelKey(),automatic&&names.includes(automatic)?automatic:active||names[0]||"");
  picker.title=picker.selectedOptions[0]?.text||picker.value;editControls();
  const name=image?profile?.model:picker.value;
  const efforts=profile?.models?.find(m=>m.name===name)?.efforts||profile?.efforts;
@@ -190,7 +192,7 @@ function updateModel(){
  select.title=name||"";
  restoreSelect(select,"effort."+select.title,"auto");
 }
-$("model").onchange=()=>{rememberSetting("model."+mode,$("model").value);updateModel()};
+$("model").onchange=()=>{rememberSetting(modelKey(),$("model").value);updateModel()};
 function applyProfile(data){
  const key=JSON.stringify(data);
  if(profileKey===key)return;
@@ -232,7 +234,7 @@ function attach(files){
  const file=files[0];
  if(!file.size||file.size>8*1024*1024)return report(Error(t("附件不可為空，大小上限為 8 MiB。")));
  if(mode==="generate"&&!canEdit(file))return report(Error(t("請選擇 8 MiB 以內的 PNG、JPEG 或 WebP。")));
- clearAttachment();attachment=file;editControls();planSuggestions();
+ clearAttachment();attachment=file;updateModel();planSuggestions();
  $("attachment").hidden=false;
  $("filename").hidden=canEdit(file);$("preview").hidden=!canEdit(file);
  $("filename").textContent=file.name;
@@ -272,59 +274,13 @@ function choose(id,title=t("新對話")){
  refresh();
 }
 // 區網 HTTP 可能沒有 Clipboard API。選取獨立文字欄，避免連同名稱和其他訊息複製。
-function copySelection(text){
- const field=node("textarea","","copySource");
- field.value=text;field.readOnly=true;
- const focus=document.activeElement;
- const selection=window.getSelection();
- const saved=selection?.rangeCount?selection.getRangeAt(0).cloneRange():null;
- document.body.append(field);
- try{
-  field.focus({preventScroll:true});field.select();
-  return document.execCommand("copy");
- }catch{return false}
- finally{
-  field.remove();focus?.focus({preventScroll:true});
-  if(saved){selection.removeAllRanges();selection.addRange(saved)}
- }
-}
-function copyButton(text){
- const button=node("button","","copyMessage");
- button.type="button";
- const icon=document.createElementNS("http://www.w3.org/2000/svg","svg");
- icon.setAttribute("viewBox","0 0 24 24");icon.setAttribute("aria-hidden","true");
- const path=document.createElementNS(icon.namespaceURI,"path");
- icon.append(path);button.append(icon);
- let timer;
- function show(state){
-  button.dataset.state=state;
-  const label=state==="done"?t("已複製"):state==="failed"?t("複製失敗，請手動選取文字"):t("複製訊息");
-  button.title=label;button.setAttribute("aria-label",label);
-  path.setAttribute("d",state==="done"?"M4 12l5 5L20 6":state==="failed"?"M6 6l12 12M18 6L6 18":
-   "M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z");
- }
- show("ready");
- button.onclick=async()=>{
-  let copied=false;
-  try{
-   if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);copied=true}
-  }catch{}
-  if(!button.isConnected)return;
-  if(!copied)copied=copySelection(text);
-  clearTimeout(timer);show(copied?"done":"failed");
-  if(!copied)status(button.title,true);
-  timer=setTimeout(()=>show("ready"),1800);
- };
- return button;
-}
 function message(m,seq,prior){
- const el=node("article","",m.role);
- el.append(node("b",m.role==="user"?t("你"):"Agent"));
  const match=m.role==="assistant"&&m.content.match(/\x60[^\n\x60]*\/(agenticos-[a-f0-9-]{36}\.png)\x60\s*$/);
  let text=m.content;
  if(m.role==="user")text=text.replace(/^\/(?:(?:image|generate)\s+|edit-image\s+(?:@\d+|"[^"]+")\s+)(?:--model\s+[\w.-]+\s+)?(?:--size\s+\d+x\d+\s+)?(?:--preserve\s+(?:face|pose|both)\s+)?(?:--face-box\s+[\d,]+\s+)?/,"");
- if(match)text=prior?.content.startsWith("/edit-image ")?t("圖片已經修改好了，點選縮圖就能查看原圖。"):t("圖片已經生成好了，點選縮圖就能查看原圖。");
- if(m.role==="assistant")el.append(markdown(text));else el.append(document.createTextNode(text));
+ if(match)text=m.content.includes(" · edit-check=color_unconfirmed · ")?t("未偵測到明顯改色。請指定要改色的部位，並試用指令編輯模型。"):
+  prior?.content.startsWith("/edit-image ")?t("已產生改圖預覽，請點選縮圖確認效果。"):t("圖片已經生成好了，點選縮圖就能查看原圖。");
+ const el=messageBubble(m.role,text);
  if(match){
   const a=node("button",t("載入圖片…"),"thumbnail");a.disabled=true;el.append(a);
   api("thumbnail",{file:match[1]}).then(blob=>{
@@ -334,7 +290,7 @@ function message(m,seq,prior){
    a.disabled=false;a.onclick=()=>viewImage(match[1]);
   }).catch(()=>a.textContent=t("無法載入圖片"));
  }
- if(text)el.append(copyButton(text));
+ if(text)el.append(copyButton(text,null,m.timestamp_ms));
  return el;
 }
 async function history(seq,before=0){
@@ -515,7 +471,7 @@ function progress(live,prompt){
  const follow=!!prompt||log.scrollHeight-log.scrollTop-log.clientHeight<80;
  if(prompt){
   const intro=log.querySelector(".empty");if(intro)intro.hidden=true;
-  const question=node("article","","user");question.id="pending";question.append(node("b",t("你")),document.createTextNode(prompt),copyButton(prompt));log.append(question);
+  const question=node("article","","user");question.id="pending";question.append(node("b",t("你")),document.createTextNode(prompt),copyButton(prompt,null,Date.now()));log.append(question);
  }
  if(!$("waiting")){
   const box=node("article","","assistant");box.id="waiting";
@@ -538,59 +494,6 @@ function progress(live,prompt){
 }
 
 // 使用 Marked 17.0.5 解析語法，只建立允許的 DOM 節點。原始 HTML 與遠端圖片不載入。
-function markdown(text){
- const root=node("div","","markdown");
- function render(parent,tokens,depth=0){
-  if(depth>48)throw Error(t("巢狀層數過多"));
-  for(const t of tokens){
-   const append=(tag,children=t.tokens)=>{
-    const el=node(tag,"");parent.append(el);
-    if(children)render(el,children,depth+1);else el.textContent=t.text||"";
-    return el;
-   };
-   switch(t.type){
-    case "space":break;
-    case "paragraph":append("p");break;
-    case "heading":append("h"+Math.min(t.depth+1,6));break;
-    case "blockquote":case "strong":case "em":case "del":case "hr":case "br":append(t.type);break;
-    case "codespan":append("code");break;
-    case "code":parent.append(node("pre",""));parent.lastChild.append(node("code",t.text));break;
-    case "list":{
-     const list=append(t.ordered?"ol":"ul",[]);
-     if(t.ordered)list.start=t.start;
-     for(const item of t.items){
-      const li=node("li",item.task?(item.checked?"☑ ":"☐ "):"");list.append(li);render(li,item.tokens,depth+1);
-     }
-     break;
-    }
-    case "checkbox":break;
-    case "table":{
-     const table=node("table","");parent.append(table);
-     for(const [i,row] of [t.header,...t.rows].entries()){
-      const tr=table.insertRow();
-      for(const cell of row){
-       const td=node(i?"td":"th","");tr.append(td);render(td,cell.tokens,depth+1);
-      }
-     }
-     break;
-    }
-    case "link":{
-     let url;
-     try{url=new URL(t.href)}catch{}
-     if(url&&["https:","http:","mailto:"].includes(url.protocol)){
-      const link=append("a");link.href=url.href;link.target="_blank";link.rel="noopener noreferrer";
-     }else append("span");
-     break;
-    }
-    case "text":if(t.tokens){render(parent,t.tokens,depth+1);break}
-    default:parent.append(document.createTextNode(t.text??t.raw??""));
-   }
-  }
- }
- try{render(root,marked.lexer(text,{gfm:true,breaks:true}))}
- catch{root.textContent=text;root.classList.add("plain")}
- return root;
-}
 function changeLanguage(){
  translateUI();selectMode(mode);
  $("duration").textContent=t(rememberDuration);

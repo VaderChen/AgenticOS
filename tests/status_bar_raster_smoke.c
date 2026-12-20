@@ -4,6 +4,7 @@
 #include "../linux/shell-menu.h"
 #include "../linux/bluetooth-view.h"
 #include "../linux/keyboard.h"
+#include "../linux/hardware-status.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,20 +16,26 @@ static struct StatusPixel { uint32_t raw, resolved, quadrants[4]; } result[MAX_B
 static struct StatusPixel previous[MAX_BAR * LINUX_STATUS_HEIGHT];
 static unsigned state;
 static unsigned status_sample;
+static bool locked;
 static Display screen;
 bool plan_active(void) { return state == 1 || (status_sample & STATUS_PLAN); }
 bool keyboard_visible(void) { return status_sample & STATUS_KEYBOARD; }
 enum BluetoothIndicator bluetooth_indicator(void) { return state ? BT_CONNECTED : BT_OFF; }
 uint64_t linux_retention_ms(void) { return 0; }
 void linux_status_draw(int w,unsigned parts) {
+  if (locked) { shell_draw_locked_bar(w); return; }
   bool wifi = state || (status_sample & STATUS_NETWORK);
   shell_draw_bar(w, state || (status_sample & STATUS_CLOCK) ? "23:59" : "06:02",
                  wifi, wifi ? 3 : -1,
-                 state || (status_sample & STATUS_BATTERY) ? 79 : 14,
                  state || (status_sample & STATUS_VOLUME) ? 68 : 0, parts);
+}
+static void sample_battery(void) {
+  bool powered = state || (status_sample & STATUS_BATTERY);
+  shell_battery_update(powered ? 79 : 14, powered ? "Charging" : "Discharging");
 }
 
 static void prepare(unsigned w, unsigned stride, bool bgr) {
+  sample_battery();
   width = w;
   height = 572;
   screen = (Display){.pixels = framebuffer, .width = w, .stride = stride, .height = 600, .rgb = bgr};
@@ -114,6 +121,7 @@ static void check_status_redraw(unsigned w, bool bgr) {
   dirty = false;
   for (unsigned i = 0; i < 20; ++i) {
     state ^= 1;
+    sample_battery();
     desktop_status_invalidate(STATUS_ALL);
     unsigned parts = status_bar_updates();
     assert(parts == STATUS_ALL && !dirty && !status_dirty);
@@ -163,6 +171,7 @@ static void check_status_parts(unsigned w,bool bgr) {
     unsigned mask = sample_parts(i);
     sample ^= i;
     status_sample = sample_parts(sample);
+    sample_battery();
     desktop_status_invalidate(mask & STATUS_CLOCK);
     desktop_status_invalidate(mask & ~STATUS_CLOCK);
     unsigned parts = status_bar_updates();
@@ -213,7 +222,66 @@ static void check_language_icons(unsigned w, bool bgr) {
   voice_lang = saved_voice;
 }
 
+static void check_power(unsigned w, bool capture) {
+  state=status_sample=0;
+  prepare(w,w+PAD,false);
+  memset(desktop_pixels,0,(size_t)display->stride*8*sizeof *desktop_pixels);
+  capture_status_backdrop();
+  assert(shell_battery_update(-1,"") & STATUS_ALL);
+  assert(shell_battery_update(100,"Discharging") & STATUS_ALL);
+  unsigned parts=STATUS_BATTERY;
+  struct DamageRegions area=shell_bar_regions(w,&parts);
+  assert(area.count==1 && area.areas[0].w>=66);
+  struct Region r=area.areas[0];
+  struct ControlRect hit;
+  for (unsigned x=r.x;x<r.x+r.w;++x) {
+    assert(shell_bar_hint(x,w,&hit)==T_battery);
+    assert(hit.x==(int)r.x && hit.w==(int)r.w);
+  }
+  assert(shell_bar_hint(r.x+r.w,w,&hit)==T_notifications);
+  const char *modes[]={"Discharging","Full","Charging","Not charging","Discharging"};
+  int values[]={100,100,79,79,9};
+  char level[16],status[32];
+  if (capture) {
+    linux_battery_sample(0,level,sizeof level,status,sizeof status);
+    assert(*level);
+    fprintf(stderr,"電池 %s%% %s\n",level,status);
+    modes[1]=status;
+    values[1]=atoi(level);
+  }
+  for (int lock=0;lock<=1;++lock) {
+    locked=lock;
+    for (unsigned i=0;i<sizeof values/sizeof values[0];++i) {
+      unsigned changes=shell_battery_update(values[i],modes[i]);
+      if (i && !capture) assert(changes==STATUS_BATTERY);
+      assert(!shell_battery_update(values[i],modes[i]));
+      snapshot();
+      bool different=false;
+      for (unsigned y=0;y<LINUX_STATUS_HEIGHT;++y) {
+        for (unsigned x=0;x<w;++x) {
+          unsigned j=y*w+x;
+          if (i && result[j].resolved!=previous[j].resolved) {
+            assert(r.x<=x && x<r.x+r.w);
+            different=true;
+          }
+          if (capture && i==1 && x>=r.x-42 && x<r.x+r.w+42)
+            printf("%06x",result[j].resolved&0xffffff);
+        }
+        if (capture && i==1) putchar('\n');
+      }
+      if (i && !capture) assert(different);
+      memcpy(previous,result,(size_t)w*LINUX_STATUS_HEIGHT*sizeof *result);
+    }
+  }
+  locked=false;
+}
+
 int main(int argc, char **argv) {
+  if (argc==2 && !strcmp(argv[1],"--battery")) {
+    fprintf(stderr,"字型 %d\n",linux_font_load("/usr/share/fonts/agenticos"));
+    check_power(960,true);
+    return 0;
+  }
   bool export = argc == 2 && !strcmp(argv[1], "--capture");
   assert(argc == 1 || export);
   const unsigned widths[] = {800, 960, 1280, 1920};
@@ -241,6 +309,7 @@ int main(int argc, char **argv) {
       }
     }
     if (!export) {
+      check_power(w,false);
       check_status_redraw(w,false);
       check_status_redraw(w,true);
       check_status_parts(w,false);

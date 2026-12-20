@@ -1,0 +1,240 @@
+// 僅在 macOS 使用獨立的 NSPasteboard，連線至隔離的 Linux 對話測試面板。
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+	"yourdesk/internal/clipboard"
+	"yourdesk/internal/p2p"
+	"yourdesk/internal/rawkey"
+	"yourdesk/internal/security"
+	"yourdesk/internal/signaling"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+// 黑白參考格後是 12 位序號。略過無法判讀或重複的畫格。
+func panelSerial(pic image.Image) uint64 {
+	var serial uint64
+	for i := 0; i < 14; i++ {
+		r, _, _, _ := pic.At(8+16*i, 16).RGBA()
+		if (r > 10000 && r < 55000) || (i == 0 && r < 55000) || (i == 1 && r > 10000) {
+			return 0
+		}
+		if i >= 2 && r >= 55000 {
+			serial |= 1 << (i - 2)
+		}
+	}
+	return serial
+}
+
+func main() {
+	live := os.Getenv("AOS_TEST_LIVE_PREVIEW") == "1"
+	stationary := live && os.Getenv("AOS_TEST_STATIONARY") == "1"
+	draft := live && os.Getenv("AOS_TEST_DRAFT_PREVIEW") == "1"
+	timeout := 14 * time.Second
+	if live {
+		if len(os.Args) != 5 {
+			panic("需提供新的測試畫格檔案路徑")
+		}
+		// 在連線和生圖之前拒絕舊檔。實際寫入仍使用 O_EXCL。
+		outputs := []string{os.Args[4]}
+		if draft {
+			outputs = append(outputs, os.Args[4]+".draft.jpg")
+		}
+		for _, path := range outputs {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				fmt.Fprintln(os.Stderr, "測試畫格路徑已存在或無法存取，請指定新路徑", path)
+				os.Exit(2)
+			}
+		}
+		timeout = 140 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	password, err := os.ReadFile(os.Args[2])
+	must(err)
+	secret, err := security.DecodeSecret(string(password))
+	must(err)
+	h, err := strconv.Atoi(os.Args[3])
+	must(err)
+	if h != 640 && h != 1408 {
+		panic("測試尺寸不符")
+	}
+	var img bytes.Buffer
+	shot := image.NewNRGBA(image.Rect(0, 0, 1024, h))
+	rand.New(rand.NewSource(17)).Read(shot.Pix)
+	must(png.Encode(&img, shot))
+	var sock *signaling.Client
+	for i := 0; i < 55; i++ {
+		if strings.HasPrefix(os.Args[1], "YD-") {
+			sock, err = signaling.Dial(ctx, "wss://desktop.mars-cloud.com:8080/ws", os.Args[1], signaling.RoleViewer, secret)
+		} else {
+			sock, err = signaling.DialDirect(ctx, os.Args[1], secret)
+		}
+		if err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	must(err)
+	defer sock.Close()
+	var frames, preview, serial, updates, generating atomic.Uint64
+	var previewFrame atomic.Uint64
+	var draftSeen atomic.Bool
+	var last, longest atomic.Int64
+	start := time.Now()
+	peer, err := p2p.NewViewer(ctx, sock, func(f p2p.Frame) {
+		if f.Width == 960 && f.Height == 600 && len(f.JPEG) > 0 {
+			frame := frames.Add(1)
+			if live && f.Codec == 0 {
+				pic, err := jpeg.Decode(bytes.NewReader(f.JPEG))
+				if err != nil || pic.Bounds().Dx() != 960 || pic.Bounds().Dy() != 600 {
+					return
+				}
+				id := panelSerial(pic)
+				oldID := serial.Load()
+				if id <= oldID || !serial.CompareAndSwap(oldID, id) {
+					return
+				}
+				now := time.Since(start).Nanoseconds()
+				if previous := last.Swap(now); previous > 0 {
+					gap := now - previous
+					for old := longest.Load(); gap > old && !longest.CompareAndSwap(old, gap); old = longest.Load() {
+					}
+				}
+				n := updates.Add(1)
+				if draft && !draftSeen.Load() {
+					r, g, b, _ := pic.At(272, 16).RGBA()
+					if r < 10000 && g > 55000 && b > 55000 {
+						out, err := os.OpenFile(os.Args[4]+".draft.jpg", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+						must(err)
+						_, err = out.Write(f.JPEG)
+						must(err)
+						must(out.Close())
+						draftSeen.Store(true)
+					}
+				}
+				if preview.Load() != 0 {
+					return
+				}
+				r, g, b, _ := pic.At(440, 16).RGBA()
+				u, v, w, _ := pic.At(520, 16).RGBA()
+				if r > 55000 && g < 10000 && b > 55000 && u < 10000 && v > 55000 && w < 10000 {
+					// 保留實際收到的測試畫格，供比對主機回報的縮圖區域。
+					out, err := os.OpenFile(os.Args[4], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+					must(err)
+					_, err = out.Write(f.JPEG)
+					must(err)
+					must(out.Close())
+					previewFrame.Store(frame)
+					preview.Store(n)
+				} else if sent, _, _, _ := pic.At(232, 16).RGBA(); sent > 55000 {
+					generating.Add(1)
+				}
+			}
+		}
+	}, func(p2p.Control) {})
+	must(err)
+	defer peer.Close()
+	syncer := clipboard.New()
+	go syncer.Run(ctx, peer)
+	for !syncer.TestReady() || frames.Load() == 0 || (live && updates.Load() == 0) {
+		select {
+		case <-ctx.Done():
+			panic("畫面或剪貼簿尚未就緒")
+		case <-peer.Done():
+			panic("握手中斷")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	filePaste := os.Getenv("AOS_TEST_FILE_PASTE") == "1"
+	if filePaste {
+		// 模擬 Finder 複製檔案。保留原檔直到原生按需讀取與預覽都完成。
+		folder, err := os.MkdirTemp("", "yourdesk-file-*")
+		must(err)
+		defer os.RemoveAll(folder)
+		file := filepath.Join(folder, "遠端 原圖.png")
+		must(os.WriteFile(file, img.Bytes(), 0600))
+		must(clipboard.TestPasteFile(file))
+	} else {
+		must(clipboard.TestPasteboard(img.Bytes()))
+	}
+	before := frames.Load()
+	beforeUpdates := updates.Load()
+	longest.Store(0)
+	last.Store(time.Since(start).Nanoseconds())
+	syncer.Poll(true)
+	for _, k := range []rawkey.Event{
+		{Code: 55, Modifiers: 8, Down: true}, {Code: 9, Modifiers: 8, Down: true},
+		{Code: 9, Modifiers: 8}, {Code: 55}, {Code: 36, Down: true}, {Code: 36},
+	} {
+		if draft && k.Code == 36 && k.Down {
+			// 這輪確認送出前就看到草稿。預設仍保留貼上後立即送出的競態測試。
+			deadline := time.Now().Add(16 * time.Second)
+			for !draftSeen.Load() {
+				if time.Now().After(deadline) {
+					panic("未收到草稿縮圖")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			fmt.Println("已收到送出前的草稿縮圖")
+		}
+		k.Platform = "darwin"
+		must(syncer.SendControl(p2p.Control{Type: "raw-key", RawKey: &k}))
+	}
+	var confirmed, transferUpdates uint64
+	for i := 0; ; i++ {
+		if confirmed == 0 && syncer.TestDelivered(filePaste) {
+			confirmed = frames.Load()
+			transferUpdates = updates.Load() - beforeUpdates
+		}
+		if confirmed != 0 && frames.Load() >= confirmed+6 && (!live || (previewFrame.Load() > confirmed && preview.Load() > 0 && updates.Load() >= preview.Load()+3)) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			panic("等待生圖預覽或剪貼簿確認逾時")
+		case <-peer.Done():
+			panic("傳送後斷線")
+		case <-time.After(150 * time.Millisecond):
+		}
+		if live && time.Since(start)-time.Duration(last.Load()) > 3*time.Second {
+			panic("遠端畫面停滯超過三秒")
+		}
+		// 靜止測試不以滑鼠事件觸發畫面更新。
+		if !stationary {
+			must(peer.SendControl(p2p.Control{Type: "move", X: 0.4 + float64(i%2)*0.05, Y: 0.45}))
+		}
+	}
+	if frames.Load() <= before+1 {
+		panic("貼圖後未持續收到畫面")
+	}
+	if live {
+		fmt.Printf("滑鼠靜止 %t，貼上至剪貼簿確認更新 %d 次，送出後至預覽前更新 %d 次，預覽後更新 %d 次\n", stationary, transferUpdates, generating.Load(), updates.Load()-preview.Load())
+		if generating.Load() < 1 {
+			panic("未收到生成中的畫面")
+		}
+		fmt.Printf("貼上至預覽後最長畫格間隔 %v\n", time.Duration(longest.Load()))
+		if time.Duration(longest.Load()) > 3*time.Second {
+			panic("遠端畫面停滯超過三秒")
+		}
+	}
+	fmt.Printf("Mac PNG %d %x 新畫格 %d 確認後 %d\n", img.Len(), sha256.Sum256(img.Bytes()), frames.Load()-before, frames.Load()-confirmed)
+}

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>訂閱行事曆</title>
+<script defer src="/app.js"></script>
+<style>
+:root{
+  color-scheme:var(--aos-color-scheme,light);
+  --paper:var(--aos-surface,#fff);--line:var(--aos-border,#d5e0e7);
+  --accent:var(--aos-accent,#097665);--muted:var(--aos-secondary,#526578);
+  --soft:var(--aos-selection,#daf1ed);--curve:var(--aos-radius,.55rem);
+  --danger:var(--aos-danger,#ad3434);--target:2.25rem;
+  color:var(--aos-text,#1a3340);background:var(--aos-canvas,#f2f6f8);
+  font:1rem/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums;
+}
+body{max-inline-size:74rem;margin:auto;padding:.875rem;container-type:inline-size}
+:where(h1,h2,p,ol,fieldset){margin:0;padding:0}
+h1{font-size:1.3rem}h2{font-size:1.03rem}
+header,.line,li{display:flex;align-items:center;gap:.55rem}
+header,.line{flex-wrap:wrap}
+header svg{color:var(--accent);inline-size:1.65rem}
+h1,h2,.grow{flex:auto}
+main :where(input,select,button,textarea){
+  box-sizing:border-box;background:var(--paper);color:inherit;font:inherit;min-inline-size:0;
+  min-block-size:var(--target);border:1px solid var(--aos-control-boundary,#8796a3);
+  border-radius:var(--curve);padding:.32rem .55rem;
+}
+input,select,textarea{inline-size:100%}
+select{appearance:none;padding-inline-end:1.5rem;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - .85rem) 52%,calc(100% - .55rem) 52%;background-size:.3rem .3rem;background-repeat:no-repeat}
+@media (forced-colors:active){select{appearance:auto;background-image:none}}
+button{cursor:pointer;font-size:.9rem;min-inline-size:var(--target);font-weight:550}
+button:disabled{opacity:.55;cursor:default}
+button:hover:enabled{border-color:var(--accent);background:var(--soft);color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.primary,[aria-pressed=true]{background:var(--accent);color:var(--aos-on-accent,white);border-color:transparent}
+small,label,p,#status,summary{font-size:.85rem;color:var(--muted)}
+label{display:block;margin-block-end:.2rem}
+:is(:user-invalid,[aria-invalid=true]){border-color:var(--danger)}
+.error,#status.bad{font-size:.85rem;color:var(--danger)}
+#status{min-block-size:1.4rem;margin-block:.3rem}
+.split{display:grid;grid-template-columns:minmax(0,1fr);gap:.9rem;align-items:start}
+.panel{background:var(--paper);padding:.9rem;border:1px solid var(--line);border-radius:calc(var(--curve) + .32rem)}
+#year{inline-size:5.6rem}label[for=year]{margin:0}
+fieldset{border:none;min-inline-size:0}
+.entry{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.55rem;margin-block:.7rem;border-block-start:1px solid var(--line);padding-block-start:.7rem}
+.entry legend{position:absolute;clip-path:inset(50%);inline-size:1px;block-size:1px;overflow:hidden}
+.entry .service{grid-column:1/-1;display:flex;align-items:end;gap:.6rem}
+.service>div{flex:1;min-inline-size:0}
+.remove{font-size:1.2rem;line-height:1}
+#forecast{display:flex;flex-direction:column;gap:.8rem}
+#annual{display:block;font-size:1.8rem;letter-spacing:-.03em}
+#months{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:.38rem}
+#months button{padding:.24rem .1rem;border-color:var(--line);display:grid;gap:.3rem;justify-items:center;font-size:.82rem}
+.bar{display:flex;align-items:end;block-size:2.25rem;inline-size:40%}
+.bar i{background:var(--accent);inline-size:100%;border-radius:.2rem .2rem 0 0}
+button[aria-pressed=true] i{background:currentColor}
+#months button:hover:enabled i{background:var(--accent)}
+#caption{display:flex;gap:.4rem;flex-wrap:wrap;align-items:baseline;border-block-end:1px solid var(--line);padding-block-end:.5rem}
+#subtotal{font-size:1.1rem}
+li{font-size:.9rem;padding-block:.5rem}
+li:not(:last-child){border-block-end:1px solid var(--line)}
+time{font-size:.85rem;color:var(--muted)}
+li span{flex:1;min-inline-size:0;overflow-wrap:anywhere}
+#pages{justify-content:space-between}
+summary{cursor:pointer;display:list-item;align-content:center;min-block-size:var(--target)}
+details{margin-block-start:.5rem}
+textarea{font-family:ui-monospace,monospace;resize:vertical;margin-block:.4rem}
+[hidden]{display:none!important}
+@container (inline-size >= 49rem){
+ .split{grid-template-columns:minmax(0,1.08fr) minmax(0,1fr)}
+ #forecast{position:sticky;inset-block-start:.75rem;max-block-size:calc(100dvh - 3.5rem);overflow:auto}
+}
+@container (inline-size < 23rem){
+ header svg{display:none}
+ h1{flex-basis:100%}
+ .panel{padding:.65rem}
+ .entry{grid-template-columns:minmax(0,1fr)}
+ li{flex-wrap:wrap}
+ li time{flex-basis:100%}
+}
+@media (pointer: coarse){
+ :root{--target:3rem}
+ #months{grid-template-columns:repeat(auto-fit,minmax(3rem,1fr))}
+}
+</style>
+</head>
+<body><main>
+<header><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-13 4h2m4 0h2m-8 3h2"/></svg><h1 id="title"></h1>
+<button type="button" id="copy"></button><button type="submit" class="primary" form="plan" id="run"></button></header>
+<p id="status" role="status"></p>
+<div class="split">
+<form class="panel" id="plan" aria-labelledby="plans" autocomplete="off" method="post">
+<div class="line"><h2 id="plans"></h2><label for="year"></label><input name="year" id="year" required inputmode="numeric" pattern="[0-9]{1,4}" maxlength="4"></div>
+<div id="rows"></div>
+<div class="line"><button type="button" id="add"></button><small class="grow" id="count"></small><button class="primary" type="submit" id="apply"></button></div>
+<details><summary></summary><p id="note"></p><label for="json"></label><textarea name="json" id="json" rows="4" spellcheck="false"></textarea><button type="button" id="load"></button></details>
+</form>
+<section class="panel" id="forecast" aria-labelledby="calendar">
+<div class="line"><div class="grow"><h2 id="calendar"></h2><strong id="annual"></strong></div><button type="button" id="all"></button></div>
+<div id="months"></div>
+<div id="caption"><h2 id="period"></h2><span id="subtotal"></span></div>
+<ol id="events"></ol>
+<div class="line" id="pages"><button type="button" id="prev"></button><small id="position"></small><button type="button" id="next"></button></div>
+<p id="hint"></p>
+</section>
+</div>
+</main></body></html>

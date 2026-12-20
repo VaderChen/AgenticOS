@@ -1,0 +1,109 @@
+--- a/qemu/exec.c
++++ b/qemu/exec.c
+@@ -989,12 +989,56 @@
+ 
+     result = block->offset + block->max_length;
+ 
+-    if (result + size > RAM_ADDR_MAX) {
++    if (size > RAM_ADDR_MAX - result) {
+         abort();
+     }
+     return result;
+ }
+ 
++#if defined(__APPLE__) && defined(CONFIG_TCG_INTERPRETER) && defined(TARGET_AARCH64)
++#define AOS_ORDERED_RAM 1
++/* Apple 直譯器依內部 RAM 位址排列，配置與釋放都在同一個引擎執行緒。
++ * 首次釋放前可直接接在尾端，之後一次走訪就能選出最小的合適空隙。
++ * 只回傳插入點，待宿主記憶體配置成功才變更串列。 */
++static ram_addr_t aos_find_ram_gap(struct uc_struct *uc, ram_addr_t size,
++                                   RAMBlock **previous)
++{
++    const ram_addr_t mask = ((ram_addr_t)BITS_PER_LONG << TARGET_PAGE_BITS) - 1;
++    ram_addr_t candidate = 0, best = RAM_ADDR_MAX, result = 0;
++    RAMBlock *block, *prior = NULL;
++
++    assert(size != 0);
++    if (!uc->ram_list.freed && uc->ram_list.last_block) {
++        *previous = uc->ram_list.last_block;
++        return find_ram_offset_last(uc, size);
++    }
++    RAMBLOCK_FOREACH(block) {
++        /* 對齊可能越過下一個小區塊。先比較再相減，避免無號數下溢。 */
++        if (candidate < block->offset) {
++            ram_addr_t gap = block->offset - candidate;
++            if (gap >= size && gap < best) {
++                result = candidate;
++                *previous = prior;
++                best = gap;
++                if (gap == size) {
++                    return result;
++                }
++            }
++        }
++        ram_addr_t end = block->offset + block->max_length;
++        candidate = end > RAM_ADDR_MAX - mask ? RAM_ADDR_MAX : (end + mask) & ~mask;
++        prior = block;
++    }
++    if (best != RAM_ADDR_MAX) {
++        return result;
++    }
++    if (size > RAM_ADDR_MAX - candidate) {
++        abort();
++    }
++    *previous = prior;
++    return candidate;
++}
++#else
+ /* Allocate space within the ram_addr_t space that governs the
+  * dirty bitmaps.
+  * Called with the ramlist lock held.
+@@ -1050,6 +1094,7 @@
+ 
+     return offset;
+ }
++#endif
+ 
+ void *qemu_ram_get_host_addr(RAMBlock *rb)
+ {
+@@ -1078,10 +1123,15 @@
+ 
+ static void ram_block_add(struct uc_struct *uc, RAMBlock *new_block)
+ {
++#ifdef AOS_ORDERED_RAM
++    RAMBlock *previous = NULL;
++    new_block->offset = aos_find_ram_gap(uc, new_block->max_length, &previous);
++#else
+     RAMBlock *block;
+     RAMBlock *last_block = NULL;
+ 
+     new_block->offset = find_ram_offset(uc, new_block->max_length);
++#endif
+ 
+     if (!new_block->host) {
+         new_block->host = phys_mem_alloc(uc, new_block->max_length,
+@@ -1097,6 +1147,16 @@
+         // memory_try_enable_merging(new_block->host, new_block->max_length);
+     }
+ 
++#ifdef AOS_ORDERED_RAM
++    if (previous) {
++        QLIST_INSERT_AFTER_RCU(previous, new_block, next);
++    } else {
++        QLIST_INSERT_HEAD_RCU(&uc->ram_list.blocks, new_block, next);
++    }
++    if (!QLIST_NEXT(new_block, next)) {
++        uc->ram_list.last_block = new_block;
++    }
++#else
+     /* Keep the list sorted from biggest to smallest block.  Unlike QTAILQ,
+      * QLIST (which has an RCU-friendly variant) does not have insertion at
+      * tail, so save the last element in last_block.
+@@ -1122,6 +1182,7 @@
+         QLIST_INSERT_HEAD_RCU(&uc->ram_list.blocks, new_block, next);
+         uc->ram_list.last_block = new_block;
+     }
++#endif
+     uc->ram_list.mru_block = NULL;
+ 
+     /* Write list before version */

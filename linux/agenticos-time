@@ -10,5 +10,15 @@ until has_default_route -4 || has_default_route -6; do
     sleep 5
 done
 
+# 缺少裝置時區時才查詢網路。讓 NTP 先處理硬體時鐘慢太多導致的 TLS 失敗。
+if [ -x /opt/agenticos/agenticos ]; then
+    (
+        /opt/agenticos/agenticos --time-zone refresh || {
+            sleep 30
+            /opt/agenticos/agenticos --time-zone refresh || :
+        }
+    ) </dev/null >/dev/null 2>&1 &
+fi
+
 # 保持前景程序，讓 OpenRC 或 BusyBox init 接手重啟。ntpd 會自行重試同儕。
 exec /bin/busybox ntpd -n -p time.cloudflare.com -p pool.ntp.org

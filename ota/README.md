@@ -40,6 +40,38 @@ Lenovo 公開的 `S000018_20180913_ROW` 封包已核對 SHA-256，內含 3.18.71
 
 社群 3.18.120 參考來源已用 Lenovo 封包內的 GCC 4.9 編出 ARM64 `Image.gz`，並核對 ARM64 表頭、內嵌組態和強制模組簽章。另一次建置直接呼叫 GCC，並同時加入 Pronto WLAN 模組。該模組在 `wlan_hdd_assoc.c` 使用目前組態未提供的管理訊框保護欄位，建置未產生可簽署的 WLAN 模組。這份核心映像用於離線比對。
 
+## 用 SSH 更新 P10 桌面與系統套件
+
+在 IntegTerm 選 `Local_P10`，或從已設定主機別名的 Mac 執行 `ssh P10`。使用授權的 `mars` 帳號登入後，執行下列指令。
+
+```sh
+agenticos-ota check
+agenticos-ota status
+```
+
+`check` 只啟動查詢。等 `running=0` 再讀取結果。連線中斷後可以重新登入並查詢。當 `state=current` 時，沒有適用的更新。`installed` 是已安裝版號，`release` 是簽章目錄中的發行版號。若裝有較新的測試版，兩者可能不同。
+
+當 `state=available` 時，先核對 `release`、`packages`、`bytes` 和剩餘空間。確認要安裝後，把下方的 PLAN_ID 換成該次 `plan` 欄位的完整 64 位十六進位識別碼。
+
+```sh
+agenticos-ota apply PLAN_ID
+agenticos-ota status
+```
+
+收到「已啟動安裝」後可重複查詢進度，不要重複送出安裝。等待 `running=0` 和 `state=done`，核對 `installed` 與 `apk info -v | grep '^agenticos-desktop-'`。請先保存工作，桌面程式或核心更新後重開機，再次登入並檢查版本。若出現 `error`，先讀取 `message`，排除問題後重新檢查。更新服務沿用既有 OTA 的簽章、計畫核對、安裝鎖與歷史紀錄。桌面 APK 和下方說明的板級開機映像各有安裝流程及空間需求。
+
+### 管理員設定
+
+已配置的平板不必重做以下步驟。使用相同來源重新建置時，可在專案根目錄執行 `zig cc -target aarch64-linux-musl -static -Os -Wall -Wextra -Werror linux/tablet-ota.c -o build/agenticos-ota`。先在隔離容器執行 `sh tests/tablet_ota_smoke.sh`。由管理員將核對過雜湊的執行檔安裝至 `/usr/local/bin/agenticos-ota`，擁有者為 root，模式 0755。平板須已有 `/usr/local/sbin/agenticos-package-update` 和已配置的 OTA 信任金鑰。
+
+授權檔 `/etc/agenticos/ota-user` 由 root 持有，模式 0600。只放一行帳號和數字 UID，以空白分隔，UID 以該裝置的 `id -u` 為準。BusyBox init 使用一行 `::respawn:/usr/local/bin/agenticos-ota --serve`。本機 Unix socket 依連線程序的 UID 和授權檔再次檢查身分。同群組的其他帳號無法執行更新。服務只接收上述三種操作，未開啟新的網路連接埠。移除授權檔可撤銷後續請求，停用服務時也要移除對應的 init 項目。
+
+### 儲存配置
+
+P10 使用 `/sbin/tablet-data` 在啟動服務前掛載資料分割區。已經遷移的 `/usr` 和 `/opt/agenticos` 分別來自 `/var/lib/agenticos-dev/system/usr` 及 `/var/lib/agenticos-dev/system/desktop`。兩者沿用 `nosuid,nodev`。不要清除這些目錄。可用 `df -h /usr /opt/agenticos /cache` 核對空間，開機救援映像仍在 `/cache`。
+
+舊安裝若已將桌面搬到資料分割區，管理員可在維護時段先確認救援環境與空間可用，部署新版 `linux/tablet-data`，再執行 `linux/tablet-migrate-usr`。腳本取得更新鎖，複製並核對內容與權限，成功掛載後寫入 `.usr-ready`。只釋放已遷移的原始 TrueType 字型副本，保留啟動和救援工具。仍使用舊字型的程序結束後才會歸還空間。重開機後須核對掛載、SSH、GPU 及 OTA 狀態。
+
 ## 登入這台已安裝的平板
 
 在 Mac 連接 USB 後執行下列命令，以 `root` 登入。密碼保存在本機的 `dist/TB-X705F-Linux/access/console-password`。平板直接顯示 AgenticOS 觸控桌面，USB 另提供互動式 shell。離開時先執行 `exit`，再按 Control-A、反斜線，確認離開 `screen`。
@@ -55,7 +87,7 @@ cat /etc/alpine-release /run/tablet-root /run/tablet-display
 /agenticos/update status
 ```
 
-**清除或格式化 `cache` 會刪除已安裝的 Linux 根檔案系統、使用者檔案與本機 OTA 紀錄。** 下列 USB 救援包能重裝開機映像。使用者檔案需另外備份。現行更新套件只替換 `boot`，已安裝的根檔案系統由 eMMC 獨立保存。
+**清除或格式化 `cache` 會刪除已安裝的 Linux 根檔案系統、使用者檔案與本機 OTA 紀錄。** 下列 USB 救援包能重裝開機映像。使用者檔案需另外備份。本節的板級更新套件只替換 `boot`，已安裝的根檔案系統由 eMMC 獨立保存。
 
 ## 從 Mac 還原本機驗證過的 Linux
 

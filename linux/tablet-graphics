@@ -10,3 +10,14 @@ for file in /vendor/firmware/a[0-9]*; do
     [ "$file" -ef "/lib/firmware/${file##*/}" ] && continue
     ln -snf "$file" "/lib/firmware/${file##*/}"
 done
+# devtmpfs 在開機時重建裝置。只有加入 render 群組的帳號可以直接繪圖。
+# 原廠驅動以唯讀方式開啟 ION，不需要開放寫入或面板裝置。
+if grep -q '^render:' /etc/group; then
+    for node in /dev/kgsl-3d0 /dev/ion; do
+        [ -c "$node" ] && [ ! -L "$node" ] || continue
+        mode=660
+        [ "$node" != /dev/ion ] || mode=640
+        chgrp render "$node" && chmod "$mode" "$node" ||
+            echo "無法設定繪圖裝置群組 $node" >&2
+    done
+fi

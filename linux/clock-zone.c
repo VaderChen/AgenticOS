@@ -18,6 +18,9 @@
 #define CLOCK_TIMER_DIR "/etc/agenticos"
 #endif
 #define ZONE_FILE CLOCK_TIMER_DIR "/clock-zone"
+#ifndef CLOCK_NETWORK_FILE
+#define CLOCK_NETWORK_FILE "/run/agenticos-network-zone"
+#endif
 static const struct City { const char *id,*rule,*names[UI_LANGUAGE_COUNT]; } cities[] = {
 #include "clock-zones.inc"
 };
@@ -25,7 +28,10 @@ enum { CITY_COUNT = sizeof cities/sizeof *cities };
 enum { AUTO, CITY, CANCEL, APPLY, END };
 struct Preference { int city; bool automatic; };
 static struct Preference saved = {.automatic=true},draft;
-static char *device_rule;
+static const char *device_rule,*device_id;
+static int device_city=-1;
+static bool device_default,device_network;
+static unsigned zone_generation;
 static bool initialized,choosing,failed,keyboard_focus;
 static int focus=AUTO,first,highlight;
 
@@ -34,6 +40,16 @@ static int city_id(const char *name) {
     if (!strcmp(cities[i].id,name)) return i;
   return -1;
 }
+static int device_city_id(const char *id) {
+  if (!id) return -1;
+  if (*id==':') ++id;
+  const char *path=strstr(id,"/zoneinfo/");
+  if (path) id=path+10;
+  if (!strcmp(id,"ROC")) id="Asia/Taipei";
+  if (!strcmp(id,"UTC") || !strcmp(id,"GMT")) id="Etc/UTC";
+  return city_id(id);
+}
+static int display_city(struct Preference p) { return p.automatic ? device_city : p.city; }
 static const char *name(int city) { return cities[city].names[desktop_locale()]; }
 static bool set_zone(const char *rule) {
   if ((rule ? setenv("TZ",rule,1) : unsetenv("TZ")) < 0) return false;
@@ -48,13 +64,20 @@ void clock_zone_reset(void) {
 }
 void clock_zone_init(void) {
   if (!initialized) {
-    const char *tz=getenv("TZ");
-    device_rule=tz ? strdup(tz) : NULL;
+    const char *id=getenv("AGENTICOS_DEVICE_ZONE");
+    const char *tz=getenv("AGENTICOS_DEVICE_RULE");
+    if (!tz) tz=getenv("TZ");
+    const char *source=getenv("AGENTICOS_ZONE_SOURCE");
+    device_default=source && !strcmp(source,"default");
+    device_network=source && !strcmp(source,"network");
+    device_city=device_city_id(id);
+    if (device_city<0) device_city=device_city_id(tz);
+    // 精簡映像可能沒有 zoneinfo。將城市名稱轉成與世界時鐘同版的規則。
+    device_rule=device_city>=0 ? cities[device_city].rule : tz ? strdup(tz) : NULL;
+    device_id=device_city>=0 ? cities[device_city].id : id && *id ? strdup(id) : device_rule;
     initialized=true;
   }
-  int local=city_id(getenv("AGENTICOS_DEVICE_ZONE"));
-  if (local < 0) local=city_id(device_rule);
-  saved=(struct Preference){.automatic=true,.city=local < 0 ? 0 : local};
+  saved=(struct Preference){.automatic=true,.city=device_city < 0 ? 0 : device_city};
   int fd=open(ZONE_FILE,O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
   FILE *file=fd < 0 ? NULL : fdopen(fd,"r");
   if (file) {
@@ -67,12 +90,51 @@ void clock_zone_init(void) {
     fclose(file);
   } else if (fd>=0) close(fd);
   set_zone(rule(saved));
+  time_t now=time(NULL);
+  struct tm local;
+  int city=display_city(saved);
+  if (localtime_r(&now,&local))
+    fprintf(stderr,"desktop_clock_zone mode=%s city=%s offset_seconds=%ld\n",
+            !saved.automatic ? "manual" : device_default ? "default" : device_network ? "network" : "auto",
+            city>=0 ? cities[city].id : "-", (long)local.tm_gmtoff);
   clock_zone_reset();
 }
 const char *clock_zone_local_id(void) {
   if (!saved.automatic) return cities[saved.city].id;
-  const char *zone=getenv("AGENTICOS_DEVICE_ZONE");
-  return zone ? zone : device_rule ? device_rule : "";
+  return device_id ? device_id : "";
+}
+const char *clock_zone_source(void) {
+  return !saved.automatic ? "manual" : device_default ? "default" : device_network ? "network" : "device";
+}
+// 只有尚未取得裝置時區的桌面需要等待背景服務。取得本次開機的結果後停止讀檔。
+void clock_zone_poll(uint64_t now_ms) {
+  static uint64_t next;
+  static char id[80],rule_text[128];
+  if (!device_default || !saved.automatic || now_ms<next) return;
+  next=now_ms+5000;
+  if (!access(CLOCK_TIMER_DIR "/no-network-zone",F_OK)) return;
+  int fd=open(CLOCK_NETWORK_FILE,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+  if (fd<0) return;
+  FILE *file=fdopen(fd,"r");
+  if (!file) { close(fd); return; }
+  char extra;
+  bool valid=fscanf(file,"%79s %127s %c",id,rule_text,&extra)==2;
+  fclose(file);
+  if (!valid || !strchr(id,'/') || strstr(id,"..") || id[0]=='/' ||
+      !strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz<",rule_text[0])) return;
+  int city=city_id(id);
+  const char *tz=city>=0 ? cities[city].rule : rule_text;
+  if (!set_zone(tz)) return;
+  device_id=id;
+  device_rule=tz;
+  device_city=city;
+  device_default=false;
+  device_network=true;
+  ++zone_generation;
+  if (draft.automatic && city>=0) draft.city=city;
+  clock_alarm_zone_changed();
+  notification_clock_zone_changed();
+  desktop_invalidate();
 }
 static bool store(void) {
   char temp[]=CLOCK_TIMER_DIR "/.clock-zone.XXXXXX";
@@ -98,10 +160,10 @@ static bool store(void) {
 // 只有預覽其他城市時才暫借桌面執行緒的時區，並在回到事件迴圈前還原。
 struct Reading { char time[8],date[32],offset[16],abbr[32]; int weekday; };
 static struct Reading reading(struct Preference p,time_t now) {
-  static struct { struct Reading r; time_t minute; bool valid; } cache[CITY_COUNT+1];
+  static struct { struct Reading r; time_t minute; bool valid; unsigned generation; } cache[CITY_COUNT+1];
   int index=p.automatic ? CITY_COUNT : p.city;
   time_t minute=now/60;
-  if (cache[index].valid && cache[index].minute==minute) return cache[index].r;
+  if (cache[index].valid && cache[index].minute==minute && cache[index].generation==zone_generation) return cache[index].r;
   struct Reading r={0};
   const char *a=rule(p), *b=rule(saved);
   bool change=(a || b) && (!a || !b || strcmp(a,b));
@@ -119,6 +181,7 @@ static struct Reading reading(struct Preference p,time_t now) {
   cache[index].r=r;
   cache[index].valid=r.time[0]!=0;
   cache[index].minute=minute;
+  cache[index].generation=zone_generation;
   return r;
 }
 struct ZoneLayout { struct ControlRect hero,settings,controls[END]; int heading,clock_h; };
@@ -167,11 +230,11 @@ void clock_zone_draw(int w,int h) {
   time_t now=time(NULL);
   struct Reading r=reading(draft,now);
   clock_card(l.hero.x,l.hero.y,l.hero.w,l.hero.h);
-  int local_city=draft.automatic ? city_id(clock_zone_local_id()) : draft.city;
+  int local_city=display_city(draft);
   static const unsigned weekdays[]={T_alarm_sun,T_alarm_mon,T_alarm_tue,T_alarm_wed,T_alarm_thu,T_alarm_fri,T_alarm_sat};
   char date[180],seconds[6];
   snprintf(date,sizeof date,"%s %s%s · %s · %s",r.date,desktop_locale()==1 ? "週" : "",
-           tr(weekdays[r.weekday]),local_city<0 ? r.abbr : name(local_city),r.offset);
+           tr(weekdays[r.weekday]),local_city<0 && device_network ? device_id : local_city<0 ? r.abbr : name(local_city),r.offset);
   snprintf(seconds,sizeof seconds,":%02d",(int)((now%60+60)%60));
   int head_h=l.clock_h<106 ? 22 : 34;
   row_label_pixels(28,l.hero.y+4,w-56,head_h,tr(T_clock_zone),INK,head_h<30 ? 16 : 21,false);
@@ -186,15 +249,15 @@ void clock_zone_draw(int w,int h) {
   struct ControlRect a=l.controls[AUTO];
   rect(a.x,a.y,a.w,1,LINE);
   row_label(a.x,a.y,a.w-42,a.h>=42 ? 22 : a.h,tr(T_clock_zone_auto),INK,1,false);
-  if (a.h>=42) row_label(a.x,a.y+21,a.w-42,19,tr(T_clock_zone_auto_hint),DIM,1,false);
+  if (a.h>=42) row_label(a.x,a.y+21,a.w-42,19,
+      tr(device_default ? T_clock_zone_default_hint : device_network ? T_clock_zone_network_hint : T_clock_zone_auto_hint),DIM,1,false);
   control_switch(a,draft.automatic,keyboard_focus && focus==AUTO);
   clock_card(l.settings.x,l.settings.y,l.settings.w,l.settings.h);
   struct ControlRect f=l.controls[CITY];
   row_label_pixels(f.x,l.heading,f.w,24,tr(T_clock_zone_manual),INK,18,false);
   if (l.settings.h>=90) row_label(f.x,l.heading+25,f.w,22,tr(T_clock_zone_choose),DIM,1,false);
-  struct Reading chosen=draft.automatic ? reading((struct Preference){.city=draft.city},time(NULL)) : r;
   char value[128];
-  snprintf(value,sizeof value,"%s   %s",chosen.offset,name(draft.city));
+  snprintf(value,sizeof value,"%s   %s",r.offset,local_city<0 ? r.abbr : name(local_city));
   control_field(f.x,f.y,f.w,f.h,keyboard_focus && focus==CITY);
   row_label(f.x+9,f.y,f.w-40,f.h,value,draft.automatic ? DIM : INK,1,false);
   linux_icon(IC_DOWN,f.x+f.w-24,f.y+(f.h-16)/2,16,DIM,0);

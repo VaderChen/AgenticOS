@@ -1,9 +1,12 @@
 #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
 import Darwin
 import Foundation
+import Metal
 import Observation
 #if os(macOS)
 import AppKit
+#elseif os(iOS)
+import UIKit
 #endif
 
 @MainActor @Observable
@@ -256,18 +259,134 @@ final class DesktopControlPipe {
 @MainActor @Observable
 final class FrameCounterVisibility {
     var visible = false
+    var displayVisible = true
+    var points = [DesktopFramePoint]()
+}
+
+// 與 /proc/agenticos-framebuffer 保留相同欄名。跨程序回傳時只解碼這些數字。
+struct DesktopFrameSample: Codable {
+    let width, height: Int
+    let published, presented, published_1s, presented_1s: UInt64
+    let p95_ms, longest_ms: Double
+    // 舊版桌面沒有 GPU 指令耗時。無樣本與指令失敗分別計數。
+    let gpu_samples_1s, gpu_p95_us, gpu_max_us: UInt32?
+    let gpu_failures: UInt64?
+    let framebuffer_bytes, metal_allocated_bytes: Int
+    // 未掛接 Metal 圖層或查詢舊版桌面時，省略輸出尺寸與縮減次數。
+    let drawable_width, drawable_height: Int?
+    let drawable_trims: UInt64?
+    // 舊版即時查詢沒有列距、槽數及同步路徑，保留其原有欄位。
+    let framebuffer_slots, framebuffer_row_bytes: Int?
+    let metal_snapshots, cpu_snapshots, fifo_presented, fifo_waits: UInt64?
+    let fifo_depth, fifo_peak: UInt32?
+    let app_footprint_bytes: UInt64?
+    // 舊版桌面沒有快照統計，查詢時仍可解碼原有的畫格資料。
+    let webview_buffers, webview_buffer_bytes, webview_metal_bytes: Int?
+    let webview_metal_frames: UInt64?
+    let webview_gpu_samples_1s, webview_gpu_p95_us, webview_gpu_max_us: UInt32?
+    let webview_gpu_failures: UInt64?
+    let webview_frames: UInt64?
+    let webview_row_frames: UInt64?
+    let webview_payload_bytes: UInt64?
+    let webview_full_bytes: UInt64?
+
+    var fields: [String: Any]? {
+        guard let data = try? JSONEncoder().encode(self) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    static func footprint() -> UInt64? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? info.phys_footprint : nil
+    }
 }
 
 @MainActor
 final class LinuxDesktopProcess {
     let frameCounter = FrameCounterVisibility()
+    weak var presenter: AppleDesktopPresenter?
 
-    private func frameStatistics() -> [String: Any] {
+    #if os(iOS)
+    private static var batteryClients = 0
+    private static var restoreMonitoring = false
+    private var batteryObservers: [NSObjectProtocol] = []
+    private var lastBattery: String?
+
+    private func reportBattery() {
+        guard !batteryObservers.isEmpty else { return }
+        let device = UIDevice.current
+        let level = device.batteryLevel
+        let status: String
+        switch device.batteryState {
+        case .charging: status = "C"
+        case .full: status = "F"
+        case .unplugged: status = "D"
+        default: status = "U"
+        }
+        let value = (0...1).contains(level) ? "\(status):\(Int((level * 100).rounded()))" : "unavailable"
+        if lastBattery != value, send(["frame", String(UnicodeScalar(UInt8(HOST_BATTERY_FRAME))), value]) {
+            lastBattery = value
+        }
+    }
+
+    private func startBatteryUpdates() {
+        guard batteryObservers.isEmpty else { return }
+        if Self.batteryClients == 0 {
+            Self.restoreMonitoring = UIDevice.current.isBatteryMonitoringEnabled
+            UIDevice.current.isBatteryMonitoringEnabled = true
+        }
+        Self.batteryClients += 1
+        let names = [UIDevice.batteryLevelDidChangeNotification, UIDevice.batteryStateDidChangeNotification,
+                     UIApplication.didBecomeActiveNotification]
+        batteryObservers = names.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.reportBattery() }
+            }
+        }
+        reportBattery()
+    }
+
+    private func stopBatteryUpdates() {
+        guard !batteryObservers.isEmpty else { return }
+        for token in batteryObservers { NotificationCenter.default.removeObserver(token) }
+        batteryObservers.removeAll()
+        Self.batteryClients -= 1
+        if Self.batteryClients == 0 {
+            UIDevice.current.isBatteryMonitoringEnabled = Self.restoreMonitoring
+        }
+    }
+    #endif
+
+    func frameSample() -> DesktopFrameSample {
         let stats = aos_metal_frame_stats(video.queue)
-        return ["width": displayMode.width, "height": displayMode.height,
-                "published": stats.published, "presented": stats.presented,
-                "published_1s": stats.published_1s, "presented_1s": stats.presented_1s,
-                "p95_ms": stats.p95_ms, "longest_ms": stats.longest_ms]
+        let (web, webGPU) = webViewHost.snapshotUsage.sample()
+        let output = presenter?.drawableSize
+        return DesktopFrameSample(width: displayMode.width, height: displayMode.height,
+                                  published: stats.published, presented: stats.presented,
+                                  published_1s: stats.published_1s, presented_1s: stats.presented_1s,
+                                  p95_ms: stats.p95_ms, longest_ms: stats.longest_ms,
+                                  gpu_samples_1s: stats.gpu_samples_1s, gpu_p95_us: stats.gpu_p95_us,
+                                  gpu_max_us: stats.gpu_max_us, gpu_failures: stats.gpu_failures,
+                                  framebuffer_bytes: video.storageBytes, metal_allocated_bytes: video.device.currentAllocatedSize,
+                                  drawable_width: output.map { Int($0.width) }, drawable_height: output.map { Int($0.height) },
+                                  drawable_trims: presenter?.drawableTrims,
+                                  framebuffer_slots: video.textures.count, framebuffer_row_bytes: video.rowBytes,
+                                  metal_snapshots: stats.metal_snapshots, cpu_snapshots: stats.cpu_snapshots,
+                                  fifo_presented: stats.fifo_presented, fifo_waits: stats.fifo_waits,
+                                  fifo_depth: stats.fifo_depth, fifo_peak: stats.fifo_peak,
+                                  app_footprint_bytes: DesktopFrameSample.footprint(),
+                                  webview_buffers: web.buffers, webview_buffer_bytes: web.bytes,
+                                  webview_metal_bytes: web.metalBytes, webview_metal_frames: web.metalFrames,
+                                  webview_gpu_samples_1s: webGPU.count, webview_gpu_p95_us: webGPU.p95_us,
+                                  webview_gpu_max_us: webGPU.max_us, webview_gpu_failures: web.metalFailures,
+                                  webview_frames: web.frames, webview_row_frames: web.rowFrames,
+                                  webview_payload_bytes: web.payloadBytes, webview_full_bytes: web.fullBytes)
     }
 
     let volumes: DesktopVolumes
@@ -283,14 +402,13 @@ final class LinuxDesktopProcess {
     let tracksWindow: Bool
     private var resizeSupported = false
     private var desktopReady = false
-    private var displayVisible = true
     private var requestedMode: DesktopDisplayMode?
     private var pendingMode: DesktopDisplayMode?
     private var resizeTask: Task<Void, Never>?
     private var messages = Data()
     private(set) lazy var agentTools = GuestAgentTools(
         display: AppleDisplayTools(defaults: .standard),
-        frameStatistics: { [weak self] in self?.frameStatistics() }
+        frameStatistics: { [weak self] in self?.frameSample().fields }
     ) { [weak self] payload in
         self?.send(["app-library", Int(GuestAgentTools.frame), payload, ""]) == true
     }
@@ -363,6 +481,9 @@ final class LinuxDesktopProcess {
 
     func close() {
         resizeTask?.cancel()
+        #if os(iOS)
+        stopBatteryUpdates()
+        #endif
         agentTools.close()
         webViewHost.close()
         control.close()
@@ -395,9 +516,9 @@ final class LinuxDesktopProcess {
 
     func setDisplayVisible(_ visible: Bool) {
         webViewHost.setVisible(visible)
-        guard visible != displayVisible else { return }
+        guard visible != frameCounter.displayVisible else { return }
         if send(["frame", String(UnicodeScalar(UInt8(HOST_DISPLAY_VISIBILITY_FRAME))), visible ? "visible" : "hidden"]) {
-            displayVisible = visible
+            frameCounter.displayVisible = visible
         }
     }
 
@@ -473,6 +594,9 @@ final class LinuxDesktopProcess {
                 finishResize(applied: text == "applied")
             case 94:
                 if !desktopReady { volumes.reconnect(to: self) }
+                #if os(iOS)
+                startBatteryUpdates()
+                #endif
                 desktopReady = true
                 scheduleResize()
                 frames.append((header[2], text))

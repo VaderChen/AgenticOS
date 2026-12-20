@@ -58,7 +58,7 @@ struct Buffer {
   VkBuffer handle;
   VkDeviceMemory memory;
   void *mapped;
-  size_t capacity;
+  size_t capacity, recent_peak;
   unsigned small_requests;
   bool coherent;
 };
@@ -132,6 +132,7 @@ struct Gpu {
   unsigned video_effect_count, video_effect_outputs;
   bool video_dma, video_effect_dirty, video_scanout;
   unsigned dma_count;
+  unsigned last_covered_row;
   bool dma_rgba;
   uint32_t dma_queue;
   int64_t render_minor;
@@ -414,7 +415,7 @@ static bool device_open(struct Gpu *g, bool allow_cpu, const char *pci) {
 }
 static bool allocate(struct Gpu *g, VkMemoryRequirements req,
                      VkMemoryPropertyFlags needed, VkMemoryPropertyFlags prefer,
-                     VkDeviceMemory *out, bool *coherent) {
+                     VkDeviceMemory *out, VkMemoryPropertyFlags *properties) {
   int best = -1;
   for (uint32_t i = 0; i < g->memory.memoryTypeCount; i++) {
     VkMemoryPropertyFlags flags = g->memory.memoryTypes[i].propertyFlags;
@@ -431,9 +432,7 @@ static bool allocate(struct Gpu *g, VkMemoryRequirements req,
                              .allocationSize = req.size,
                              .memoryTypeIndex = (unsigned)best};
   CHECK(g->AllocateMemory(g->device, &ai, NULL, out));
-  if (coherent)
-    *coherent = (g->memory.memoryTypes[best].propertyFlags &
-                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+  if (properties) *properties = g->memory.memoryTypes[best].propertyFlags;
   return true;
 }
 static void free_buffer(struct Gpu *g, struct Buffer *b) {
@@ -462,33 +461,63 @@ static bool create_buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
   CHECK(g->CreateBuffer(g->device, &ci, NULL, &b->handle));
   VkMemoryRequirements req;
   g->GetBufferMemoryRequirements(g->device, b->handle, &req);
-  if (!allocate(g, req, needed, prefer, &b->memory, &b->coherent))
+  VkMemoryPropertyFlags properties;
+  if (!allocate(g, req, needed, prefer, &b->memory, &properties))
     return false;
+  b->coherent = (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
   CHECK(g->BindBufferMemory(g->device, b->handle, b->memory, 0));
-  if (needed & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+  if (needed & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
     CHECK(g->MapMemory(g->device, b->memory, 0, VK_WHOLE_SIZE, 0, &b->mapped));
+  } else if (prefer & properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+    /* 保留區塊仍須位於裝置端。無法映射時沿用著色器輸出。 */
+    void *mapped = NULL;
+    if (g->MapMemory(g->device, b->memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS)
+      b->mapped = mapped;
+  }
   b->capacity = bytes;
   return true;
 }
 enum { STAGING_RESERVE = 1024 * 1024, STAGING_SMALL_STEP = 64 * 1024,
        STAGING_GROW_STEP = 256 * 1024, DEVICE_TARGET_BYTES = 128 * 1024,
        DOUBLE_DEVICE_TARGET_BYTES = 16 * 1024 };
-static bool buffer_underused(struct Buffer *b, size_t bytes) {
-  if (bytes > b->capacity / 2 || b->capacity - bytes < STAGING_RESERVE) {
+/* 只有連續 60 次都能節省至少四分之一和 1 MiB 時才縮小。
+   以期間峰值決定新容量，避免最後一筆是小區域更新而在下一筆重新擴充。 */
+static bool staging_peak(struct Buffer *b, size_t bytes, size_t *peak) {
+  if (bytes > b->capacity - b->capacity / 4 || b->capacity - bytes < STAGING_RESERVE) {
     b->small_requests = 0;
+    b->recent_peak = 0;
     return false;
   }
-  return ++b->small_requests >= 60;
+  if (bytes > b->recent_peak) b->recent_peak = bytes;
+  if (++b->small_requests < 60) return false;
+  *peak = b->recent_peak;
+  b->small_requests = 0;
+  b->recent_peak = 0;
+  return true;
+}
+
+static void shrink_buffer(struct Gpu *g, struct Buffer *b, size_t peak, VkBufferUsageFlags usage,
+                          VkMemoryPropertyFlags needed, VkMemoryPropertyFlags prefer) {
+  struct Buffer next = {0};
+  if (create_buffer(g, &next, peak, usage, needed, prefer)) {
+    free_buffer(g, b);
+    *b = next;
+  } else {
+    free_buffer(g, &next);
+  }
 }
 static bool buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
                    VkBufferUsageFlags usage) {
-  bool device_output = b == &g->device_dst || b == &g->scanout_patches.pixels[0] ||
-                       b == &g->scanout_patches.pixels[1];
+  if (b == &g->src) usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  bool patches = b == &g->scanout_patches.pixels[0] || b == &g->scanout_patches.pixels[1];
+  bool device_output = b == &g->device_dst || patches;
   VkMemoryPropertyFlags needed = device_output ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
                                               : VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
   /* 合成結果每幀都由 CPU 讀回，優先使用主機端可快取的記憶體。 */
   VkMemoryPropertyFlags prefer = device_output ? 0 : b == &g->dst ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT
                                                                  : VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  if (patches && g->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+    prefer = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
   if (bytes > b->capacity) {
     size_t capacity = bytes;
     size_t limit = g->properties.limits.maxStorageBufferRange;
@@ -505,16 +534,10 @@ static bool buffer(struct Gpu *g, struct Buffer *b, size_t bytes,
     free_buffer(g, b);
     return false;
   }
-  /* 連續使用不到一半容量才縮小。高解析度視窗縮小後也能回收，短暫更新仍沿用原緩衝。 */
-  if (buffer_underused(b, bytes)) {
-    b->small_requests = 0;
-    struct Buffer next = {0};
-    if (create_buffer(g, &next, bytes, usage, needed, prefer)) {
-      free_buffer(g, b);
-      *b = next;
-    } else {
-      free_buffer(g, &next);
-    }
+  size_t peak;
+  if (staging_peak(b, bytes, &peak)) {
+    if (peak) shrink_buffer(g, b, peak, usage, needed, prefer);
+    else free_buffer(g, b);
   }
   return true;
 }
@@ -539,7 +562,12 @@ static struct Buffer *compose_output(struct Gpu *g, size_t bytes, bool tile) {
       }
     }
     if (bytes <= g->tile_dst.capacity) {
-      if (buffer_underused(&g->dst, bytes)) free_buffer(g, &g->dst);
+      size_t peak;
+      if (staging_peak(&g->dst, bytes, &peak)) {
+        if (peak <= g->tile_dst.capacity) free_buffer(g, &g->dst);
+        else shrink_buffer(g, &g->dst, peak, usage, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                           VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+      }
       return &g->tile_dst;
     }
   }
@@ -863,9 +891,13 @@ static bool shader(struct Gpu *g, const uint32_t *code, size_t size,
   return true;
 }
 enum { COMPUTE_GROUP = 8, BASE_DOUBLE_HEIGHT = 16, WIDE_DOUBLE_HEIGHT = 24 };
-static unsigned double_group_height(const VkPhysicalDeviceLimits *limits) {
+static unsigned double_group_height(const struct Gpu *g) {
+  const VkPhysicalDeviceLimits *limits = &g->properties.limits;
+  unsigned threads = limits->maxComputeWorkGroupInvocations;
+  if (g->driver.double_group_limit && g->driver.double_group_limit < threads)
+    threads = g->driver.double_group_limit;
   /* 兩倍縮放時每個工作項產生四個像素，相鄰工作項共用一列及一欄角點。 */
-  if (limits->maxComputeWorkGroupInvocations >= COMPUTE_GROUP * WIDE_DOUBLE_HEIGHT &&
+  if (threads >= COMPUTE_GROUP * WIDE_DOUBLE_HEIGHT &&
       limits->maxComputeWorkGroupSize[0] >= COMPUTE_GROUP &&
       limits->maxComputeWorkGroupSize[1] >= WIDE_DOUBLE_HEIGHT &&
       limits->maxComputeSharedMemorySize >= (COMPUTE_GROUP+1) * (WIDE_DOUBLE_HEIGHT+1) * sizeof(uint32_t))
@@ -1473,6 +1505,14 @@ static void record_compose(struct Gpu *g, VkCommandBuffer commands, const struct
     width = (f->w + 2u - (f->x & 1u)) / 2u;
     height = (f->h + 2u - (f->y & 1u)) / 2u;
   }
+  /* 原尺寸 RGB 的大範圍更新，讓每個執行緒沿同一列處理四點。 */
+  if (!double_scale && !raster && !dma && !f->orb.span && !f->rotation &&
+      f->sw == f->dw && f->sh == f->dh && width >= 128 &&
+      (uint64_t)width * height >= (f->layer_pixels ? 131072u : 32768u) &&
+      !(f->layer_rgba & (GFX_THEME_EFFECT_MASK | GFX_OUTPUT_COLOR_MASK)) &&
+      f->format.red == 264 && f->format.green == 136 && f->format.blue == 8 &&
+      (!f->format.alpha || f->format.alpha == 392))
+    width = (width + 3u) / 4u;
   unsigned group_height = double_scale ? g->active_double->height : COMPUTE_GROUP;
   g->CmdDispatch(commands, (width + COMPUTE_GROUP - 1u) / COMPUTE_GROUP,
                  (height + group_height - 1u) / group_height, 1);
@@ -1497,7 +1537,7 @@ static bool prepare_double(struct Gpu *g, const struct FrameSpec *f, bool compac
   if (start_slot >= 0) {
     /* 在本幀送件前啟動背景編譯，讓首次合成與讀回的時間也能用來準備專用管線。 */
     struct DoublePipeline pending = {
-        .panel = g->observed_panel, .height = double_group_height(&g->properties.limits)};
+        .panel = g->observed_panel, .height = double_group_height(g)};
     g->pending_slot = (unsigned)start_slot;
     g->pending_double = pending;
     atomic_store_explicit(&g->double_ready, false, memory_order_relaxed);
@@ -1540,8 +1580,8 @@ static VkBufferImageCopy scanout_copy(struct Region area,size_t offset) {
 }
 
 static bool copy_scanout(struct Gpu *g,struct ScanoutImage *target,const struct Buffer *pixels,
-                         const VkBufferImageCopy *copies,unsigned count,bool reuse_previous) {
-  VkMemoryBarrier ready = {INFO(MEMORY_BARRIER),.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,
+                         const VkBufferImageCopy *copies,unsigned count,bool reuse_previous,bool host) {
+  VkMemoryBarrier ready = {INFO(MEMORY_BARRIER),.srcAccessMask=host ? VK_ACCESS_HOST_WRITE_BIT : VK_ACCESS_SHADER_WRITE_BIT,
     .dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT};
   VkImageMemoryBarrier image = {INFO(IMAGE_MEMORY_BARRIER),.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT,
     .oldLayout=target->initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
@@ -1549,7 +1589,7 @@ static bool copy_scanout(struct Gpu *g,struct ScanoutImage *target,const struct 
     .srcQueueFamilyIndex=target->initialized ? g->dma_queue : VK_QUEUE_FAMILY_IGNORED,
     .dstQueueFamilyIndex=target->initialized ? g->family : VK_QUEUE_FAMILY_IGNORED,
     .image=target->image.handle,.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1}};
-  g->CmdPipelineBarrier(g->commands,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+  g->CmdPipelineBarrier(g->commands,host ? VK_PIPELINE_STAGE_HOST_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
                         0,1,&ready,0,NULL,1,&image);
   if (reuse_previous) {
     const struct Buffer *previous = &g->scanout_patches.pixels[g->scanout_patches.slot];
@@ -1591,6 +1631,102 @@ static void finish_scanout_dma(struct Gpu *g) {
   }
 }
 
+/* WebView 更新區可能只是匯入圖像的一部分。確認每列的起點、長度和全部引用，
+   再用來源列距作為 shader 的 core.z。檢查期間不修改呼叫端的區域與索引。 */
+static unsigned imported_row_stride(const uint32_t *input, unsigned width, unsigned height,
+                                    unsigned pixels, VkDeviceSize max_bytes, unsigned *start,
+                                    unsigned *last_covered_row) {
+  if (!graphics_extent(width, height)) return 0;
+  unsigned base = input[0] - GFX_LAYER_TAG;
+  if (base >= pixels || width > pixels - base) return 0;
+  unsigned stride = height == 1 ? width : input[width] - (GFX_LAYER_TAG + base);
+  uint64_t end = (uint64_t)base + (uint64_t)(height-1) * stride + width;
+  if (stride < width || end > pixels || end > max_bytes / sizeof(*input) ||
+      input[width*height-1] != GFX_LAYER_TAG + end - 1) return 0;
+  *start = base;
+  /* 上次有遮擋的列先查。這只改變順序，不能由舊畫格推斷本次可見範圍。 */
+  unsigned hint = *last_covered_row < height ? *last_covered_row : 0;
+  for (unsigned i=0; i<height; ++i) {
+    unsigned y = i == 0 ? hint : i == hint ? 0 : i;
+    const uint32_t *row = input + y*width;
+    uint32_t first = GFX_LAYER_TAG + base + y*stride;
+    uint32_t diff = 0;
+    for (unsigned x=0; x<width; ++x) diff |= row[x] ^ (first+x);
+    if (diff) {
+      *last_covered_row = y;
+      return 0;
+    }
+  }
+  return stride;
+}
+
+struct ImportedTile {
+  struct Region source;
+  unsigned start;
+};
+
+static bool imported_tile(struct Gpu *g,const struct FrameSpec *f,const struct Region *tile,
+                          const uint32_t *input,unsigned edges,struct ImportedTile *out) {
+  if (!tile || !input || edges || f->orb.span || tile->y < f->bar_height ||
+      (size_t)tile->w * tile->h < 4096 || (f->layer_rgba & ~(GFX_EXACT_SOURCE | GFX_LAYER_RGBA)) ||
+      g->video_dma || g->video_effect_count) return false;
+  out->source = *tile;
+  out->source.w = imported_row_stride(input,tile->w,tile->h,f->layer_pixels,
+                                      g->properties.limits.maxStorageBufferRange,&out->start,&g->last_covered_row);
+  return out->source.w != 0;
+}
+
+static struct FrameSpec imported_frame(const struct Gpu *g, const struct FrameSpec *f) {
+  struct FrameSpec direct = *f;
+  direct.layer_pixels = 0;
+  /* 無濾鏡時各色頻可獨立取樣，將 RGBA 的紅藍交換併入面板打包。 */
+  if (g->dma_rgba) {
+    direct.format.red = f->format.blue;
+    direct.format.blue = f->format.red;
+  }
+  return direct;
+}
+
+/* 匯入後直讀也記入來源緩衝區的觀察期。連續 60 次不用即可釋放大配置，
+   與小區塊上傳交替時則依期間峰值縮小。 */
+static bool prepare_source(struct Gpu *g, size_t bytes, bool imported) {
+  return buffer(g,&g->src,imported ? 0 : bytes,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+}
+
+static bool rgb_scanout(const struct FrameSpec *f) {
+  /* RGBA 只指定圖層取樣的通道順序。用戶端已解析索引時，來源仍是桌面 RGB。 */
+  return !f->orb.span && !f->layer_pixels && !(f->layer_rgba & ~(GFX_EXACT_SOURCE | GFX_LAYER_RGBA)) &&
+         !f->rotation && f->sw == f->dw && f->sh == f->dh && f->format.red == 264 &&
+         f->format.green == 136 && f->format.blue == 8 && !f->format.alpha;
+}
+
+/* 來源可能含取樣邊界。只有實際要顯示的狀態列需要檢查透明度，完全不透明
+   時 uiRgb() 不會取下方畫面，其他列的高位元組在沒有圖層時一律不參與顏色。 */
+static const uint32_t *rgb_region(const struct FrameSpec *f,struct Region area,
+                                  const struct Region *tile,unsigned edges,const uint32_t *pixels) {
+  if (edges || area.x < tile->x || area.y < tile->y || area.w > tile->w || area.h > tile->h ||
+      area.x-tile->x > tile->w-area.w || area.y-tile->y > tile->h-area.h) return NULL;
+  const uint32_t *start = pixels+(size_t)(area.y-tile->y)*tile->w+(area.x-tile->x);
+  for (unsigned y=0; y<area.h && area.y+y<f->bar_height; ++y) {
+    const uint32_t *row = start+(size_t)y*tile->w;
+    for (unsigned x=0; x<area.w; ++x)
+      if (row[x]<0xff000000u) return NULL;
+  }
+  return start;
+}
+
+static void upload_rgb(uint32_t *out,const uint32_t *src,unsigned stride,unsigned w,unsigned h) {
+  if (stride == w) {
+    size_t n = (size_t)w*h;
+    for (size_t i=0; i<n; ++i) out[i] = src[i] & 0xffffffu;
+  } else {
+    for (unsigned y=0; y<h; ++y)
+      for (unsigned x=0; x<w; ++x)
+        out[(size_t)y*w+x] = src[(size_t)y*stride+x] & 0xffffffu;
+  }
+}
+
 static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRaster *raster,
                     const struct Region *tile, const uint32_t *input, uint32_t *out,
                     unsigned edges,bool dma,struct ScanoutImage *scanout) {
@@ -1613,29 +1749,48 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
   if (in > range_limit || bytes > range_limit)
     return false;
   expire_idle_targets(g);
-  if (!input && !raster && g->src.capacity < in)
-    return false;
-  if (!buffer(g, &g->src, in,
-              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
-    return false;
+  /* 只以實際面板格式建立兩倍縮放管線，避免 RGBA 局部更新被視為更換面板。 */
+  const struct FrameSpec *panel = f;
+  struct FrameSpec direct;
+  struct ImportedTile view;
+  unsigned source_word = 0;
+  bool imported = dma && !raster && imported_tile(g,f,tile,input,edges,&view);
+  if (imported) {
+    direct = imported_frame(g,f);
+    f = &direct;
+    tile = &view.source;
+    source_word = view.start;
+  }
+  if (!input && !raster && g->src.capacity < in) return false;
+  struct Region area = {f->x,f->y,f->w,f->h};
+  const uint32_t *raw = input && scanout && !dma && tile && !raster && rgb_scanout(f)
+      ? rgb_region(f,area,tile,edges,input) : NULL;
+  if (!prepare_source(g,raw ? bytes : in,imported)) return false;
+  if (!imported && input) {
+    /* 瀏覽器等原尺寸 RGB 區塊可由傳輸引擎直接寫入掃描圖像。 */
+    if (raw) {
+      upload_rgb(g->src.mapped,raw,tile->w,area.w,area.h);
+      VkBufferImageCopy copy = scanout_copy(area,0);
+      return sync_memory(g,&g->src,bytes,true) && begin(g,g->commands) &&
+             copy_scanout(g,scanout,&g->src,&copy,1,false,true);
+    }
+    memcpy(g->src.mapped,input,in);
+    if (!sync_memory(g,&g->src,in,true)) return false;
+  }
   struct Buffer *dst = &g->device_dst;
   if (scanout) {
     if (!buffer(g,dst,bytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) return false;
   } else dst = compose_output(g,bytes,tile != NULL);
   if (!dst) return false;
-  if (input) {
-    memcpy(g->src.mapped, input, in);
-    if (!sync_memory(g, &g->src, in, true)) return false;
-  }
   if (!begin(g, g->commands))
     return false;
   if (dma) record_video_effects(g);
-  bool double_scale = prepare_double(g, f, raster != NULL);
+  bool double_scale = prepare_double(g, panel, raster != NULL);
   const struct Buffer *render = scanout ? dst : compose_target(g,dst,raster ? 0 : bytes,double_scale);
   /* 著色器依畫格座標限制讀寫範圍。單區塊重用目前可用的容量，
      避免更新尺寸變動時重寫描述元。分段輸出在下方指定各自的範圍。 */
   VkDescriptorBufferInfo infos[3] = {
-      compose_buffer_info(&g->src,range_limit), compose_buffer_info(render,range_limit),
+      compose_buffer_info(imported ? &g->dma_pixels : &g->src,range_limit), compose_buffer_info(render,range_limit),
       compose_buffer_info(dma ? &g->dma_pixels : &g->src,range_limit)};
   unsigned rows = double_scale && !scanout ? readback_rows(g,f,dst) : 0;
   bind_compose_pipeline(g, g->commands, double_scale);
@@ -1649,11 +1804,11 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
     bind_compose_pipeline(g, g->band.commands, true);
     infos[1].range = split;
     bind_compose_buffers(g, g->commands, &g->compose_set, infos);
-    record_compose(g, g->commands, &upper, NULL, tile, true, 0, 0,dma);
+    record_compose(g, g->commands, &upper, NULL, tile, true, source_word, 0,dma);
     record_edges(g, g->commands, (unsigned)first_edge, edges, true, 0);
     infos[1] = (VkDescriptorBufferInfo){render->handle, split, bytes - split};
     bind_compose_buffers(g, g->band.commands, &g->band.set, infos);
-    record_compose(g, g->band.commands, &lower, NULL, tile, true, 0, 0,dma);
+    record_compose(g, g->band.commands, &lower, NULL, tile, true, source_word, 0,dma);
     record_edges(g, g->band.commands, (unsigned)first_edge, edges, true, 0);
     /* 兩塊先依序提交；主機讀取上方的同時，裝置可繼續合成下方。 */
     if (!submit_compose(g, g->commands, g->fence, render, dst, 0, split) ||
@@ -1662,11 +1817,11 @@ static bool compose(struct Gpu *g, const struct FrameSpec *f, const struct OrbRa
         !readback(g, g->band.fence, dst, out, split, bytes-split, pixel_bytes)) return false;
   } else {
     bind_compose_buffers(g, g->commands, &g->compose_set, infos);
-    record_compose(g, g->commands, f, raster, tile, double_scale, 0, 0,dma);
+    record_compose(g, g->commands, f, raster, tile, double_scale, source_word, 0,dma);
     record_edges(g, g->commands, (unsigned)first_edge, edges, double_scale, 0);
     if (scanout) {
       VkBufferImageCopy copy = scanout_copy((struct Region){f->x,f->y,f->w,f->h},0);
-      bool presented = copy_scanout(g,scanout,render,&copy,1,false);
+      bool presented = copy_scanout(g,scanout,render,&copy,1,false,false);
       if (presented && dma) finish_scanout_dma(g);
       return presented;
     }
@@ -1707,16 +1862,19 @@ uint32_t gpu_scanout_tile(struct Gpu *g,unsigned slot,const struct FrameSpec *f,
   return compose(g,&frame,NULL,tile,input,NULL,edges,dma,&g->scanout[slot]) ? GFX_OK : GFX_ERROR;
 }
 static bool record_batch(struct Gpu *g,const struct FrameSpec *base,const struct Region *areas,unsigned count,
-                         const struct BatchLayout *layout,const uint8_t *input,const struct Buffer *render,bool dma) {
+                         const struct BatchLayout *layout,const uint8_t *input,const struct Buffer *render,bool dma,
+                         const struct ImportedTile *views) {
   VkDeviceSize range_limit = g->properties.limits.maxStorageBufferRange;
-  memcpy(g->src.mapped, input, layout->input_bytes);
-  if (!sync_memory(g, &g->src, layout->input_bytes, true) || !begin(g, g->commands))
-    return false;
+  if (!views) {
+    memcpy(g->src.mapped, input, layout->input_bytes);
+    if (!sync_memory(g, &g->src, layout->input_bytes, true)) return false;
+  }
+  if (!begin(g, g->commands)) return false;
   if (dma) record_video_effects(g);
   bool double_scale = prepare_double(g, base, false);
   bind_compose_pipeline(g, g->commands, double_scale);
   const VkDescriptorBufferInfo infos[3] = {
-      compose_buffer_info(&g->src,range_limit), compose_buffer_info(render,range_limit),
+      compose_buffer_info(views ? &g->dma_pixels : &g->src,range_limit), compose_buffer_info(render,range_limit),
       compose_buffer_info(dma ? &g->dma_pixels : &g->src,range_limit)};
   bind_compose_buffers(g, g->commands, &g->compose_set, infos);
   unsigned edge_tiles = 0;
@@ -1726,12 +1884,14 @@ static bool record_batch(struct Gpu *g,const struct FrameSpec *base,const struct
   for (unsigned i = 0; i < count; ++i) {
     struct Region area = areas[i];
     const struct BatchTile *tile = &layout->tiles[i];
-    struct FrameSpec frame = *base;
+    struct FrameSpec frame = views ? imported_frame(g,base) : *base;
     frame.x = area.x; frame.y = area.y; frame.w = area.w; frame.h = area.h;
     unsigned source_word = (unsigned)(tile->input_offset / sizeof(uint32_t));
     unsigned output_word = (unsigned)(tile->gpu_output_offset / sizeof(uint32_t));
     /* 來源可重疊或重用。各區塊只寫入版面配置所分配的獨立輸出範圍。 */
-    record_compose(g, g->commands, &frame, NULL, &tile->source, double_scale, source_word, output_word,dma);
+    const struct Region *source = views ? &views[i].source : &tile->source;
+    if (views) source_word = views[i].start;
+    record_compose(g, g->commands, &frame, NULL, source, double_scale, source_word, output_word,dma);
     if (!group_edges)
       record_edges(g, g->commands, source_word + tile->source.w * tile->source.h,
                    tile->edges, double_scale, output_word);
@@ -1762,21 +1922,21 @@ static bool record_batch(struct Gpu *g,const struct FrameSpec *base,const struct
   return true;
 }
 
-static bool prepare_batch_source(struct Gpu *g,const struct BatchLayout *layout) {
+static bool prepare_batch_source(struct Gpu *g,const struct BatchLayout *layout,size_t upload_bytes) {
   expire_idle_targets(g);
   VkDeviceSize range_limit = g->properties.limits.maxStorageBufferRange;
   return layout->input_bytes <= range_limit && layout->gpu_output_bytes <= range_limit &&
-    buffer(g,&g->src,layout->input_bytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    prepare_source(g,upload_bytes,upload_bytes == 0);
 }
 
 uint32_t gpu_compose_batch(struct Gpu *g,const struct FrameSpec *base,const struct Region *areas,
                            unsigned count,const struct BatchLayout *layout,const uint8_t *input,uint8_t *output) {
-  if (!prepare_batch_source(g,layout)) return GFX_RETRY_TILES;
+  if (!prepare_batch_source(g,layout,layout->input_bytes)) return GFX_RETRY_TILES;
   struct Buffer *dst = compose_output(g,layout->gpu_output_bytes,true);
   if (!dst) return GFX_RETRY_TILES;
   /* 較大的批次也先合成到裝置端，避免讓每個工作項目分別寫入主機記憶體。 */
   const struct Buffer *render = compose_target(g,dst,layout->gpu_output_bytes,false);
-  if (!record_batch(g,base,areas,count,layout,input,render,false) ||
+  if (!record_batch(g,base,areas,count,layout,input,render,false,NULL) ||
       !submit_compose(g, g->commands, g->fence, render, dst, 0, layout->gpu_output_bytes) ||
       !wait_readback(g, g->fence, dst, 0, layout->gpu_output_bytes))
     return GFX_ERROR;
@@ -1790,6 +1950,17 @@ uint32_t gpu_compose_batch(struct Gpu *g,const struct FrameSpec *base,const stru
   return GFX_OK;
 }
 
+/* 輸入含區塊表、取樣邊界和對齊填充，輸出只保留各區的有效像素。 */
+static bool upload_scanout_batch(struct Gpu *g,struct Buffer *dst,const struct BatchLayout *layout,
+                                 const struct Region *areas,const uint32_t *const *rows,unsigned count) {
+  for (unsigned i=0; i<count; ++i) {
+    const struct BatchTile *t = &layout->tiles[i];
+    uint32_t *out = (uint32_t *)((uint8_t *)dst->mapped+t->gpu_output_offset);
+    upload_rgb(out,rows[i],t->source.w,areas[i].w,areas[i].h);
+  }
+  return sync_memory(g,dst,layout->gpu_output_bytes,true) && begin(g,g->commands);
+}
+
 static uint32_t scanout_batch(struct Gpu *g,unsigned slot,const struct FrameSpec *base,const struct Region *areas,
                               unsigned count,const struct BatchLayout *layout,const uint8_t *input,bool dma,
                               bool retain,bool reuse_previous) {
@@ -1799,15 +1970,41 @@ static uint32_t scanout_batch(struct Gpu *g,unsigned slot,const struct FrameSpec
       (reuse_previous && (!g->scanout_patches.count || g->scanout_patches.slot == slot || !g->scanout[slot].initialized))))
     return GFX_RETRY_TILES;
   struct Buffer *render = retain ? &g->scanout_patches.pixels[slot] : &g->device_dst;
-  if (!prepare_batch_source(g,layout) ||
-      !buffer(g,render,layout->gpu_output_bytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT))
-    return GFX_RETRY_TILES;
-  struct FrameSpec frame = *base;
-  if (dma) frame.layer_rgba = (frame.layer_rgba & ~GFX_LAYER_RGBA) | (g->dma_rgba ? GFX_LAYER_RGBA : 0);
-  if (!record_batch(g,&frame,areas,count,layout,input,render,dma)) return GFX_ERROR;
+  /* 同一批共用一組描述元。任何區塊含遮擋、狀態列或輪廓時整批回退。 */
+  struct ImportedTile views[GFX_DAMAGE_MAX_REGIONS];
+  bool imported = dma && input && count && count <= GFX_DAMAGE_MAX_REGIONS;
+  for (unsigned i=0; imported && i<count; ++i) {
+    const struct BatchTile *t = &layout->tiles[i];
+    imported = imported_tile(g,base,&t->source,(const uint32_t *)(input+t->input_offset),t->edges,&views[i]);
+  }
+  bool raw = !dma && input && count && count <= GFX_DAMAGE_MAX_REGIONS &&
+             layout->input_bytes >= layout->gpu_output_bytes && rgb_scanout(base);
+  const uint32_t *rows[GFX_DAMAGE_MAX_REGIONS];
+  for (unsigned i=0; raw && i<count; ++i) {
+    const struct BatchTile *t = &layout->tiles[i];
+    rows[i] = rgb_region(base,areas[i],&t->source,t->edges,(const uint32_t *)(input+t->input_offset));
+    raw = rows[i] != NULL;
+  }
+  const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  if (retain) {
+    if (layout->gpu_output_bytes > g->properties.limits.maxStorageBufferRange ||
+        !buffer(g,render,layout->gpu_output_bytes,usage)) return GFX_RETRY_TILES;
+    raw = raw && render->mapped;
+  }
+  size_t upload_bytes = raw ? (retain ? 0 : layout->gpu_output_bytes) : (imported ? 0 : layout->input_bytes);
+  if (!prepare_batch_source(g,layout,upload_bytes)) return GFX_RETRY_TILES;
+  if (raw) {
+    if (!retain) render = &g->src;
+    if (!upload_scanout_batch(g,render,layout,areas,rows,count)) return GFX_ERROR;
+  } else {
+    if (!retain && !buffer(g,render,layout->gpu_output_bytes,usage)) return GFX_RETRY_TILES;
+    struct FrameSpec frame = *base;
+    if (dma) frame.layer_rgba = (frame.layer_rgba & ~GFX_LAYER_RGBA) | (g->dma_rgba ? GFX_LAYER_RGBA : 0);
+    if (!record_batch(g,&frame,areas,count,layout,input,render,dma,imported ? views : NULL)) return GFX_ERROR;
+  }
   VkBufferImageCopy copies[GFX_DAMAGE_MAX_REGIONS];
   for (unsigned i = 0; i < count; ++i) copies[i] = scanout_copy(areas[i],layout->tiles[i].gpu_output_offset);
-  if (!copy_scanout(g,&g->scanout[slot],render,copies,count,reuse_previous)) return GFX_ERROR;
+  if (!copy_scanout(g,&g->scanout[slot],render,copies,count,reuse_previous,raw)) return GFX_ERROR;
   g->scanout_patches.count = retain ? count : 0;
   if (retain) {
     g->scanout_patches.slot = slot;

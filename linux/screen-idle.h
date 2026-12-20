@@ -29,4 +29,5 @@ bool screen_saver_refresh(uint64_t now);
 void screen_saver_begin_frame(void);
 void screen_saver_end_frame(void);
 size_t screen_saver_request(const char *request,char *out,size_t cap);
+void screen_saver_input(uint64_t now);
 unsigned screen_saver_wait(uint64_t now,unsigned wait);

@@ -1,5 +1,5 @@
 //! 日曆的分頁與條件寫入。版本比對及儲存都在日曆鎖內完成。
-use super::{Event, calendar, data_dir, query_events, save, validate_event};
+use super::{Event, query_events, save, validate_event};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -257,29 +257,4 @@ pub(super) fn apply(
     }
     save(path, &events)?;
     Ok(result)
-}
-
-pub(crate) fn tool(name: &str, raw: &str) -> Result<Value> {
-    ensure!(raw.len() <= 4096, "日曆參數過長");
-    let mut request: Value = serde_json::from_str(raw)?;
-    let fields = request.as_object_mut().context("日曆參數必須是物件")?;
-    ensure!(!fields.contains_key("op"), "不接受自訂操作");
-    fields.insert("op".into(), json!(name));
-    ensure!(serde_json::to_vec(&request)?.len() <= 4096, "日曆要求過長");
-    // 系統服務以桌面帳號存取，避免讀寫 root 的家目錄。
-    #[cfg(target_os = "linux")]
-    if unsafe { libc::geteuid() } == 0 {
-        let (mut command, _) = crate::desktop_account::command()?;
-        command.arg("--calendar");
-        let (status, output) = crate::process::bounded_output(
-            &mut command,
-            &serde_json::to_vec(&request)?,
-            None,
-            32 * 1024,
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(5)),
-        )?;
-        ensure!(status.success(), "日曆操作未完成，請核對參數並重新查詢");
-        return Ok(serde_json::from_slice(&output)?);
-    }
-    calendar(&data_dir()?, &request)
 }

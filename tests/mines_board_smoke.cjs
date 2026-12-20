@@ -15,6 +15,14 @@ const {view}=JSON.parse(apps.find(a=>a.id==="games.minesweeper").package);
         page.on("pageerror",e=>errors.push(e.message));
         await page.setContent(view.html.replace(/<script[^>]*src="\/app.js"><\/script>/,""));
         await page.addScriptTag({content:view.script});
+        const first=page.locator(".point").first();
+        for(const expected of ["true","false"]){
+          await first.click({button:"right"});
+          assert.equal(await first.getAttribute("data-flag"),expected);
+          assert.equal(await page.locator('[data-open="true"]').count(),0);
+          assert.equal(await page.getAttribute("#flag","aria-pressed"),"false");
+          assert(await page.evaluate(()=>started===null));
+        }
         await page.evaluate(()=>{
           board=new Uint8Array(points.length);
           board[0]=board[1]=1;

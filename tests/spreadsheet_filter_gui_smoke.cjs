@@ -23,9 +23,14 @@ async function run(engine){
     const errors=[],page=await browser.newPage({viewport:{width:960,height:610},locale:"zh-TW"});
     page.setDefaultTimeout(12000);
     page.on("pageerror",e=>{errors.push(e.message);console.error(e.message);});
-    await page.exposeFunction("sheetHost",raw=>{
+    let holdChoices,notifyChoices;
+    await page.exposeFunction("sheetHost",async raw=>{
       const [action,json]=raw.split("\n");
       assert(["sheet-new","sheet-page","sheet-update"].includes(action),action);
+      if(holdChoices && JSON.parse(json||"{}").filter_range?.choices===5){
+        notifyChoices();
+        await holdChoices;
+      }
       const reply=cli(action==="sheet-update"?"update":"read",[file],JSON.parse(json||"{}"));
       assert(!reply.error,reply.error);
       return JSON.stringify(reply);
@@ -42,6 +47,58 @@ async function run(engine){
     const rows=page.locator("#filter-scroll tbody tr");
     await page.waitForSelector("#filter-col-1");
     assert.equal(await rows.count(),28);
+    await page.click("#filter-col-3");
+    await page.waitForSelector("#filter-values input");
+    await page.selectOption("#filter-operator","starts_with");
+    assert(await page.isDisabled("#filter-apply"));
+    assert(await page.isHidden("#filter-values"));
+    await page.fill("#filter-search","已");
+    await page.check("#filter-exclude");
+    if(process.env.OFFICE_SCREENSHOTS) await page.screenshot({path:process.env.OFFICE_SCREENSHOTS+"/text-"+engine.name()+".png"});
+    await page.press("#filter-search","Enter");
+    await page.waitForFunction(()=>document.querySelectorAll("#filter-scroll tbody tr").length===15);
+    assert.equal(await rows.first().locator("th").textContent(),"4");
+    assert.equal(await rows.last().locator("th").textContent(),"60");
+    await page.click("#filter-col-3");
+    assert.equal(await page.inputValue("#filter-operator"),"starts_with");
+    assert.equal(await page.inputValue("#filter-search"),"已");
+    assert(await page.isChecked("#filter-exclude"));
+    await page.selectOption("#filter-operator","ends_with");
+    await page.fill("#filter-search","出貨");
+    await page.uncheck("#filter-exclude");
+    await page.click("#filter-apply");
+    await page.waitForFunction(()=>document.querySelectorAll("#filter-scroll tbody tr").length===28);
+    await page.click("#filter-col-3");
+    await page.click("#filter-all");
+    await page.waitForFunction(()=>document.querySelector("#filter-col-3").getAttribute("aria-pressed")==="false");
+    console.log(engine.name(),"文字比對、反選、重開與清除通過");
+    await page.click("#filter-col-5");
+    await page.waitForSelector("#filter-values input");
+    await page.click("#filter-number");
+    assert(await page.isDisabled("#filter-apply"));
+    await page.fill("#filter-min","5000");
+    await page.fill("#filter-max","4000");
+    assert(await page.isDisabled("#filter-apply"));
+    await page.fill("#filter-max","10X");
+    assert(await page.isDisabled("#filter-apply"));
+    await page.fill("#filter-max","10000");
+    if(process.env.OFFICE_SCREENSHOTS) await page.screenshot({path:process.env.OFFICE_SCREENSHOTS+"/numeric-"+engine.name()+".png"});
+    await page.click("#filter-apply");
+    await page.waitForFunction(()=>document.querySelectorAll("#filter-scroll tbody tr").length===11);
+    assert.equal(await rows.first().locator("th").textContent(),"10");
+    assert.equal(await rows.last().locator("th").textContent(),"20");
+    await page.click("#filter-col-5");
+    assert.equal(await page.inputValue("#filter-min"),"5000");
+    await page.fill("#filter-min","");
+    await page.fill("#filter-max","1500");
+    await page.press("#filter-max","Enter");
+    await page.waitForFunction(()=>document.querySelectorAll("#filter-scroll tbody tr").length===2);
+    await page.click("#filter-col-5");
+    await page.click("#filter-number");
+    await page.waitForSelector("#filter-values input");
+    await page.click("#filter-all");
+    await page.waitForFunction(()=>document.querySelectorAll("#filter-scroll tbody tr").length===28);
+    console.log(engine.name(),"數值範圍、錯誤界限、單側上限與清除通過");
     await page.click("#filter-col-2");
     await page.locator("#filter-values label").filter({hasText:"鍵盤"}).click();
     await page.check("#filter-exclude");
@@ -69,6 +126,52 @@ async function run(engine){
     await page.click("#filter-col-1");
     await page.locator("#filter-values label").filter({hasText:"北區"}).click();
     await page.click("#filter-apply");
+    await page.waitForFunction(()=>document.querySelector("#filter-count").textContent.includes("/ 30 "));
+    // 延後候選回覆至按下 Enter，確認橋接忙碌時仍受理排名指令。
+    let release;
+    holdChoices=new Promise(resolve=>{release=resolve});
+    const started=new Promise(resolve=>{notifyChoices=resolve});
+    await page.click("#filter-col-5");
+    await Promise.race([started,new Promise((_,reject)=>setTimeout(()=>reject(Error("候選查詢未開始")),4000))]);
+    await page.click("#filter-rank");
+    assert.equal(await page.inputValue("#filter-amount"),"10");
+    for(const n of ["0","-2","2.5","100001"]){
+      await page.fill("#filter-amount",n);
+      assert(await page.isDisabled("#filter-apply"));
+    }
+    await page.fill("#filter-amount","3");
+    await page.press("#filter-amount","Enter");
+    const closed=await page.isHidden("#filter-menu");
+    release();holdChoices=null;
+    assert(closed,"候選回覆前就應受理排名");
+    await page.waitForFunction(()=>document.querySelectorAll("#filter-scroll tbody tr").length===3);
+    assert.deepEqual(await rows.locator("th").allTextContents(),["57","59","61"]);
+    assert.match(await page.textContent("#filter-col-5"),/最高 3/);
+    if(process.env.OFFICE_SCREENSHOTS)await page.screenshot({path:process.env.OFFICE_SCREENSHOTS+"/rank-"+engine.name()+".png"});
+    await page.click("#filter-col-5");
+    assert.equal(await page.inputValue("#filter-amount"),"3");
+    await page.selectOption("#filter-direction","bottom");
+    await page.click("#filter-apply");
+    await page.waitForFunction(()=>document.querySelector("#filter-col-5").textContent.includes("最低 3"));
+    assert.deepEqual(await rows.locator("th").allTextContents(),["3","5","7"]);
+    await page.click("#filter-col-5");
+    if(process.env.OFFICE_SCREENSHOTS)await page.screenshot({path:process.env.OFFICE_SCREENSHOTS+"/rank-menu-"+engine.name()+".png"});
+    assert.equal(await page.inputValue("#filter-unit"),"count");
+    await page.selectOption("#filter-unit","percent");
+    for(const n of ["0","101","5.5"]){
+      await page.fill("#filter-amount",n);
+      assert(await page.isDisabled("#filter-apply"));
+    }
+    await page.fill("#filter-amount","11");
+    await page.press("#filter-amount","Enter");
+    await page.waitForFunction(()=>document.querySelector("#filter-col-5").textContent.includes("最低 11%"));
+    assert.deepEqual(await rows.locator("th").allTextContents(),["3","5","7","9"]);
+    await page.click("#filter-col-5");
+    assert.equal(await page.inputValue("#filter-unit"),"percent");
+    assert.equal(await page.inputValue("#filter-amount"),"11");
+    assert(await page.locator("#filter-ranking").evaluate(e=>e.scrollWidth<=e.clientWidth));
+    if(process.env.OFFICE_SCREENSHOTS)await page.screenshot({path:process.env.OFFICE_SCREENSHOTS+"/percent-"+engine.name()+".png"});
+    await page.click("#filter-clear-rank");
     await page.waitForFunction(()=>document.querySelector("#filter-count").textContent.includes("/ 30 "));
     const sort=async (col,action,first)=>{
       await page.click("#filter-col-"+col);

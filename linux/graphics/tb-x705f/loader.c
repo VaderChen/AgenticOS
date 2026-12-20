@@ -15,5 +15,7 @@ int driver_open(struct Driver *d) {
     return 0;
   d->resolve = driver->GetInstanceProcAddr;
   d->create = driver->CreateInstance;
+  /* 原廠驅動可建立 8 × 24 管線，但旋轉後套用色彩修正會出現錯色。 */
+  d->double_group_limit = 128;
   return d->create && d->resolve;
 }

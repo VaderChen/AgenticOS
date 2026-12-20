@@ -14,7 +14,18 @@
 #undef AGENTICOS_PLATFORM_NAME
 #define AGENTICOS_PLATFORM_NAME "Apple userspace"
 // 用同一份桌面實作取得游標座標、編輯器與定格繪圖。硬體操作由下方 HAL 接手。
+// 只有桌面執行緒會記錄和消耗待比對的列。合併重疊或相鄰的區間。
+static uint8_t pending_rows[AOS_DESKTOP_HEIGHT];
+static bool pending_pixels;
+static void damage_rows(unsigned start, unsigned count) {
+    if (start >= AOS_DESKTOP_HEIGHT || !count) return;
+    if (count > AOS_DESKTOP_HEIGHT - start) count = AOS_DESKTOP_HEIGHT - start;
+    memset(pending_rows + start, 1, count);
+    pending_pixels = true;
+}
+#define DESKTOP_DAMAGE_ROWS damage_rows
 #include "../../kernel/desktop.c"
+#undef DESKTOP_DAMAGE_ROWS
 
 enum { PIXELS = AOS_DESKTOP_WIDTH * AOS_DESKTOP_HEIGHT, QUEUE_SIZE = 128 };
 enum EventKind { POINTER, KEY, TEXT, SCROLL, MESSAGE };
@@ -26,6 +37,50 @@ static struct Message outputs[QUEUE_SIZE];
 static unsigned input_start, input_count, output_start, output_count;
 static uint32_t panel_pixels[PIXELS], snapshot[PIXELS];
 static uint64_t revision, row_versions[AOS_DESKTOP_HEIGHT];
+static void (*wake_reader)(void);
+static bool wake_pending;
+static uint64_t acknowledged;
+
+void aos_desktop_observe(void (*wake)(void)) {
+    pthread_mutex_lock(&host_lock);
+    wake_reader = wake;
+    wake_pending = false;
+    pthread_mutex_unlock(&host_lock);
+}
+
+bool aos_desktop_has_messages(void) {
+    pthread_mutex_lock(&host_lock);
+    bool pending = output_count != 0;
+    pthread_mutex_unlock(&host_lock);
+    return pending;
+}
+
+uint64_t aos_desktop_revision(void) {
+    pthread_mutex_lock(&host_lock);
+    uint64_t latest = revision;
+    pthread_mutex_unlock(&host_lock);
+    return latest;
+}
+
+void aos_desktop_acknowledge(uint64_t displayed) {
+    pthread_mutex_lock(&host_lock);
+    acknowledged = displayed;
+    wake_pending = false;
+    pthread_mutex_unlock(&host_lock);
+}
+
+// 主執行緒忙碌時至多排入一次通知。未讀訊息及尚無可用槽的畫格在下一輪重試。
+static void notify_reader(void) {
+    void (*wake)(void) = NULL;
+    pthread_mutex_lock(&host_lock);
+    if (wake_reader && !wake_pending && (output_count || revision != acknowledged)) {
+        wake = wake_reader;
+        wake_pending = true;
+    }
+    pthread_mutex_unlock(&host_lock);
+    if (wake) wake();
+}
+
 static uint64_t allocated_pages;
 static int volume_fd = -1;
 static BlockDevice volume_device;
@@ -139,14 +194,24 @@ int aos_desktop_receive(char *payload, size_t capacity) {
 
 static size_t publish_desktop_snapshot(void) {
     // 桌面執行緒是唯一寫入者。先在鎖外比較，讓畫面讀取及輸入佇列不必等候。
-    uint8_t changed[AOS_DESKTOP_HEIGHT];
+    if (!pending_pixels) return 0;
+    pending_pixels = false;
     const size_t stride = AOS_DESKTOP_WIDTH * sizeof(*panel_pixels);
-    if (aos_snapshot_scan((const uint8_t *)panel_pixels, (const uint8_t *)snapshot,
-                          stride, AOS_DESKTOP_HEIGHT, changed)) {
+    size_t changes = 0;
+    for (size_t y = 0; y < AOS_DESKTOP_HEIGHT;) {
+        if (!pending_rows[y]) { ++y; continue; }
+        size_t first = y++;
+        while (y < AOS_DESKTOP_HEIGHT && pending_rows[y]) ++y;
+        changes += aos_snapshot_scan((const uint8_t *)panel_pixels + first * stride,
+                                     (const uint8_t *)snapshot + first * stride,
+                                     stride, y - first, pending_rows + first);
+    }
+    if (changes) {
         pthread_mutex_lock(&host_lock);
         uint64_t previous = revision++;
         for (size_t y = 0; y < AOS_DESKTOP_HEIGHT; ++y)
-            if (changed[y]) row_versions[y] = revision;
+            if (pending_rows[y]) row_versions[y] = revision;
+        memset(pending_rows, 0, sizeof pending_rows);
         size_t top, bottom;
         size_t copied = aos_snapshot_copy((uint8_t *)snapshot, (const uint8_t *)panel_pixels, stride,
                           AOS_DESKTOP_HEIGHT, row_versions, previous, revision, &top, &bottom);
@@ -158,6 +223,7 @@ static size_t publish_desktop_snapshot(void) {
 
 static void host_idle(void) {
     publish_desktop_snapshot();
+    notify_reader();
     const struct timespec pause = {.tv_nsec = 16666667};
     nanosleep(&pause, NULL);
 }

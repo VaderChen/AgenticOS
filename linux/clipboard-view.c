@@ -19,6 +19,7 @@ static struct {
   bool copy_failed;
   uint64_t revision;
   enum ClipboardScope scope, matched_scope;
+  enum ClipboardSeparator separator;
   struct ScrollBarInput scroll;
 } view;
 
@@ -48,6 +49,22 @@ static size_t pick_number(size_t index) {
     if (view.picks[i]==index) return i+1;
   return 0;
 }
+static void change_separator(bool previous) {
+  size_t gaps=view.picked ? view.picked-1 : 0;
+  view.bytes-=gaps*strlen(clipboard_separator(view.separator));
+  view.separator=(view.separator+(previous ? CLIP_SEPARATOR_COUNT-1 : 1))%CLIP_SEPARATOR_COUNT;
+  view.bytes+=gaps*strlen(clipboard_separator(view.separator));
+  view.copy_failed=false;
+  desktop_invalidate();
+}
+static void reverse_picks(void) {
+  for (size_t i=0;i<view.picked/2;++i) {
+    size_t j=view.picked-1-i, tmp=view.picks[i];
+    view.picks[i]=view.picks[j];
+    view.picks[j]=tmp;
+  }
+  desktop_invalidate();
+}
 static void toggle_pick(size_t row) {
   if (row>=view.count) return;
   size_t index=view.matches[row].index, n=pick_number(index);
@@ -55,9 +72,9 @@ static void toggle_pick(size_t row) {
   if (n) {
     memmove(view.picks+n-1,view.picks+n,(view.picked-n)*sizeof *view.picks);
     --view.picked;
-    view.bytes-=length+(view.picked!=0);
+    view.bytes-=length+(view.picked ? strlen(clipboard_separator(view.separator)) : 0);
   } else {
-    view.bytes+=length+(view.picked!=0);
+    view.bytes+=length+(view.picked ? strlen(clipboard_separator(view.separator)) : 0);
     view.picks[view.picked++]=index;
   }
   view.selected=row;
@@ -65,7 +82,7 @@ static void toggle_pick(size_t row) {
   desktop_invalidate();
 }
 static void copy_picks(void) {
-  if (clipboard_history_join(view.picks,view.picked,view.revision)) {
+  if (clipboard_history_join(view.picks,view.picked,view.revision,view.separator)) {
     reset_picks();
     window_close(WIN_CLIPBOARD_HISTORY);
   } else {
@@ -75,6 +92,13 @@ static void copy_picks(void) {
 }
 static struct ControlRect pick_button(int w,bool copy) {
   return control_quick_button(w-14-CONTROL_QUICK_WIDTH-(copy ? CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP : 0),53);
+}
+static struct ControlRect reverse_button(int w) {
+  return control_quick_button(pick_button(w,true).x-CONTROL_QUICK_WIDTH-CONTROL_QUICK_GAP,53);
+}
+static struct ControlRect separator_button(int w) {
+  int width=w>=400 ? 110 : 76;
+  return (struct ControlRect){reverse_button(w).x-CONTROL_QUICK_GAP-width,53,width,CONTROL_QUICK_HEIGHT};
 }
 static bool update_results(void) {
   uint64_t revision = clipboard_history_revision();
@@ -107,6 +131,19 @@ void clipboard_view_filter(enum ClipboardScope scope) {
   view.scope=scope;
   update_results();
   desktop_invalidate();
+}
+bool clipboard_view_prepare(const char *scope,const char *separator) {
+  static const char *const scopes[CLIP_SCOPE_COUNT]={"all","pinned","unpinned"};
+  if (!scope || !separator || view.picked) return false;
+  unsigned s=0,i=0;
+  while (s<CLIP_SCOPE_COUNT && strcmp(scope,scopes[s])) ++s;
+  while (i<CLIP_SEPARATOR_COUNT && strcmp(separator,clipboard_separator_id(i))) ++i;
+  if (s==CLIP_SCOPE_COUNT || i==CLIP_SEPARATOR_COUNT) return false;
+  // 只指定檢視與分隔方式。記錄關閉時仍須使用者自行啟用。
+  view.scope=s;
+  view.separator=i;
+  desktop_invalidate();
+  return true;
 }
 static struct ListView rows(int w,int h) {
   return list_view((struct ControlRect){14,TOP,w-46,h-TOP-10},ROW);
@@ -218,14 +255,35 @@ void clipboard_view_draw(int w,int h) {
   const size_t pinned = clipboard_history_pinned_count();
   size_t total=view.scope==CLIP_PINNED ? pinned : clipboard_history_count();
   if (view.scope==CLIP_UNPINNED) total-=pinned;
+  const unsigned formats[]={T_clipboard_separator_line,T_clipboard_separator_paragraph,
+    T_clipboard_separator_tab,T_clipboard_separator_space,T_clipboard_separator_comma,T_clipboard_separator_none};
   if (view.picked) {
-    struct ControlRect copy=pick_button(w,true);
+    struct ControlRect copy=pick_button(w,true), reverse=reverse_button(w), format=separator_button(w);
+    struct ControlRect summary={14,53,format.x-22,36};
     bool over=view.bytes>=CLIPBOARD_CAPACITY;
-    char caption[192];
+    char caption[64];
+    uint32_t ink=over || view.copy_failed ? DANGER_INK : ACCENT;
     unsigned message=over ? T_text_clipboard_limit : view.copy_failed ? T_clipboard_join_failed : T_clipboard_join_copy;
-    snprintf(caption,sizeof caption,"%zu  ·  %zu B  ·  %s",view.picked,view.bytes,tr(message));
-    control_fit_caption((struct ControlRect){14,54,copy.x-22,34},caption,
-                        over || view.copy_failed ? DANGER_INK : ACCENT,14,false);
+    snprintf(caption,sizeof caption,"%zu / %d",view.picked,CLIPBOARD_HISTORY_LIMIT);
+    control_fit_caption((struct ControlRect){14,53,summary.w,18},caption,ink,14,false);
+    if (summary.w>=144) snprintf(caption,sizeof caption,"%zu / %d B",view.bytes,CLIPBOARD_CAPACITY-1);
+    else snprintf(caption,sizeof caption,"%zu B",view.bytes);
+    control_fit_caption((struct ControlRect){14,71,summary.w,18},caption,ink,14,false);
+    control_hint(summary,message);
+    control_card(format.x,format.y,format.w,format.h);
+    if (format.w>=100) {
+      linux_icon(IC_RELOAD,format.x+8,format.y+9,18,ACCENT,0);
+      format.x+=24;
+      format.w-=24;
+    }
+    control_fit_caption(format,tr(formats[view.separator]),INK,14,true);
+    control_hint(separator_button(w),T_clipboard_separator_hint);
+    if (view.picked>1) {
+      control_card(reverse.x,reverse.y,reverse.w,reverse.h);
+      linux_icon(IC_UP,reverse.x+3,reverse.y+9,18,ACCENT,0);
+      linux_icon(IC_DOWN,reverse.x+19,reverse.y+9,18,ACCENT,0);
+      control_hint(reverse,T_clipboard_join_reverse);
+    }
     if (!over) control_icon_action(copy,IC_COPY,T_clipboard_join_copy,true);
     control_icon_action(pick_button(w,false),IC_CLOSE,T_cancel_action,false);
   } else {
@@ -237,7 +295,9 @@ void clipboard_view_draw(int w,int h) {
     snprintf(counter,sizeof counter,"%zu / %zu",view.count,*view.query ? total : (size_t)CLIPBOARD_HISTORY_LIMIT);
     control_fit_caption((struct ControlRect){w-80,54,66,34},counter,DIM,14,true);
     int hint_x=scope.x+scope.w+10;
-    if (w-90-hint_x>=150) {
+    if (view.separator!=CLIP_LINE && w-90-hint_x>=68) {
+      control_fit_caption((struct ControlRect){hint_x,54,w-90-hint_x,34},tr(formats[view.separator]),ACCENT,14,true);
+    } else if (w-90-hint_x>=150) {
       unsigned hint=pinned==CLIPBOARD_HISTORY_LIMIT ? T_clipboard_history_full : T_clipboard_history_reuse;
       control_fit_caption((struct ControlRect){hint_x,54,w-90-hint_x,34},tr(hint),DIM,14,false);
     }
@@ -294,8 +354,8 @@ bool clipboard_view_share(int x,int y,int w,int h,char out[CLIPBOARD_CAPACITY]) 
   if (row<0 || view.top+(size_t)row>=view.count || x>=row_action(list_view_row(list,row),2).x)
     return false;
   size_t index=view.matches[view.top+(size_t)row].index;
-  if (pick_number(index)) return clipboard_history_snapshot(view.picks,view.picked,view.revision,out);
-  return clipboard_history_snapshot(&index,1,view.revision,out);
+  if (pick_number(index)) return clipboard_history_snapshot(view.picks,view.picked,view.revision,view.separator,out);
+  return clipboard_history_snapshot(&index,1,view.revision,CLIP_LINE,out);
 }
 
 void clipboard_view_tap(int x,int y,int w,int h) {
@@ -312,6 +372,10 @@ void clipboard_view_tap(int x,int y,int w,int h) {
     desktop_invalidate();
   } else if (view.picked && control_contains(pick_button(w,true),x,y)) {
     if (view.bytes<CLIPBOARD_CAPACITY) copy_picks();
+  } else if (view.picked>1 && control_contains(reverse_button(w),x,y)) {
+    reverse_picks();
+  } else if (view.picked && control_contains(separator_button(w),x,y)) {
+    change_separator(false);
   } else if (!view.picked && control_contains(scope,x,y)) {
     for (int i=0;i<CLIP_SCOPE_COUNT;++i)
       if (control_contains(control_segment(scope,i,CLIP_SCOPE_COUNT),x,y)) {
@@ -375,7 +439,11 @@ bool clipboard_view_key(unsigned key,bool down,bool shift,int h) {
       break;
     }
     case KEY_DELETE: remove_at(view.selected); break;
-    case KEY_F8: toggle_pick(view.selected); break;
+    case KEY_F8:
+      if (shift) reverse_picks();
+      else toggle_pick(view.selected);
+      break;
+    case KEY_F9: if (view.picked) change_separator(shift); break;
     case KEY_F6: pin_at(view.selected,h); break;
     case KEY_F7:
       clipboard_view_filter((view.scope+(shift ? CLIP_SCOPE_COUNT-1 : 1))%CLIP_SCOPE_COUNT);

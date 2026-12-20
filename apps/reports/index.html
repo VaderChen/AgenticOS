@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-Hant"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}}</title>
+<script defer src="/app.js"></script>
+<style>
+:root{
+ color-scheme:var(--aos-color-scheme,light);
+ --paper:var(--aos-surface,#fff);--line:var(--aos-border,#cddbea);
+ --canvas:var(--aos-canvas,#f3f7fc);--muted:var(--aos-secondary,#506379);
+ --accent:var(--aos-accent,#1765bd);--ink:var(--aos-on-accent,#fff);
+ --tint:color-mix(in srgb,var(--accent) 10%,var(--paper));--error:var(--aos-danger-text,#b23532);
+ background:var(--canvas);color:var(--aos-text,#172c40);font:15px/1.5 system-ui,sans-serif
+}
+*{box-sizing:border-box;min-width:0}
+body,h1,h2,p,dl,dd,pre{margin:0}
+[hidden]{display:none!important}
+main{max-width:1280px;margin:auto;padding:16px;font-variant-numeric:tabular-nums}
+.row,nav,header{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{margin-bottom:14px}
+h1{font-size:1.35rem;flex:auto}
+h2,label[for=data]{font-size:1.03rem;font-weight:650;margin-inline-end:auto}
+small,p,dt,#page,nav,label{font-size:.88rem;color:var(--muted)}
+label[for=data]{color:inherit}
+#status{padding:6px 0;overflow-wrap:anywhere}
+#status[data-error=true]{color:var(--error)}
+.grid{display:grid;grid-template-columns:minmax(310px, .84fr) minmax(0,1.25fr);gap:12px;min-height:clamp(494px,calc(100vh - 116px),850px)}
+form,section{border:1px solid var(--line);background:var(--paper);border-radius:13px;padding:14px;display:flex;flex-direction:column;gap:12px}
+button,select,input,textarea{font:inherit;color:inherit;border:1px solid var(--aos-control-boundary,var(--line));border-radius:var(--aos-radius,8px);background:var(--paper);padding:6px 10px}
+button,select{cursor:pointer}
+button{font-size:.92rem;min-height:36px}
+button:disabled{opacity:.52;cursor:default}
+button:enabled:hover,select:hover{border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#run{color:var(--ink);background:var(--accent);border-color:transparent;font-weight:650;flex:auto}
+#controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr));gap:8px}
+label>input,label>select{display:block;width:100%;font-size:.96rem;color:var(--aos-text,#172c40);margin-top:3px}
+textarea,pre,code{font: .9rem/1.65 ui-monospace,monospace}
+textarea{resize:vertical;flex:auto;min-height:12rem;width:100%;white-space:pre;tab-size:8;overflow:auto;padding:10px;background:var(--canvas)}
+body[data-app="development.tool-check"] textarea{white-space:pre-wrap;overflow-wrap:anywhere}
+#meter{margin-right:auto}
+#empty{margin:auto;max-width:22rem;text-align:center;padding:22px}
+#empty svg{display:block;width:58px;margin:0 auto 12px;color:var(--accent)}
+#summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(124px,100%),1fr));gap:10px;padding:12px;background:var(--tint);border-radius:10px}
+dd{font-weight:650;font-size:1.14rem;overflow-wrap:anywhere}
+#results{overflow:auto;max-block-size:clamp(250px,calc(100vh - 330px),560px);container-type:inline-size}
+table{width:100%;border-spacing:0;font-size:.92rem}
+caption{text-align:left;padding:3px 0 9px;color:var(--muted)}
+td,th{padding:9px 7px;text-align:end;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-weight:600}
+thead{position:sticky;inset-block-start:0;z-index:2;background:var(--canvas)}
+th:first-child{position:sticky;inset-inline-start:0;text-align:start;background:var(--paper);white-space:normal;overflow-wrap:anywhere}
+thead th:first-child{background:var(--canvas)}
+tbody th{min-width:6rem;max-width:15rem}
+td.note{text-align:start;white-space:normal;overflow-wrap:anywhere}
+.bar{height:5px;background:var(--tint);border-radius:4px;margin-top:6px;overflow:hidden}
+.bar i{height:100%;display:block;background:var(--accent)}
+nav{justify-content:flex-end;margin-block-start:auto}
+#page{margin-inline-end:auto}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto}
+details{border-top:1px solid var(--line);padding-top:8px}
+summary{cursor:pointer;font-size:.92rem}
+@container (width < 425px){
+ table,tbody,tr,th,td,caption{display:block}
+ thead{display:none}
+ tbody th{max-width:none;position:sticky;inset-block-start:0;background:var(--canvas);z-index:1}
+ td,td.note{display:flex;gap:10px;justify-content:space-between;white-space:normal;overflow-wrap:anywhere;padding-block:5px}
+ td:before{content:attr(data-label);color:var(--muted);flex:none}
+}
+@media(max-width:780px){.grid{grid-template-columns:1fr}main{padding:10px}section,form{padding:12px}#results{max-height:60vh}}
+@media(pointer:coarse){button,input,select,summary{min-height:44px}}
+</style></head>
+<body data-app="{{app}}">
+<main>
+<header><h1>{{title}}</h1><button id="demo">載入範例</button><button id="clear">清除</button></header>
+<div class="grid">
+<form id="form">
+<div class="row"><label for="data" id="label">輸入資料</label><small id="size"></small></div>
+<p id="hint"></p>
+<textarea id="data" aria-describedby="hint" spellcheck="false" autocapitalize="off" autocomplete="off" required></textarea>
+<div id="controls"></div>
+<div class="row"><button type="button" id="describe" hidden>查看規格</button><button id="run">產生報表</button></div>
+</form>
+<section>
+<div class="row"><h2 id="title">分析結果</h2><button id="tsv" disabled>複製表格</button><button id="copy" disabled>複製 JSON</button></div>
+<div id="empty">
+<svg viewBox="0 0 60 52" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3">
+<rect x="3" y="3" width="54" height="46" rx="8" fill="var(--tint)" stroke="none"/>
+<path d="M13 38h34M18 31v-8m12 8V13m12 18V19" stroke-linecap="round"/>
+</svg>
+<p id="intro"></p></div>
+<dl id="summary" hidden></dl>
+<div id="results" role="region" tabindex="0" aria-labelledby="title" hidden><table>
+<caption id="caption"></caption><thead><tr id="columns"></tr></thead><tbody id="rows"></tbody></table></div>
+<nav aria-label="報表分頁" hidden id="nav"><span id="page"></span><button id="prev">上一頁</button><button id="next">下一頁</button></nav>
+<details id="detail" hidden><summary>查看 JSON</summary><pre tabindex="0" id="json"></pre></details>
+</section></div>
+<p id="status" role="status"></p>
+</main></body></html>

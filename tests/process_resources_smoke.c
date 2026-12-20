@@ -125,6 +125,70 @@ static void fixture_process(unsigned pid,unsigned parent,unsigned start,int cpu,
   assert(process_view_append(line));
 }
 
+static void verify_process_columns(void) {
+  const int left=16,right=940,h=410;
+  struct ScrollBarInput input={0};
+  process_view_reset();
+  order=BY_PID;
+  descending=false;
+  process_view_begin();
+  assert(process_view_append("P\t2\t51\t3\tS\t1\t0\t0\t8\t32\t10\ttwo"));
+  assert(process_view_append("P\tfaults\t2\t51\t3\t4294967297"));
+  assert(process_view_append("P\t3\t50\t0\tS\t1\t0\t0\t12\t48\t10\tthree"));
+  assert(process_view_append("P\tfaults\t3\t50\t4294967296\t0"));
+  assert(process_view_append("P\t4\t52\t0\tS\t1\t0\t0\t4\t16\t86403\tfour"));
+  assert(process_view_append("P\tfaults\t4\t51\t1\t1")); // 啟動刻度不符
+  assert(process_view_append("U\t5"));
+  process_view_end();
+  char text[48];
+  assert(!strcmp(metric_text(text,sizeof text,BY_AGE,&current.rows[0],150,100),"0:00:00"));
+  assert(!strcmp(metric_text(text,sizeof text,BY_AGE,&current.rows[0],151,100),"0:00:01"));
+  assert(!strcmp(metric_text(text,sizeof text,BY_AGE,&current.rows[0],1,100),"—"));
+  assert(!strcmp(metric_text(text,sizeof text,BY_AGE,&current.rows[0],151,0),"—"));
+  assert(!strcmp(metric_text(text,sizeof text,BY_MAJOR,&current.rows[1],0,0),"0"));
+  assert(!strcmp(metric_text(text,sizeof text,BY_MAJOR,&current.rows[2],0,0),"—"));
+  assert(!strcmp(metric_text(text,sizeof text,BY_CPU_TIME,&current.rows[2],0,0),"24:00:03"));
+  assert(!strcmp(metric_text(text,sizeof text,BY_CPU_TIME,&current.rows[3],0,0),"—"));
+  select_process_row(0,h);
+  struct ControlRect bar=process_column_bar(left,right,h);
+  struct ControlRect button=control_segment(bar,TIME_COLUMNS,COLUMN_SETS);
+  process_view_tap(button.x+8,button.y+6,left,right,h);
+  assert(column_set==TIME_COLUMNS && order==BY_AGE && descending && current.rows[0].pid==3);
+  struct Columns c=columns(left,right-24);
+  process_view_tap(c.rss+4,HEAD_Y+5,left,right,h);
+  assert(!descending && current.rows[0].pid==4 && current.rows[3].pid==5);
+  process_view_tap(c.cpu+4,HEAD_Y+5,left,right,h);
+  assert(order==BY_CPU_TIME && descending && current.rows[0].pid==4 && current.rows[1].pid==2);
+  assert(selected_list_process()->pid==2);
+  assert(process_view_key(KEY_F6,true,right-left,h) && column_set==FAULT_COLUMNS);
+  assert(order==BY_MAJOR && current.rows[0].pid==2);
+  process_view_tap(c.rss+4,HEAD_Y+5,left,right,h);
+  assert(current.rows[0].pid==3 && current.rows[2].pid==4 && current.rows[3].pid==5);
+  process_view_tap(c.cpu+4,HEAD_Y+5,left,right,h);
+  assert(order==BY_MINOR && descending && current.rows[0].pid==3);
+  strcpy(filter.text,"pid:2,3");
+  assert(visible_processes()==2);
+  assert(process_view_key(KEY_F6,false,right-left,h) && tree.enabled);
+  for (int lang=0;lang<4;++lang) {
+    desktop_set_language(lang);
+    for (int width=300;width<=920;width+=155) {
+      for (int i=0;i<COLUMN_SETS;++i) {
+        struct ControlRect group=process_column_bar(left,left+width,h);
+        struct ControlRect segment=control_segment(group,i,COLUMN_SETS);
+        assert(segment.x>=left && segment.x+segment.w<=left+width);
+        process_view_tap(segment.x+8,segment.y+8,left,left+width,h);
+        assert((int)column_set==i && visible_processes()==2 && tree_ready());
+        assert(visible_process(0)->pid==3 && visible_process(1)->pid==2);
+        assert(order==(i==TIME_COLUMNS ? BY_CPU_TIME : i==FAULT_COLUMNS ? BY_MINOR : BY_PID));
+        process_view_draw(left,left+width,h,false,"",&input);
+      }
+    }
+  }
+  change_columns(USAGE_COLUMNS,h);
+  toggle_tree_view();
+  process_view_reset();
+}
+
 static void verify_state_filters(void) {
   const int left=16,right=740,h=300;
   process_view_reset();
@@ -842,6 +906,80 @@ static void verify_activity_wire(void) {
   stop_resources();
 }
 
+static void verify_tree_memory_wire(void) {
+  resources.page=RESOURCE_TREE_MEMORY;
+  static const char partial[]="B\t1\t3\t1\t1\t86\t184\t-\t0\t0\n"
+      "J\t12\t3\t1\t5\t86\t184\t-\t0\tRenderer\nEND\tok\n";
+  for (size_t i=0;i<sizeof partial-1;i++) {
+    assert(!tree_memory_visible());
+    assert(resource_bytes(partial+i,1));
+  }
+  assert(tree_memory_visible() && resources.family->count==1);
+  assert(resources.family->total.private_rss==UINT64_MAX && !resources.family->total.swap);
+  stop_resources();
+  resources.page=RESOURCE_TREE_MEMORY;
+  static const char empty[]="B\t0\t1\t0\t0\t-\t-\t-\t-\t-\nEND\tok\n";
+  assert(resource_bytes(empty,sizeof empty-1) && tree_memory_visible() && !resources.family->count);
+  stop_resources();
+  const char *invalid[]={
+    "END\tok\n", "B\t2\t1\t0\t0\t1\t1\t1\t1\t0\n",
+    "B\t1\t1\t0\t0\t86\t184\t-\t0\t0\nEND\tok\n",
+    "B\t1\t1\t0\t0\t86\t184\t-\t0\t0\nJ\t12\t3\t1\t5\t52\t184\t-\t0\tWorker\nEND\tok\n",
+    "B\t2\t2\t0\t0\t86\t184\t-\t0\t0\nJ\t5\t3\t1\t5\t52\t94\t-\t0\tA\nJ\t5\t3\t1\t5\t34\t90\t-\t0\tB\n"
+  };
+  for (unsigned i=0;i<sizeof invalid/sizeof *invalid;++i) {
+    resources.page=RESOURCE_TREE_MEMORY;
+    assert(!resource_bytes(invalid[i],strlen(invalid[i])) && !tree_memory_visible());
+    stop_resources();
+  }
+}
+
+static void verify_tree_memory(int left,int right) {
+  assert(resources.tree_memory);
+  int ready[2];
+  assert(!pipe2(ready,O_CLOEXEC));
+  pid_t child=fork();
+  assert(child>=0);
+  if (!child) {
+    close(ready[0]);
+    assert(!prctl(PR_SET_NAME,"Render worker",0,0,0));
+    volatile unsigned char *memory=calloc(1,4*1024*1024);
+    assert(memory);
+    for (int i=0;i<4*1024*1024;i+=4096) memory[i]=1;
+    assert(write(ready[1],"x",1)==1);
+    pause();
+    _exit(0);
+  }
+  close(ready[1]);
+  char token;
+  assert(read(ready[0],&token,1)==1);
+  close(ready[0]);
+  tap_resource(left,right,RESOURCE_TREE_MEMORY);
+  assert(resources.page==RESOURCE_TREE_MEMORY && !tree_memory_visible());
+  finish();
+  assert(tree_memory_visible() && resources.count>=2 && !resources.rows);
+  const struct TreeMemory *m = resources.family;
+  assert(m->total.pss>=4096 && m->total.rss>=m->total.pss);
+  bool found=false;
+  for (unsigned i=0;i<m->count;++i)
+    if (m->top[i].pid==(unsigned)child) {
+      found=true;
+      assert(m->top[i].depth==1 && m->top[i].parent==(unsigned)getpid());
+      assert(m->top[i].usage.pss>=4096);
+    }
+  assert(found);
+  draw(getenv("AOS_PROC_TREE_MEMORY_SCREENSHOT"));
+  shortcut(KEY_LEFT_CTRL,KEY_COPY);
+  char copied[CLIPBOARD_CAPACITY];
+  assert(clipboard_paste(copied) && strstr(copied,"Render worker") && strstr(copied,"SwapPss") && strstr(copied,"START_TICKS"));
+  assert(!kill(child,SIGTERM) && waitpid(child,NULL,0)==child);
+  key(KEY_F5);
+  assert(!tree_memory_visible() && !process_view_copy_text());
+  finish();
+  assert(tree_memory_visible() && !strstr(process_view_copy_text(),"Render worker"));
+  puts("程序樹記憶體、子程序取樣、複製、重新整理及結束後移除通過。");
+}
+
 static void verify_maps(void) {
   char path[] = "/tmp/映射 檔案.XXXXXX";
   int file = mkstemp(path);
@@ -909,6 +1047,7 @@ static void verify_memory(int left,int right) {
   assert(process_view_resources_pending() && !resources.count);
   finish();
   assert(!resources.notice && resources.breakdown.kib[dirty]+ALLOCATION/2048 < private_dirty);
+  verify_tree_memory(left,right);
   verify_maps();
   key(KEY_TAB);
   assert(resources.page == RESOURCE_DELETED_FILES);
@@ -939,6 +1078,8 @@ static void verify_memory(int left,int right) {
   assert(resources.page == RESOURCE_DELETED_FILES);
   key(KEY_LEFT);
   assert(resources.page == RESOURCE_MAPS);
+  key(KEY_LEFT);
+  assert(resources.page == RESOURCE_TREE_MEMORY);
   key(KEY_LEFT);
   assert(resources.page == RESOURCE_MEMORY);
   finish();
@@ -1344,12 +1485,14 @@ int main(int argc,char **argv) {
   if (!strcmp(argv[1],"thresholds")) {
     occlusion_begin(frame,WIDTH,HEIGHT);
     verify_state_filters();
-    puts("程序資源複合篩選、門檻邊界和樹狀檢視通過");
+    verify_process_columns();
+    puts("程序資源複合篩選、門檻邊界、四語欄位切換、時間與缺頁排序、選取和樹狀檢視通過");
     return 0;
   }
   verify_resource_navigation();
   verify_process_history();
   verify_memory_wire();
+  verify_tree_memory_wire();
   verify_activity_wire();
   struct rlimit limit;
   assert(!getrlimit(RLIMIT_NOFILE,&limit) && limit.rlim_max >= 512);
@@ -1375,6 +1518,11 @@ int main(int argc,char **argv) {
   window_close(WIN_WIFI);
   linux_open_panel(WIN_MONITOR);
   tap(38,98);
+  window_close(WIN_MONITOR);
+  on_key(KEY_LEFT_SHIFT,true);
+  shortcut(KEY_LEFT_CTRL,KEY_ESCAPE);
+  on_key(KEY_LEFT_SHIFT,false);
+  assert(window_focus()==WIN_MONITOR && monitor_fd()>=0);
   uint64_t deadline = hal.millis()+5000;
   int own = -1;
   while (own < 0 && hal.millis()<deadline) {

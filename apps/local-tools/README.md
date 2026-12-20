@@ -1,5 +1,13 @@
 # 本機工具與全系統 MCP
 
+[環境設定比對](../env-compare/README.md) 提供 `--env-compare` 與本機 MCP 工具 `env_compare`，檢查兩份 `.env` 的差異、重複名稱和目標空值。報表只列出名稱、行號、狀態及統計。
+
+[預算執行分析](../budget/README.md) 提供命令列 `--budget-report`、本機 MCP 工具 `budget_report` 與工作範本 `budget-review`，可合併同名項目並篩選超支明細。
+
+「開發」中的 [Agent 流程工作台](../flow-studio/README.md) 可將表格比對、雙表對帳、模型用量和計算範例改成可重用的純計算流程。用 `--local-tool --calculate-flow --template flow.json` 分開傳入資料，或將完整請求交給 MCP 工具 `desktop.calculate_flow`。加上 `"profile":true` 可查看每步耗時及含續頁的呼叫次數。使用 [`when` 條件執行](../flow-studio/README.md#依條件執行步驟) 可依輸入或先前結果決定是否呼叫工具。成功報告或各成功列的 `skipped` 會列出略過的步驟索引。
+
+「開發」分類的 [Agent 工作範本](../agent-workflows/README.md) 可搜尋本機範本、檢查參數、預覽提示與執行唯讀工具。可用 `agenticos --local-tool --prompts` 取得同一份清單，每項的 `_meta["agenticos/tools"]` 列出依序使用的工具，包含重複步驟。
+
 在應用程式庫的「生產力」開啟文字統計，在「開發」開啟文字比對、正規表示式測試、時間戳轉換、UUID 工具和校驗碼工具，在「工具程式」開啟單位換算。這些工具都在本機運算。
 
 時間戳轉換可輸入 Unix 秒、毫秒、微秒、奈秒、含時區的 RFC 3339、ISO 週日期或年序日。週日期的最後一位從星期一的 1 算到星期日的 7。年序日從 001 起算。兩者都以 UTC 午夜換算。舉例來說，2021 年 1 月 1 日是星期五，仍屬於 2020 年最後一週，因此 `2020-W53-5` 與 `2021-001` 表示同一天。含時區的時間會先換成 UTC 再計算日期。
@@ -17,6 +25,20 @@ agenticos --local-tool timestamp_convert '{"from":"ns","text":"-1"}'
 ```
 
 輸入微秒、奈秒或含非零毫秒以下數值的 RFC 3339 時，工具會以十進位字串傳回 `seconds`、`milliseconds`、`microseconds`、`nanoseconds`。其他格式沿用秒、毫秒的數值欄位。桌面「現在」讀取的時間精度為毫秒，顯示為微秒或奈秒時以零補足。
+
+## Agent Harness 模式
+
+在「AI 供應商」頂部選擇「標準模式」或「自由發揮」。此偏好由所有供應商共用，下次提問時生效。標準模式沿用既有提示、工具推薦及檢查流程。
+
+自由發揮只提供運作環境、語系、上下文上限及工具目錄。模型可直接回答，或以 `desktop.list_tools` 瀏覽、以 `desktop.find_tools` 查詢工具及參數。此模式不自動加入全域記憶或依問題預選工具。每次請求的環境描述、對話、工具結果及工具定義合計上限為 512 KB（524,288 位元組，以 Harness 的 UTF-8 JSON 計算）。模型本身的容量、系統權限、操作確認與執行資源限制仍適用。
+
+在安裝站台以管理員身分執行下列指令可查詢或切換模式。一般使用者及 MCP 可透過 `provider_profile` 讀取 `harness` 欄位。
+
+```sh
+agenticos --provider-setup harness installed
+agenticos --provider-setup harness installed free-hand
+agenticos --provider-setup harness installed standard
+```
 
 ## 單價比較與混搭採買
 
@@ -61,6 +83,19 @@ agenticos --find-tools '幫我核對下載的 ISO 跟 SHA256SUMS' --limit 1
 
 批次改名先找 `host_rename_preview`。簡報排列可加「預覽」、「另存」或「寫回」指定操作。要查一個確定的工具，使用完整識別碼，例如 `cli.host_rename_preview`。若它不存在或無法使用，精確查詢會回傳空清單。
 
+### 重複搜尋的記憶體與效能
+
+桌面 Agent 與持續執行的 MCP 可以重用同一個工具目錄。第一次自然語言查詢時，搜尋器同步記錄各工具的多語別名前綴。後續查詢會同時檢查保留空白與合併空白的文字，只有確定沒有共同前綴時，才略過該工具的別名比對。前綴相同仍要核對完整詞彙。索引不保存使用者查詢或工具搜尋結果，名稱、描述、用途、參數和權限仍按當次請求判斷。重新啟動 CLI 行程會重新建立索引。
+
+在 macOS ARM64 以本機目錄的 133 個 CLI 工具和 34 個桌面工具測試搜尋函式。使用相同的 40 個中、英、日、韓查詢，最多取 32 筆，交替執行新舊版各十輪。首次搜尋每次使用新建的工具集合，重複搜尋則在同一集合預熱後循環 20 次。表列各輪每筆平均耗時的中位數。
+
+| 搜尋階段 | 修改前 | 修改後 |
+| --- | ---: | ---: |
+| 首次搜尋 | 535.15 微秒 | 537.31 微秒 |
+| 重複搜尋 | 294.29 微秒 | 206.29 微秒 |
+
+每個工具的前綴表為 256 位元，連同初始化狀態和對齊，在這次量測的 64 位元環境每個工具多用 40 位元組，167 個工具共增加 6,680 位元組。這是搜尋函式的量測，不包含程式啟動、MCP 傳輸、外部能力探測或模型回覆。
+
 ## 排版與角度換算
 
 「長度」可換算印刷點數 `pt`、派卡 `pc` 與 CSS 像素 `csspx`。1 英吋等於 72 點、6 派卡或 96 CSS 像素。CSS 像素是版面單位，實際螢幕像素數取決於顯示縮放。
@@ -74,6 +109,49 @@ agenticos --find-tools '幫我核對下載的 ISO 跟 SHA256SUMS' --limit 1
 在「單位換算」選「體積」，依量具的標示選擇容量。茶匙 `tsp5` 為 5 mL，大匙 `tbsp15` 為 15 mL。量米杯 `cup180` 為 180 mL，另有 `cup200`、`cup240` 和 `cup250`。美制杯 `cupUS` 是 8 美制液量盎司 `flozUS`。換算體積時請勿把重量盎司 `oz` 當成液量盎司。
 
 例如 1.5 量米杯等於 270 mL。CLI 可執行 `agenticos --calculate 'convert(1.5,cup180,mL)'`。Agent 或 MCP 可呼叫 `calculate` 並傳入 `{"expression":"convert(1.5,cup180,mL)"}`。
+
+## 比較程序的時間與缺頁
+
+在桌面按 Ctrl + Shift + Esc，開啟「活動監視器」的本機程序列表。若已進入程序詳情或正在編輯來源，快捷鍵會保留目前的操作。回到列表後，按底部的「資源」、「時間」、「缺頁」或用 Shift + F6 輪切。每組欄位各自記住排序，點欄名可以改變排序方向。切換時保留篩選、已選程序與 F6 切換的程序樹。
+
+「時間」同時列出累計 CPU 時間和啟動後經過的時間。後者包含等待及系統休眠。例如在搜尋欄輸入 `age<=5m time>=2s`，可以找出最近五分鐘啟動且已用至少兩秒 CPU 的程序。要比較當下負載，請看「資源」的 CPU 使用率。「缺頁」顯示程序自身累計的次要和主要缺頁次數。執行環境未提供計數時，欄位顯示「—」。
+
+| Linux 指令 | 本機與 MCP 工具 | 排序 |
+| --- | --- | --- |
+| `agenticos-monitor processes --cpu-time --json` | `top_cpu_time_processes` | 累計 CPU 時間由多至少 |
+| `agenticos-monitor processes --oldest --json` | `oldest_processes` | 最早啟動優先 |
+| `agenticos-monitor processes --newest --json` | `newest_processes` | 最近啟動優先 |
+
+```sh
+agenticos --local-tool newest_processes '{}'
+agenticos --mcp --allow top_cpu_time_processes,oldest_processes,newest_processes
+```
+
+三個唯讀工具都使用空參數 `{}`。例如 MCP 的 `tools/call` 可傳入 `{"name":"oldest_processes","arguments":{}}`，將回覆中的 `structuredContent.stdout` 解析為 JSON 陣列。每次查詢只讀取當時仍在程序表中且可讀取的程序，略過取樣器本身及啟動時間晚於取樣基準者。最多回傳十筆，數值相同時按 PID 遞增。跨次比對請在同一次開機期間同時核對 `pid` 與 `start_ticks`。
+
+每筆含程序名稱 `name`、啟動刻度 `start_ticks`、累計 CPU 刻度 `cpu_ticks`、每秒刻度 `ticks_per_second`、經過秒數 `age_seconds` 和累計 CPU 秒數 `cpu_seconds`。CPU 時間合計程序本身在使用者與核心模式的用量，排除子程序。桌面按整秒比較 CPU 時間，命令列和 MCP 按原始刻度排序，顯示同秒的程序順序可能不同。
+
+## 查看程序的記憶體增減
+
+在 Linux 的「活動監視器」開啟「程序列表」，將列表加寬至至少 888 像素。按「記憶體增減」先看增加最多的程序，再按一次看減少最多的程序。程序概覽的記憶體卡片在寬度足夠時也會顯示增減。桌面比較相鄰的兩次完整更新，更新間隔會隨視窗狀態改變。
+
+正值表示常駐記憶體（RSS）增加，負值表示減少。0 表示兩次讀數一致。「—」表示缺少可比資料，例如剛啟動、無法讀取或 PID 已重新分配。RSS 包含共享頁，將多個 Chrome 或 WebView 程序的變化相加可能重複計算。若要查共享頁分攤量，可進一步用 `process_tree_memory` 查看 PSS。
+
+```sh
+agenticos-monitor processes --memory-change
+agenticos-monitor processes --memory-change --json
+agenticos --local-tool top_memory_changes '{}'
+agenticos --mcp --allow top_memory_changes
+```
+
+命令列會掃描兩次，中間等待一秒，略過取樣器本身。只有兩次都能讀到 RSS，且 `pid` 和 `start_ticks` 都相同的程序才納入比較。標準 MCP 用戶端在 `tools/call` 的 `params` 傳入 `{"name":"top_memory_changes","arguments":{}}`，將工具回覆的 `structuredContent.stdout` 解析為 JSON。
+
+| 欄位 | 讀法 |
+| --- | --- |
+| `elapsed_ms` | 兩輪掃描開始時間相隔的毫秒數 |
+| `first_readable`、`second_readable`、`compared` | 兩輪各自可讀取的程序數，以及可比對的程序數 |
+| `increased`、`decreased` | RSS 增加和減少的程序總數，包含未進入前十名者 |
+| `largest_increases`、`largest_decreases` | 各方向按增減幅度列出最多十筆，同值按 PID 遞增。每筆含名稱、PID、啟動時脈、`before_kib`、`rss_kib` 和帶正負號的 `delta_kib` |
 
 ## 查看程序的缺頁排行
 
@@ -584,6 +662,29 @@ agenticos --git-history "$PWD" --filter roots
 
 MCP 呼叫 `host_git_history_filter` 時，將工作樹內的絕對目錄填入 `path`，將 `{"filter":"no-merges"}` 作為 JSON 字串填入 `request`。每頁最多 16 筆。若 `next_start` 有值，下一次在 `request` 中保留原本的 `filter`，帶入第一頁的 `anchor`，並以 `next_start` 作為 `start`。這樣翻頁期間即使分支有新提交，也能接續原本的歷史。
 
+### 依作者與提交訊息搜尋
+
+在檔案管理員對專案資料夾按右鍵，選「更多操作 → Git 狀態」。按 Ctrl+F 或 ⌘F 開啟提交搜尋，也可在「提交紀錄」按放大鏡。左欄輸入提交訊息，右欄輸入作者姓名或信箱。按 Tab 換欄，Enter 或右側放大鏡套用。輸入過程不會逐字啟動 Git。搜尋後可按方向鍵選取提交，按 Enter 看變更檔案，Esc 返回原搜尋結果。編輯時按 Esc 可撤銷尚未套用的變更。工具列的關閉按鈕會清除兩項條件。
+
+搜尋需要目前執行 AgenticOS 的 Linux 環境已安裝 Git。若顯示「找不到可執行的 Git」，請檢查該環境的安裝狀態。Mac App 的 Linux 環境與 macOS 各自使用自己的執行檔。
+
+```sh
+agenticos --git-history "$PWD" --message '[UI]' --author '小明'
+agenticos --git-history "$PWD" --filter first-parent --author 'dev@example.invalid'
+```
+
+兩個條件可分開使用，並用時須同時符合。訊息會比對主旨及內文，結果只顯示主旨。採用固定字串，英文字母不分大小寫。每項限單行非空白文字，UTF-8 最多 2,048 位元組。查詢不會修改索引、切換分支或連線到遠端。
+
+可搭配 `all`、`first-parent`、`merges`、`no-merges`、`roots`、`ahead` 或 `behind`。切到分支、標籤或擱置清單會關閉搜尋。單檔模式需要沿更名紀錄追蹤，不可與提交搜尋合併使用。在這些清單按搜尋快捷鍵會回到整個專案的提交紀錄。
+
+本機 MCP 沿用 `host_git_history_filter`。將下列物件編成 JSON 字串放入 `request`，並以 `path` 指定工作樹內的絕對目錄。
+
+```json
+{"filter":"all","message":"[UI]","author":"小明"}
+```
+
+CLI 每頁 32 筆，MCP 每頁 16 筆。續讀時保留相同查詢條件，使用回傳的 `next_start` 和 `anchor`。CLI 將兩者依序接在指令末尾。MCP 在 `request` 裡加入 `start` 和 `anchor`。若 `next_start` 為 null 就停止。變更條件時從第一頁重新查詢。將選中的提交 `id` 傳給 `host_git_commit_changes` 可繼續列出變更檔案。
+
 ## 批次更名預覽
 
 在 Linux 上，Agent 可用 `host_rename_preview` 檢查同一資料夾的 1 至 64 個檔名。傳入絕對目錄 `path` 和 JSON 字串 `request`，內容與下列 CLI 的標準輸入相同，上限為 32 KiB。
@@ -604,14 +705,15 @@ echo '{"mode":"strip_suffix","text":"-副本","names":["報告-副本.pdf","報�
 
 `rows` 逐項列出 `old`、`new` 和 `state`。有名稱衝突、無效名稱、來源缺失或全部維持原名時，`token` 為空值。預覽不會寫入檔案。
 
-### 套用與復原
+### 套用、復原與重做
 
 1. 確認預覽後，將相同的 `path`、`request` 和預覽傳回的 `token` 交給 `host_rename_apply`。來源或目標狀態改變時，請重新預覽。套用不覆寫既有檔案。
 2. 檢查 `renamed`、`unchanged` 和 `failures`。每筆失敗的 `index` 從 0 開始，對應原始清單。若 `recorded` 少於 `renamed`，只有成功記錄的部分能透過工具復原。
 3. 取得復原授權後，將 `path` 和這次的 `undo_id` 傳給 `host_rename_undo`。每個資料夾只保留最近一批紀錄。若 `undo_id` 為空值，請勿套用其他批次的識別碼。
 4. 桌面與 Agent 共用紀錄。可用 `host_rename_undo_status` 查詢最近一批的 `id`、可復原數、原名占用數及變動數。復原前若有衝突，整批會停止。執行中發生錯誤時，檢查 `restored`、`remaining` 與 `error`，再查詢剩餘紀錄。
+5. 復原後用 `host_rename_redo_status` 查詢同一個 `path`。確認 `ready` 大於零且 `occupied` 和 `changed` 都是零。使用者授權重做後，將這次的 `id` 作為 `redo_id`，連同 `path` 交給 `host_rename_redo`。核對 `redone`、`remaining` 及 `error`。重做完成後，若要復原，請重新取得復原識別碼。
 
-在終端機可將相同的 JSON 送入 `agenticos --files rename-apply-json 目錄 預覽代碼`，復原時執行 `agenticos --files rename-undo-json 目錄 復原識別碼`。僅需預覽時，MCP 連線可用 `--allow host_rename_preview,host_rename_undo_status` 限定為兩個查詢工具。
+在終端機可將相同的 JSON 送入 `agenticos --files rename-apply-json 目錄 預覽代碼`，復原時執行 `agenticos --files rename-undo-json 目錄 復原識別碼`，重做時執行 `agenticos --files rename-redo-json 目錄 重做識別碼`。僅需查詢時，MCP 連線可用 `--allow host_rename_preview,host_rename_undo_status,host_rename_redo_status`。詳見[復原與重做更名](../../docs/file-rename-redo.md)。
 
 ## 依檔案類別搜尋
 
@@ -636,6 +738,16 @@ MCP 的 `host_filtered_search` 將條件放在 `query`。使用 `host_filtered_t
 服務透過標準輸入輸出逐行交換 JSON-RPC，不開啟網路埠。每行最多 256 KiB，一般模式的工具參數都是字串。先完成 initialize 與 notifications/initialized，再用 tools/list 取得當前可用工具及參數，以 tools/call 呼叫。CLI 工具保留原名，例如 table_query 和 json_tools。已解鎖的 Linux 桌面會提供 desktop.* 與核心公告的 system.*。桌面及核心請求沿用桌面控制通道，序列化後上限為 4196 位元組，超時未確認時請先查閱工具紀錄，避免重複操作。大型結果可依回傳的 call_id 和位移使用 desktop.read_tool_result 續讀。工作階段限定的互動提問由桌面助理處理。
 
 ### 依參數找工具
+
+手上有幾個欄位時，可用 `inputs:` 找出只需要其中部分或全部欄位的工具。加上 `brief:` 就能先看工具名稱與參數，避免把整份說明放入對話。
+
+```sh
+agenticos --find-tools 'brief:cli:inputs:text,pointer,mode=sort app:development.json'
+```
+
+這個例子可找到 `json_tools(mode, text)`、`json_pointer(pointer, text)` 和 `json_keys(pointer, text)`。若選擇排序，只傳 `mode` 和 `text`。若要進一步要求工具一定用到路徑，可加 `param:pointer`。需要完整參數集合恰好相符時，改用 `args:text,pointer`。無參數工具另用 `args:()` 查詢。
+
+`inputs:` 最多接受 64 個不同欄位。只填欄位名稱與列舉選項，不要在搜尋時填入實際文件或密碼。欄位符合後，執行時仍會檢查值與權限。
 
 當 Agent 知道需要哪個選項時，可以在查詢開頭加上 `param:參數名稱` 或 `param:參數名稱=選項`。只知道選項時可用 `param:*=選項` 搜尋任一參數。星號只能代替完整參數名稱，選項仍須完整相符。指定命名空間時要放在最前面。所有條件都必須符合，名稱和值區分大小寫。只有工具明列的選項才能用等號搜尋，任意文字欄位只能按名稱搜尋。
 
@@ -742,7 +854,7 @@ CLI 和 MCP 也可直接使用上表的 `tile` 與 `desktop_place_window`。先�
 {"jsonrpc":"2.0","id":"queue","method":"resources/read","params":{"uri":"agenticos://mcp/queue"}}
 ```
 
-將回覆的 `result.contents[0].text` 解析為 JSON。若要探索可用資源，呼叫 `resources/list`。目前採按需讀取，不提供訂閱。
+將回覆的 `result.contents[0].text` 解析為 JSON。若要探索可用資源，呼叫 `resources/list`。
 
 | 欄位 | 判讀方式 |
 | --- | --- |
@@ -753,6 +865,30 @@ CLI 和 MCP 也可直接使用上表的 `tile` 與 `desktop_place_window`。先�
 | `cancelled`、`rejectedFull` | 此連線已收到有效取消通知的工作數，以及因容量不足而拒絕的要求數。重複取消同一工作只計一次。 |
 
 當 `pending` 達上限或剩餘位元組不足時，先等既有要求回覆再送下一批。若 `sample.fresh` 為假，請忽略舊的名額數。讀取狀態不會觸發硬體取樣，也不會預留名額。處理取消通知後，執行中的工作仍須等到退出才會釋放容量。
+
+### 訂閱佇列變動
+
+在同一條 `--mcp` 標準輸入輸出連線上，先確認初始化回覆的 `capabilities.resources.subscribe` 為 `true`。送出 `notifications/initialized` 後，依 [MCP 資源訂閱規格](https://modelcontextprotocol.io/specification/2025-11-25/server/resources#subscriptions) 訂閱佇列。
+
+```json
+{"jsonrpc":"2.0","id":"watch","method":"resources/subscribe","params":{"uri":"agenticos://mcp/queue"}}
+```
+
+收到 `result: {}` 後，先用上面的 `resources/read` 讀取初始值。後續只要工作進出佇列、開始執行、有效取消、容量不足遭拒或調度取樣更新，伺服器就會傳送下列通知。請依 `method` 辨識通知，依 `id` 配對各筆要求的回覆。
+
+```json
+{"jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":"agenticos://mcp/queue"}}
+```
+
+通知只含本連線的資源 URI。收到後再次讀取即可取得最新統計。約 40 毫秒內的變動會合併，因此可能看不到短暫的中間狀態。單純讀取與取樣時間流逝不會觸發通知。若要追蹤單筆工作的進度，請另用 `_meta.progressToken`。
+
+```json
+{"jsonrpc":"2.0","id":"stop","method":"resources/unsubscribe","params":{"uri":"agenticos://mcp/queue"}}
+```
+
+收到停止訂閱的成功回覆後，這條連線就不會再收到佇列通知。重複訂閱只會保留一份，重複停止也會成功。結束連線後自動釋放訂閱。缺少 URI 或型別錯誤會回覆 `-32602`，其他資源（含個別工具規格）會回覆 `-32002`。
+
+本機一般與按需模式共用訂閱實作，設計參考 [LocalAI 的 MCP 服務](https://github.com/mudler/LocalAI/blob/master/core/services/localaitools/server.go) 與 [Codex App Server 的狀態查詢和更新通知](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#mcp-server-startup)。這兩個專案都不是執行相依套件。
 
 ## 取消 MCP 工具要求
 
@@ -824,6 +960,8 @@ agenticos --mcp --allow table_query,table_tools,text_stats,desktop.find_tools,de
 - 設定只適用於這個服務行程。其他行程及獨立啟動的 CLI 各自取得可用工具。每個工具仍擁有原本的操作能力，例如允許開啟應用程式就能開啟多種已安裝程式。請按工作需求選擇工具並保留用戶端操作確認。
 
 ### 按需搜尋與調用
+
+按需模式將較長的語法說明留到需要時再讀。呼叫 `agenticos.search`，傳入 `{"query":"","help":"search"}` 查看篩選、分頁與多項查詢，或傳入 `{"query":"","help":"steps"}` 查看結果轉換語法。說明查詢不會派送工具，也不能與 names、offset 或 limit 合用。
 
 如果用戶端會把整份目錄送進模型，可用 `--defer-tools` 讓 `tools/list` 固定只列出 `agenticos.search` 和 `agenticos.call`。原有設定仍會直接列出各工具。以下範例提供本機表格、JSON 與文字處理功能。
 
@@ -1373,3 +1511,15 @@ agenticos --local-tool terminal_tabs '{}'
 ```
 
 草稿最多 1024 個 UTF-8 位元組，禁止換行、控制字元和雙向文字控制符。請勿把密碼、金鑰或其他機密放進草稿。需要驗證時，請在終端機的密碼提示中自行輸入。
+
+## 內建 WebView 工具的複製按鈕
+
+在桌面上，甘特圖、加權平均、生活試算的百分比與食譜、模型用量報表、推論效能報表、JSON 工具和編解碼工具共用桌面的純文字複製通道。一次最多 16 KiB，以 UTF-8 位元組計算。超出上限、含有空字元或桌面拒絕要求時，請縮小範圍再試。主機不會截取前半段當成複製成功。
+
+Session 先比對內建套件內容，再為符合條件的原生桌面頁面提供 `navigator.clipboard.writeText`。這個介面不提供讀取剪貼簿的功能。自訂版本及動態替換過的頁面不會取得這個通道。以一般瀏覽器開啟時沿用瀏覽器剪貼簿。
+
+安裝 Playwright 的 Chromium 和 WebKit 後，執行 `node tests/app_copy_smoke.cjs target/debug/agenticos` 可比對八個工具的輸出。Linux 的 `desktop_copy_only_requires_original_web_view` 測試另核對 Session 實際送出的權限與腳本。
+
+## 依耗時找出工具瓶頸
+
+「開發」的[工具效能](../tool-profile/README.md)可載入開窗當下的對話快照，也可貼入工具清單。執行 `agenticos --tool-log --latest-question --profile-json` 能一次統計最近提問的完整範圍。對話內的 Agent 可用 `list_tool_results` 的 `turn:profile` 游標。本機 MCP 使用 `tool_profile`，只分析 `request` 中的紀錄。兩種來源均依累計耗時列出前 12 種工具及 P50、P95。

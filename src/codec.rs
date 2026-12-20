@@ -61,7 +61,7 @@ Base32 和 Base32hex 接受大小寫，須保留等號填補。url 代表單一 
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(&json!({
-        "format":1,"revision":13,"id":ID,"category":"development",
+        "format":1,"revision":14,"id":ID,"category":"development",
         "name":{"en":"Data Converter","zh-TW":"編解碼工具","ja":"データ変換","ko":"데이터 변환"},
         "fields":[],"actions":[],
         "view":{"type":"web","html":include_str!("../apps/codec/index.html"),"script":concat!(include_str!("../apps/codec/base32.js"), "\n", include_str!("../apps/codec/base58.js"), "\n", include_str!("../apps/codec/base85.js"), "\n", include_str!("../apps/codec/codec.js"))}

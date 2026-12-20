@@ -233,3 +233,23 @@ printf '%s' '{"from":"2028-02-29","to":"2028-03-01","revision":"版本","icalend
 若要固定時刻，在 `icalendar` 物件加入 `"calendar_zone":"Asia/Taipei"`。時間重複時，加入 `"fold":"earlier"` 或 `"fold":"later"` 指定第一次或第二次。當地跳過的時間無法匯出，請先調整行程。
 
 Agent 可透過本機 MCP 的 `calendar_query` 呼叫相同功能，把上述 JSON 編碼為 `request` 字串。回覆的 `icalendar` 欄位為完整日曆文字，另附 `count` 和 `revision`。MCP 查詢不寫入檔案。重複識別碼、超出篩選範圍的行程、同時指定 `summary` 或分頁續查均會被拒絕。
+
+## 匯入 iCalendar
+
+按「匯入 .ics」選取本機檔案或貼上日曆文字。設定顯示時區與分類後，先預覽再勾選要匯入的行程。重複項目不可勾選，時間重疊的行程預設不勾選。只新增行程，不會發送邀請或覆蓋舊資料。
+
+支援 [RFC 5545](https://www.rfc-editor.org/rfc/rfc5545) 的單日全天行程、浮動時間、UTC 和具時區的日期時間。每次最多 64 KiB、128 筆。跨日、循環、已取消、指定 DURATION、非零秒數、夏令時間歧義或無法辨識的時區等情況，請查看預覽中的略過原因。
+
+以下指令從本機檔案取得預覽。只要讀取原文可把 `preview` 改成 `read`，不必傳入 JSON。
+
+```sh
+printf '%s' '{"calendar_zone":"Asia/Taipei","category":2}' | agenticos --calendar-import preview "$PWD/Calendar.ics"
+```
+
+寫入時使用相同檔案和選項，加上預覽回傳的 `revision`、`preview`，以及要匯入的 `rows[].index` 清單。索引從 1 起算，只能指定狀態為 `ready` 的項目。來源、選項或日曆有變動時請重新預覽。
+
+```sh
+printf '%s' '{"calendar_zone":"Asia/Taipei","category":2,"revision":"日曆版本","preview":"預覽識別碼","indices":[1]}' | agenticos --calendar-import apply "$PWD/Calendar.ics"
+```
+
+Agent 可呼叫本機 MCP 的 `calendar_import_preview` 和 `calendar_import`。將相同參數加上存放 UTF-8 日曆原文的 `icalendar` 欄位，整個 JSON 物件編碼成 `request` 字串。寫入前先確認預覽結果及選取範圍。

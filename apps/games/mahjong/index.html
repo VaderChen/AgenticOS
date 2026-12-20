@@ -1,0 +1,283 @@
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#031f1b">
+<style>
+/* 單檔圖集較大。先畫不透明底色，讀取後面的圖集時就能蓋住檢視器白底。 */
+html,body{background:#031f1b;color-scheme:dark;height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
+body{position:relative;overflow:clip}
+#mj{position:absolute;left:50%;top:50%;width:1920px;height:1080px;background-color:#075143;overflow:hidden}
+</style>
+<title>全民打麻將</title></head><body><style>
+#mj .drawn{margin-left:32px}
+html,body,#mj{touch-action:manipulation}
+#mj [data-do]{touch-action:none}
+/* 牌桌在視窗內縮放。避免另建原尺寸的固定圖層，舊版檢視器仍有 overflow:hidden。 */
+#mj .board{position:absolute;inset:0;contain:layout style paint;touch-action:none}
+#mj .hand,#mj .actions,#mj .handTools{touch-action:none}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+html,body,#mj,#mj *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+*{box-sizing:border-box}#mj{-webkit-tap-highlight-color:transparent;background-image:url(table.webp);background-position:center;background-size:100% 100%;color:#fff6dc;text-align:center;font:26px "PingFang TC","Noto Sans CJK TC",sans-serif;user-select:none;isolation:isolate}
+#mj button{cursor:pointer;color:inherit;border:2px solid #edd09b70;background:#072d29dc;font:inherit;border-radius:16px;padding:12px 28px}
+@media(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){
+ #mj button{transition:transform .14s,filter .14s}
+}
+@media(hover:hover) and (pointer:fine){#mj button:hover{filter:brightness(1.14);transform:translateY(-4px)}}
+#mj button:enabled:active{border-color:#ffda73;transform:translateY(2px)}
+#mj button:focus-visible{outline:4px solid #fff1ae;outline-offset:4px}
+#mj button:disabled{opacity:.55;cursor:default}
+#mj .gold,#mj .chosen{background:linear-gradient(#fff1ae,#efad44);color:#522704;border-color:#ffefb2;box-shadow:0 5px #a46222;font-weight:800}
+#mj .row{display:flex;align-items:center;justify-content:center;gap:18px}
+#mj .lobby{height:100%;background:radial-gradient(ellipse at 66% 48%,#0a44392b,#001f1bd6);display:flex;align-items:center;justify-content:center;gap:70px}
+#mj .rotate{position:absolute;top:28px;left:32px;display:flex;align-items:center;justify-content:center;gap:10px;width:168px;height:84px;padding:0;color:#ffe397;border-color:#d8b96e99;font-size:30px;font-weight:700;touch-action:manipulation}
+#mj .rotate::after{content:"";position:absolute;top:-30px;left:-34px;width:clamp(200px,var(--tap),260px);height:clamp(112px,var(--tap),260px)}
+#mj .rotate svg{width:40px;height:40px}
+#mj .rotate:focus-visible{outline:4px solid #ffdc87;outline-offset:5px}
+#mj .setup{width:440px;display:flex;flex-direction:column;gap:16px;padding-top:60px}
+#mj .eyebrow{letter-spacing:.3em;color:#f4d493}
+#mj h1{font:900 107px/1.08 "Songti TC","Noto Serif CJK TC",serif;letter-spacing:8px;margin:0;color:#ffe397;text-shadow:0 5px #834617,0 10px 14px #001}
+#mj small{color:#e3ceb0;font-size:23px}
+#mj .choose{border-block:1px solid #ddbd7755;padding:24px 0;display:grid;gap:16px}
+#mj .choose .row{gap:10px}
+#mj .choose button{flex:1;padding:14px 10px}
+#mj .choose small{line-height:1.45;min-height:2.9em}
+#mj .setup .start{font-size:36px;padding:17px}
+#mj .guides button{flex:1;padding-inline:8px}
+#mj .roster{display:grid;grid-template-columns:repeat(4,284px);gap:24px 20px}
+#mj .rosterHead{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;line-height:1.2}
+#mj .rosterHead strong{font-size:32px}
+#mj .rosterHead button{padding:8px 22px}
+#mj .rosterHead small{margin-left:24px;color:#ffdc87}
+#mj .card{padding:0;position:relative;text-align:left;overflow:hidden;border:4px solid #c0a86e88;border-radius:24px;box-shadow:0 10px 23px #001f1e96;background:#103d35}
+#mj .selected{border-color:#ffda73;background:#663620;box-shadow:0 0 24px #ffc44864}
+#mj .art{position:relative;overflow:hidden;aspect-ratio:3/4;flex:none}
+#mj .art:before{content:"";display:block;width:100%;aspect-ratio:3/4;background:url(players.webp) var(--x) var(--y) / 400% auto no-repeat}
+#mj .card footer{padding:8px 15px 10px;line-height:1.3}
+#mj .card strong{font-size:30px}
+#mj .card small{float:right;margin-top:6px}
+#mj .card label{display:block;font-size:22px;color:#ffdb94;pointer-events:none}
+#mj .tick{position:absolute;right:9px;bottom:100px;background:#ffdb77;color:#472411;font-weight:bold;border-radius:50%;width:44px;line-height:44px;text-align:center;box-shadow:0 2px 12px #2208}
+#mj .setup h1{font-size:94px}
+#mj .modes{gap:6px;background:#001c19aa;border:2px solid #e3c17f66;padding:6px;border-radius:21px}
+#mj .modes button{flex:1;padding:14px 0;border:0;background:none;font-weight:bold;color:#ead5af}
+#mj .modes [aria-pressed=true]{background:#f2d594;color:#4b270a;border-radius:14px}
+#mj .duel{line-height:1.6}
+#mj .duel strong,#mj .duelScore,#mj .storyEnd strong{color:#ffe097}
+#mj .rival{background:#492615;border-color:#f6ce80}
+#mj .silhouette{display:block;overflow:hidden;background:radial-gradient(ellipse at 50% 70%,#a6b6ac,#597672 72%,#354c49);border-color:#a5aba0}
+#mj .silhouette svg{display:block;width:100%;height:100%}
+#mj .chapter .guests{display:flex;align-items:center;gap:14px;color:#d0d9c9}
+#mj .guests .portrait{width:54px;height:54px;border-radius:50%;border-width:2px}
+#mj .story{width:1196px;text-align:left}
+#mj .story header{display:flex;gap:24px;align-items:center;color:#ead6aa;letter-spacing:4px}
+#mj .story header strong{font:900 56px "Songti TC",serif;color:#ffdf91;letter-spacing:9px}
+#mj .story header small{margin-left:auto;color:#ffde88}
+#mj .chapter{display:flex;align-items:center;gap:52px;padding-right:44px;overflow:hidden;background:linear-gradient(110deg,#154a3b,#032824);border:3px solid #d8b96e;border-radius:28px;margin:22px 0 32px}
+#mj .hero{width:438px}
+#mj .chapter span{font-size:27px;color:#ffdf96;letter-spacing:2px}
+#mj .chapter h2{margin:14px 0 18px;font-size:46px}
+#mj .chapter p{font-size:30px;line-height:1.65}
+#mj .chapter blockquote{margin:25px 0;border-left:5px solid #e4be71;color:#ffe39f;padding-left:20px;font-size:28px;line-height:1.55}
+#mj .story nav{display:grid;grid-template-columns:repeat(4,1fr);text-align:center;gap:24px}
+#mj .story nav strong{display:block;border-top:2px solid #d8b96e77;padding:12px 0;color:#f6dfac;letter-spacing:5px}
+#mj .story nav button{padding:7px 4px;flex:1;font-size:21px;line-height:1.55}
+#mj .story nav button[aria-pressed=true]{border-color:#ffdc7c;background:#673820;color:#ffecbe}
+#mj .story nav .portrait{width:92px;height:92px;margin:auto;border-radius:12px;border:none}
+#mj .storyEnd{display:flex;align-items:center;gap:28px;text-align:left;font-size:25px;line-height:1.45;margin-bottom:20px}
+#mj .storyEnd strong{font-size:34px;flex:none}
+#mj article:has(.storyEnd) .points{margin:14px 0}
+#mj .cinema{position:absolute;inset:0;z-index:15;display:flex;align-items:center;gap:64px;padding:70px;background:radial-gradient(ellipse at 35% 45%,#175541,#021d1b 85%);text-align:left}
+#mj .scene{width:1000px;aspect-ratio:1.5;border-radius:28px;overflow:hidden;box-shadow:0 0 0 3px #e2bb74,0 20px 50px #0015;flex:none}
+#mj .scene:before{content:"";display:block;width:100%;height:100%;background:url(scenes.webp) var(--sx) var(--sy)/300% 300%;transform:scale(1.045)}
+#mj .cinema h2{font:900 66px/1.3 "Songti TC",serif;margin:32px 0}
+#mj .cinema p{font-size:36px;line-height:1.75}
+#mj .cinema small{font-size:28px;color:#ffda8a;letter-spacing:5px}
+#mj .cinema footer{display:flex;gap:18px;margin-top:50px}
+#mj .cinema button{font-size:30px;padding:16px 30px}
+#mj .cinema .gold{min-width:250px}
+#mj .story header button{font-size:23px;letter-spacing:0}
+#mj .reaction{display:block;overflow:hidden;background:radial-gradient(ellipse at 65% 25%,#d59e5a,#694031 65%,#2e1717)}
+#mj .person .reaction{contain:layout style paint}
+#mj [data-venue=hall0] .reaction{background:radial-gradient(ellipse at 40% 25%,#ffe3a3,#547943 68%,#133728)}
+#mj [data-venue=hall1] .reaction{background:linear-gradient(#e3895d,#ffcc91 52%,#337c91 53%,#052840)}
+#mj [data-venue=hall2] .reaction{background:linear-gradient(130deg,#322347,#ca8369,#55261c)}
+#mj [data-venue=hall3] .reaction{background:linear-gradient(#6a589a,#ffd8aa 50%,#5f7091)}
+#mj .reaction:before{display:block;content:"";width:100%;height:100%;background-size:400% 600%;background-position:var(--mx) var(--my)}
+#mj .sheet1:before{background-image:url(moods1.webp)}
+#mj .sheet2:before{background-image:url(moods2.webp)}
+#mj .sheet3:before{background-image:url(moods3.webp)}
+#mj .sheet4:before{background-image:url(moods4.webp)}
+#mj .sheet5:before{background-image:url(moods5.webp)}
+#mj .gallery h2{margin:0 40px;min-width:180px}
+#mj .gallery small{display:block;margin-top:12px}
+#mj .callPreview{min-width:500px;min-height:74px;padding:4px 20px 9px;background:#00251f99;border-radius:16px}
+#mj .callPreview strong{color:#ffda82}
+#mj .callPreview .tile{font-size:41px}
+#mj .expressions{display:grid;grid-template-columns:repeat(5,1fr);gap:12px 30px;margin:16px auto 22px;max-width:1180px;font-size:24px;line-height:1.55}
+#mj .expressions .portrait{width:170px;height:170px;margin:auto;border-radius:24px}
+#mj .expressions>div:nth-child(2n) .reaction{background:radial-gradient(circle at 35% 30%,#bbd3b7,#195948 72%)}
+#mj .verdict h2{margin-bottom:8px}
+#mj .verdict .portrait{width:105px;height:105px}
+#mj .storyEnd + .verdict .portrait{width:86px;height:86px}
+#mj .at{position:absolute}
+#mj .person{width:300px;background:#012622bf;border-radius:28px;padding:14px;border:2px solid #d8b96e77}
+#mj .turn{box-shadow:0 0 28px #ffc44e;border-color:#ffd570}
+#mj .portrait{width:118px;height:118px;border-radius:23px;border:3px solid #ffdb8d}
+#mj .bubble{position:absolute;bottom:106%;background:#fff6df;color:#48260f;border-radius:24px;padding:15px 23px;box-shadow:0 6px 16px #0025;white-space:nowrap}
+#mj .bubble:after{content:"";position:absolute;left:42px;top:99%;border:14px solid transparent;border-top-color:#fff6df}
+#mj .topTalk{left:107%;bottom:40%}
+#mj .topTalk:after{left:-27px;top:30%;border-color:transparent #fff6df transparent transparent}
+#mj .tile{display:inline-flex;position:relative;vertical-align:middle;justify-content:center;align-items:center;flex-direction:column;background:linear-gradient(120deg,#fffef6,#f6ebd2);color:#171c27;height:1.35em;width:1em;border:.025em solid #c3b18a;border-radius:.105em;box-shadow:0 .075em #b2a48d,0 .12em #065949,0 .15em .10em #0017;font-family:"BiauKai","Kaiti TC","KaiTi","Noto Serif CJK TC",serif;font-weight:900;line-height:1;isolation:isolate}
+#mj .tile b{font-size:.59em}#mj .tile em{font-size:.80em;font-style:normal}
+#mj .tile .red{color:#b41e2b}#mj .tile .green{color:#115335}
+#mj .motif{width:100%;aspect-ratio:1;background:url(flowers.webp) no-repeat;background-size:300% 300%;pointer-events:none}
+#mj .caption{display:flex;align-items:center;justify-content:space-between;width:83%;height:.36em}
+#mj .caption i{font:700 .28em/1 sans-serif}
+#mj .caption b{font-size:.36em;color:#b41e2b}
+#mj .caption.plants{flex-direction:row-reverse;color:#b41e2b}
+#mj .caption.plants b{color:#171c27}
+#mj .caption+.motif{width:.89em}
+#mj .print{width:100%;height:100%;background:center/contain no-repeat;pointer-events:none}
+#mj .atlas{position:fixed;inset:50% auto auto 50%;margin:0;transform:translate(-50%,-50%) rotate(var(--angle));width:max-content;--unit:min(6.65 * var(--vw),9.7 * var(--vh),(96 * var(--vh) - 4.2em - 6px)/8.69,140px);color:#fff6dc;font-size:clamp(14px,1.5 * var(--vw),24px);padding:0;background:#073e37;border:2px solid #d8b96e;border-radius:clamp(12px,1.3vw,26px);max-width:calc(96 * var(--vw));max-height:calc(96 * var(--vh));overscroll-behavior:contain;box-shadow:0 18px 70px #001a}
+#mj .atlas::backdrop{background:#001812d9;overflow:hidden;overscroll-behavior:contain}
+#mj .atlas header{display:flex;align-items:center;gap:1em;padding:.7em 1.2em;border-bottom:1px solid #e8c67c55;background:#062d28}
+#mj .atlas h1{font-size:1.55em;letter-spacing:.08em;text-shadow:none}
+#mj .atlas header span{color:#e3ceb0}
+#mj .atlas form{margin-left:auto}
+#mj .atlas button{padding:.3em .95em;border-radius:.5em;min-height:32px}
+#mj .atlasBody{display:flex;align-items:stretch}
+#mj .atlasSheet{font-size:var(--unit);padding:.30em .36em .44em;background:radial-gradient(ellipse at center,#0e6955,#053431)}
+#mj .atlasSheet>div{display:flex;justify-content:center;gap:.065em;padding:.12em 0}
+#mj .atlasSheet label{position:relative;display:flex;cursor:pointer}
+#mj .atlasSheet input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;margin:0;z-index:1}
+#mj .atlasSheet input:checked+.tile{background:#ffe099;border-color:#ffc562}
+#mj .atlasSheet input:focus-visible+.tile,#mj .atlas button:focus-visible{outline:3px solid #ffce58;outline-offset:3px;z-index:2}
+#mj .atlasDetail{width:calc(3.75 * var(--unit));background:linear-gradient(160deg,#124c40,#042b26);border-left:1px solid #e8c67c55;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:1.8em;font-size:clamp(14px,1.5 * var(--vw),24px);line-height:1.65;color:#e3ceb0}
+#mj .atlasDetail strong{display:block;font:900 1.9em/1.6 "Songti TC","Noto Serif CJK TC",serif;letter-spacing:.08em;color:#ffe397}
+#mj .atlasDetail>div:first-child{font-size:calc(2.3 * var(--unit));line-height:1}
+#mj.compactAtlas .atlas{--unit:min(9.1 * var(--vw),(96 * var(--vh) - 6.5em - 6px)/11.8,140px)}
+#mj.compactAtlas .atlasDetail{width:auto;flex-direction:row;border:0;border-top:1px solid #e8c67c55;padding:1em 0 1.4em}
+#mj.compactAtlas .atlasBody{flex-direction:column}
+#mj.compactAtlas .atlas header{padding:.55em .8em;gap:.6em}
+#mj.narrowAtlas .atlas h1{font-size:1.3em}
+#mj.narrowAtlas .atlas header span{font-size:.9em}
+#mj.narrowAtlas .atlas button{padding-inline:.65em}
+/* 牌面 */
+#mj .back{background:linear-gradient(130deg,#41a79a,#075952);border-color:#f6d894;box-shadow:inset 0 0 0 .04em #165142,0 .09em #dccba2}
+#mj .river{display:grid;grid-template-columns:repeat(8,1em);gap:.13em .045em;font-size:40px;transform-origin:0 0}
+#mj .recent{outline:4px solid #ffbc42;transform:translateY(-5px)}
+#mj .hand{display:flex;align-items:end;gap:4px;justify-content:center;height:157px;width:100%;bottom:55px;left:0}
+/* 牌列空白處不擋上方操作鍵，文字提示也不能蓋掉下方牌腳。 */
+#mj .hand,#mj .keys,#mj .duelScore,#mj .actionNote,#mj .resumeNote{pointer-events:none}
+#mj .hand .tile[data-do]{cursor:pointer;pointer-events:auto}
+#mj .hand .tile:after{pointer-events:none}
+@media(hover:hover) and (pointer:fine){#mj .hand .tile[data-do]:hover{transform:translateY(-10px)}}
+/* 左右各承接一半的牌縫，底部包含牌腳。選牌抬高後，原先的觸點仍留在同一張牌。 */
+#mj .hand .tile[data-do]:before{content:"";position:absolute;inset:calc(-2px - var(--lift)) -4px -26px}
+#mj .hand .tile[data-do].pick:before{top:-2px;bottom:calc(-26px - var(--lift))}
+#mj .hand .tile[data-do][data-pressed],#mj button[data-do][data-pressed]:enabled{outline:5px solid #fff1ae;outline-offset:-6px}
+#mj .hand .tile.pick{outline:5px solid #ffc04a}
+#mj .center{background:#052822eb;border:3px solid #cdad65;border-radius:38px;box-shadow:0 8px 22px #0026;width:306px;padding:21px}
+#mj .center strong{font-size:39px;color:#ffdd84}
+#mj .overlay{position:absolute;inset:0;background:#001812cc;display:grid;place-items:center;z-index:10}
+#mj article{background:linear-gradient(135deg,#124c40,#042b26);border:3px solid #dfb761;border-radius:32px;width:1500px;padding:34px 48px;box-shadow:0 20px 70px #0008}
+#mj h2{color:#ffe094;margin:0 0 24px;font-size:48px}
+#mj p{line-height:1.65;text-align:left;margin:14px 0}
+#mj .points{display:flex;justify-content:center;gap:20px;flex-wrap:wrap;margin:35px 0}
+#mj .points span{background:#062f29;padding:10px 18px;border-radius:16px}
+#mj .extra{display:flex;gap:8px;justify-content:center;margin-top:10px}
+#mj .person.north{padding:9px}
+#mj .north .portrait{width:94px;height:94px}
+#mj .north .extra{margin-top:4px}
+#mj .overlay article{max-height:1020px;overflow:auto}
+#mj .meld{display:inline-block;margin-right:10px;line-height:1}
+#mj .myMelds:empty{display:none}
+#mj .myMelds{margin-right:16px;display:flex;align-items:end}
+#mj .ownFlower{outline:2px solid #ffcf59;background:#ffe3a5}
+#mj .handTools,#mj .actions{height:76px;gap:14px;white-space:nowrap}
+#mj .handTools{justify-content:flex-start}
+#mj .actions{width:1380px;justify-content:flex-end}
+#mj .actions small{font-size:25px;color:#fff0ca}
+#mj .actions button,#mj .handTools button{min-height:68px;min-width:90px}
+#mj .actions button:only-of-type{min-width:110px}
+#mj .handTools button{padding:10px 22px}
+#mj .actions button{padding:10px 20px;display:flex;align-items:center;gap:12px;white-space:nowrap}
+#mj .combo{font-size:31px;display:flex;gap:2px}
+#mj .taken{outline:3px solid #c44219}
+#mj .hu{background:#bc391e;color:#fff0ab;border-color:#ffce6d;font-weight:bold}
+#mj .player{width:300px;padding:15px;background:#032922ab;border-radius:20px}
+#mj .keys{width:100%;opacity:.88;text-align:right;padding-right:72px}
+#mj .keys small{font-size:20px}
+#mj .hints{width:300px;font-size:22px;color:#ffdf90;max-height:168px;overflow:auto}
+#mj .outs{display:flex;gap:5px;flex-wrap:wrap;justify-content:center;margin-top:8px}
+#mj .outs span{background:#00271cd9;border-radius:9px;padding:3px 6px;font-size:19px;color:#fff}
+#mj .tipOn{color:#ffdc81}
+#mj .ready:after{content:"聽";position:absolute;font:700 20px/30px sans-serif;background:#d64a25;color:#fff;text-align:center;width:30px;border-radius:50%;right:-2px;top:-13px}
+#mj .hints.lesson{width:314px;background:#042b26ec;border:2px solid #e6bd6d90;border-radius:18px;padding:6px 2px;font-size:24px;line-height:35px;color:#fff3cc}
+#mj .lesson strong{color:#ffdb7a;font-size:29px}
+#mj .lesson button{width:100%;border:0;background:transparent;padding:0;line-height:35px;transform:none}
+#mj .lesson button:focus-visible{outline-offset:-4px}
+#mj .lesson b{color:#85ffda}
+#mj .analysis{width:min(42em,94 * var(--vw));line-height:1.5;text-align:left}
+#mj .analysis header{position:sticky;top:0;z-index:1;padding:.5em 1em}
+#mj .analysis button{min-height:40px}
+#mj .analysisBody{padding:.8em 1.2em}
+#mj .analysis h2{font-size:1.3em;margin:0}
+#mj .analysis p{margin:.35em 0 .75em}
+#mj .analysis .compare{display:flex;justify-content:space-between;flex-wrap:wrap;gap:.15em .8em;padding:.35em .65em;border-radius:.5em}
+#mj .analysis .compare:first-of-type{background:#002e29;color:#88ffdc}
+#mj .analysis h3{font-size:1em;color:#ffdf90;margin:.7em 0 .4em}
+#mj .analysis ul{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(6em,1fr));gap:.55em .3em;margin:0}
+#mj .analysis li{display:flex;gap:.45em;align-items:center;font-variant-numeric:tabular-nums}
+#mj .analysis li>span{font-size:1.65em;line-height:1}
+#mj .analysis footer{border-top:1px solid #e8c67c55;margin-top:1em;padding-top:.55em;color:#e3ceb0;font-size:.95em}
+#mj .actions .recommended,#mj .hand .tile.coached{outline:5px solid #64ffcd;box-shadow:0 0 22px #23ffb9}
+#mj .hand .tile.coached:after{content:"打";position:absolute;top:-14px;right:-5px;width:36px;border-radius:50%;background:#63ffd1;color:#032f29;font:800 25px/36px sans-serif}
+#mj .handTools button:first-child{min-width:128px}
+#mj .winning .tile{border-color:#ffcd52;background:#ffeabc}
+#mj .showHand{display:grid;grid-template-columns:122px 800px 200px 110px 120px;justify-content:center;align-items:center;min-height:94px;border-bottom:1px solid #92b19b44}
+#mj .header{min-height:48px;color:#d9c39c;margin-top:20px;font-size:22px}
+#mj .showHand.won{background:#c1ac4430;border-radius:12px}
+#mj .gain{color:#aff8c4}
+#mj .loss{color:#ffb5a3}
+#mj .showHand .winning{margin-left:12px}
+#mj .summary{display:grid;grid-template-columns:140px 400px repeat(4,1fr);line-height:2.1;border-bottom:1px solid #aaddcc44}
+#mj .recordList{overflow:auto;max-height:280px;line-height:2.4}
+#mj .moves{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:24px}
+#mj .moves span{background:#02292188;border-radius:12px;padding:12px}
+#mj .moves span:first-child{color:#ffdc7a}
+#mj .bubble{font-size:24px;max-width:344px;white-space:normal}
+#mj .topTalk{min-width:250px;max-width:310px}
+#mj .at.person:not(.north) .bubble{left:0;right:0}
+#mj .hand{--lift:18px}
+#mj .hand .tile[data-do].pick{transform:translateY(calc(-1 * var(--lift)))}
+#mj .at.hand{bottom:64px}
+#mj [inert]{height:100%;pointer-events:none}
+#mj .actionNote{position:absolute;top:112px;left:70px;color:#ffde94;max-width:390px;font-size:23px}
+#mj .resumeNote{width:390px;text-align:left;font-size:23px;color:#ffde94}
+#mj .hand .tile.match,#mj .river .tile.match{background:#ffdb7d}
+#mj .river .tile.recent{outline:4px solid #ffbc42;transform:none;box-shadow:0 0 17px #ffb944;background:#fff3b3}
+#mj .standings{margin:24px auto;width:850px}
+#mj .rank{padding:15px;display:flex;gap:36px;justify-content:space-between;align-items:center;border-bottom:1px solid #98c49855}
+#mj .rank:first-child{background:#ffd99021;color:#ffe397;border-radius:22px}
+#mj .rank .portrait{width:90px;height:90px}
+#mj .rank strong{width:150px}
+/* 透明觸控區只延伸到按鈕間的空白，按鈕本身不移位。 */
+@media (any-pointer:coarse){
+ #mj button[data-do]:not(.rotate,.card,[data-do=explain]){position:relative}
+ #mj button[data-do]:not(.rotate,.card,[data-do=explain])::before{content:"";position:absolute;inset:-8px -3px}
+ #mj .board button[data-do]:not([data-do=explain])::before{inset:-22px -5px}
+ /* 操作列的間隔各分一半。下方留給抬起的手牌，右上方留給教學詳解。 */
+ #mj .board :is(.actions,.handTools) button[data-do]::before{inset:-37px -9px -22px}
+ /* 詳解按鈕涵蓋整塊教學面板。面板高度會隨文字改變，優先於下方按鈕的透明延伸區。 */
+ #mj .board .lesson{z-index:1}
+ #mj .board .lesson button[data-do]::before{content:"";position:absolute;inset:0}
+ #mj .board:has(.lesson) .actions button[data-do]::before{top:-24px}
+ /* 剛摸進來的牌與前一張距離較寬，兩側平分這段空白。 */
+ #mj .hand .tile[data-do].drawn:before{left:-20px}
+ #mj .hand .tile[data-do]:has(+ .drawn):before{right:-20px}
+ #mj button[data-do]:enabled:active{transform:none}
+}
+</style>
+<div id="mj"></div>
+<script src="/app.js"></script></body></html>

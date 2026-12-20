@@ -10,6 +10,7 @@ const labels={
 const lang=navigator.language.split("-")[0],t=(labels[lang]||labels.en).split("|");
 document.documentElement.lang=lang==="zh"?"zh-TW":labels[lang]?lang:"en";
 document.title=$("h1").textContent=t[0];
+$("#inputs h2").textContent=({zh:"參數設定",ja:"構成設定",ko:"구성 설정"})[lang]||"Configuration";
 $("#reset").textContent=t[1];$("#copy").textContent=t[14];$("#hint").textContent=t[13];
 document.querySelectorAll("label span").forEach((s,i)=>s.textContent=t[2+i]);
 document.querySelectorAll("#legend span").forEach((s,i)=>s.textContent=t[7+i]);
@@ -44,6 +45,14 @@ const groupLabels={
 };
 const g=groupLabels[lang]||groupLabels.en;
 parity.setAttribute("aria-label","RAID 50 / 60 · "+g[0]);
+const planning={
+ zh:["目標可用容量","已達標","尚缺","最少增購","顆","全組鏡像無法增加容量","超過 128 顆上限","目標須為正數，最多 12 位整數、3 位小數。","以最小參與碟的容量增購，維持預留碟數和分組數。"],
+ en:["Usable target","Met","Shortfall","Minimum to add","drives","Mirroring cannot add capacity","Exceeds 128 drives","Enter a positive target with up to 12 whole and 3 decimal digits.","Add drives the size of the smallest member. Keep the spare and group counts fixed."],
+ ja:["目標実効容量","達成","不足","最少追加","台","全台ミラーでは拡張不可","128 台を超過","目標は整数部12桁、小数部3桁以内の正の数です。","最小の使用ディスクと同じ容量で追加し、予備台数とグループ数を維持します。"],
+ ko:["목표 가용 용량","충족","부족","최소 추가","개","전체 미러링은 확장 불가","128개 초과","목표는 정수 12자리, 소수 3자리 이내의 양수입니다.","가장 작은 디스크 크기로 추가하며 예비 디스크 및 그룹 수는 유지합니다."]
+};
+const plan=planning[lang]||planning.en,target=$("#target");
+$("#goalTitle").textContent=plan[0];
 let report="",preferred=0;
 function parityOptions(active){
  const options=[new Option("RAID 50 / 60 · "+g[2],"0")];
@@ -62,7 +71,7 @@ function refresh(){
  groups.querySelectorAll("output").forEach(el=>el.textContent=u);
  $("#add").disabled=groups.children.length>=15;
  $("#legend .unused").hidden=$("#allocation").hidden=!mixed;
- $("#inputs label:nth-child(3) span").textContent=mixed?m[6]:t[4];
+ drives.closest("label").querySelector("span").textContent=mixed?m[6]:t[4];
  $("#hint").textContent=mixed?m[4]+" "+t[13].slice(t[13].indexOf("RAID 1")):t[13];
  let n=0,active=0,disk=null,raw=0n,reserved=0n,error="";
  const table=[],sizes=[];
@@ -84,6 +93,16 @@ function refresh(){
   }
  });
  const count=parityOptions(error?0:active);
+ $("#goalUnit").textContent=u;
+ const text=target.value.trim();
+ let goal=0n;
+ if(text){
+  const [whole,part=""]=text.split(".");
+  if(/^\d{1,12}(\.\d{1,3})?$/.test(text))goal=BigInt(whole+part.padEnd(3,"0"));
+  if(!goal)error=plan[7];
+  else $("#hint").textContent+=" "+plan[8];
+ }
+ target.setAttribute("aria-invalid",String(!!text&&!goal));
  report="";$("#rows").replaceChildren();$("#fallback").hidden=true;
  $("#panel").hidden=$("#copy").disabled=!!error;
  $("#status").textContent=error;
@@ -95,7 +114,8 @@ function refresh(){
  const cap=count=>fixed(disk*BigInt(count));
  $("#total strong").textContent=t[6]+" "+fixed(raw)+" "+u+" · "+t[18]+" "+active;
  if(count)table.push(["RAID 50 / 60",g[0],count,g[1],active/count]);
- table.push(["RAID",t[7]+" ("+u+")",t[7]+" (TiB)",t[8]+" ("+u+")",t[9]+" ("+u+")",...(mixed?[m[2]+" ("+u+")"]:[])]);
+ if(goal)table.push([plan[0],fixed(goal),u]);
+ table.push(["RAID",t[7]+" ("+u+")",t[7]+" (TiB)",t[8]+" ("+u+")",t[9]+" ("+u+")",...(mixed?[m[2]+" ("+u+")"]:[]),...(goal?[plan[2]+" ("+u+")",plan[3]]:[])]);
  const layouts=[[0,active],[1,1],[5,active>=3?active-1:0,10],[6,active>=4?active-2:0,11],[10,active>=4&&active%2===0?active/2:0,12]];
  if(count)layouts.push([50,active-count],[60,active/count>=4?active-2*count:0]);
  for(const [level,data,reason] of layouts){
@@ -111,15 +131,29 @@ function refresh(){
    bar.title=label+" "+fixed(amount)+" "+u;track.append(bar);
   }
   const note=document.createElement("small");
-  value.textContent=cap(data)+" "+u;
+  value.className="amount";value.textContent=cap(data)+" "+u;
   note.textContent=(u==="TiB"?"":tib+" TiB · ")+Number((disk*BigInt(data)*1000n+raw/2n)/raw)/10+"%";
   value.append(note);row.append(track,value);
-  table.push([level,cap(data),tib,cap(active-data),fixed(reserved),...(mixed?[fixed(unused)]:[])]);
+  const line=[level,cap(data),tib,cap(active-data),fixed(reserved),...(mixed?[fixed(unused)]:[])];
+  if(goal){
+   const gap=goal>disk*BigInt(data)?goal-disk*BigInt(data):0n;
+   const batch=level===10?2n:level===50||level===60?BigInt(count):1n;
+   const gain=level===10?disk:disk*batch;
+   const extra=(gap+gain-1n)/gain*batch;
+   const reason=!gap?"":level===1?plan[5]:extra+BigInt(n)>128n?plan[6]:"";
+   const detail=document.createElement("div"),badge=document.createElement("b");
+   detail.className=gap?"plan":"plan met";
+   badge.textContent=gap?plan[2]+" "+fixed(gap)+" "+u:plan[1];
+   detail.append(badge);
+   if(gap)detail.append(reason||plan[3]+" "+extra+" "+(lang==="en"&&extra===1n?"drive":plan[4]));
+   row.append(detail);line.push(fixed(gap),reason||String(extra));
+  }
+  table.push(line);
  }
  report=table.map(line=>line.join("\t")).join("\n");
 }
 $("#inputs").oninput=refresh;unit.onchange=refresh;
-$("#reset").onclick=()=>{preferred=0;groups.replaceChildren();size.value="4";unit.value="TB";drives.value="5";spares.value="1";refresh()};
+$("#reset").onclick=()=>{preferred=0;target.value="";groups.replaceChildren();size.value="4";unit.value="TB";drives.value="5";spares.value="1";refresh()};
 $("#copy").onclick=async()=>{
  const text=report,host=window.webkit?.messageHandlers?.documentEditor;
  if(!text)return;

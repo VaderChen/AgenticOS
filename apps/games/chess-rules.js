@@ -8,8 +8,8 @@ function adjacent(index, size) {
     if (index + size < size * size) cells.push(index + size);
     return cells;
 }
-function group(board, start, size) {
-    const stones = [start], seen = new Set(stones), liberties = new Set();
+function group(board, start, size, liberties = new Set()) {
+    const stones = [start], seen = new Set(stones);
     const side = board[start];
     for (const stone of stones) for (const point of adjacent(stone, size)) {
         if (!board[point]) liberties.add(point);
@@ -74,18 +74,63 @@ function alignment(board, at, side, size) {
     }
     return { best, score };
 }
-function choices(board, history, game, side, size, passes) {
+// 同一輪評分的盤面不變。相鄰棋群只走訪一次，提子時仍由正式規則算出新盤面。
+function goEvaluator(board, history, side, size) {
+    const groups = new Array(board.length), key = board.join("");
+    const seen = new Uint16Array(board.length), allies = [];
+    return at => {
+        const neighbors = adjacent(at,size);
+        const eye = neighbors.every(index => board[index] === side);
+        let liberties = 0, stones = 1;
+        allies.length = 0;
+        for (const index of neighbors) {
+            if (!board[index]) {
+                seen[index] = at+1;
+                liberties++;
+                continue;
+            }
+            let chain = groups[index];
+            if (!chain) {
+                const empty = new Set();
+                const members = group(board,index,size,empty).stones;
+                chain = {empty,count:members.length};
+                for (const member of members) groups[member] = chain;
+            }
+            if (board[index] !== side) {
+                if (chain.empty.size !== 1) continue;
+                const move = goMove(board,history,at,side,size);
+                return move && {captured:move.captured, liberties:move.own.liberties,
+                                stones:move.own.stones.length, eye};
+            }
+            if (!allies.includes(chain)) allies.push(chain);
+        }
+        // 計分最多只看六口氣。相連的己方棋群可能共用氣，落子處不再是氣。
+        for (const chain of allies) {
+            stones += chain.count;
+            for (const point of chain.empty) {
+                if (liberties >= 6) break;
+                if (point === at || seen[point] === at+1) continue;
+                seen[point] = at+1;
+                liberties++;
+            }
+        }
+        if (!liberties || history.has(key.slice(0,at)+side+key.slice(at+1))) return null;
+        return {captured:0, liberties, stones, eye};
+    };
+}
+function* rankMoves(board, history, game, side, size, passes) {
+    const evaluate = game === "go" ? goEvaluator(board,history,side,size) : null;
     const ranked = [], middle = (size - 1) / 2;
     for (let at = 0; at < board.length; at++) {
+        if (at && at % 8 === 0) yield;
         if (board[at]) continue;
         const x = at % size, y = Math.floor(at / size);
         let score = (size - Math.abs(x-middle) - Math.abs(y-middle)) / size;
         if (game === "go") {
-            const play = goMove(board,history,at,side,size);
+            const play = evaluate(at);
             if (!play) continue;
-            const eye = adjacent(at,size).every((index) => board[index] === side);
-            score += play.captured * 24 + Math.min(play.own.liberties,6)
-                - (eye ? 45 : 0) - (play.own.liberties === 1 ? play.own.stones.length * 9 : 0);
+            score += play.captured * 24 + Math.min(play.liberties,6)
+                - (play.eye ? 45 : 0) - (play.liberties === 1 ? play.stones * 9 : 0);
         } else {
             const own = alignment(board,at,side,size), rival = alignment(board,at,opponents(side),size);
             score += own.best >= 5 ? 40000 : rival.best >= 5 ? 20000 : own.score + rival.score * .9;
@@ -98,6 +143,13 @@ function choices(board, history, game, side, size, passes) {
         ranked.push({ at: -1, score: leading ? 10 : -10 });
     }
     return ranked.sort((a,b) => b.score - a.score || a.at - b.at);
+}
+
+function choices(...args) {
+    const moves = rankMoves(...args);
+    let state;
+    do { state = moves.next(); } while (!state.done);
+    return state.value;
 }
 
 function notation(at,n) {

@@ -9,6 +9,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Userland"))
 from native_memory import memory_regions
 from unicorn import (Uc, UcError, UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_READ, UC_PROT_WRITE,
+                     UC_CTL_CONTEXT_MODE, UC_CTL_CONTEXT_MEMORY, UC_CTL_IO_WRITE, UC_ERR_MAP,
                      UC_ERR_READ_UNMAPPED, UC_ERR_WRITE_PROT)
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1
 
@@ -51,6 +52,88 @@ def check_dispatch(order, pages):
         access(address, error=UC_ERR_READ_UNMAPPED)
         uc.mem_map(address, 4096)
         assert access(address) == 0
+
+
+def check_remap(count):
+    """反覆回收不等長區段，核對新舊映射的首尾及借用頁面。"""
+    engine = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    page = 4096
+    writable = UC_PROT_READ | UC_PROT_WRITE
+    rng = random.Random(42)
+    slots = [0x100000000 + i * 128 * page for i in range(count)]
+    rng.shuffle(slots)
+    live = {}
+
+    def allocate(address, turn):
+        # 大小跨過引擎的 64 頁對齊邊界，並混合兩種記憶體所有權。
+        size = page * (65 if rng.randrange(32) == 0 else rng.randrange(1, 7))
+        backing = None
+        if rng.randrange(2):
+            backing = ctypes.create_string_buffer(size)
+            engine.mem_map_ptr(address, size, writable, ctypes.addressof(backing))
+        else:
+            engine.mem_map(address, size, writable)
+        tag = (address + turn).to_bytes(8, "little")
+        assert engine.mem_read(address, 8) == bytes(8)
+        assert engine.mem_read(address + size - 8, 8) == bytes(8)
+        engine.mem_write(address, tag)
+        engine.mem_write(address + size - 8, tag[::-1])
+        live[address] = size, tag, backing
+
+    for address in slots:
+        allocate(address, 0)
+    elapsed = 0
+    for turn in range(1, 5):
+        batch = slots[(turn - 1)::4]
+        start = time.thread_time_ns()
+        for address in batch:
+            engine.mem_unmap(address, live[address][0])
+            del live[address]
+        for address in reversed(batch):
+            allocate(address, turn)
+        elapsed += time.thread_time_ns() - start
+        assert len(memory_regions(engine)) == count
+        for address, (size, tag, backing) in live.items():
+            assert engine.mem_read(address, 8) == tag
+            assert engine.mem_read(address + size - 8, 8) == tag[::-1]
+            if backing is not None:
+                assert backing[:8] == tag and backing[-8:] == tag[::-1]
+    print("分批重建映射", count, "區段 CPU 時間", elapsed, "ns")
+
+
+def check_snapshot():
+    """快照後同時改寫舊頁、增加新區段，還原後不可留有失效的映射。"""
+    engine = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    engine.ctl(UC_CTL_CONTEXT_MODE, UC_CTL_IO_WRITE, ctypes.c_int(UC_CTL_CONTEXT_MEMORY))
+    base, extra = 0x300000, 0x600000
+    engine.mem_map(base, 0x3000, UC_PROT_READ | UC_PROT_WRITE)
+    original = list(engine.mem_regions())
+    backing = ctypes.create_string_buffer(4096)
+    for turn in range(4):
+        saved = bytes([turn])
+        engine.mem_write(base + 4096, saved)
+        snapshot = engine.context_save()
+        engine.mem_write(base + 4096, b"X")
+        assert memory_regions(engine) == original
+        try:
+            engine.mem_map(base + 4096, 4096)
+        except UcError as error:
+            assert error.errno == UC_ERR_MAP
+        else:
+            raise AssertionError("快照內允許重疊映射")
+        if turn & 1:
+            engine.mem_unmap(base, 0x3000)
+            assert not memory_regions(engine)
+            engine.mem_map(base, 0x3000)
+        if turn & 2:
+            engine.mem_map_ptr(extra, 4096, UC_PROT_READ, ctypes.addressof(backing))
+        else:
+            engine.mem_map(extra, 0x5000)
+            if turn == 1:
+                engine.mem_unmap(extra, 0x5000)
+        engine.context_restore(snapshot)
+        assert memory_regions(engine) == original
+        assert engine.mem_read(base + 4096, 1) == saved
 
 
 def check_close():
@@ -119,6 +202,9 @@ def main():
     check_dispatch("遞減", pages[::-1])
     random.Random(42).shuffle(pages)
     check_dispatch("混合", pages)
+    for count in (128, 512, 1024):
+        check_remap(count)
+    check_snapshot()
     check_close()
     print("AOS_MEMORY_REGIONS_PASS")
 

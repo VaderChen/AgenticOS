@@ -1,4 +1,5 @@
 use super::{hex, label, rename_undo, validate_batch_names, write_batch};
+use chrono::{DateTime, Datelike, Local};
 use rustix::{
     fs::{self, AtFlags, FileType, RenameFlags, Stat},
     io::Errno,
@@ -13,6 +14,12 @@ use std::{
 };
 
 enum Rule<'a> {
+    Date {
+        created: bool,
+        pattern: &'static str,
+        separator: &'a [u8],
+        before: bool,
+    },
     Extension(&'a [u8]),
     StripPrefix(&'a [u8]),
     StripSuffix(&'a [u8]),
@@ -41,10 +48,37 @@ impl<'a> Rule<'a> {
             return Err(invalid());
         };
         let first = fragment(first)?;
+        let before = |position: &OsStr| match position.to_str() {
+            Some("before") => Ok(true),
+            Some("after") => Ok(false),
+            _ => Err(invalid()),
+        };
         if first.is_empty() && kind != "number" && kind != "number-with" && kind != "extension" {
             return Err(invalid());
         }
         match (kind.to_str(), rest) {
+            (Some("date"), [format, position, separator, names @ ..]) => {
+                let created = match first {
+                    b"modified" => false,
+                    b"created" => true,
+                    _ => return Err(invalid()),
+                };
+                let pattern = match format.to_str() {
+                    Some("iso") => "%Y-%m-%d",
+                    Some("compact") => "%Y%m%d",
+                    Some("datetime") => "%Y-%m-%d_%H%M%S",
+                    _ => return Err(invalid()),
+                };
+                Ok((
+                    Self::Date {
+                        created,
+                        pattern,
+                        separator: fragment(separator)?,
+                        before: before(position)?,
+                    },
+                    names,
+                ))
+            }
             (Some("extension"), _) => {
                 let ext = first.strip_prefix(b".").unwrap_or(first);
                 if (!first.is_empty() && ext.is_empty())
@@ -75,18 +109,13 @@ impl<'a> Rule<'a> {
                     .to_str()
                     .filter(|n| n.len() <= 10 && n.bytes().all(|digit| digit.is_ascii_digit()))
                     .ok_or_else(invalid)?;
-                let before = match position.to_str() {
-                    Some("before") => true,
-                    Some("after") => false,
-                    _ => return Err(invalid()),
-                };
                 Ok((
                     Self::Number {
                         base: first,
                         separator,
                         start: start.parse().map_err(|_| invalid())?,
                         digits: start.len(),
-                        before,
+                        before: before(position)?,
                     },
                     names,
                 ))
@@ -95,21 +124,88 @@ impl<'a> Rule<'a> {
         }
     }
 
-    fn name(&self, old: &OsStr, kind: FileType, index: usize) -> Option<OsString> {
+    fn name(
+        &self,
+        dir: &impl std::os::fd::AsFd,
+        old: &OsStr,
+        stat: &Stat,
+        index: usize,
+    ) -> Result<OsString, State> {
+        let kind = FileType::from_raw_mode(stat.st_mode);
         let path = Path::new(old);
         let stem = if kind == FileType::Directory {
             old
         } else {
-            path.file_stem()?
+            path.file_stem().ok_or(State::Invalid)?
         }
         .as_bytes();
         let mut tail = &old.as_bytes()[stem.len()..];
         let mut name = Vec::with_capacity(old.len());
         match *self {
+            Self::Date {
+                created,
+                pattern,
+                separator,
+                before,
+            } => {
+                if kind != FileType::RegularFile {
+                    return Ok(old.to_owned());
+                }
+                let seconds = if created {
+                    // 釘住同一個檔案查詢出生時間，不跟隨連結，也不以狀態變動時間替代。
+                    let fd = fs::openat(
+                        dir,
+                        old,
+                        fs::OFlags::PATH | fs::OFlags::NOFOLLOW,
+                        fs::Mode::empty(),
+                    )
+                    .map_err(|_| State::DateUnavailable)?;
+                    let pinned = fs::fstat(&fd).map_err(|_| State::DateUnavailable)?;
+                    if pinned.st_dev != stat.st_dev || pinned.st_ino != stat.st_ino {
+                        return Err(State::DateUnavailable);
+                    }
+                    super::creation_time(fd)
+                        .ok()
+                        .flatten()
+                        .ok_or(State::DateUnavailable)?
+                        .0
+                } else {
+                    stat.st_mtime
+                };
+                let utc = DateTime::from_timestamp(seconds, 0).ok_or(State::DateUnavailable)?;
+                let local = utc
+                    .naive_utc()
+                    .checked_add_offset(*utc.with_timezone(&Local).offset())
+                    .filter(|date| (1..=9999).contains(&date.year()))
+                    .ok_or(State::DateUnavailable)?;
+                let stamp = local.format(pattern).to_string();
+                let stamp = stamp.as_bytes();
+                // 只略過指定位置已含完整日期和分隔符號的檔案，方便重複整理同一批。
+                let (left, right) = if before {
+                    if stem
+                        .strip_prefix(stamp)
+                        .is_some_and(|s| s.starts_with(separator))
+                    {
+                        return Ok(old.to_owned());
+                    }
+                    (stamp, stem)
+                } else {
+                    if stem
+                        .strip_suffix(stamp)
+                        .is_some_and(|s| s.ends_with(separator))
+                    {
+                        return Ok(old.to_owned());
+                    }
+                    (stem, stamp)
+                };
+                name.extend_from_slice(left);
+                name.extend_from_slice(separator);
+                name.extend_from_slice(right);
+            }
             Self::Extension(ext) => {
                 // 僅變更一般檔案的最後一段，保留目錄、連結和單一點檔名的主體。
                 if kind != FileType::RegularFile {
-                    return Some(old.to_owned());
+                    return Ok(old.to_owned());
                 }
                 tail = &[];
                 name.extend_from_slice(stem);
@@ -118,8 +214,12 @@ impl<'a> Rule<'a> {
                     name.extend_from_slice(ext);
                 }
             }
-            Self::StripPrefix(text) => name.extend_from_slice(stem.strip_prefix(text).unwrap_or(stem)),
-            Self::StripSuffix(text) => name.extend_from_slice(stem.strip_suffix(text).unwrap_or(stem)),
+            Self::StripPrefix(text) => {
+                name.extend_from_slice(stem.strip_prefix(text).unwrap_or(stem))
+            }
+            Self::StripSuffix(text) => {
+                name.extend_from_slice(stem.strip_suffix(text).unwrap_or(stem))
+            }
             Self::Prefix(text) => {
                 name.extend_from_slice(text);
                 name.extend_from_slice(stem);
@@ -134,7 +234,7 @@ impl<'a> Rule<'a> {
                     name.extend_from_slice(&left[..offset]);
                     name.extend_from_slice(replacement);
                     if name.len() > 255 {
-                        return None;
+                        return Err(State::Invalid);
                     }
                     left = &left[offset + find.len()..];
                 }
@@ -162,10 +262,13 @@ impl<'a> Rule<'a> {
             }
         }
         if name.is_empty() || name.len() + tail.len() > 255 {
-            return None;
+            return Err(State::Invalid);
         }
         name.extend_from_slice(tail);
-        (!matches!(name.as_slice(), b"." | b"..")).then(|| OsString::from_vec(name))
+        if matches!(name.as_slice(), b"." | b"..") {
+            return Err(State::Invalid);
+        }
+        Ok(OsString::from_vec(name))
     }
 }
 
@@ -176,6 +279,7 @@ enum State {
     Conflict,
     Invalid,
     Missing,
+    DateUnavailable,
 }
 
 impl State {
@@ -186,6 +290,7 @@ impl State {
             Self::Conflict => "c",
             Self::Invalid => "i",
             Self::Missing => "m",
+            Self::DateUnavailable => "d",
         }
     }
     fn description(self) -> &'static str {
@@ -195,6 +300,7 @@ impl State {
             Self::Conflict => "名稱已被占用",
             Self::Invalid => "名稱無效",
             Self::Missing => "來源已移除",
+            Self::DateUnavailable => "無法取得日期",
         }
     }
     fn blocked(self) -> bool {
@@ -235,9 +341,15 @@ pub(super) fn run_json(dir: &Path, token: Option<&OsStr>, out: &mut impl Write) 
             names: Vec<String>,
         },
         #[serde(rename = "strip_prefix")]
-        StripPrefix { text: String, names: Vec<String> },
+        StripPrefix {
+            text: String,
+            names: Vec<String>,
+        },
         #[serde(rename = "strip_suffix")]
-        StripSuffix { text: String, names: Vec<String> },
+        StripSuffix {
+            text: String,
+            names: Vec<String>,
+        },
         Prefix {
             text: String,
             names: Vec<String>,
@@ -260,6 +372,14 @@ pub(super) fn run_json(dir: &Path, token: Option<&OsStr>, out: &mut impl Write) 
             position: String,
             names: Vec<String>,
         },
+        Date {
+            source: String,
+            format: String,
+            position: String,
+            #[serde(default = "default_separator")]
+            separator: String,
+            names: Vec<String>,
+        },
     }
 
     let mut data = Vec::new();
@@ -268,6 +388,16 @@ pub(super) fn run_json(dir: &Path, token: Option<&OsStr>, out: &mut impl Write) 
         return Err(ErrorKind::InvalidInput.into());
     }
     let (parts, names) = match serde_json::from_slice(&data)? {
+        Request::Date {
+            source,
+            format,
+            position,
+            separator,
+            names,
+        } => (
+            vec!["date".into(), source, format, position, separator],
+            names,
+        ),
         Request::Extension { text, names } => (vec!["extension".into(), text], names),
         Request::StripPrefix { text, names } => (vec!["strip_prefix".into(), text], names),
         Request::StripSuffix { text, names } => (vec!["strip_suffix".into(), text], names),
@@ -325,21 +455,21 @@ pub(super) fn run(
             Err(Errno::NOENT) => None,
             Err(error) => return Err(error.into()),
         };
-        let new = stat
+        let target = stat
             .as_ref()
-            .and_then(|stat| rule.name(old, FileType::from_raw_mode(stat.st_mode), index));
-        let state = match new.as_deref() {
-            Some(new) if new == old => State::Same,
-            Some(new) => {
+            .ok_or(State::Missing)
+            .and_then(|stat| rule.name(&fd, old, stat, index));
+        let state = match target.as_deref() {
+            Ok(new) if new == old => State::Same,
+            Ok(new) => {
                 *targets.entry(new.to_owned()).or_insert(0) += 1;
                 State::Change
             }
-            None if stat.is_none() => State::Missing,
-            None => State::Invalid,
+            Err(state) => *state,
         };
         plan.push(Change {
             old,
-            new,
+            new: target.ok(),
             stat,
             state,
         });
@@ -421,7 +551,12 @@ pub(super) fn run(
             }
             let expected = row.stat.as_ref().unwrap();
             let result = fs::statat(&fd, row.old, AtFlags::SYMLINK_NOFOLLOW).and_then(|current| {
-                if current.st_dev != expected.st_dev || current.st_ino != expected.st_ino {
+                if current.st_dev != expected.st_dev
+                    || current.st_ino != expected.st_ino
+                    || (matches!(rule, Rule::Date { created: false, .. })
+                        && (current.st_mtime, current.st_mtime_nsec)
+                            != (expected.st_mtime, expected.st_mtime_nsec))
+                {
                     return Err(Errno::STALE);
                 }
                 fs::renameat_with(
@@ -495,6 +630,7 @@ pub(super) fn run(
                     State::Conflict => "conflict",
                     State::Invalid => "invalid",
                     State::Missing => "missing",
+                    State::DateUnavailable => "date_unavailable",
                 };
                 serde_json::json!({
                     "old": row.old.to_str(),

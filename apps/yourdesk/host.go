@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -13,12 +14,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	"yourdesk/internal/clipboard"
 
 	"yourdesk/internal/deviceid"
-	"yourdesk/internal/eventqueue"
 	"yourdesk/internal/p2p"
 	"yourdesk/internal/rawkey"
 	"yourdesk/internal/security"
@@ -43,9 +45,114 @@ func (desktop desktopHost) write(kind, flags byte, x, y uint16) error {
 	return err
 }
 
+// 沿用桌面的 C 訊息。文字保留舊格式，PNG 使用系統的 base64，附件只帶檔名及內容。
+type clipPart struct {
+	header [sharePacketBytes]byte
+	name   string
+	data   []byte
+}
+
+// send 在返回前用完本段，不得保留 data。分段模式只需要一個編碼緩衝區。
+func publishClipboard(item clipboard.DesktopItem, chunks bool, send func(clipPart) error) error {
+	const block = 32 << 10
+	var kind byte
+	data := item.Data
+	size := len(data)
+	switch item.Kind {
+	case "text":
+		if !validClipboard(data) {
+			return errors.New("文字超出桌面剪貼簿限制")
+		}
+	case "image":
+		n := base64.StdEncoding.EncodedLen(len(data))
+		if n > 4*1024*1024-2048 {
+			// 較大圖片以原始 PNG 附件貼入，沿用桌面已有的附件與生圖處理。
+			if len(data) > 8<<20 {
+				return errors.New("PNG 超出 8 MiB 的對話附件限制")
+			}
+			item.Kind, item.Name = "files", "clipboard.png"
+			return publishClipboard(item, chunks, send)
+		}
+		if n == 0 {
+			return errors.New("圖片內容為空")
+		}
+		size = n
+		kind = 1
+	case "files":
+		if len(item.Name) == 0 || len(item.Name) > 230 || strings.ContainsAny(item.Name, "/\\\r\n\t\x00") || len(data) == 0 || len(data) > 8<<20 {
+			return errors.New("無效附件")
+		}
+		kind = 2
+	default:
+		return errors.New("不支援的剪貼簿格式")
+	}
+	if kind == 2 {
+		size += len(item.Name) + 1
+	}
+	part := clipPart{header: [8]byte{'C', kind}}
+	binary.LittleEndian.PutUint32(part.header[2:], uint32(size))
+	if kind == 2 {
+		part.name = item.Name + "\x00"
+	}
+	segmented := chunks && size > block
+	var encoded []byte
+	if kind == 1 {
+		capacity := size
+		if segmented {
+			capacity = block
+		}
+		encoded = make([]byte, capacity)
+		defer clear(encoded)
+	}
+	for len(data) > 0 {
+		take := len(data)
+		if segmented {
+			limit := block - len(part.name)
+			// 非末段必須正好對齊三位元組，避免在中間插入補齊字元。
+			if kind == 1 {
+				limit = base64.StdEncoding.DecodedLen(block)
+			}
+			take = min(take, limit)
+		}
+		part.data = data[:take]
+		if kind == 1 {
+			part.data = encoded[:base64.StdEncoding.EncodedLen(take)]
+			base64.StdEncoding.Encode(part.data, data[:take])
+		}
+		if segmented {
+			binary.LittleEndian.PutUint16(part.header[6:], uint16(len(part.data)+len(part.name)))
+		}
+		if err := send(part); err != nil {
+			return err
+		}
+		data = data[take:]
+		part.name = ""
+	}
+	return nil
+}
+func (desktop desktopHost) publish(part clipPart) error {
+	if _, err := desktop.output.Write(part.header[:]); err != nil {
+		return err
+	}
+	if part.name != "" {
+		if _, err := io.WriteString(desktop.output, part.name); err != nil {
+			return err
+		}
+	}
+	_, err := desktop.output.Write(part.data)
+	return err
+}
+
+// 影像通道不重傳，最後一個差分遺失時也未必有後續序號讓接收端察覺。
+const snapshotInterval = 5 * time.Second
+
 type hostStream struct {
+	nextSnapshot      time.Time
+	native            *clipboard.Desktop
+	modern            bool
 	caps              uint32
 	clip, desktopClip bool
+	clipChunks        bool
 
 	encoder       videoEncoder
 	lastEncoder   byte
@@ -375,6 +482,22 @@ func (stream *hostStream) sendVideoFrame(peer *p2p.Peer) (bool, error) {
 }
 
 func (stream *hostStream) capture(desktop desktopHost, peer *p2p.Peer, full bool) (bool, error) {
+	// 參考幀可沿用底圖，但定期校正必須重讀桌面，否則會反覆編碼同一張舊圖。
+	now := time.Now()
+	fresh := !stream.nextSnapshot.IsZero() && !now.Before(stream.nextSnapshot)
+	before := stream.sequence
+	retry, err := stream.captureFrame(desktop, peer, full || fresh, fresh)
+	if err == nil && !retry && stream.sequence != before {
+		if stream.nextSnapshot.IsZero() {
+			// 第一張常以 JPEG 送出。協商完成後再送一次完整畫面供解碼器起始。
+			stream.nextSnapshot = time.Now().Add(time.Second)
+		} else if fresh {
+			stream.nextSnapshot = time.Now().Add(snapshotInterval)
+		}
+	}
+	return retry, err
+}
+func (stream *hostStream) captureFrame(desktop desktopHost, peer *p2p.Peer, full, fresh bool) (bool, error) {
 	var request [sharePacketBytes]byte
 	request[0], request[1], request[3] = 'F', 1, stream.lastEncoder
 	// 先透過擷取標頭探測本機桌面，舊版會忽略保留欄位。
@@ -393,7 +516,7 @@ func (stream *hostStream) capture(desktop desktopHost, peer *p2p.Peer, full bool
 	// 關鍵幀重建的是遠端解碼器的參考畫面。只要本地仍有完整底圖，
 	// 先套用最新變動即可，不必同步讀回整張掃描緩衝區。
 	reuse := video && request[1] == 1
-	if full && !reuse {
+	if fresh || (full && !reuse) {
 		request[2] = 1
 	}
 	if _, err := desktop.output.Write(request[:]); err != nil {
@@ -405,6 +528,7 @@ func (stream *hostStream) capture(desktop desktopHost, peer *p2p.Peer, full bool
 	}
 	if request[6] == 2 {
 		stream.desktopClip = header[7] == 128
+		stream.clipChunks = stream.desktopClip && header[6]&1 != 0
 	}
 	if n := frameWord(header[:], 6); request[6] == 1 && n > 0 {
 		data, err := readClipboard(desktop.input, uint32(n))
@@ -412,7 +536,9 @@ func (stream *hostStream) capture(desktop desktopHost, peer *p2p.Peer, full bool
 			return false, err
 		}
 		if validClipboard(data) {
-			if err := peer.SendControl(p2p.Control{Type: "clipboard-text", Clipboard: data}); err != nil {
+			if stream.modern {
+				stream.native.Local(clipboard.DesktopItem{Kind: "text", Data: data})
+			} else if err := peer.SendControl(p2p.Control{Type: "clipboard-text", Clipboard: data}); err != nil {
 				return false, err
 			}
 		}
@@ -507,21 +633,69 @@ func (p *capturePacer) wake(now time.Time) (time.Duration, bool) {
 func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Client, waitForViewer bool) error {
 	view, cancel := context.WithCancel(ctx)
 	defer cancel()
-	queue := eventqueue.New(256, p2p.CanCoalesceMoves)
 	commands := make(chan p2p.Control)
-	go func() {
-		for {
-			event, ok := queue.Pop(view.Done())
-			if !ok {
-				return
-			}
+	var native clipboard.Desktop
+	syncer := clipboard.New()
+	type publication struct {
+		part   clipPart
+		result chan error
+	}
+	publish := make(chan publication)
+	var clipMu sync.Mutex
+	var chunks atomic.Bool
+	deliver := func(item clipboard.DesktopItem) error {
+		clipMu.Lock()
+		defer clipMu.Unlock()
+		return publishClipboard(item, chunks.Load(), func(part clipPart) error {
+			result := make(chan error, 1)
 			select {
-			case commands <- event:
+			case publish <- publication{part, result}:
 			case <-view.Done():
+				return view.Err()
+			}
+			return <-result
+		})
+	}
+	// 原生 Peer 已將輸入交給有界的有序工作者。不要再排第二條佇列，
+	// 否則鍵鼠積壓對 ControlBusy 不可見，也可能提前取消整條連線。
+	var ctrl, shift, alt bool
+	var resetModifiers atomic.Bool
+	forward := func(event p2p.Control) {
+		if resetModifiers.Swap(false) {
+			ctrl, shift, alt = false, false, false
+		}
+		// 依原生鍵盤順序等待附件，擷取與 WebRTC 接收仍可繼續。
+		var scan uint16
+		down := event.Down
+		if event.Type == "raw-key" && event.RawKey != nil {
+			scan = rawScan(*event.RawKey)
+			mods := rawkey.TargetModifiers(*event.RawKey, "windows")
+			ctrl, shift, alt, down = mods&2 != 0, mods&1 != 0, mods&12 != 0, event.RawKey.Down
+		} else if event.Type == "key" {
+			scan = localScan(rawkey.LegacyKey(event.Platform, "windows", event.Key, event.DisableMapping))
+			if scan == 29 || scan == 97 {
+				ctrl = down
+			}
+			if scan == 56 || scan == 100 || scan == 125 || scan == 126 {
+				alt = down
+			}
+			if scan == 42 || scan == 54 {
+				shift = down
+			}
+		} else if event.Type == "raw-key-reset" {
+			ctrl, shift, alt = false, false, false
+		}
+		if down && !alt && ((ctrl && scan == 47) || (!ctrl && shift && scan == 110)) {
+			if err := native.PasteFile(); err != nil {
 				return
 			}
 		}
-	}()
+		select {
+		case commands <- event:
+		case <-view.Done():
+			return
+		}
+	}
 	// 訊號模式需等待使用者輸入 ID，直連則已經有人連入。
 	var setup context.Context
 	var stopSetup context.CancelFunc
@@ -545,26 +719,21 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 					gop = 10
 				}
 			}
-			if bytes.IndexByte(event.Codecs, 2) >= 0 {
+			// 優先選擇雙端有硬體支援的格式，舊版未公告硬解能力時沿用原順序。
+			h264Hardware := bytes.IndexByte(event.Codecs, 1) >= 0 && bytes.IndexByte(event.HardwareDecodeCodecs, 1) >= 0
+			hevcHardware := bytes.IndexByte(event.HardwareDecodeCodecs, 2) >= 0
+			if bytes.IndexByte(event.Codecs, 2) >= 0 && (!h264Hardware || hevcHardware) {
 				gop |= 256
 			}
 			if bytes.IndexByte(event.Codecs, 1) >= 0 {
 				gop |= 512
 			}
 			negotiated.Store(gop)
-		case "raw-key-reset":
-			queue.Reset(event)
-		case "move", "button", "wheel", "key", "raw-key", "clipboard-text":
+		case "raw-key-reset", "move", "button", "wheel", "key", "raw-key", "clipboard-text":
 			if event.Type == "clipboard-text" && (!clipRemote.Load() || !validClipboard(event.Clipboard)) {
 				return
 			}
-			limit := 0
-			if event.Type == "move" {
-				limit = 64
-			}
-			if !queue.Push(event, limit) && event.Type != "move" {
-				cancel()
-			}
+			forward(event)
 		}
 	})
 	if err != nil {
@@ -578,8 +747,15 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 		force.Store(true)
 		return map[string]bool{"requested": true}, nil
 	})
-	_ = peer.RegisterCommand("input.reset", func(context.Context) (any, error) {
-		queue.Reset(p2p.Control{Type: "raw-key-reset"})
+	_ = peer.RegisterCommand("input.reset", func(cmd context.Context) (any, error) {
+		resetModifiers.Store(true)
+		select {
+		case commands <- p2p.Control{Type: "raw-key-reset"}:
+		case <-cmd.Done():
+			return nil, cmd.Err()
+		case <-view.Done():
+			return nil, view.Err()
+		}
 		return map[string]bool{"requested": true}, nil
 	})
 	var announce, keyboardReady bool
@@ -590,6 +766,8 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 		}
 	}()
 	var stream hostStream
+	stream.native = &native
+	var started bool
 	defer stream.encoder.close()
 	var input hostInput
 	// 小區塊逐列更新，避免每一列都進行一次系統呼叫。
@@ -609,9 +787,15 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 			if !announce {
 				return nil
 			}
+		case req := <-publish:
+			err := desktop.publish(req.part)
+			req.result <- err
+			if err != nil {
+				return err
+			}
 		case command := <-commands:
 			if announce {
-				if command.Type == "clipboard-text" && !stream.desktopClip {
+				if command.Type == "clipboard-text" && (!stream.desktopClip || syncer.DesktopReady()) {
 					continue
 				}
 				if delay, ok := pace.wake(time.Now()); ok {
@@ -633,12 +817,20 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 				announce = true
 				connectLimit.Stop()
 			}
-			if stream.desktopClip && time.Since(hello) >= time.Second {
+			if stream.desktopClip && !started {
+				started = true
+				chunks.Store(stream.clipChunks)
+				done := make(chan struct{})
+				go func() { defer close(done); native.Run(view, syncer, peer, deliver) }()
+				defer func() { cancel(); <-done }()
+			}
+			stream.modern = syncer.DesktopReady()
+			if stream.desktopClip && !stream.modern && time.Since(hello) >= time.Second {
 				if peer.SendControl(p2p.Control{Type: "clipboard-capabilities"}) == nil {
 					hello = time.Now()
 				}
 			}
-			stream.clip = clipRemote.Load() && !hello.IsZero()
+			stream.clip = stream.modern || (clipRemote.Load() && !hello.IsZero())
 			if !keyboardReady {
 				keyboardReady = peer.SendControl(p2p.Control{Type: "keyboard-capabilities", Platform: "linux"}) == nil
 			}
@@ -648,6 +840,11 @@ func serveHost(ctx context.Context, desktop desktopHost, client *signaling.Clien
 				stream.encoder = videoEncoder{gop: caps & 255}
 				stream.encoder.hevc = caps&256 != 0
 				force.Store(true)
+			}
+			// 比照原生 hostsession，在控制事件塞車期間讓出擷取時間，最多等到上一幀後 100ms。
+			if delay := 100*time.Millisecond - time.Since(pace.last); delay > 0 && peer.ControlBusy() {
+				tick.Reset(delay)
+				continue
 			}
 			start, sequence := time.Now(), stream.sequence
 			need, err := stream.capture(desktop, peer, force.Swap(false))

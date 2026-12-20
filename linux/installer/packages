@@ -83,6 +83,9 @@ while read -r component version package_arch; do
       put linux/installer/bmc.openrc etc/init.d/agenticos-bmc 755
       put linux/installer/firewall.openrc etc/init.d/agenticos-firewall 755
       put linux/installer/agenticos-time.openrc etc/init.d/agenticos-time 755
+      put linux/matter/agenticos-matter.openrc etc/init.d/agenticos-matter 755
+      put linux/matter/enable opt/agenticos/matter/enable 755
+      for f in package.json package-lock.json service.mjs; do put "linux/matter/$f" "opt/agenticos/matter/$f" 644; done
       put linux/installer/local-ai usr/local/libexec/agenticos-local-ai 755
       put linux/installer/local-ai-server usr/local/libexec/agenticos-local-ai-server 755
       put linux/installer/local-ai-inkling-direct.jinja usr/local/libexec/local-ai-inkling-direct.jinja 644

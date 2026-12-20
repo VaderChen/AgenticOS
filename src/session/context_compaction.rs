@@ -234,7 +234,7 @@ impl Session {
             );
             model.set_deadline(None);
             model.clear_cancel();
-            let _ = model.take_input_usage();
+            let _ = crate::prompt_usage::RoundUsage::take(model);
             let _ = model.take_inference();
             result
         })();

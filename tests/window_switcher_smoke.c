@@ -1558,7 +1558,7 @@ static void verify_window_pair(void) {
   first->min_h = minimum;
 
   open_pair_picker(false);
-  assert(switcher.pair_axis == SPLIT_COLUMNS && switcher_selection() == WIN_TIME);
+  assert(switcher.partner == PARTNER_COLUMNS && switcher_selection() == WIN_TIME);
   key(KEY_1);
   assert(!windows_switcher_active());
   assert(first->placement == WINDOW_LEFT && second->placement == WINDOW_RIGHT);
@@ -1804,6 +1804,218 @@ static void verify_window_groups(void) {
   for (int i=0;i<4;i++) assert(windows[ids[i]].placement==expected[GROUP_GRID][i]);
   assert(window_focus()==WIN_TERMINAL);
   puts("八桌面背景三欄、四方向主窗、四格、焦點保留與整組拒絕通過。");
+}
+
+static void verify_layout_undo(void) {
+  draw(SPLIT_HEIGHT,NULL);
+  char reply[WINDOWS_REPLY_LIMIT];
+  const char *undo="undo-layout\tterminal";
+  window_open(WIN_TIME);
+  window_open(WIN_TERMINAL);
+  struct Window *a=&windows[WIN_TERMINAL], *b=&windows[WIN_TIME];
+  struct LayoutSlot first=layout_slot(a), second=layout_slot(b);
+  assert(!windows_can_undo_layout(WIN_TIME));
+  assert(windows_request("pair\trows\tterminal\tclock\t58",reply,sizeof reply) && reply[0]=='a');
+  assert(windows_can_undo_layout(WIN_TIME));
+  assert(window_set_pinned(WIN_TERMINAL,true));
+  int split=split_position(SPLIT_ROWS);
+  assert(!windows_request(undo,reply,20) && a->placement==WINDOW_TOP && b->placement==WINDOW_BOTTOM);
+  b->x++;
+  assert(!windows_can_undo_layout(WIN_TERMINAL));
+  assert(windows_request(undo,reply,sizeof reply) && !strcmp(reply,"E\thistory\n"));
+  b->x--;
+  int minimum=b->min_w;
+  b->min_w=second.w+1;
+  if (second.w<workspace.w) assert(!windows_can_undo_layout(WIN_TERMINAL));
+  b->min_w=minimum;
+  title_menu_shortcut();
+  for (int row=0;row<WINDOW_ACTION_UNDO;++row) key(KEY_DOWN);
+  draw(SPLIT_HEIGHT,getenv("AOS_LAYOUT_MENU"));
+  key(KEY_ENTER);
+  assert(same_slot(first,layout_slot(a)) && same_slot(second,layout_slot(b)));
+  assert(a->pinned && window_focus()==WIN_TERMINAL && !windows_can_undo_layout(WIN_TERMINAL));
+  assert(split!=split_position(SPLIT_ROWS));
+  const char *redo="redo-layout\tclock";
+  assert(windows_can_redo_layout(WIN_TIME) && windows_can_redo_layout(WIN_TERMINAL));
+  assert(windows_request("layout-history\tterminal",reply,sizeof reply));
+  assert(!strncmp(reply,"history\t1\t16\nundo\t0\t0\nredo\t1\t1\t",strlen("history\t1\t16\nundo\t0\t0\nredo\t1\t1\t")));
+  assert(strstr(reply,"clock") && strstr(reply,"terminal"));
+  assert(!windows_request(redo,reply,18) && same_slot(first,layout_slot(a)) && same_slot(second,layout_slot(b)));
+  b->y++;
+  assert(windows_request(redo,reply,sizeof reply) && !strcmp(reply,"E\thistory\n"));
+  assert(same_slot(first,layout_slot(a)));
+  b->y--;
+  title_menu_shortcut();
+  // 復原到最前端時，方向鍵會跳過已停用的「復原」。
+  for (int row=0;row<WINDOW_ACTION_REDO;++row) if (row!=WINDOW_ACTION_UNDO) key(KEY_DOWN);
+  draw(SPLIT_HEIGHT,getenv("AOS_REDO_MENU"));
+  key(KEY_ENTER);
+  assert(a->placement==WINDOW_TOP && b->placement==WINDOW_BOTTOM && split==split_position(SPLIT_ROWS));
+  assert(!windows_can_redo_layout(WIN_TIME) && windows_can_undo_layout(WIN_TIME));
+  arrange_key(KEY_Z);
+  arrange_key(KEY_Y);
+  assert(split==split_position(SPLIT_ROWS) && !windows_can_redo_layout(WIN_TIME));
+  arrange_key(KEY_Z);
+  on_key(KEY_LEFT_SHIFT,true);
+  arrange_key(KEY_Z);
+  on_key(KEY_LEFT_SHIFT,false);
+  assert(split==split_position(SPLIT_ROWS) && !windows_can_redo_layout(WIN_TIME));
+  arrange_key(KEY_Z);
+  assert(same_slot(first,layout_slot(a)) && same_slot(second,layout_slot(b)));
+  arrange_key(KEY_LEFT);
+  assert(!windows_can_redo_layout(WIN_TIME));
+  assert(a->placement==WINDOW_LEFT && windows_can_undo_layout(WIN_TERMINAL));
+  arrange_key(KEY_LEFT);
+  arrange_key(KEY_Z);
+  assert(same_slot(first,layout_slot(a)) && !windows_can_undo_layout(WIN_TERMINAL));
+  assert(windows_press(a->x+50,a->y+18,NULL));
+  assert(windows_move(first.x+64,first.y+27,true));
+  assert(!windows_can_undo_layout(WIN_TERMINAL));
+  assert(windows_move(first.x+64,first.y+27,false));
+  assert(!same_slot(first,layout_slot(a)));
+  arrange_key(KEY_Z);
+  assert(same_slot(first,layout_slot(a)));
+  windows_title_action(WIN_TERMINAL,WINDOW_ACTION_ZOOM);
+  assert(a->placement==WINDOW_MAXIMIZED);
+  arrange_key(KEY_Z);
+  assert(same_slot(first,layout_slot(a)));
+  // 共用分隔線必須連同未直接指定、已最小化的第三扇視窗一起復原。
+  window_open(WIN_TEXT_EDITOR);
+  assert(window_place(WIN_TEXT_EDITOR,WINDOW_TOP) && window_minimize(WIN_TEXT_EDITOR));
+  struct LayoutSlot third=layout_slot(&windows[WIN_TEXT_EDITOR]);
+  assert(windows_request("pair\trows\tterminal\tclock\t58",reply,sizeof reply) && reply[0]=='a');
+  assert(checked_layout_step(WIN_TERMINAL,false)->count==3);
+  assert(windows_desktop_create());
+  window_open(WIN_CALCULATOR);
+  assert(window_place(WIN_CALCULATOR,WINDOW_MAXIMIZED));
+  assert(windows_request(undo,reply,sizeof reply) && !strncmp(reply,"undo\t1\t3\n",9));
+  assert(same_slot(first,layout_slot(a)) && same_slot(second,layout_slot(b)));
+  assert(same_slot(third,layout_slot(&windows[WIN_TEXT_EDITOR])) && windows[WIN_TEXT_EDITOR].minimized);
+  assert(current_desktop==1 && window_focus()==WIN_CALCULATOR && windows_can_undo_layout(WIN_CALCULATOR));
+  assert(windows_request(redo,reply,sizeof reply) && !strncmp(reply,"redo\t1\t3\n",9));
+  assert(windows[WIN_TEXT_EDITOR].minimized && !same_slot(third,layout_slot(&windows[WIN_TEXT_EDITOR])));
+  assert(current_desktop==1 && window_focus()==WIN_CALCULATOR && windows_can_undo_layout(WIN_CALCULATOR));
+  assert(windows_request(undo,reply,sizeof reply) && same_slot(third,layout_slot(&windows[WIN_TEXT_EDITOR])));
+  arrange_key(KEY_Z);
+  assert(windows[WIN_CALCULATOR].placement==WINDOW_FLOATING);
+  assert(windows_desktop_switch(1));
+  assert(windows_request("pair\trows\tterminal\tclock",reply,sizeof reply) && reply[0]=='a');
+  assert(windows_can_undo_layout(WIN_TERMINAL));
+  window_close(WIN_TIME);
+  window_open(WIN_TIME);
+  assert(!windows_can_undo_layout(WIN_TERMINAL));
+  assert(windows_request("swap\tterminal\tclock",reply,sizeof reply) && reply[0]=='s');
+  assert(window_move_to_desktop(WIN_TIME,2) && !windows_can_undo_layout(WIN_TERMINAL));
+  assert(window_move_to_desktop(WIN_TIME,1) && !windows_can_undo_layout(WIN_TIME));
+  assert(windows_request("swap\tterminal\tclock",reply,sizeof reply) && reply[0]=='s');
+  assert(windows_can_undo_layout(WIN_TERMINAL));
+  windows_size(WIDTH+100,SPLIT_BODY);
+  assert(!windows_can_undo_layout(WIN_TERMINAL));
+  dock_position=DOCK_RIGHT;
+  draw_group_desktop();
+  assert(window_move_to_desktop(WIN_CALCULATOR,1));
+  enum WinId ids[]={WIN_TERMINAL,WIN_TIME,WIN_TEXT_EDITOR,WIN_CALCULATOR};
+  struct LayoutSnapshot before_grid;
+  layout_snapshot(0,&before_grid);
+  assert(windows_request("arrange\tgrid\tterminal,clock,text-editor,calculator",reply,sizeof reply) && reply[0]=='l');
+  assert(checked_layout_step(WIN_TIME,false)->count==4);
+  assert(windows_request(undo,reply,sizeof reply) && !strncmp(reply,"undo\t1\t4\n",9));
+  for (int i=0;i<4;i++) assert(same_slot(before_grid.slots[ids[i]],layout_slot(&windows[ids[i]])));
+  assert(windows_request(redo,reply,sizeof reply) && !strncmp(reply,"redo\t1\t4\n",9));
+  assert(windows_request("pair\tcolumns\tterminal\tclock",reply,sizeof reply) && reply[0]=='a');
+  struct LayoutSlot left=layout_slot(a),right=layout_slot(b);
+  int divider=split_position(SPLIT_COLUMNS);
+  assert(windows_request("split\tcolumns\t60",reply,sizeof reply) && reply[0]=='s');
+  assert(split_position(SPLIT_COLUMNS)!=divider && windows_can_undo_layout(WIN_TERMINAL));
+  assert(windows_request(undo,reply,sizeof reply) && reply[0]=='u');
+  assert(same_slot(left,layout_slot(a)) && same_slot(right,layout_slot(b)) && split_position(SPLIT_COLUMNS)==divider);
+  assert(windows_can_redo_layout(WIN_TIME));
+  assert(windows_request(undo,reply,sizeof reply) && reply[0]=='u');
+  assert(a->placement==WINDOW_TOP_LEFT && b->placement==WINDOW_TOP_RIGHT);
+  assert(windows_request(undo,reply,sizeof reply) && !strncmp(reply,"undo\t1\t4\n",9));
+  for (int i=0;i<4;i++) assert(same_slot(before_grid.slots[ids[i]],layout_slot(&windows[ids[i]])));
+  assert(windows_request(redo,reply,sizeof reply) && !strncmp(reply,"redo\t1\t4\n",9));
+  assert(windows_request(redo,reply,sizeof reply) && same_slot(left,layout_slot(a)) && same_slot(right,layout_slot(b)));
+  assert(windows_request(redo,reply,sizeof reply) && split_position(SPLIT_COLUMNS)!=divider);
+  assert(!windows_can_redo_layout(WIN_TIME));
+  // 滿額只移除最早的動作。游標移到最前時，拒絕再復原；新操作會截斷可重做的分支。
+  struct LayoutSlot last[LAYOUT_HISTORY_LIMIT+1];
+  for (int i=-3;i<=LAYOUT_HISTORY_LIMIT;++i) {
+    assert(window_place(WIN_TERMINAL,i%2 ? WINDOW_MAXIMIZED : WINDOW_TOP));
+    if (i>=0) last[i]=layout_slot(a);
+  }
+  for (int i=LAYOUT_HISTORY_LIMIT-1;i>=0;--i)
+    assert(windows_request(undo,reply,sizeof reply) && reply[0]=='u' && same_slot(last[i],layout_slot(a)));
+  assert(windows_request(undo,reply,sizeof reply) && !strcmp(reply,"E\thistory\n"));
+  assert(windows_request("layout-history\tclock",reply,sizeof reply));
+  assert(!strcmp(reply,"history\t1\t16\nundo\t0\t0\nredo\t16\t1\tterminal\n"));
+  assert(windows_request(redo,reply,sizeof reply) && !strcmp(reply,"E\thistory\n"));
+  for (int i=1;i<=LAYOUT_HISTORY_LIMIT;++i)
+    assert(windows_request("redo-layout\tterminal",reply,sizeof reply) && reply[0]=='r' && same_slot(last[i],layout_slot(a)));
+  assert(!windows_can_redo_layout(WIN_TERMINAL));
+  assert(windows_request(undo,reply,sizeof reply) && reply[0]=='u');
+  assert(window_place(WIN_TERMINAL,WINDOW_MAXIMIZED) && windows_can_redo_layout(WIN_TERMINAL));
+  assert(window_place(WIN_TERMINAL,WINDOW_LEFT) && !windows_can_redo_layout(WIN_TERMINAL));
+  // 關窗不應刪掉較新的無關步驟，但不能穿越失效的舊步驟。
+  assert(window_place(WIN_TIME,WINDOW_MAXIMIZED));
+  assert(window_place(WIN_TERMINAL,WINDOW_TOP));
+  window_close(WIN_TIME);
+  assert(windows_request(undo,reply,sizeof reply) && reply[0]=='u' && a->placement==WINDOW_LEFT);
+  assert(!windows_can_undo_layout(WIN_TERMINAL) && windows_can_redo_layout(WIN_TERMINAL));
+  window_close(WIN_TERMINAL);
+  window_open(WIN_TERMINAL);
+  assert(!windows_can_redo_layout(WIN_TERMINAL));
+  puts("兩組重做快捷鍵、選單、背景桌面、三步群組排列、十六步往返、上限、分支與關窗截斷通過。");
+  printf("每桌面索引 %zu 位元組，每步 %zu 位元組，另加每個參與視窗 %zu 位元組。\n",
+         sizeof(struct LayoutHistory),sizeof(struct LayoutStep),sizeof(struct LayoutChange));
+  puts("復原排列選單、按鍵、拖曳、最大化、四格、分隔線、最小化、背景桌面、位置異動、重開、移動與工作區更新通過。");
+}
+
+static void verify_window_swap(void) {
+  draw(SPLIT_HEIGHT,NULL);
+  window_open(WIN_TIME);
+  assert(!windows_swap_available(WIN_TIME));
+  window_open(WIN_TERMINAL);
+  struct Window *a=&windows[WIN_TERMINAL], *b=&windows[WIN_TIME];
+  char reply[WINDOWS_REPLY_LIMIT];
+  const char *request="swap\tterminal\tclock";
+  assert(windows_request("pair\trows\tterminal\tclock",reply,sizeof reply) && reply[0]=='a');
+  int divider=split_position(SPLIT_ROWS);
+  struct RectBounds initial=window_bounds(a), other=window_bounds(b);
+  assert(window_set_pinned(WIN_TERMINAL,true));
+  assert(windows_swap_available(WIN_TERMINAL));
+  title_menu_shortcut();
+  for (int row=0;row<WINDOW_ACTION_SWAP;++row) key(KEY_DOWN);
+  key(KEY_ENTER);
+  assert(windows_switcher_active() && switcher_selection()==WIN_TIME);
+  key(KEY_ESCAPE);
+  assert(!windows_switcher_active() && a->placement==WINDOW_TOP);
+  assert(!windows_request(request,reply,70) && a->placement==WINDOW_TOP && b->placement==WINDOW_BOTTOM);
+  arrange_key(KEY_CUT);
+  assert(windows_switcher_active() && switcher_selection()==WIN_TIME);
+  key(KEY_ENTER);
+  assert(window_focus()==WIN_TERMINAL && a->pinned && !b->pinned && split_position(SPLIT_ROWS)==divider);
+  struct RectBounds after=window_bounds(a), after_other=window_bounds(b);
+  assert(!memcmp(&after,&other,sizeof after) && !memcmp(&after_other,&initial,sizeof initial));
+  assert(a->placement==WINDOW_BOTTOM && b->placement==WINDOW_TOP);
+  arrange_key(KEY_CUT);
+  assert(windows_switcher_active());
+  int minimum=b->min_h;
+  b->min_h=workspace.h;
+  key(KEY_ENTER);
+  assert(a->placement==WINDOW_BOTTOM && b->placement==WINDOW_TOP);
+  assert(windows_request(request,reply,sizeof reply) && !strcmp(reply,"E\tsize\n"));
+  b->min_h=minimum;
+  assert(window_minimize(WIN_TIME) && !windows_swap_available(WIN_TERMINAL));
+  assert(windows_request(request,reply,sizeof reply) && !strcmp(reply,"E\tunavailable\n"));
+  window_open(WIN_TIME);
+  assert(windows_desktop_create());
+  window_open(WIN_CALCULATOR);
+  assert(windows_request("swap\tterminal\tcalculator",reply,sizeof reply) && !strcmp(reply,"E\tunavailable\n"));
+  assert(windows_request(request,reply,sizeof reply) && !strncmp(reply,"swap\t1\n",7));
+  assert(current_desktop==1 && window_focus()==WIN_CALCULATOR && a->placement==WINDOW_TOP &&
+         b->placement==WINDOW_BOTTOM && a->pinned);
+  puts("視窗交換選單、快捷鍵、取消、焦點、置頂、尺寸、回覆容量與跨桌面隔離通過。");
 }
 
 static void verify_window_pair_ipc(void) {
@@ -3041,6 +3253,14 @@ int main(int argc,char **argv) {
   }
   if (getenv("AOS_WINDOW_RESTORE_SMOKE")) {
     verify_restore_after_reopen();
+    return 0;
+  }
+  if (getenv("AOS_WINDOW_UNDO")) {
+    verify_layout_undo();
+    return 0;
+  }
+  if (getenv("AOS_WINDOW_SWAP")) {
+    verify_window_swap();
     return 0;
   }
   if (getenv("AOS_WINDOW_PAIR_SMOKE")) {

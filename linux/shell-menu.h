@@ -5,7 +5,8 @@
 struct ControlRect;
 struct DamageRegions;
 struct DamageRegions shell_bar_regions(int width,unsigned *parts);
-void shell_draw_bar(int width,const char *clock,bool wireless,int network,int charge,int volume,unsigned parts);
+unsigned shell_battery_update(int percent, const char *status);
+void shell_draw_bar(int width,const char *clock,bool wireless,int network,int volume,unsigned parts);
 unsigned shell_bar_hint(int x,int width,struct ControlRect *hit);
 void shell_bar_tap(int x, int width);
 bool shell_bar_restores(enum WinId id,int width);

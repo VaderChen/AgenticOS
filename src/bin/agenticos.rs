@@ -38,6 +38,8 @@ mod layout_storage;
 #[cfg(target_os = "linux")]
 #[path = "agenticos/world_clock.rs"]
 mod world_clock;
+#[path = "agenticos/device_zone.rs"]
+mod device_zone;
 #[cfg(target_os = "linux")]
 #[path = "agenticos/screenshot.rs"]
 mod screenshot;
@@ -95,6 +97,7 @@ fn local_bridge() -> agenticos::agent::local_tools::Bridge {
         dispatch: |raw| {
             use std::io::Read;
             let request = format!("mcp\t{raw}");
+            anyhow::ensure!(request.len() <= agenticos::plans::PLAN_TEXT_LIMIT + 104, "桌面工具要求過長，請縮短輸入");
             let socket = open::desktop_channel(b'P', request.as_bytes())
                 .map_err(|(_, message)| anyhow::Error::msg(message))?;
             let mut data = String::new();
@@ -173,26 +176,40 @@ fn launch() -> Result<()> {
             let mut args = env::args_os().skip(2).peekable();
             let directory = args.next().context("請指定 Git 工作樹中的絕對目錄路徑")?;
             let directory = std::path::Path::new(&directory);
-            let filter = if args.next_if(|arg| arg == "--filter").is_some() {
-                args.next().and_then(|s| s.into_string().ok()).context("請指定提交篩選")?.parse()?
-            } else { agenticos::git_status::HistoryFilter::All };
-            let file = if args.next_if(|arg| arg == "--file").is_some() {
-                Some(std::path::PathBuf::from(args.next().context("請指定相對檔名")?))
-            } else { None };
+            let (mut filter, mut file, mut message, mut author) = (None, None, None, None);
+            while let Some(flag) = args.next_if(|s| matches!(s.to_str(), Some("--filter" | "--file" | "--message" | "--author"))) {
+                let value = args.next().context("Git 查詢參數缺少值")?;
+                if flag == "--file" {
+                    ensure!(file.replace(std::path::PathBuf::from(value)).is_none(), "重複指定 Git 檔案");
+                    continue;
+                }
+                let text = value.into_string().map_err(|_| anyhow::anyhow!("Git 查詢須使用 UTF-8"))?;
+                let repeated = match flag.to_str() {
+                    Some("--filter") => filter.replace(text.parse()?).is_some(),
+                    Some("--message") => message.replace(text).is_some(),
+                    Some("--author") => author.replace(text).is_some(),
+                    _ => unreachable!(),
+                };
+                ensure!(!repeated, "重複指定 Git 提交篩選條件");
+            }
             let start = args.next().map(|value| {
                 value.to_str().and_then(|value| value.parse::<usize>().ok())
                     .context("Git 提交紀錄起始索引無效")
             }).transpose()?.unwrap_or(0);
             let anchor = args.next();
             let anchor = anchor.as_ref().map(|value| value.to_str().context("Git 版本識別碼無效")).transpose()?;
-            ensure!(args.next().is_none(), "用法 agenticos {mode} 絕對目錄路徑 [--file 相對檔名 | --filter first-parent|merges|no-merges|roots|branches|remotes|tags|stashes|ahead|behind|all] [起始索引 版本識別碼]");
+            ensure!(args.next().is_none(), "用法 agenticos {mode} 絕對目錄路徑 [--file 相對檔名 | --filter first-parent|merges|no-merges|roots|branches|remotes|tags|stashes|ahead|behind|all] [--message 訊息] [--author 作者] [起始索引 版本識別碼]");
+            let query = agenticos::git_status::HistoryQuery {
+                filter: filter.unwrap_or(agenticos::git_status::HistoryFilter::All),
+                message, author, start, anchor: anchor.map(str::to_owned),
+            };
             if mode == "--git-history-ui" {
                 use std::io::{BufWriter, Write};
                 let mut output = BufWriter::new(std::io::stdout().lock());
-                agenticos::git_status::write_history_view(file.as_deref(), directory, start, anchor, filter, &mut output)?;
+                agenticos::git_status::write_history_view_query(file.as_deref(), directory, &query, &mut output)?;
                 output.flush()?;
             } else {
-                let report = agenticos::git_status::inspect_history(directory, file.as_deref(), start, anchor, filter)?;
+                let report = agenticos::git_status::inspect_history_query(directory, file.as_deref(), &query)?;
                 println!("{}", serde_json::to_string(&report)?);
             }
             return Ok(());
@@ -226,6 +243,7 @@ fn launch() -> Result<()> {
             &env::args().nth(2).unwrap_or_default(),
             &env::args().nth(3).unwrap_or_default(),
             &files::recents::latest_name().unwrap_or_default(),
+            env::args().nth(4).as_deref() == Some("tasks"),
         ),
         Some("--widget-fx") => return agenticos::daily_workspace::widget_exchange_rate(),
         Some("--office") => return agenticos::office::run(&env::args_os().skip(2).collect::<Vec<_>>(), false),
@@ -279,10 +297,43 @@ fn launch() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linux-desktop" => linux = true,
+            "--matter-ui" => return agenticos::matter::desktop(),
+            "--matter" => return agenticos::matter::cli(&args.collect::<Vec<_>>()),
+            "--time-zone" => return device_zone::report(&args.collect::<Vec<_>>()),
+            "--calendar-import" => {
+                let mode = args.next().context("請指定 preview、apply 或 read")?;
+                let path = args.next().context("請提供 .ics 絕對路徑")?;
+                ensure!(args.next().is_none(), "用法  agenticos --calendar-import preview|apply|read 絕對路徑");
+                return agenticos::daily_workspace::import_ics(&mode, std::path::Path::new(&path));
+            }
             "--calendar-ics" => {
                 let path = args.next();
                 ensure!(args.next().is_none(), "用法  agenticos --calendar-ics [新檔.ics 的絕對路徑]");
                 return agenticos::daily_workspace::export_ics(path.as_deref().map(std::path::Path::new));
+            }
+            "--daybook" | "--daybook-ui" => {
+                ensure!(args.next().is_none(), "請透過標準輸入提供今日總覽 JSON");
+                return agenticos::daily_workspace::run_daybook();
+            }
+            "--habits" | "--habits-ui" => {
+                ensure!(args.next().is_none(), "請透過標準輸入提供習慣追蹤 JSON");
+                return agenticos::daily_workspace::run_habits();
+            }
+            "--lending" | "--lending-ui" => {
+                ensure!(args.next().is_none(), "請透過標準輸入提供物品借還 JSON");
+                return agenticos::daily_workspace::run_lending();
+            }
+            "--inventory" | "--inventory-ui" => {
+                ensure!(args.next().is_none(), "請透過標準輸入提供庫存 JSON");
+                return agenticos::daily_workspace::run_inventory();
+            }
+            "--tasks" | "--tasks-ui" => {
+                ensure!(args.next().is_none(), "請透過標準輸入提供待辦事項 JSON");
+                return agenticos::daily_workspace::run_tasks();
+            }
+            "--contacts" | "--contacts-ui" => {
+                ensure!(args.next().is_none(), "請透過標準輸入提供聯絡人 JSON");
+                return agenticos::daily_workspace::run_contacts();
             }
             "--calendar" | "--calendar-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供日曆 JSON");
@@ -307,10 +358,38 @@ fn launch() -> Result<()> {
             "--percentage" => return agenticos::percentage::cli(&args.collect::<Vec<_>>()),
             "--weighted-average" => return agenticos::weighted_average::cli(&args.collect::<Vec<_>>()),
             "--trip-cost" => return agenticos::trip_cost::cli(&args.collect::<Vec<_>>()),
+            "--disk-allocation" | "--restock" | "--print-plan" => return agenticos::table_reports::cli(&arg, &args.collect::<Vec<_>>()),
+            "--project-schedule" => return agenticos::gantt::cli(&args.collect::<Vec<_>>()),
+            "--frame-report" => {
+                let args = args.collect::<Vec<_>>();
+                #[cfg(target_os = "linux")]
+                if args == ["--desktop"] { return open::frame_report(); }
+                return agenticos::frame_report::cli(&args);
+            }
+            "--reconcile-report" | "--budget-report" | "--aging-report" | "--env-compare" | "--junit-report" | "--har-report" | "--coverage-report" | "--schema-migration" | "--output-check" | "--output-eval" | "--table-profile" | "--cashflow" | "--expense-claim" | "--sales-quote" | "--team-plan" | "--shift-plan" | "--purchase-plan" | "--subscriptions" | "--storage-report" => return agenticos::reports::cli(&arg, &args.collect::<Vec<_>>()),
+            "--mail-merge" => return agenticos::mail_merge::cli(&args.collect::<Vec<_>>()),
+            "--table-compare" => return agenticos::table_compare::cli(&args.collect::<Vec<_>>()),
+            "--inference-report" => return agenticos::inference_report::cli(&args.collect::<Vec<_>>()),
+            "--tool-profile" => return agenticos::tool_profile::cli(&args.collect::<Vec<_>>()),
+            "--usage-report" => return agenticos::usage_report::cli(&args.collect::<Vec<_>>()),
+            "--log-tail" => {
+                let path = args.next().context("請提供日誌絕對路徑")?;
+                let lines = args.next().map(|n| n.parse::<usize>()).transpose()?.unwrap_or(100);
+                anyhow::ensure!(args.next().is_none(), "用法：--log-tail 絕對路徑 [行數]");
+                let report = agenticos::monitor::service_log::file_tail(std::path::Path::new(&path), lines)?;
+                println!("{}", serde_json::to_string(&report)?);
+                return Ok(());
+            }
+            "--log-query" => return agenticos::log_viewer::cli(&args.collect::<Vec<_>>()),
             "--compare-versions" => return agenticos::version_compare::cli(&args.collect::<Vec<_>>()),
             "--raid-capacity" => return agenticos::raid_capacity::cli(&args.collect::<Vec<_>>()),
+            "--batch-plan" => return agenticos::batch_plan::cli(&args.collect::<Vec<_>>()),
             "--energy-cost" => return agenticos::energy_cost::cli(&args.collect::<Vec<_>>()),
             "--url-inspect" => return agenticos::url_inspect::cli(&args.collect::<Vec<_>>()),
+            "--xml-inspect" => return agenticos::xml_inspect::cli(&args.collect::<Vec<_>>()),
+            "--table-mask" => return agenticos::table_mask::cli(&args.collect::<Vec<_>>()),
+            "--meeting-windows" => return agenticos::world_time::windows::cli(&args.collect::<Vec<_>>()),
+            "--meeting-poll" => return agenticos::meeting_poll::cli(&args.collect::<Vec<_>>()),
             "--unit-price" => return agenticos::unit_price::cli(&args.collect::<Vec<_>>()),
             "--split-bill" => return agenticos::bill_split::cli(&args.collect::<Vec<_>>()),
             "--board-replay" => return agenticos::board_replay::cli(&args.collect::<Vec<_>>()),
@@ -327,10 +406,12 @@ fn launch() -> Result<()> {
                     }
                     #[cfg(target_os = "linux")]
                     Some((action, flags)) if action=="send" => return open::reply_send(flags),
-                    _ => bail!("用法 agenticos --provider-manager profile [--json] 或 send 對話識別碼|--new --stdin [--wait 秒] [--json]"),
+                    _ => bail!("用法 agenticos --provider-manager profile [--json] 或 send 對話識別碼|--new --stdin [--wait 秒] [--json] [--output-schema 規格檔] [-o 新檔案]"),
                 }
             }
             "--online-agents" => return agenticos::online_agents::cli(&args.collect::<Vec<_>>()),
+            "--break-even" => return agenticos::break_even::cli(&args.collect::<Vec<_>>()),
+            "--frame-memory" => return agenticos::image_size::frame_cli(&args.collect::<Vec<_>>()),
             "--image-size" => return agenticos::image_size::cli(&args.collect::<Vec<_>>()),
             "--subnet" => return agenticos::subnet::cli(&args.collect::<Vec<_>>()),
             "--permissions" => return agenticos::permission_mode::cli(&args.collect::<Vec<_>>()),
@@ -495,6 +576,12 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--clipboard-text" => return open::clipboard_text(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
+            "--gpu-clients" => return open::gpu_clients(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--render-performance" => return open::render_performance(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
+            "--webview-performance" => return open::webview_performance(&args.collect::<Vec<_>>()),
+            #[cfg(target_os = "linux")]
             "--browser-performance" => return open::browser_performance(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
             "--browser-status" => return open::browser_status(&args.collect::<Vec<_>>()),
@@ -509,6 +596,8 @@ fn launch() -> Result<()> {
             "--plan-evidence" => return agenticos::plans::evidence::cli(args),
             #[cfg(target_os = "linux")]
             "--firewall" => return agenticos::firewall::cli(args),
+            #[cfg(target_os = "linux")]
+            "--local-ai-tokens" => return agenticos::local_ai_api::tokens::cli(args.collect(), local_bridge()),
             #[cfg(target_os = "linux")]
             "--local-ai-api" => return agenticos::local_ai_api::cli(args.collect()),
             #[cfg(target_os = "linux")]
@@ -695,9 +784,11 @@ fn launch() -> Result<()> {
                 #[cfg(target_os = "linux")]
                 println!("  --firewall --help   查看及設定入站防火牆");
                 #[cfg(target_os = "linux")]
+                println!("  --local-ai-tokens --help   使用本地模型分詞、預算檢查與還原文字");
+                #[cfg(target_os = "linux")]
                 println!("  --local-ai-api --help   管理本地 AI 對外 API");
                 #[cfg(target_os = "linux")]
-                println!("  --local-ai-pool         桌面帳號查詢 CUDA 模型池，指定 text、image 或 all 卸載閒置模型");
+                println!("  --local-ai-pool         查詢模型卸載能力，依 release_targets 指定 text、image 或 all 卸載閒置模型");
                 #[cfg(target_os = "linux")]
                 println!("  --local-ai-budget       查看目前推論啟動建議值");
                 #[cfg(target_os = "linux")]
@@ -712,16 +803,57 @@ fn launch() -> Result<()> {
                 println!("  --rea --help         REA 反組譯檔案或十六進位資料");
                 println!("  --regex --help       比對文字、檢查捕獲群組及預覽取代");
                 println!("  --checksums --help   計算與比對 SHA-256、CRC-32");
-                println!("  --cron-preview       向前或向後推算 cron 排程時刻");
+                println!("  --cron-preview       推算 cron 排程時刻，加 --with 比對同時啟動或 --with 搭配 --minutes 比對執行期間");
                 println!("  --compare-lists      核對兩份清單的缺漏、重複次數與來源列號");
                 println!("  --recipe-scale       依份數換算食材用量，保留精確分數");
                 println!("  --percentage         計算占比、增減幅與反推原值");
                 println!("  --weighted-average   計算加權平均、總分區間與達標所需分數");
                 println!("  --trip-cost          估算行車費用、比較車輛與同行分攤");
+                println!("  --disk-allocation    估算檔案磁碟配置量");
+                println!("  --print-plan         估算多份文件單雙面列印用紙量");
+                println!("  --restock            計算逐項整箱補貨量");
+                println!("  --project-schedule   依任務相依性計算甘特圖、完工日和總浮時");
+                println!("  --frame-report   分析畫格耗時與連續超時區間");
+                println!("  --reconcile-report 依單號核對帳本與對帳單，支援 --files 匯入兩份 CSV 或 TSV");
+                println!("  --budget-report   彙總各項預算、實支與承諾支出，列出超支項目");
+                println!("  --aging-report    依往來對象或單號統計帳款餘額與逾期天數");
+                println!("  --env-compare      比對 .env 設定，僅列變數名稱、狀態與行號");
+                println!("  --har-report        離線分析 HAR 請求、HTTP 失敗與端點 P95 變化");
+                println!("  --coverage-report   比較 LCOV 行覆蓋率，找出未覆蓋的新增行與退步");
+                println!("  --junit-report      分析 JUnit XML，找出新失敗、缺少與變慢的案例");
+                println!("  --schema-migration  逐行比較新舊 JSON Schema 的驗證結果與變動");
+                println!("  --output-eval     批次核對 Agent 輸出與基準，支援 --fail-on regression 或 failure");
+                println!("  --output-check    依 JSON Schema 或 JSONL 參考樣本檢查結構化輸出");
+                println!("  --table-profile   檢查表格的缺值、重複和格式");
+                println!("  --expense-claim     核對代墊款、憑證及預支款餘額");
+                println!("  --sales-quote     試算報價明細、折扣、稅額與總價");
+                println!("  --team-plan       依組數或人數上限分組，平均分散同類成員");
+                println!("  --shift-plan      檢查班表缺口、重疊班與人力時數");
+                println!("  --purchase-plan   依供應商試算採購件數和金額");
+                println!("  --subscriptions   查詢訂閱扣款日、每月及年度合計");
+                println!("  --cashflow        按分類或月份彙總收支");
+                println!("  --storage-report  依檔案類別、副檔名、路徑或資料夾層級統計容量，支援 --directory、--inventory 和 --compare");
+                println!("  --mail-merge      以 CSV 或 TSV 欄位批次產生文字草稿");
+                println!("  --table-compare   依識別欄比對兩份 CSV 或 TSV");
+                println!("  --inference-report   統計推論延遲與文字生成速度");
+                println!("  --tool-profile       統計工具耗時、P95 與失敗次數，支援 JSON、Codex JSONL 與 LocalAI SSE");
+                println!("  --usage-report       統計模型輸入、輸出及快取用量，試算費用與預算");
+                println!("  --log-tail    讀取日誌檔末尾 1 至 100 筆完整紀錄");
+                println!("  --log-query   篩選文字與 JSON Lines 日誌，支援 Unix 時間戳、時段統計與前後文");
                 println!("  --compare-versions   比較語意化版本並列出可更新版本");
                 println!("  --raid-capacity      比較磁碟陣列可用容量及備援開銷");
+                println!("  --daybook            以 JSON 查詢行程、待辦、借還、庫存期限及已分享的習慣");
+                println!("  --habits             以 JSON 管理每週習慣、打卡、補登及查詢連續完成次數");
+                println!("  --lending            以 JSON 登記、查詢、續借及分次歸還物品");
+                println!("  --inventory          以 JSON 查詢、盤點與領用庫存");
+                println!("  --tasks              以 JSON 查詢或編輯本機待辦事項");
+                println!("  --batch-plan         規劃議程、分卷、行李與模型上下文");
                 println!("  --energy-cost        估算家電用電量、待機耗電與電費");
                 println!("  --url-inspect      離線檢視網址與移除查詢參數");
+                println!("  --table-mask       依欄名將資料遮蔽、改用代號或移除");
+                println!("  --meeting-windows  依各地班表找出跨時區共同時段");
+                println!("  --meeting-poll     統計出席意願與推薦可行時段");
+                println!("  --xml-inspect      離線搜尋 XML 節點、讀取文字與匯出 JSON");
                 println!("  --unit-price         比較折後單價與買足需求的整組金額");
                 println!("  --split-bill         多人代墊、按份分帳及結清建議");
                 println!("  --board-replay       重播圍棋或五子棋棋譜，核對盤面與勝負");
@@ -731,6 +863,8 @@ fn launch() -> Result<()> {
                 println!("  --timesheet          合計跨日班次工時與休息分鐘");
                 println!("  --provider-manager   查詢目前供應商或透過桌面傳送對話");
                 println!("  --online-agents      檢查線上 Agent 的 CLI 執行檔");
+                println!("  --break-even         試算損益兩平與目標銷量");
+                println!("  --frame-memory       估算畫格記憶體與每秒寫入量");
                 println!("  --image-size         計算圖片比例、留白與裁切範圍");
                 println!("  --subnet             離線計算 IPv4 或 IPv6 網段、檢查位址與比對網段");
                 println!("  --permissions        換算、比較檔案權限或預覽 umask");
@@ -758,7 +892,7 @@ fn launch() -> Result<()> {
                     println!("  --file-merge 本機檔 共同基底 傳入檔  輸出三方合併結果，衝突時回傳 1");
                     println!("  --git-status 路徑 [--filter 分類] [起始索引 清單識別碼]  以 JSON 讀取 Git 分支與工作樹狀態");
                     println!("  --git-blame 絕對目錄 相對檔名 起始行 行數 [提交編號]  追查已提交行的作者及來源，每次至多 32 行");
-                    println!("  --git-history 路徑 [--file 相對檔名 | --filter first-parent|merges|no-merges|roots|branches|remotes|tags|stashes|ahead|behind|all]  以 JSON 讀取 Git 提交紀錄");
+                    println!("  --git-history 路徑 [--file 相對檔名 | --filter first-parent|merges|no-merges|roots|branches|remotes|tags|stashes|ahead|behind|all] [--message 訊息] [--author 作者]  以 JSON 讀取 Git 提交紀錄");
                     println!("  --git-diff 目錄 來源 檔案 [--context 前後行數] [--page 起始索引 anchor [--origin 頁內索引]]  預覽 Git 差異或追查行來源");
                     println!("  --git-commit 路徑 提交識別碼 [起始索引]  以 JSON 讀取提交的變更路徑");
                     println!("  --open 路徑        用桌面應用程式開啟本機檔案");
@@ -772,12 +906,15 @@ fn launch() -> Result<()> {
                     println!("  --open-result --help 用 JSON 回報桌面是否接受檔案開啟要求");
                     println!("  --editor-position  查閱文字編輯器目前的行號與欄號");
                     println!("  --reveal [--follow-link] 路徑  在檔案管理員中選取項目或符號連結的目標");
+                    println!("  --gpu-clients [--json]  查看瀏覽器、WebView 和本機對話開啟的 GPU 節點與常駐記憶體");
+                    println!("  --render-performance [--json]  同時取樣瀏覽器與 WebView 的畫格傳輸及緩衝區");
+                    println!("  --webview-performance [--json]  取樣 WebView 的 DMA-BUF、畫格傳輸與解碼記憶體");
                     println!("  --browser-performance [--json]  取樣一秒的瀏覽器畫面更新與桌面重繪");
                     println!("  --browser-status [--wait] [--json]  查詢瀏覽器狀態，可等待首張畫面");
                     println!("  --browser-open 網址 | --stdin | --tabs  在 Chrome 開啟網頁，--tabs 每行一個網址");
-                    println!("  --clipboard-history --help  開啟、篩選、查詢或清除剪貼簿記錄");
+                    println!("  --clipboard-history --help  篩選與合併剪貼簿記錄、查詢狀態或清除");
                     println!("  --airdrop --help          附近裝置探索與 AirDrop 傳輸");
-                    println!("  --clipboard-text --help    從終端機讀寫桌面剪貼簿文字");
+                    println!("  --clipboard-text --help    讀寫桌面剪貼簿文字，或合併多段文字後複製");
                     println!("  --display-info      查閱桌面合成器和螢幕輸出，可用 --retry 重試 Vulkan");
                     println!("  --graphics-drivers  列出相容的圖形設定，可加 --packages 列出套件");
                     println!("  --terminal-directory 查閱目前終端機分頁的本機工作資料夾");
@@ -818,7 +955,7 @@ fn launch() -> Result<()> {
                     println!("  --terminal-layout save|open|show [--json]  儲存、開啟或查閱終端機配置");
                     println!("  --file-tabs --help   查閱、切換、排列、複製、關閉或重開檔案分頁");
                     println!("  --selected-files [續讀游標] [--json] 查詢一般資料夾的已選名稱");
-                    println!("  --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders | empty-files | no-extension | today | yesterday | this-week | last-week | this-month | last-month | hidden | links] [--json] 調整檔案勾選");
+                    println!("  --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders | empty-files | no-extension | today | yesterday | this-week | last-week | this-month | last-month | hidden | links | filter 條件] [--json] 調整檔案勾選");
                     println!("  --file-transfers --help   查閱、暫停、繼續或取消檔案傳輸");
                     println!("  --video --help     Vulkan 影片生成");
                 }
@@ -842,14 +979,14 @@ fn launch() -> Result<()> {
                 println!("  --conversation-compact start|reset ID [--json]   壓縮較早的對話上下文或清除摘要");
                 println!("  --reply-status --help  查詢待接續或已記錄的回覆");
                 println!("  --reply-history --help   查閱回覆嘗試的結果或等待指定執行結束");
-                println!("  --reply-follow --help    追蹤單次回覆的進度並取得完整文字");
+                println!("  --reply-follow --help    追蹤單次回覆，支援 --output-schema 驗證完整結果、--output-last-message 另存新檔");
                 #[cfg(target_os = "linux")]
                 println!("  --reply-profile --json  查詢目前模型的思維強度選項\n  --reply-live [--json]  查詢目前執行中的回覆與工具\n  --reply-stop 執行識別碼  向指定回覆送出停止要求");
                 #[cfg(target_os = "linux")]
                 println!("  --reply-steer 執行識別碼 --stdin [--json]  為指定回覆補充指示");
                 #[cfg(target_os = "linux")]
-                println!("  --reply-send 對話識別碼|--new --stdin [--effort none|on|low|medium|high|xhigh] [--wait 秒] [--json]  在既有或新對話送出提問");
-                println!("  --reply-send --fork 來源對話 --at 訊息序號 --stdin [--wait 秒] [--json]  修改歷史提問並在分支送出");
+                println!("  --reply-send 對話識別碼|--new --stdin [--effort none|on|low|medium|high|xhigh] [--wait 秒] [--json] [--output-schema 規格檔] [-o 新檔案]  在既有或新對話送出提問");
+                println!("  --reply-send --fork 來源對話 --at 訊息序號 --stdin [--wait 秒] [--json] [--output-schema 規格檔] [-o 新檔案]  修改歷史提問並在分支送出");
                 #[cfg(target_os = "linux")]
                 println!("  --reply-followup --help  排入、查看或移除下一則提問");
                 #[cfg(target_os = "linux")]
@@ -858,6 +995,8 @@ fn launch() -> Result<()> {
                 println!("  --reply-queue --help  移出或恢復待接續回覆");
                 #[cfg(target_os = "linux")]
                 println!("  --world-clock --help  開啟世界時鐘、查詢各時區時間及管理常用清單");
+                println!("  --matter --help      探索、配對及控制區域網路上的 Matter 裝置");
+                println!("  --time-zone [--json | locate [--json]]  查閱本機時區與來源，或以對外 IP 比對網路時區");
                 println!("  --tool-log --help    查閱工具紀錄、檢查點與結果");
                 println!("  --find-tools --help  查找 Agent 工具名稱與參數");
                 #[cfg(target_os = "linux")]
@@ -930,8 +1069,14 @@ fn launch() -> Result<()> {
     outcome
 }
 fn main() {
+    // 尚未建立工作執行緒，先讓桌面、CLI 與工具服務使用相同的裝置時區。
+    device_zone::initialize();
     if let Err(e) = launch() {
         eprintln!("{e:#}");
+        #[cfg(target_os = "linux")]
+        if e.is::<agenticos::git_status::GitUnavailable>() {
+            std::process::exit(127);
+        }
         std::process::exit(1);
     }
 }

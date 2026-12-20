@@ -41,6 +41,15 @@ const $=selector=>document.querySelector(selector);
 ["#title","#subtitle","label[for=preset]","label[for=expression]","label[for=after]","label[for=count]","#now","#preview","#heading","#copy","#hint","summary","#rules"]
   .forEach((selector,i)=>$(selector).textContent=t[i]);
 
+const other=$("#other");
+const compare=({
+  zh:["比對排程（選填）","填入第二條規則，只列出同一分鐘啟動的時刻。","共同啟動時間","先前共同啟動時間","這個方向沒有共同啟動時間。"],
+  en:["Compare with (optional)","Enter another rule to see only starts in the same minute.","Shared starts","Earlier shared starts","No shared starts in this direction."],
+  ja:["比較する予定（任意）","別の式を入力すると、同じ分に開始する時刻だけを表示します。","共通の開始時刻","過去の共通開始時刻","この方向に共通の開始時刻はありません。"],
+  ko:["비교할 일정 (선택)","두 번째 규칙을 입력하면 같은 분에 시작하는 시각만 표시합니다.","공통 시작 시각","이전 공통 시작 시각","이 방향에는 공통 시작 시각이 없습니다."]
+})[strings[lang]?lang:"en"];
+$("label[for=other]").textContent=compare[0];
+$("#compareHint").textContent=compare[1];
 const preset=$("#preset"), expression=$("#expression"), after=$("#after"), count=$("#count");
 const list=$("ol"), status=$("#status"), copy=$("#copy"), fallback=$("#fallback");
 const direction=$("#direction"),pages=$("#pages");
@@ -87,19 +96,28 @@ function field(text,index){
   }
   return [...set].sort((a,b)=>a-b);
 }
-function occurrences(source,start,limit,previous){
+function parseRule(source){
   if(/[^\x00-\x7f]/.test(source) || source.length>256)throw new Error(t[14]);
   const rule=source.trim(), parts=(Object.hasOwn(aliases,rule)?aliases[rule]:rule).split(/\s+/);
   if(parts.length!==5)throw new Error(t[14]);
   const [minutes,hours,dates,months,days]=parts.map(field);
-  if(previous){hours.reverse();minutes.reverse()}
+
   const either=!parts[2].startsWith("*") && !parts[4].startsWith("*");
+  return {minutes,hours,months,matches(date){
+    const weekday=date.getUTCDay(), w=days.includes(weekday)||(weekday===0&&days.includes(7)), d=dates.includes(date.getUTCDate());
+    return either?d||w:d&&w;
+  }};
+}
+function occurrences(rules,start,limit,previous){
+  const common=key=>rules[0][key].filter(n=>rules.every(rule=>rule[key].includes(n)));
+  const minutes=common("minutes"),hours=common("hours"),months=common("months");
+  if(!minutes.length||!hours.length||!months.length)return [];
+  if(previous){hours.reverse();minutes.reverse()}
   const runs=[], date=new Date(start.slice(0,10)+"T00:00:00Z");
   // 只使用 UTC 欄位推進公曆日期，避免瀏覽器自動調整夏令時間。
-  for(let i=0;i<146097 && date.getUTCFullYear()>=1 && date.getUTCFullYear()<=9999;i++,date.setUTCDate(date.getUTCDate()+(previous?-1:1))){
+  for(let i=0;(i<146098||runs.length) && date.getUTCFullYear()>=1 && date.getUTCFullYear()<=9999;i++,date.setUTCDate(date.getUTCDate()+(previous?-1:1))){
     if(!months.includes(date.getUTCMonth()+1))continue;
-    const weekday=date.getUTCDay(), w=days.includes(weekday)||(weekday===0&&days.includes(7)), d=dates.includes(date.getUTCDate());
-    if(!(either?d||w:d&&w))continue;
+    if(!rules.every(rule=>rule.matches(date)))continue;
     const day=date.toISOString().slice(0,10);
     for(const h of hours)for(const m of minutes){
       const run=day+"T"+pad(h)+":"+pad(m);
@@ -110,16 +128,76 @@ function occurrences(source,start,limit,previous){
   return runs;
 }
 
+const mode=$("#mode"),lengths=[$("#minutes"),$("#otherMinutes")];
+const durationText=({
+  zh:["比對方式","同一分鐘啟動","執行期間重疊","第一項（分鐘）","第二項（分鐘）","執行時間請填 1 至 1440 的整數。","重疊起點","沒有重疊的執行期間。","分鐘","前一天","各取最近一次啟動，結束與啟動相接不算重疊。"],
+  en:["Compare","Same start minute","Overlapping runs","First (min)","Second (min)","Enter 1–1440 whole minutes.","Overlap starts","No overlapping runs.","min","day before","Uses the latest start of each job. Touching endpoints do not overlap."],
+  ja:["比較方法","同じ分に開始","実行時間が重複","1 件目（分）","2 件目（分）","1～1440 の整数を入力してください。","重複開始時刻","重複する実行時間はありません。","分","前日","各予定の直近の開始を使用。終了と開始が同時の場合は重複しません。"],
+  ko:["비교 방법","같은 분에 시작","실행 시간 중복","첫 번째 (분)","두 번째 (분)","1~1440 사이의 정수를 입력하세요.","중복 시작 시각","중복된 실행 시간이 없습니다.","분","전날","각 작업의 최근 시작을 사용합니다. 종료와 시작이 같으면 중복이 아닙니다."]
+})[strings[lang]?lang:"en"];
+$("label[for=mode]").textContent=durationText[0];
+mode.add(new Option(durationText[1],"starts"));
+mode.add(new Option(durationText[2],"windows"));
+lengths.forEach((el,i)=>$("label[for="+el.id+"]").textContent=durationText[3+i]);
+const byDuration=()=>!!other.value.trim()&&mode.value==="windows";
+function conflicts(rules,start,limit,previous){
+  const spans=lengths.map(el=>el.valueAsNumber);
+  const slots=rules.map(r=>r.hours.flatMap(h=>r.minutes.map(m=>h*60+m)));
+  const cache=new Map();
+  // 起點只會落在其中一項的啟動分鐘。兩項同時啟動時合併為一筆。
+  function pattern(mask){
+    if(cache.has(mask))return cache.get(mask);
+    const last=slots.map((times,k)=>(mask&(4<<k))?times.at(-1)-1440:-1440);
+    const index=slots.map((times,k)=>(mask&(1<<k))?0:times.length);
+    const hits=[];
+    while(true){
+      const at=Math.min(slots[0][index[0]]??Infinity,slots[1][index[1]]??Infinity);
+      if(!Number.isFinite(at))break;
+      for(let k=0;k<2;k++)if(slots[k][index[k]]===at){last[k]=at;index[k]++}
+      const minutes=Math.min(last[0]+spans[0],last[1]+spans[1])-at;
+      if(minutes>0)hits.push({at,minutes,first:last[0],second:last[1]});
+    }
+    if(previous)hits.reverse();
+    cache.set(mask,hits);
+    return hits;
+  }
+  const runs=[],details=[];
+  const day=new Date(start.slice(0,10)+"T00:00:00Z"),prior=new Date(day);
+  const active=date=>rules.reduce((bits,r,k)=>r.months.includes(date.getUTCMonth()+1)&&r.matches(date)?bits|(1<<k):bits,0);
+  for(let i=0;(i<146098||runs.length)&&day.getUTCFullYear()>=1&&day.getUTCFullYear()<=9999;i++,day.setUTCDate(day.getUTCDate()+(previous?-1:1))){
+    const today=active(day);
+    if(!today)continue;
+    prior.setTime(day.getTime()-86400000);
+    const mask=today|(prior.getUTCFullYear()>0?active(prior)<<2:0);
+    const stamp=m=>new Date(day.getTime()+60000*m).toISOString().slice(0,16);
+    for(const hit of pattern(mask)){
+      const time=stamp(hit.at);
+      if(previous?time>=start:time<=start)continue;
+      runs.push(time);
+      details.push({first:stamp(hit.first),second:stamp(hit.second),minutes:hit.minutes});
+      if(runs.length===limit)return {runs,details};
+    }
+  }
+  return {runs,details};
+}
+
 let report="",anchors=[],nextAnchor="";
 function clear(){
   anchors=[]; nextAnchor=""; pages.hidden=true;
-  $("#heading").textContent=direction.value==="previous"?labels[3]:t[8];
-  for(const input of [expression,after,count]){
+  const past=direction.value==="previous";
+  $("#heading").textContent=other.value.trim()?compare[past?3:2]:(past?labels[3]:t[8]);
+  $("#comparison").hidden=!other.value.trim();
+  $("#compareHint").hidden=!!other.value.trim();
+  $("#lengths").hidden=!byDuration();
+  $("#durationHint").textContent=byDuration()?durationText[10]:"";
+  if(byDuration())$("#heading").textContent=durationText[6];
+  for(const input of [expression,other,after,count,...lengths]){
     input.setCustomValidity("");
     input.setAttribute("aria-invalid","false");
     input.removeAttribute("aria-describedby");
   }
   expression.setAttribute("aria-describedby","hint");
+  other.setAttribute("aria-describedby","compareHint");
   $("#error").textContent="";
   fallback.hidden=true;
   list.replaceChildren(); report=""; copy.disabled=true;
@@ -128,7 +206,7 @@ function clear(){
 function invalid(input,message){
   input.setCustomValidity(message);
   input.setAttribute("aria-invalid","true");
-  input.setAttribute("aria-describedby",input===expression?"hint error":"error");
+  input.setAttribute("aria-describedby",input===expression?"hint error":input===other?"compareHint error":"error");
   $("#error").textContent=message; input.focus();
 }
 const dayName=new Intl.DateTimeFormat(document.documentElement.lang,{weekday:"short",timeZone:"UTC"});
@@ -137,14 +215,19 @@ function preview(){
   if(!expression.validity.valid)return invalid(expression,t[14]);
   if(!after.validity.valid || after.value.length!==16)return invalid(after,t[16]);
   if(!count.validity.valid)return invalid(count,t[17]);
+  if(byDuration())for(const el of lengths)if(!el.validity.valid)return invalid(el,durationText[5]);
   anchors.push(after.value);
   showPage();
 }
 function showPage(){
   const limit=count.valueAsNumber;
-  let runs;
-  try { runs=occurrences(expression.value,anchors.at(-1),limit+1,direction.value==="previous"); }
-  catch(e){return invalid(expression,e.message)}
+  const rules=[];
+  for(const input of other.value.trim()?[expression,other]:[expression]){
+    try { rules.push(parseRule(input.value)); }
+    catch(e){return invalid(input,e.message)}
+  }
+  const args=[rules,anchors.at(-1),limit+1,direction.value==="previous"];
+  const {runs,details}=byDuration()?conflicts(...args):{runs:occurrences(...args)};
   list.replaceChildren(); fallback.hidden=true; status.textContent="";
   const more=runs.length>limit;
   if(more)runs.pop();
@@ -153,7 +236,7 @@ function showPage(){
   $("#back").disabled=anchors.length===1;
   $("#more").disabled=!more;
   $("#page").textContent=String(anchors.length);
-  report=runs.join("\n");
+  report=runs.map((time,i)=>details?[time,details[i].first,details[i].second,details[i].minutes].join("\t"):time).join("\n");
   copy.disabled=!report;
   runs.forEach((time,i)=>{
     const li=document.createElement("li"), n=document.createElement("span"), day=document.createElement("time"), clock=document.createElement("strong");
@@ -161,9 +244,17 @@ function showPage(){
     day.dateTime=time;
     day.textContent=time.slice(0,10)+" "+dayName.format(new Date(time+"Z"));
     clock.textContent=time.slice(11);
-    li.append(n,day,clock); list.append(li);
+    li.append(n,day,clock);
+    if(details){
+      const {first,second,minutes}=details[i],info=document.createElement("small"),badge=document.createElement("b");
+      const short=s=>(s.slice(0,10)===time.slice(0,10)?"":durationText[9]+" ")+s.slice(11);
+      badge.textContent=minutes+" "+durationText[8];
+      info.append(badge," · A "+short(first)+" · B "+short(second));
+      li.append(info);
+    }
+    list.append(li);
   });
-  if(runs.length<count.valueAsNumber)status.textContent=t[18];
+  if(runs.length<count.valueAsNumber)status.textContent=!runs.length&&rules.length===2?(details?durationText[7]:compare[4]):t[18];
 }
 $("#more").onclick=()=>{if(nextAnchor){anchors.push(nextAnchor);showPage()}};
 $("#back").onclick=()=>{if(anchors.length>1){anchors.pop();showPage()}};

@@ -6,7 +6,8 @@
 #include <sys/stat.h>
 static int image_fixture;
 static int model_stat(const char *path,struct stat *st) {
-  if (!image_fixture) return stat(path,st);
+  if (strstr(path,"/opt/agenticos/local-ai/image/")!=path) return stat(path,st);
+  if (!image_fixture) return -1;
   if (!strcmp(path,"/opt/agenticos/local-ai/image/qwen-edit/ready") ||
       !strcmp(path,"/opt/agenticos/local-ai/image/edit/ready")) {
     *st=(struct stat){.st_ino=6,.st_dev=7};
@@ -29,9 +30,10 @@ static int model_stat(const char *path,struct stat *st) {
 #include <assert.h>
 
 static unsigned closed;
-static unsigned dismissed, reloaded;
+static unsigned dismissed, reloaded, harness_reloaded;
 static unsigned language_opened;
 static unsigned locale;
+unsigned desktop_locale(void) { return locale; }
 static int title_x, title_y, title_width, rule_end, rules;
 static bool checking_progress;
 static int bar_width, bar_fill, spinner;
@@ -62,7 +64,23 @@ static void expect_arg(va_list *list,const char *expected) {
   const char *actual=va_arg(*list,const char *);
   if (!actual || strcmp(actual,expected)) _exit(98);
 }
+static const char *expected_mode;
 int mock_execl(const char *path, const char *arg, ...) {
+  if (expected_mode) {
+    va_list args;
+    va_start(args,arg);
+    assert(!strcmp(path,"/opt/agenticos/agenticos"));
+    expect_arg(&args,"--provider-setup"); expect_arg(&args,"harness");
+    expect_arg(&args,"installed"); expect_arg(&args,expected_mode);
+    assert(!va_arg(args,char *));
+    va_end(args);
+    if (getenv("AGENTICOS_HARNESS_SMOKE") && getenv("AGENTICOS_PROVIDER_FILE")) {
+      char *const argv[]={(char*)arg,"--provider-setup","harness","installed",(char*)expected_mode,NULL};
+      execv(path,argv);
+      _exit(97);
+    }
+    _exit(0);
+  }
   if (model_task) {
     va_list args;
     va_start(args,arg);
@@ -159,6 +177,7 @@ void window_close(enum WinId id) {
     closed++;
 }
 void send_frame(char type, const char *s) {
+  if (type=='H' && !strcmp(s,"harness-reload")) { ++harness_reloaded; return; }
   assert(type == 'H' && !strcmp(s, "provider-reload"));
   ++reloaded;
 }
@@ -266,6 +285,35 @@ static void check_model_table(void) {
 }
 int main(void) {
   const int w = 556, h = 360;
+  for (int width=420;width<=1080;width++) {
+    struct ControlRect last=choice_box(ANTIGRAVITY,width,h);
+    struct ControlRect a=harness_box(width,h,0),b=harness_box(width,h,1);
+    assert(a.x>88 && a.x+a.w+4==b.x && b.x+b.w==last.x+last.w);
+    assert(control_contains(b,b.x+b.w-1,b.y+16));
+  }
+  char enabled[]="harness\tfree-hand", normal[]="harness\tstandard";
+  provider_inventory(enabled);
+  assert(free_hand);
+  struct ControlRect mode=harness_box(w,h,1);
+  assert(mode.y>=0 && mode.y+mode.h<=header_height(h));
+  provider_tap(mode.x+4,mode.y+4,w,h);
+  assert(choice_focus==harness_index()+1 && op==IDLE);
+  provider_inventory(normal);
+  assert(!free_hand);
+  for (int i=0;i<2;i++) {
+    expected_mode=i ? "standard" : "free-hand";
+    if (!i) provider_tap(mode.x+4,mode.y+4,w,h);
+    else { provider_key(KEY_LEFT,true); provider_key(KEY_ENTER,true); }
+    assert(op==HARNESS && !provider_close());
+    siginfo_t status;
+    assert(waitid(P_PID,(id_t)worker,&status,WEXITED|WNOWAIT)==0);
+    provider_poll();
+    assert(op==IDLE && !error && free_hand==!i);
+    assert(harness_reloaded==(unsigned)i+1);
+  }
+  expected_mode=NULL;
+  puts("自由發揮與標準模式的滑鼠、鍵盤切換通過");
+  choice_focus=-1;
   for (locale = 0; locale < UI_LANGUAGE_COUNT; ++locale) {
     rules = 0;
     group_title(OPENAI, w, h, T_provider_online);
@@ -580,8 +628,12 @@ int main(void) {
   assert(cache_switch_visible() && !cache_routing);
   op = IDLE;
   provider_key(KEY_UP,true);
+  assert(choice_focus == harness_index()+1);
+  provider_key(KEY_UP,true);
+  assert(choice_focus == harness_index());
+  provider_key(KEY_UP,true);
   assert(choice_focus == choice_count());
-  provider_key(KEY_DOWN,true);
+  for (int i=0;i<3;i++) provider_key(KEY_DOWN,true);
   assert(choice_focus == CODEX);
   provider_close();
   // 容器整合測試使用暫存的自訂供應商設定，經由實際 CLI 讀寫。

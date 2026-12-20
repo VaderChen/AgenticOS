@@ -46,20 +46,21 @@ static char *html, *script;
 static char language[16] = "en";
 static guint width = 320, height = 200;
 static gboolean waiting, announced;
-static gboolean allow_runs, allow_delta, allow_raw_delta, allow_raw_spans;
+static gboolean allow_runs, allow_delta, allow_raw_delta, allow_raw_spans, allow_raw_rows, allow_row_groups;
 static guint32 *last_runs;
 static guint last_run_words, last_width, last_height;
 static guint32 *last_raw;
 static guint last_raw_width, last_raw_height;
 static guint raw_idle_timer;
 static gint64 raw_idle_at;
-static guint dense_frame_pixels;
+static struct WebRunHint run_hint;
 static guint warm_timer;
 static WPEBuffer *pending;
 static guint frame_fence_source;
 static int frame_fence_fd = -1;
 static struct WebOutput output;
 static gpointer output_storage;
+static gboolean output_borrows_raw;
 static guint output_source;
 static struct WebPacket input_packet;
 static size_t input_header_used, input_body_used;
@@ -68,7 +69,7 @@ static char *game_input;
 static WebKitScriptMessageReply *game_reply;
 static JSCContext *game_context;
 static guint game_timeout, game_id;
-static gboolean allow_drop_text, allow_editor, allow_editor_open, allow_hover, page_loaded, editor_open_waiting;
+static gboolean allow_secondary_tap, allow_drop_text, allow_editor, allow_editor_open, allow_hover, page_loaded, editor_open_waiting;
 static guint editor_id;
 static char *editor_input;
 static WebKitScriptMessageReply *editor_reply;
@@ -339,6 +340,7 @@ static gboolean output_ready(gint fd, GIOCondition condition, gpointer unused) {
   if (result == WEB_IO_WAIT)
     return G_SOURCE_CONTINUE;
   output_source = 0;
+  output_borrows_raw = FALSE;
   g_clear_pointer(&output_storage, g_free);
   if (result == WEB_IO_ERROR || !send_game_input() || !send_editor_input())
     g_main_loop_quit(loop);
@@ -361,6 +363,11 @@ static gboolean send_packet_parts(struct WebPacket packet, const void *prefix,
     return result == WEB_IO_DONE;
   if (owned && *owned) {
     output_storage = g_steal_pointer(owned);
+  } else if (last_raw && bytes == last_raw && !prefix_bytes &&
+             output.remaining >= packet.bytes / 2) {
+    /* 完整原始畫格的基底在輸出完成前不會被下一幀改寫。短尾端仍複製，
+     * 避免通道長時間阻塞時為少量資料保留整張畫面。 */
+    output_borrows_raw = TRUE;
   } else if (output.remaining) {
     /* WPE 來源與畫格基底可能先釋放。通道滿載時僅複製尚未送出的內容。 */
     output_storage = g_memdup2(output.body, output.remaining);
@@ -401,36 +408,53 @@ static gboolean send_frame(struct WebPacket packet, const void *data,
   return send_packet_parts(packet, prefix, sizeof prefix, last_runs + part.prefix, NULL);
 }
 
-enum { WEB_RUN_SCRATCH_BYTES = 120 * 1024 };
 static guint32 *pack_frame(const void *pixels, guint count, guint *words) {
   const guint limit = count / 2;
-  const guint small = MIN(limit, WEB_RUN_SCRATCH_BYTES / sizeof(guint32));
-  const guint capacity = dense_frame_pixels == count ? limit : small;
+  guint capacity = web_run_capacity(count, run_hint);
   struct WebRunPack pack = {0};
-  g_autofree guint32 *runs = g_new(guint32, capacity);
-  if (!web_pack_into(runs, pixels, count, capacity, &pack)) {
-    dense_frame_pixels = count;
-    if (capacity == limit)
-      return NULL;
-    /* 大型色段畫格仍可使用舊協定的完整容量。已完成的色段直接沿用。 */
-    runs = g_realloc_n(runs, limit, sizeof *runs);
-    if (!web_pack_into(runs, pixels, count, limit, &pack))
-      return NULL;
+  const gboolean large = limit > WEB_RUN_SCRATCH_BYTES / sizeof(guint32);
+  if (large && capacity == limit && web_runs_over_budget(pixels, count, pack)) {
+    run_hint = (struct WebRunHint){count, limit};
+    return NULL;
   }
-  /* 同樣大小的密集畫格直接配置完整暫存。畫面恢復容易壓縮後就重新使用小暫存。 */
-  dense_frame_pixels = pack.words > small ? count : 0;
+  g_autofree guint32 *runs = g_new(guint32, capacity);
+  gboolean grown = FALSE;
+  while (!web_pack_into(runs, pixels, count, capacity, &pack)) {
+    guint next = grown ? limit : web_run_growth(count, capacity, pack);
+    if (capacity == limit || (large && next == limit && web_runs_over_budget(pixels, count, pack))) {
+      run_hint = (struct WebRunHint){count, limit};
+      return NULL;
+    }
+    capacity = next;
+    grown = TRUE;
+    runs = g_realloc_n(runs, capacity, sizeof *runs);
+  }
+  run_hint = (struct WebRunHint){count, pack.words};
   *words = pack.words;
   return g_steal_pointer(&runs);
 }
 
 enum { WEB_RAW_BASE_MIN = 64 * 1024, WEB_RAW_IDLE_MS = 2000, WEB_RAW_SPANS_MIN = 16 * 1024 };
 
+/* vm/start 在 TCG 下指定模擬 CPU，KVM 使用 host。軟體模擬一次重繪
+ * 可能超過兩秒，僅延長不超過 4 MiB 的差分基底，不另存第二張畫格。 */
+static gboolean emulated_cpu;
+static guint raw_idle_ms(guint width, guint height) {
+  return emulated_cpu && (guint64)width * height <= 1024 * 1024 ? 12000 : WEB_RAW_IDLE_MS;
+}
+
 static void clear_raw_frame(void) {
   if (raw_idle_timer) {
     g_source_remove(raw_idle_timer);
     raw_idle_timer = 0;
   }
-  g_clear_pointer(&last_raw, g_free);
+  if (output_borrows_raw) {
+    /* 閒置、重新協商或換頁均可提早捨棄基底。由輸出佇列接管所有權。 */
+    output_storage = g_steal_pointer(&last_raw);
+    output_borrows_raw = FALSE;
+  } else {
+    g_clear_pointer(&last_raw, g_free);
+  }
 }
 
 static gboolean release_idle_raw_frame(gpointer unused) {
@@ -443,7 +467,8 @@ static gboolean release_idle_raw_frame(gpointer unused) {
 }
 
 static void keep_raw_frame(void) {
-  raw_idle_at = g_get_monotonic_time() + WEB_RAW_IDLE_MS * G_TIME_SPAN_MILLISECOND;
+  raw_idle_at = g_get_monotonic_time() +
+                raw_idle_ms(last_raw_width,last_raw_height) * G_TIME_SPAN_MILLISECOND;
   if (!raw_idle_timer)
     raw_idle_timer = g_timeout_add(WEB_RAW_IDLE_MS / 2, release_idle_raw_frame, NULL);
 }
@@ -488,13 +513,37 @@ static gboolean try_raw_spans(struct WebPacket packet, const void *pixels,
   return TRUE;
 }
 
+/* 高彩度背景上跨多列的游標、捲軸與局部動畫，避免耗盡 128 個水平分區。 */
+static gboolean try_raw_rows(struct WebPacket packet, const void *pixels, struct WebPixelSpan outer) {
+  struct WebPixelSpan parts[WEB_RAW_MAX_SPANS];
+  uint16_t rows[WEB_RAW_MAX_SPANS];
+  guint words;
+  guint count = web_plan_rows(last_raw,pixels,NULL,outer,packet.x,packet.y,allow_row_groups,parts,rows,&words);
+  if (!count) return FALSE;
+  g_autofree guint32 *encoded = g_new(guint32, words);
+  web_pack_rows(encoded, last_raw, pixels, packet.x, parts, rows, count);
+  keep_raw_frame();
+  g_clear_pointer(&last_runs, g_free);
+  waiting = TRUE;
+  packet.type |= WEB_RAW_ROWS_FLAG;
+  packet.bytes = words * sizeof *encoded;
+  if (!send_packet(packet, encoded, &encoded)) g_main_loop_quit(loop);
+  return TRUE;
+}
+
 static gboolean try_raw_delta(struct WebPacket packet, const void *pixels) {
   if (!last_raw || last_raw_width != packet.x || last_raw_height != packet.y)
     return FALSE;
   struct WebPixelSpan span = web_changed_pixels(last_raw, pixels, packet.x * packet.y);
   size_t bytes = sizeof span.start + (size_t)span.count * sizeof *last_raw;
+  const gboolean tall = span.count > WEB_RAW_MAX_SPANS * packet.x;
+  if (allow_raw_rows && tall && try_raw_rows(packet, pixels, span)) return TRUE;
   if (allow_raw_spans && bytes >= WEB_RAW_SPANS_MIN && try_raw_spans(packet, pixels, span, bytes))
     return TRUE;
+  /* 每列可能有多個變更。矮區域也會用盡水平分區或超過傳輸預算。
+   * 保留既有小封包的快路徑，水平切分失敗才試一次跨列壓縮。 */
+  if (allow_raw_rows && !tall && span.count > packet.x && bytes >= WEB_RAW_SPANS_MIN &&
+      try_raw_rows(packet, pixels, span)) return TRUE;
   if (bytes > WEB_RAW_DELTA_MAX || bytes > packet.bytes / 2)
     return FALSE;
   waiting = TRUE;
@@ -599,7 +648,7 @@ static void emit_frame(WPEBuffer *b, gboolean ready) {
     last_raw_width = w;
     last_raw_height = h;
     keep_raw_frame();
-    /* 閒置時可回收這份基底。通道滿載時 send_packet 會保留未送出的副本。 */
+    /* 輸出可以直接借用基底，直到傳送完畢或基底交由輸出端接管。 */
     data = last_raw;
   } else {
     clear_raw_frame();
@@ -636,7 +685,7 @@ static gboolean announce(unsigned features) {
 #ifdef WPE_SETTING_REDUCED_MOTION
   features |= WEB_REDUCED_MOTION_SUPPORT;
 #endif
-  const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_DROP_TEXT_SUPPORT | WEB_NATIVE_SIZE_SUPPORT | WEB_KEY_CONTROL_SUPPORT | WEB_THEME_SUPPORT |
+  const struct WebPacket ready = {.type = WEB_READY, .x = features | WEB_SECONDARY_TAP_SUPPORT | WEB_DROP_TEXT_SUPPORT | WEB_NATIVE_SIZE_SUPPORT | WEB_KEY_CONTROL_SUPPORT | WEB_THEME_SUPPORT |
                                    WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT | WEB_SLIDE_SUPPORT | WEB_SLIDE_JUMP_SUPPORT | WEB_SLIDE_RANGE_SUPPORT | WEB_SLIDE_POINTER_SUPPORT | WEB_SLIDE_INK_SUPPORT | WEB_SLIDE_COLOR_SUPPORT | WEB_SLIDE_HIGHLIGHT_SUPPORT | WEB_SLIDE_HISTORY_SUPPORT | WEB_SLIDE_SHUFFLE_SUPPORT | WEB_SLIDE_REDO_SUPPORT | WEB_SLIDE_BOOKMARK_SUPPORT | WEB_SLIDE_REVERSE_SUPPORT};
   announced = send_packet(ready, NULL, NULL);
   return announced;
@@ -669,7 +718,7 @@ static void load_changed(WebKitWebView *wv, WebKitLoadEvent phase,
     if (allow_editor_open && editor_open_waiting) notify_editor_open();
   } else if (!announced && !g_strcmp0(uri,WARM) &&
              !announce(WEB_RLE_SUPPORT | WEB_RLE_DELTA_SUPPORT | WEB_RAW_DELTA_SUPPORT |
-                       WEB_RAW_SPANS_SUPPORT))
+                       WEB_RAW_SPANS_SUPPORT | WEB_RAW_ROWS_SUPPORT | WEB_ROW_GROUPS_SUPPORT))
     g_main_loop_quit(loop);
 }
 static void scheme(WebKitURISchemeRequest *req, gpointer data) {
@@ -866,17 +915,20 @@ static gboolean handle_input(struct WebPacket p, char *received) {
   guint32 t = (guint32)(g_get_monotonic_time() / 1000);
   switch (p.type) {
   case WEB_FEATURES:
+    allow_secondary_tap = !!(p.x & WEB_SECONDARY_TAP_SUPPORT);
     allow_drop_text = !!(p.x & WEB_DROP_TEXT_SUPPORT);
     allow_runs = !!(p.x & WEB_RLE_SUPPORT);
     allow_delta = allow_runs && (p.x & WEB_RLE_DELTA_SUPPORT);
     allow_raw_delta = !!(p.x & WEB_RAW_DELTA_SUPPORT);
     allow_raw_spans = allow_raw_delta && (p.x & WEB_RAW_SPANS_SUPPORT);
+    allow_raw_rows = allow_raw_delta && (p.x & WEB_RAW_ROWS_SUPPORT);
+    allow_row_groups = allow_raw_rows && (p.x & WEB_ROW_GROUPS_SUPPORT);
     allow_editor = !!(p.x & WEB_EDITOR_SUPPORT);
     allow_editor_open = allow_editor && (p.x & WEB_EDITOR_OPEN_SUPPORT);
     allow_hover = !!(p.x & WEB_POINTER_HOVER_SUPPORT);
     g_clear_pointer(&last_runs, g_free);
     clear_raw_frame();
-    dense_frame_pixels = 0;
+    run_hint = (struct WebRunHint){0};
     if (p.x & WEB_DIRECT_LOAD) {
       cancel_warm_timer();
       if (p.y && !html)
@@ -928,18 +980,23 @@ static gboolean handle_input(struct WebPacket p, char *received) {
     }
     break;
   case WEB_TAP:
-    if (p.x >= width || p.y >= height)
+  case WEB_SECONDARY_TAP: {
+    bool secondary = p.type == WEB_SECONDARY_TAP;
+    if (p.bytes || p.x >= width || p.y >= height || (secondary && (!allow_secondary_tap || !page_loaded)))
       break;
+    unsigned button = secondary ? 3 : 1;
     event(wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE, view,
                                      WPE_INPUT_SOURCE_MOUSE, t, 0, p.x, p.y, 0,
                                      0));
     event(wpe_event_pointer_button_new(
         WPE_EVENT_POINTER_DOWN, view, WPE_INPUT_SOURCE_MOUSE, t,
-        WPE_MODIFIER_POINTER_BUTTON1, 1, p.x, p.y, 1));
+        secondary ? WPE_MODIFIER_POINTER_BUTTON3 : WPE_MODIFIER_POINTER_BUTTON1,
+        button, p.x, p.y, 1));
     event(wpe_event_pointer_button_new(WPE_EVENT_POINTER_UP, view,
-                                       WPE_INPUT_SOURCE_MOUSE, t + 1, 0, 1, p.x,
+                                       WPE_INPUT_SOURCE_MOUSE, t + 1, 0, button, p.x,
                                        p.y, 0));
     break;
+  }
   case WEB_POINTER_HOVER:
     if (!allow_hover || !page_loaded || p.bytes) break;
     if (p.x == UINT32_MAX && p.y == UINT32_MAX)
@@ -1094,6 +1151,8 @@ int main(void) {
     fputs("WebView 需要獨立的非特權帳號\n", stderr);
     return 2;
   }
+  const char *cpu = g_getenv("AGENTICOS_WEB_CPU");
+  emulated_cpu = cpu && *cpu && strcmp(cpu,"host") != 0;
   signal(SIGPIPE, SIG_IGN);
   /* 原生 socket 和 virtio-serial 都可能讓 stdin 與 stdout 共用同一個開啟狀態。 */
   for (int fd = 0; fd <= 1; fd++) {
@@ -1175,7 +1234,7 @@ int main(void) {
     webkit_web_view_load_uri(web, WARM);
   } else {
     if (!announce(WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RLE_DELTA_SUPPORT |
-                  WEB_RAW_DELTA_SUPPORT | WEB_RAW_SPANS_SUPPORT))
+                  WEB_RAW_DELTA_SUPPORT | WEB_RAW_SPANS_SUPPORT | WEB_RAW_ROWS_SUPPORT | WEB_ROW_GROUPS_SUPPORT))
       return 1;
     /* 舊桌面在預熱時只等候 READY，不傳送文件。保留其背景預熱行為。 */
     warm_timer = g_timeout_add_seconds(3, warm_if_unused, NULL);
@@ -1185,10 +1244,10 @@ int main(void) {
   finish_editor("C");
   if (output_source)
     g_source_remove(output_source);
+  clear_raw_frame();
   g_clear_pointer(&output_storage, g_free);
   g_clear_pointer(&input_body, g_free);
   g_clear_pointer(&last_runs, g_free);
-  clear_raw_frame();
   clear_frame_fence();
   g_clear_object(&pending);
 #ifdef AGENTICOS_WEBVIEW_RENDER_NODE

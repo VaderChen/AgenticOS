@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "clipboard.h"
+#include "clock-env.h"
 #include "collection.h"
 #include "control-text.h"
 #include "file-picker.h"
@@ -350,7 +351,7 @@ static bool add_helper_group(gid_t gpu) {
 }
 static pid_t start_helper_group(const char *path, char *const args[], int *output,
                                bool merge_errors, bool system,int input,gid_t gpu,int channel,int cache) {
-  // 監視器以獨立環境執行，只繼承並行設定，不傳遞其他桌面環境變數。
+  // 系統監視器以獨立環境執行。一般帳號的工具另沿用桌面時區。
   char dispatch_limit[64];
   char *dispatch_env = NULL;
   if (!strcmp(path,MONITOR_CLI_PATH)) {
@@ -387,7 +388,8 @@ static pid_t start_helper_group(const char *path, char *const args[], int *outpu
     }
     snprintf(home, sizeof home, "HOME=%s", u->pw_dir);
     char *env[] = {home, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
-                   dispatch_env, NULL};
+                   dispatch_env, NULL, NULL};
+    if (!system) env[dispatch_env ? 4 : 3] = desktop_time_zone_env();
     execve(path, args, env);
     _exit(127);
   }
@@ -762,6 +764,21 @@ void monitor_open(void) {
     scroll_bar_show(&monitor_scroll_input[MONITOR_DATA_PANE],now);
     start(false);
   }
+}
+void monitor_open_processes(void) {
+  window_open(WIN_MONITOR);
+  // 保留正在編輯的遠端來源、確認操作和已開啟的程序詳情。
+  if (form) return;
+  if (!local_page_enabled(PROCESSES) || (page==PROCESSES && !remote_source())) {
+    // 關窗會結束取樣，但仍記得上次的頁面。
+    monitor_open();
+    return;
+  }
+  monitor_end_search();
+  snprintf(selected,sizeof selected,"local");
+  remote_page=REMOTE_SENSORS;
+  page=PROCESSES;
+  start(false);
 }
 void monitor_open_battery(void) {
   if (!local_page_enabled(BATTERY)) return;

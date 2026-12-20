@@ -38,22 +38,102 @@ static inline double aos_presentation_p95_ms(const AOSPresentationTiming *timing
     return -1;
 }
 
-// 只在查詢時整理最近一秒，正常繪圖每幀只需記下時間戳。
+// 每秒最多保留 256 筆，繪圖回呼只記錄時間，分位數在查詢端計算。
+enum { AOS_RECENT_CAPACITY = 256 };
 typedef struct {
-    uint64_t stamps[256], count;
+    uint64_t stamps[AOS_RECENT_CAPACITY], count;
 } AOSFrameHistory;
 
 static inline void aos_frame_mark(AOSFrameHistory *history, uint64_t stamp) {
-    if (!stamp || (history->count && stamp <= history->stamps[(history->count - 1) % 256])) return;
-    history->stamps[history->count++ % 256] = stamp;
+    if (!stamp || (history->count && stamp <= history->stamps[(history->count - 1) % AOS_RECENT_CAPACITY])) return;
+    history->stamps[history->count++ % AOS_RECENT_CAPACITY] = stamp;
 }
 
-static inline AOSPresentationTiming aos_frame_recent(const AOSFrameHistory *history, uint64_t now) {
-    AOSPresentationTiming recent = {0};
-    uint64_t start = history->count > 256 ? history->count - 256 : 0;
-    for (uint64_t i = start; i < history->count; ++i) {
-        uint64_t stamp = history->stamps[i % 256];
-        if (stamp <= now && now - stamp < 1000000000ULL) aos_presentation_sample(&recent, stamp);
+// 反向略過未來時間，以二分搜尋定位視窗起點。索引是寫入序號，取值時才環繞。
+typedef struct { uint64_t begin, end; } AOSRecentRange;
+
+static inline AOSRecentRange aos_recent_range(const AOSFrameHistory *history, uint64_t now) {
+    uint64_t end = history->count;
+    uint64_t first = end > AOS_RECENT_CAPACITY ? end - AOS_RECENT_CAPACITY : 0;
+    while (end > first && history->stamps[(end - 1) % AOS_RECENT_CAPACITY] > now) --end;
+    if (first == end || now - history->stamps[(end - 1) % AOS_RECENT_CAPACITY] >= 1000000000ULL)
+        return (AOSRecentRange){end, end};
+    if (now - history->stamps[first % AOS_RECENT_CAPACITY] < 1000000000ULL)
+        return (AOSRecentRange){first, end};
+    uint64_t limit = end;
+    while (first < limit) {
+        uint64_t mid = first + (limit - first) / 2;
+        if (now - history->stamps[mid % AOS_RECENT_CAPACITY] >= 1000000000ULL) first = mid + 1;
+        else limit = mid;
     }
-    return recent;
+    return (AOSRecentRange){first, end};
+}
+
+// P95 是由大到小第 floor(n / 20) + 1 筆，只需維護最大 13 筆。
+// 上屏間隔和 GPU 執行時間使用相同算法，單位分別為奈秒與微秒。
+typedef struct {
+    unsigned count;
+    uint64_t tail[1 + AOS_RECENT_CAPACITY / 20];
+} AOSRecentDurations;
+
+static inline void aos_duration_add(AOSRecentDurations *values, uint64_t duration) {
+    unsigned index = AOS_RECENT_CAPACITY / 20;
+    if (values->count < index) index = values->count;
+    ++values->count;
+    if (duration <= values->tail[index]) return;
+    while (index && duration > values->tail[index - 1]) {
+        values->tail[index] = values->tail[index - 1];
+        --index;
+    }
+    values->tail[index] = duration;
+}
+
+static inline uint64_t aos_duration_p95(const AOSRecentDurations *values) {
+    return values->tail[values->count / 20];
+}
+
+static inline AOSRecentDurations aos_frame_intervals(const AOSFrameHistory *history, AOSRecentRange range) {
+    AOSRecentDurations values = {0};
+    for (uint64_t i = range.begin + 1; i < range.end; ++i) {
+        aos_duration_add(&values, history->stamps[i % AOS_RECENT_CAPACITY] -
+                                  history->stamps[(i - 1) % AOS_RECENT_CAPACITY]);
+    }
+    return values;
+}
+
+static inline double aos_recent_p95_ms(const AOSRecentDurations *intervals) {
+    uint64_t ns = aos_duration_p95(intervals);
+    return ns > 100000000 ? -1 : (ns + 99999) / 100000 / 10.0;
+}
+
+// 桌面輸出與 WebView 快照各持一份歷史。完成通知只記一筆，在查詢時才求分位數。
+typedef struct {
+    AOSFrameHistory completed;
+    uint32_t microseconds[AOS_RECENT_CAPACITY];
+} AOSGPUHistory;
+
+typedef struct {
+    uint32_t count, p95_us, max_us;
+} AOSGPUTiming;
+
+static inline uint32_t aos_gpu_elapsed_us(double start, double end) {
+    double us = (end - start) * 1e6;
+    if (!(start > 0 && us > 0 && us <= UINT32_MAX)) return 0;
+    return us < 1 ? 1 : (uint32_t)(us + 0.5);
+}
+
+static inline void aos_gpu_mark(AOSGPUHistory *history, uint64_t stamp, uint32_t us) {
+    if (!us) return;
+    uint64_t index = history->completed.count;
+    aos_frame_mark(&history->completed, stamp);
+    if (history->completed.count != index)
+        history->microseconds[index % AOS_RECENT_CAPACITY] = us;
+}
+
+static inline AOSGPUTiming aos_gpu_recent(const AOSGPUHistory *history, uint64_t now) {
+    AOSRecentRange range = aos_recent_range(&history->completed, now);
+    AOSRecentDurations values = {0};
+    for (uint64_t i = range.begin; i < range.end; ++i)
+        aos_duration_add(&values, history->microseconds[i % AOS_RECENT_CAPACITY]);
+    return (AOSGPUTiming){values.count, (uint32_t)aos_duration_p95(&values), (uint32_t)values.tail[0]};
 }

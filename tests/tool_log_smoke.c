@@ -228,6 +228,28 @@ static void check_live_activity(void) {
   assert(!active_tools.open);
   on_frame(TOOL_ACTIVITY_FRAME,"v1\tstart\ncli\tbad\tname\n");
   assert(!active_tools.count && !*desktop_running_tools());
+  on_frame(TOOL_ACTIVITY_FRAME,"v2\tstart\t0\t2\napple\tcalculate\napple\ttext_stats\n");
+  assert(active_tools.total==4 && active_tools.queued==2 && active_tools.count==2);
+  assert(!strncmp(desktop_running_tools(),"0/4",3) && strstr(desktop_running_tools()," · calculate · text_stats"));
+  assert(linux_surface_key(KEY_F7,true) && linux_surface_key(KEY_F7,false));
+  const uint64_t started = active_tools.started;
+  on_frame(TOOL_ACTIVITY_FRAME,"v2\tupdate\t2\t2\n");
+  assert(active_tools.open && !active_tools.count && active_tools.queued==2);
+  assert(!strncmp(desktop_running_tools(),"2/4",3) && strlen(desktop_running_tools())>3);
+  paint();
+  on_frame(TOOL_ACTIVITY_FRAME,"v2\tupdate\t2\t1\napple\tcalculate\n");
+  assert(active_tools.started==started && active_tools.completed==2 && active_tools.total==4);
+  assert(!strncmp(desktop_running_tools(),"2/4",3) && strstr(desktop_running_tools()," · calculate"));
+  paint();
+  save_picture(getenv("AOS_TOOL_BATCH_SCREENSHOT"));
+  assert(linux_surface_key(KEY_ESCAPE,true) && linux_surface_key(KEY_ESCAPE,false));
+  const char *invalid[]={"v2\tupdate\t", "v2\tstart\t0\t0\n", "v2\tstart\t0\t1\nbad\n",
+                        "v2\tstart\t8\t1\n", "v2\tupdate\t1\t22\n", "v2\tstart\t0\t0\ncli\tx\targ\n"};
+  for (unsigned i=0;i<sizeof invalid/sizeof *invalid;i++) {
+    on_frame(TOOL_ACTIVITY_FRAME,invalid[i]);
+    assert(!active_tools.count && !active_tools.total && !*desktop_running_tools());
+  }
+  puts("批次完成數、排隊中、補位、計時及格式檢查通過。");
   puts("舊版狀態、平行工具清單、批次計時、鍵盤與滑鼠開啟、結束及異常封包通過。");
 }
 

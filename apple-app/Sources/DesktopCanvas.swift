@@ -55,6 +55,7 @@ private final class PrototypeFrames {
     private(set) var displayed: UInt64 = 0
 
     func next() -> (image: CGImage, top: Int, bottom: Int)? {
+        guard aos_desktop_revision() != displayed else { return nil }
         var index = 0
         while index < slots.count && !isKnownUniquelyReferenced(&slots[index]) { index += 1 }
         if index == slots.count {
@@ -87,7 +88,7 @@ final class DesktopCanvas: NSView {
     var panelSize: CGSize { (linuxDesktop?.displayMode ?? .fallback).size }
     private lazy var prototypeFrames = PrototypeFrames()
     private var image: NSImage?
-    private var timer: Timer?
+    private static let prototypeChanged = Notification.Name("AgenticOS.prototypeChanged")
     var refreshPolicy: DesktopRefreshPolicy = .automatic {
         didSet { if oldValue != refreshPolicy { refreshRate.policy = refreshPolicy } }
     }
@@ -120,8 +121,7 @@ final class DesktopCanvas: NSView {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
         refreshRate.stop()
-        timer?.invalidate()
-        timer = nil
+        NotificationCenter.default.removeObserver(self, name: Self.prototypeChanged, object: nil)
         presenter?.suspend()
         presenter = nil
         metalLayer?.removeFromSuperlayer()
@@ -140,12 +140,15 @@ final class DesktopCanvas: NSView {
         if let linuxDesktop {
             attachMetal(linuxDesktop)
         } else {
-            let refresh = window.screen?.maximumFramesPerSecond ?? 60
-            let tick = Timer(timeInterval: 1.0 / Double(max(refresh, 1)), repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updatePrototypeFrame() }
+            NotificationCenter.default.addObserver(self, selector: #selector(updatePrototypeFrame),
+                                                   name: Self.prototypeChanged, object: nil)
+            aos_desktop_observe {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: DesktopCanvas.prototypeChanged, object: nil)
+                }
             }
-            RunLoop.main.add(tick, forMode: .common)
-            timer = tick
+            // 視圖掛接前可能已有開機畫面或訊息。
+            DispatchQueue.main.async { [weak self] in self?.updatePrototypeFrame() }
         }
         onAttach?(self)
     }
@@ -172,6 +175,7 @@ final class DesktopCanvas: NSView {
         }
         renderer.scaling = scaling
         presenter = renderer
+        desktop.presenter = renderer
         desktop.video.updates.setEventHandler { [weak self] in self?.frameAvailable() }
         desktop.onUpdate = { [weak self] in self?.onTick?() }
         desktop.onDisplayModeChanged = { [weak self, weak desktop, weak renderer] in
@@ -244,8 +248,10 @@ final class DesktopCanvas: NSView {
         linuxDesktop.viewportChanged(points: bounds.size, scale: scale)
     }
 
-    private func updatePrototypeFrame() {
-        onTick?()
+    @objc private func updatePrototypeFrame() {
+        guard window != nil, linuxDesktop == nil else { return }
+        defer { aos_desktop_acknowledge(prototypeFrames.displayed) }
+        if aos_desktop_has_messages() { onTick?() }
         guard let (frame, top, bottom) = prototypeFrames.next() else { return }
         image = NSImage(cgImage: frame, size: panelSize)
         let area = panelRect

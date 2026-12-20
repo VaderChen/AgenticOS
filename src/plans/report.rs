@@ -255,6 +255,18 @@ pub fn render(plan: &Plan, language: &str) -> Result<String> {
         if usage.reported_rounds > 0 {
             writeln!(out, "- {input} · {}", usage.input_tokens)?;
         }
+        if let Some(read) = usage.output {
+            let [output, reasoning] = [
+                ["Output tokens", "Reasoning / output in reporting rounds"],
+                ["輸出 token", "推理／有回報推理的回合輸出 token"],
+                ["出力トークン", "推論／推論報告対象の出力トークン"],
+                ["출력 토큰", "추론 / 추론이 보고된 라운드의 출력 토큰"],
+            ][lang];
+            writeln!(out, "- {output} · {} ({}/{})", read.output_tokens, read.reported_rounds, usage.rounds)?;
+            if read.reasoning_rounds > 0 {
+                writeln!(out, "- {reasoning} · {} / {} ({}/{})", read.reasoning_tokens, read.reasoning_base_tokens, read.reasoning_rounds, usage.rounds)?;
+            }
+        }
         if let Some(read) = usage.cache {
             write!(out, "- {cache} · {} / {}", read.cached_tokens, read.input_tokens)?;
             if read.input_tokens > 0 {

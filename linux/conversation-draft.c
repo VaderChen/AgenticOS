@@ -46,11 +46,9 @@ static int draft_directory(bool create) {
     return -1;
 }
 
-void conversation_draft_load(const char *id, char *text, size_t capacity) {
+static void load_record(const char *name, char *text, size_t capacity) {
     if (!capacity) return;
     text[0] = 0;
-    char name[NAME_BYTES];
-    if (!draft_name(id, name)) return;
     int dir = draft_directory(false);
     if (dir < 0) return;
     int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
@@ -74,9 +72,7 @@ void conversation_draft_load(const char *id, char *text, size_t capacity) {
     close(fd);
 }
 
-bool conversation_draft_save(const char *id, const char *text) {
-    char name[NAME_BYTES];
-    if (!draft_name(id, name)) return false;
+static bool save_record(const char *name, const char *text) {
     size_t length = strnlen(text, DESKTOP_EDIT_BYTES);
     if (length >= DESKTOP_EDIT_BYTES) return false;
     int dir = draft_directory(length != 0);
@@ -105,6 +101,22 @@ bool conversation_draft_save(const char *id, const char *text) {
     return saved;
 }
 
+void conversation_draft_load(const char *id, char *text, size_t capacity) {
+    char name[NAME_BYTES];
+    if (draft_name(id, name)) load_record(name, text, capacity);
+    else if (capacity) text[0] = 0;
+}
+bool conversation_draft_save(const char *id, const char *text) {
+    char name[NAME_BYTES];
+    return draft_name(id, name) && save_record(name, text);
+}
+void conversation_image_options_load(char *text, size_t capacity) {
+    load_record(".image-options", text, capacity);
+}
+bool conversation_image_options_save(const char *text) {
+    return save_record(".image-options", text);
+}
+
 // 各張貼圖都有獨立檔名，後續貼上不會覆寫先前送交模型的原圖。
 static int image_directory(const char *id,bool create,char name[NAME_BYTES+8]) {
     memcpy(name,"images-",7);
@@ -120,14 +132,16 @@ static int image_directory(const char *id,bool create,char name[NAME_BYTES+8]) {
     close(fd);
     return -1;
 }
-bool conversation_image_save(const char *id,const void *data,size_t length,char *path,size_t capacity) {
+static bool save_attachment(const char *id,const char *label,const void *data,size_t length,
+                            bool (*writer)(int),char *path,size_t capacity) {
+    if (label && (!*label || strlen(label)>230 || strpbrk(label,"/\\\r\n\t"))) return false;
     const char *root=getenv(DRAFT_DIR_ENV);
     uint64_t token;
-    if (!root || *root!='/' || !length || getrandom(&token,sizeof token,0)!=sizeof token) return false;
-    char folder[NAME_BYTES+8],name[24];
+    if (!root || *root!='/' || (!writer && !length) || getrandom(&token,sizeof token,0)!=sizeof token) return false;
+    char folder[NAME_BYTES+8],name[256];
     int dir=image_directory(id,true,folder);
     if (dir<0) return false;
-    snprintf(name,sizeof name,"%016llx.png",(unsigned long long)token);
+    snprintf(name,sizeof name,"%016llx%s%s",(unsigned long long)token,label ? "-" : ".png",label ? label : "");
     int n=snprintf(path,capacity,"%s/%s/%s",root,folder,name);
     if (n<0 || (size_t)n>=capacity) { close(dir); return false; }
     int fd=openat(dir,name,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
@@ -139,10 +153,40 @@ bool conversation_image_save(const char *id,const void *data,size_t length,char 
         if (written<=0) break;
         offset+=(size_t)written;
     }
-    bool ok=!close(fd) && offset==length;
+    bool ok=writer ? writer(fd) : offset==length;
+    if (close(fd)) ok=false;
     if (!ok) unlinkat(dir,name,0);
     close(dir);
     return ok;
+}
+bool conversation_image_save(const char *id,bool (*writer)(int),char *path,size_t capacity) {
+    return save_attachment(id,NULL,NULL,0,writer,path,capacity);
+}
+// 僅允許目前對話目錄下由桌面儲存的私有檔案。一般檔案由桌面帳號自行開啟。
+int conversation_image_open(const char *id,const char *path) {
+    const char *root=getenv(DRAFT_DIR_ENV);
+    if (!root || *root!='/' || strncmp(path,root,strlen(root))) return -1;
+    char folder[NAME_BYTES+8];
+    int dir=image_directory(id,false,folder);
+    if (dir<0) return -1;
+    const char *tail=path+strlen(root);
+    int fd=-1;
+    if (*tail=='/' && !strncmp(tail+1,folder,strlen(folder)) && tail[1+strlen(folder)]=='/') {
+        const char *name=tail+2+strlen(folder);
+        if (!strchr(name,'/') && strspn(name,"0123456789abcdef")==16 &&
+            (!strcmp(name+16,".png") || name[16]=='-'))
+            fd=openat(dir,name,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    }
+    close(dir);
+    if (fd<0) return -1;
+    struct stat st;
+    if (!fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_uid==geteuid() &&
+        !(st.st_mode&077) && st.st_nlink==1 && st.st_size>0) return fd;
+    close(fd);
+    return -1;
+}
+bool conversation_attachment_save(const char *id,const char *label,const void *data,size_t length,char *path,size_t capacity) {
+    return save_attachment(id,label,data,length,NULL,path,capacity);
 }
 void conversation_images_remove(const char *id) {
     char folder[NAME_BYTES+8];
@@ -152,7 +196,7 @@ void conversation_images_remove(const char *id) {
     if (!images) { close(fd); return; }
     for (struct dirent *entry;(entry=readdir(images));) {
         const char *name=entry->d_name;
-        if (strspn(name,"0123456789abcdef")==16 && !strcmp(name+16,".png"))
+        if (strspn(name,"0123456789abcdef")==16 && (!strcmp(name+16,".png") || name[16]=='-'))
             unlinkat(fd,name,0);
     }
     closedir(images);

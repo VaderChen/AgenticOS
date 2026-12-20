@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 import errno
 import fcntl
 import json
@@ -16,6 +16,7 @@ from event_poll import EventPoll, EventWait
 from pid_namespace import NEWPID, PidNamespace
 from user_namespace import MAP_NAMES, NEWUSER, OVERFLOW, MapFile, UserNamespace
 import ctypes
+import guest_xattrs
 import mmap as host_mmap
 import os
 import posixpath
@@ -41,7 +42,8 @@ from devices import Framebuffer, InputDevice
 from graphics_service import FRAME_REQUEST, GraphicsSocket, GraphicsTransfer, OrbAnimation
 from native_memory import (DIRECT_IO_MIN, HOST_PAGE_SIZE, NativeMemory, RegisterBatch, accelerated_executable,
                            borrow_guest_buffers, copy_image_segment, enable_linux_clocks, linux_clock_calls, ram_view,
-                           memory_regions, snapshot_private_pages)
+                           discard_private_pages, map_unlinked_shared_file, memory_regions, private_residency,
+                           snapshot_private_pages)
 from network import PairStream, UnixStream, unix_name_for_path, InterfaceSocket, LinuxNetwork, RouteSocket, PacketBudget, SeqPacket, SocketState, SocketWait, host_poller, linux_errno, poll_host
 from audio_routes import SPATIAL_CONFIG, SpatialSnapshot
 from sound import CONTROL, PcmStream, SoundCard, SoundControl
@@ -54,11 +56,17 @@ from external_volumes import ExternalVolumes, MOUNT_TABLES
 
 
 PAGE = 4096
+STATX_BASIC_STATS = 0x7ff
+STATX_BTIME = 0x800
 SLICE_INSTRUCTIONS = 80_000
 APPLE_TOOL_FRAME = 0x8A
 MAX_FILE_IO = 16 * 1024 * 1024
 O_NONBLOCK = 0x800
 O_CLOEXEC = 0x80000
+# Linux arm64 的目錄及禁止跟隨旗標與 x86 不同。
+O_DIRECTORY = 1 << 14
+O_NOFOLLOW = 1 << 15
+O_PATH = 1 << 21
 F_SETNOSIGPIPE = getattr(fcntl, "F_SETNOSIGPIPE", 73)
 CAP_SYS_CHROOT = 1 << 18
 CAP_SYS_ADMIN = 1 << 21
@@ -70,6 +78,8 @@ BOOT_CLOCK = getattr(time, "CLOCK_BOOTTIME", getattr(time, "CLOCK_MONOTONIC_RAW"
 
 
 # Darwin 的 sys/fcntl.h 定義。部分內嵌 Python 沒有匯出此旗標。
+_O_SYMLINK = getattr(os, "O_SYMLINK", 0x00200000)
+_O_EVTONLY = getattr(os, "O_EVTONLY", 0x00008000)
 _NOFOLLOW_ANY = getattr(os, "O_NOFOLLOW_ANY", 0x20000000) if sys.platform in ("darwin", "ios") else 0
 
 
@@ -91,22 +101,30 @@ def _plain_guest_path(candidate):
     return not stat.S_ISLNK(info.st_mode)
 
 
-def device_time_zone(path=Path("/etc/localtime")):
-    # 客體可使用 TZif 的延伸規則，不需複製主機的時區資料庫。
-    try:
-        data = path.read_bytes()
-        if not data.startswith(b"TZif") or not data.endswith(b"\n"):
-            return []
-        rule = data[:-1].rsplit(b"\n", 1)[-1].decode("ascii")
-        if not rule or not rule.isprintable() or len(rule) > 255:
-            return []
-        result = ["TZ=" + rule]
-        zone = str(path.resolve()).partition("/zoneinfo/")[2]
-        if zone:
-            result.append("AGENTICOS_DEVICE_ZONE=" + zone)
-        return result
-    except (OSError, UnicodeError):
-        return []
+def device_time_zone(path=Path("/etc/localtime"), native=None):
+    if native is not None:
+        zone, seconds, data = native
+    else:
+        seconds, zone, data = time.localtime().tm_gmtoff, "", b""
+        try:
+            zone = str(path.resolve()).partition("/zoneinfo/")[2]
+            data = path.read_bytes()
+        except (OSError, RuntimeError):
+            pass
+    rule = ""
+    if data.startswith(b"TZif") and data.endswith(b"\n"):
+        footer = data[:-1].rsplit(b"\n", 1)[-1]
+        if footer.isascii() and len(footer) <= 255 and footer.decode().isprintable():
+            rule = footer.decode()
+    if not rule:
+        # POSIX TZ 的符號與 UTC 偏移相反。保留半小時和四分之一小時的時區。
+        hours, rest = divmod(abs(seconds), 3600)
+        rule = f"UTC{'-' if seconds > 0 else '+'}{hours}:{rest // 60:02}:{rest % 60:02}"
+    result = ["TZ=" + rule]
+    if zone and zone.isascii() and len(zone) <= 127 and all(
+            part and all(c.isalnum() or c in '_+-' for c in part) for part in zone.split('/')):
+        result.append("AGENTICOS_DEVICE_ZONE=" + zone)
+    return result
 
 
 def page_up(value):
@@ -120,6 +138,27 @@ def signed(value, width=64):
 
 
 _descriptor_inodes = count(0x100000)
+
+# Linux renameat2 的 RENAME_NOREPLACE 與 Darwin 的 RENAME_EXCL 數值不同。
+# 由檔案系統一次完成排他更名。先檢查再呼叫 rename 可能覆寫同時建立的項目。
+_darwin = sys.platform in ("darwin", "ios")
+_rename_exclusive = getattr(ctypes.CDLL(None, use_errno=True), "renameatx_np" if _darwin else "renameat2", None)
+if _rename_exclusive is not None:
+    _rename_exclusive.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    _rename_exclusive.restype = ctypes.c_int
+
+
+def rename_entry(old, new, exclusive, oldfd=None, newfd=None):
+    if not exclusive:
+        os.rename(old, new, src_dir_fd=oldfd, dst_dir_fd=newfd)
+        return
+    if _rename_exclusive is None:
+        raise OSError(errno.ENOSYS, "檔案系統未提供排他更名")
+    cwd, flag = (-2, 4) if _darwin else (-100, 1)
+    if _rename_exclusive(cwd if oldfd is None else oldfd, os.fsencode(old),
+                         cwd if newfd is None else newfd, os.fsencode(new), flag) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
 
 
 @dataclass
@@ -146,6 +185,10 @@ class File:
     @property
     def desktop_stdin(self):
         return self.host < 0 and self.path == "/dev/stdin"
+
+    @property
+    def desktop_stdout(self):
+        return self.host < 0 and self.path == "/dev/stdout"
 
     def copy(self, *, cloexec=None):
         copies = self.live_copies()
@@ -357,7 +400,7 @@ class PollWait:
         self.generation = generation
         self.input_generation = input_generation
         self.host = {}
-        self.host_only = False
+        self.event_driven = False
         if 8 < self.size <= 64 * 8:
             self.slots = cached_poll_slots(bytes(data))
         else:
@@ -424,6 +467,7 @@ class LinuxProcess:
                  present=None, graphics=None, surface=0, create_surface=None, parent=None, pid=LEADER_PID, ppid=1,
                  primary=False):
         self.pid, self.ppid = pid, ppid
+        self.zone_env = parent.zone_env if parent else None
         self.user_ns = parent.user_ns if parent else UserNamespace()
         self.pid_ns = parent.pid_ns if parent else PidNamespace()
         self.sealed_root = parent.sealed_root if parent else False
@@ -488,6 +532,7 @@ class LinuxProcess:
                         "/dev/input/event0": self.events, "/dev/urandom": os.urandom}
         self.mesa = parent.mesa if parent else MesaRuntime(Path(__file__).resolve().parent, self.diagnostics)
         self.host_mappings = []
+        self.readonly_ranges = []
         # 尚未配置實體頁面的私有匿名保留區，儲存半開的客體位址區間。
         self.reservations = []
         self.private_anonymous = []
@@ -522,7 +567,8 @@ class LinuxProcess:
         self.stopped = None
         self.pending_exec = None
         self.signals = SignalState(self, STACK)
-        self.calls = {17: self.getcwd, 19: self.eventfd2, 20: self.epoll_create1,
+        self.calls = {5: self.setxattr, 8: self.getxattr, 11: self.listxattr, 14: self.removexattr,
+                      17: self.getcwd, 19: self.eventfd2, 20: self.epoll_create1,
                       21: self.epoll_ctl, 22: self.epoll_pwait, 23: self.dup, 24: self.dup3, 25: self.fcntl, 29: self.ioctl, 32: self.flock,
                       34: self.mkdirat, 35: self.unlinkat, 36: self.symlinkat, 37: self.linkat, 38: self.renameat, 39: self.umount,
                       43: self.statfs, 44: self.fstatfs,
@@ -551,7 +597,7 @@ class LinuxProcess:
                       214: self.brk, 215: self.munmap,
                       220: self.clone, 221: self.execve, 222: self.mmap, 226: self.mprotect, 232: self.mincore,
                       233: self.madvise, 260: self.wait4, 261: self.prlimit, 278: self.getrandom, 279: self.memfd_create,
-                      242: self.network.accept4, 277: self.seccomp, 291: self.statx, 439: self.access}
+                      242: self.network.accept4, 276: self.renameat2, 277: self.seccomp, 291: self.statx, 439: self.access}
         if parent is None:
             self.processes[pid] = self
 
@@ -708,7 +754,7 @@ class LinuxProcess:
         variables = list(environment) if environment is not None else [
             "HOME=/root", "PATH=/usr/local/bin:/usr/bin:/bin:/sbin", "LANG=C.UTF-8", "TERM=linux", "OPENSSL_armcap=0"]
         if environment is None:
-            variables.extend(device_time_zone())
+            variables.extend(self.zone_env or device_time_zone())
         if executable == "/opt/agenticos/agenticos-desktop":
             variables.append("AGENTICOS_VOLUME_PICKER=1")
             if self.graphics:
@@ -726,6 +772,7 @@ class LinuxProcess:
         if self.open_webview and executable == "/opt/agenticos/agenticos-desktop":
             variables.append("AGENTICOS_NATIVE_WALLPAPER=delta-v1")
             variables.append("AGENTICOS_METAL_GIF=1")
+            variables.append("AGENTICOS_METAL_SVG=1")
         if mesa:
             defaults = {"VK_DRIVER_FILES": mesa + "/virtio_icd.json",
                         "__EGL_VENDOR_LIBRARY_FILENAMES": mesa + "/egl_vendor.json",
@@ -807,6 +854,8 @@ class LinuxProcess:
         except UcError:
             return -errno.EFAULT
         except OSError as error:
+            if error.errno in (errno.ENODATA, getattr(errno, "ENOATTR", errno.ENODATA)):
+                return -61  # Linux ENODATA
             return -linux_errno(error.errno or errno.EIO)
 
     def put(self, address, fmt, *values):
@@ -1185,6 +1234,31 @@ class LinuxProcess:
             return self.audio.routes.spatial_snapshot(self.host_entry(path))
         return self.audio.node(path)
 
+    def proc_child(self, path):
+        # /proc/self/fd/N/名稱 必須沿用已開啟的目錄。只處理直接子項，避免重新解析宿主路徑。
+        if not path.startswith("/proc/self/fd/"):
+            return None
+        parent, leaf = posixpath.split(path)
+        if posixpath.dirname(parent) != "/proc/self/fd":
+            return None
+        node = self.proc_process_node(parent)
+        if not isinstance(node, ProcFDLink) or node.file.host < 0 or not node.file.path.startswith("/"):
+            raise OSError(errno.ENOTDIR, "非客體目錄")
+        if not stat.S_ISDIR(os.fstat(node.file.host).st_mode):
+            raise OSError(errno.ENOTDIR, "非目錄描述符")
+        if leaf in ("", ".", ".."):
+            raise OSError(errno.EINVAL, "無效的目錄項目")
+        return node.file, leaf
+
+    @staticmethod
+    def open_flags(flags):
+        mapped = (flags & 3) | os.O_CLOEXEC
+        for abi, local in ((0x40, os.O_CREAT), (0x80, os.O_EXCL), (0x200, os.O_TRUNC), (0x400, os.O_APPEND),
+                           (0x800, os.O_NONBLOCK), (O_DIRECTORY, os.O_DIRECTORY), (O_NOFOLLOW, os.O_NOFOLLOW)):
+            if flags & abi:
+                mapped |= local
+        return mapped
+
     def openat(self, fd, address, flags, mode, *_):
         if self.sealed_root:
             if flags & (3 | 0x40 | 0x200):
@@ -1195,7 +1269,25 @@ class LinuxProcess:
                 return -errno.EACCES
             return self.new_fd(File(path, -1, entries=entries, cloexec=bool(flags & O_CLOEXEC)))
         path = self.path(fd, address)
-        if unix_name_for_path(self, path):
+        child = self.proc_child(path)
+        if child:
+            directory, leaf = child
+            mapped = self.open_flags(flags) | os.O_NOFOLLOW
+            opened = os.open(leaf, mapped | os.O_NONBLOCK, mode & 0o777, dir_fd=directory.host)
+            try:
+                kind = os.fstat(opened).st_mode
+                if not (stat.S_ISREG(kind) or stat.S_ISDIR(kind)):
+                    raise OSError(errno.EACCES, "非一般檔案或目錄")
+                if not mapped & os.O_NONBLOCK:
+                    os.set_blocking(opened, True)
+                if mapped & os.O_TRUNC:
+                    self.file_views.truncated(opened, 0)
+                name = posixpath.join(directory.path, leaf)
+                return self.new_fd(File(name, opened, cloexec=bool(flags & O_CLOEXEC), volume=directory.volume))
+            except OSError:
+                os.close(opened)
+                raise
+        if unix_name_for_path(self, path, follow=not flags & O_NOFOLLOW):
             return -errno.EEXIST if flags & 0x40 and flags & 0x80 else -errno.ENXIO
         cloexec = bool(flags & O_CLOEXEC)
         if path == PTS[:-1]:
@@ -1203,12 +1295,12 @@ class LinuxProcess:
                 return -errno.EISDIR
             return self.new_fd(File(path, -1, entries=self.terminals.entries(), cloexec=cloexec))
         if self.terminals.info(path, self):
-            if flags & 0x10000:
+            if flags & O_DIRECTORY:
                 return -errno.ENOTDIR
             return self.terminals.open(self, path, flags)
         if path in self.devices:
             if path == "/dev/urandom":
-                if flags & 0x10000:
+                if flags & O_DIRECTORY:
                     return -errno.ENOTDIR
                 if flags & 3:
                     return -errno.EACCES
@@ -1216,7 +1308,7 @@ class LinuxProcess:
                 print(f"open {path}", file=self.diagnostics)
             return self.new_fd(File(path, -1, device=self.devices[path], cloexec=cloexec))
         if path in VideoDevice.paths:
-            if flags & 0x10000:
+            if flags & O_DIRECTORY:
                 return -errno.ENOTDIR
             decoder = VideoDevice(self.audio.library, path)
             try:
@@ -1225,7 +1317,7 @@ class LinuxProcess:
                 decoder.close()
                 raise
         if self.audio.stat(path):
-            if flags & 0x10000:
+            if flags & O_DIRECTORY:
                 return -errno.ENOTDIR
             device = self.audio.open(path, flags)
             try:
@@ -1235,7 +1327,7 @@ class LinuxProcess:
                 os.close(device.reader)
                 raise
         node = self.audio_node(path)
-        if isinstance(node, SoundControl) and flags & 0x10000:
+        if isinstance(node, SoundControl) and flags & O_DIRECTORY:
             return -errno.ENOTDIR
         if isinstance(node, SoundControl):
             return self.new_fd(File(path, -1, device=node, cloexec=cloexec))
@@ -1244,8 +1336,8 @@ class LinuxProcess:
         if node is None:
             node = self.proc_node(path)
         if isinstance(node, ProcFDLink):
-            if flags & 0x20000:  # O_NOFOLLOW
-                return -errno.ELOOP
+            if flags & O_NOFOLLOW:
+                return -linux_errno(errno.ELOOP)
             file = node.file
             access = self.fd_status_flags(file) & 3
             requested = flags & 3
@@ -1257,7 +1349,7 @@ class LinuxProcess:
                 if requested:
                     return -errno.EISDIR
                 return self.new_fd(File(file.path, -1, entries=file.entries, cloexec=cloexec))
-            if flags & 0x10000 and not stat.S_ISDIR(self.file_stat(file).st_mode):
+            if flags & O_DIRECTORY and not stat.S_ISDIR(self.file_stat(file).st_mode):
                 return -errno.ENOTDIR
             if isinstance(file.device, PipeEnd):
                 return self.duplicate(node.number, 0, cloexec)
@@ -1271,7 +1363,7 @@ class LinuxProcess:
         else:
             expected = None
         if isinstance(node, MapFile):
-            if flags & 0x10000:
+            if flags & O_DIRECTORY:
                 return -errno.ENOTDIR
             if flags & 3 == 3:
                 return -errno.EINVAL
@@ -1281,14 +1373,10 @@ class LinuxProcess:
                 return -30
             if isinstance(node, tuple):
                 return self.new_fd(File(path, -1, entries=node, cloexec=cloexec))
-            if flags & 0x10000:
+            if flags & O_DIRECTORY:
                 return -20
             return self.new_fd(File(path, -1, device=node, cloexec=cloexec, mount_generation=self.volumes.generation))
-        mapped = (flags & 3) | os.O_CLOEXEC
-        for abi, local in ((0x40, os.O_CREAT), (0x80, os.O_EXCL), (0x200, os.O_TRUNC), (0x400, os.O_APPEND),
-                           (0x800, os.O_NONBLOCK), (0x10000, os.O_DIRECTORY), (0x20000, os.O_NOFOLLOW)):
-            if flags & abi:
-                mapped |= local
+        mapped = self.open_flags(flags)
         volume = self.volumes.lookup(path)
         if volume:
             with volume.parent(path) as (parent, leaf):
@@ -1315,7 +1403,22 @@ class LinuxProcess:
                 host = self.host_entry(path)
             else:
                 host = self.host_path(path)
-            opened = os.open(host, mapped, mode & 0o777)
+            try:
+                opened = os.open(host, mapped, mode & 0o777)
+            except OSError as exc:
+                # Darwin 的 O_SYMLINK 直接固定連結本身，O_EVTONLY 不提供內容讀寫。
+                # 只處理客體要求查詢連結本身的描述元，不改動一般開檔或外部磁碟規則。
+                if (exc.errno != errno.ELOOP or sys.platform not in ("darwin", "ios")
+                        or flags & (O_PATH | O_NOFOLLOW | O_DIRECTORY) != (O_PATH | O_NOFOLLOW)
+                        or mapped & (3 | os.O_CREAT | os.O_TRUNC | os.O_APPEND)):
+                    raise
+                opened = os.open(host, os.O_CLOEXEC | os.O_NONBLOCK | _O_SYMLINK | _O_EVTONLY)
+                try:
+                    if not stat.S_ISLNK(os.fstat(opened).st_mode):
+                        raise OSError(errno.ESTALE, "目錄項目已更換")
+                except OSError:
+                    os.close(opened)
+                    raise
         try:
             if mapped & os.O_TRUNC:
                 self.file_views.truncated(opened, 0)
@@ -1754,7 +1857,7 @@ class LinuxProcess:
         data = self.uc.mem_read(pointer, count)
         if isinstance(file.device, VenusSocket):
             return file.device.write(data)
-        if file.host < 0 and file.path == "/dev/stdout":
+        if file.desktop_stdout:
             return os.write(self.wire, data)
         if file.host < 0 and file.path == "/dev/stderr":
             return os.write(self.diagnostics.fileno(), data)
@@ -1888,6 +1991,11 @@ class LinuxProcess:
 
     def unlinkat(self, fd, address, flags, *_):
         target = self.path(fd, address)
+        child = self.proc_child(target)
+        if child:
+            directory, leaf = child
+            (os.rmdir if flags & 0x200 else os.unlink)(leaf, dir_fd=directory.host)
+            return 0
         node = unix_name_for_path(self, target, follow=False)
         if node:
             if flags:
@@ -1930,6 +2038,14 @@ class LinuxProcess:
             return -errno.EINVAL
         old = self.path(oldfd, oldname)
         new = self.path(newfd, newname)
+        src, dst = self.proc_child(old), self.proc_child(new)
+        if src or dst:
+            if not src or not dst or src[0].volume is not dst[0].volume:
+                return -errno.EXDEV
+            if flags or not stat.S_ISREG(os.stat(src[1], dir_fd=src[0].host, follow_symlinks=False).st_mode):
+                return -errno.EPERM
+            os.link(src[1], dst[1], src_dir_fd=src[0].host, dst_dir_fd=dst[0].host, follow_symlinks=False)
+            return 0
         if self.volumes.lookup(old) or self.volumes.lookup(new):
             return -errno.EXDEV
         if old == "/" or new == "/":
@@ -1941,7 +2057,19 @@ class LinuxProcess:
         return 0
 
     def renameat(self, oldfd, oldname, newfd, newname, *_):
+        return self.renameat2(oldfd, oldname, newfd, newname, 0)
+
+    def renameat2(self, oldfd, oldname, newfd, newname, flags, *_):
+        flags &= 0xffffffff
+        if flags not in (0, 1):
+            return -errno.EINVAL
         old, new = self.path(oldfd, oldname), self.path(newfd, newname)
+        src, dst = self.proc_child(old), self.proc_child(new)
+        if src or dst:
+            if not src or not dst or src[0].volume is not dst[0].volume:
+                return -errno.EXDEV
+            rename_entry(src[1], dst[1], flags, src[0].host, dst[0].host)
+            return 0
         volume = self.volumes.lookup(old)
         if volume is not self.volumes.lookup(new):
             return -errno.EXDEV
@@ -1949,9 +2077,9 @@ class LinuxProcess:
             with volume.parent(old) as (a, source), volume.parent(new) as (b, target):
                 if source == "." or target == ".":
                     return -errno.EBUSY
-                os.rename(source, target, src_dir_fd=a, dst_dir_fd=b)
+                rename_entry(source, target, flags, a, b)
         else:
-            os.replace(self.host_entry(old), self.host_entry(new))
+            rename_entry(self.host_entry(old), self.host_entry(new), flags)
         return 0
 
     def getdents(self, fd, destination, capacity, *_):
@@ -1993,10 +2121,66 @@ class LinuxProcess:
             self.uc.mem_write(destination, bytes(result))
         return len(result)
 
+    def xattr_target(self, address, name=None):
+        # 只接受目前程序的 /proc/self/fd 連結。絕不將客體提供的數字直接當作宿主描述符。
+        path = self.path(-100, address)
+        node = self.proc_process_node(path) if path.startswith("/proc/self/fd/") else None
+        if not isinstance(node, ProcFDLink) or node.file.host < 0 or not node.file.path.startswith("/"):
+            raise OSError(errno.ENOTSUP, "須使用客體已開啟的檔案")
+        fd = node.file.host
+        mode = os.fstat(fd).st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            raise OSError(errno.ENOTSUP, "不支援的檔案類型")
+        if name is None:
+            return fd
+        key = os.fsencode(self.string(name, 256))
+        if not key.startswith(guest_xattrs.PREFIX) or key == guest_xattrs.PREFIX:
+            raise OSError(errno.ENOTSUP, "只支援 user.*")
+        return fd, key
+
+    def xattr_result(self, data, address, size):
+        if isinstance(data, int):
+            return data
+        if size and data:
+            if len(data) > size:
+                return -errno.ERANGE
+            if not self.mapped_with_permission(address, address + len(data), 2):
+                return -errno.EFAULT
+            self.uc.mem_write(address, data)
+        return len(data)
+
+    def listxattr(self, path, address, size, *_):
+        return self.xattr_result(guest_xattrs.names(self.xattr_target(path)), address, size)
+
+    def getxattr(self, path, name, address, size, *_):
+        fd, key = self.xattr_target(path, name)
+        return self.xattr_result(guest_xattrs.read(fd, key, size), address, size)
+
+    def setxattr(self, path, name, address, size, flags, *_):
+        if flags not in (0, 1, 2):
+            return -errno.EINVAL
+        if size > guest_xattrs.LIMIT:
+            return -errno.E2BIG
+        fd, key = self.xattr_target(path, name)
+        if size and not self.mapped_with_permission(address, address + size, 1):
+            return -errno.EFAULT
+        guest_xattrs.write(fd, key, bytes(self.uc.mem_read(address, size)) if size else b"", flags)
+        return 0
+
+    def removexattr(self, path, name, *_):
+        guest_xattrs.remove(*self.xattr_target(path, name))
+        return 0
+
     def path_stat(self, fd, name, flags):
         if flags & 0x1000 and not self.string(name):
             return self.file_stat(self.descriptor(fd))
         path = self.path(fd, name, metadata=True)
+        if not self.sealed_root and (child := self.proc_child(path)):
+            directory, leaf = child
+            info = os.stat(leaf, dir_fd=directory.host, follow_symlinks=False)
+            if stat.S_ISLNK(info.st_mode) and not flags & 0x100:
+                raise OSError(errno.ELOOP, "目錄項目是符號連結")
+            return info
         if self.sealed_root:
             node = self.proc_process_node(path)
             if isinstance(node, ProcFDLink):
@@ -2144,7 +2328,20 @@ class LinuxProcess:
         info = self.path_stat(fd, name, flags)
         result = bytearray(256)
         uid, gid = self.stat_owner(info)
-        struct.pack_into("<IIQIIIHHQQQ", result, 0, 0x7ff, PAGE, 0, info.st_nlink, uid,
+        available = STATX_BASIC_STATS
+        # Linux statx 的建立時間位於 0x50。一般查詢與沒有建立時間的虛擬節點保留原遮罩。
+        if mask & STATX_BTIME:
+            birth_ns = getattr(info, "st_birthtime_ns", None)
+            if birth_ns is None:
+                birth = getattr(info, "st_birthtime", None)
+                if birth is not None:
+                    # 舊版 Python 只有浮點秒，先分離整秒以減少轉換誤差。
+                    seconds = int(birth)
+                    birth_ns = seconds * 1_000_000_000 + round((birth - seconds) * 1_000_000_000)
+            if birth_ns is not None:
+                struct.pack_into("<qI", result, 80, *divmod(birth_ns, 1_000_000_000))
+                available |= STATX_BTIME
+        struct.pack_into("<IIQIIIHHQQQ", result, 0, available, PAGE, 0, info.st_nlink, uid,
                          gid, info.st_mode, 0, info.st_ino, info.st_size, getattr(info, "st_blocks", 0) or 0)
         for position, name in ((64, "st_atime"), (96, "st_ctime"), (112, "st_mtime")):
             struct.pack_into("<qI", result, position, *self.stat_time(info, name))
@@ -2203,6 +2400,21 @@ class LinuxProcess:
         return [(a, b) for lo, hi in ranges
                 for a, b in ((lo, min(start, hi)), (max(stop, lo), hi)) if a < b]
 
+    @staticmethod
+    def overlap_bytes(ranges, start, stop):
+        # 半開區間依起點排序且互不重疊。從起點小於 stop 的最後一段往回找。
+        if not ranges or start >= stop:
+            return 0
+        index = bisect_left(ranges, (stop,))
+        total = 0
+        while index:
+            index -= 1
+            lo, hi = ranges[index]
+            if hi <= start:
+                break
+            total += min(hi, stop) - max(lo, start)
+        return total
+
     def covers_range(self, start, stop, regions=None):
         for lo, hi in self.mapped_ranges(regions):
             if hi <= start:
@@ -2247,8 +2459,7 @@ class LinuxProcess:
                 region = self.shared_files.get(key)
                 if region is None and access == os.O_RDWR and info.st_size <= max_length:
                     # 維持單一 Darwin 映射，所有程序以各自的客體權限存取同一組實體頁面。
-                    region = host_mmap.mmap(file.host, info.st_size, flags=host_mmap.MAP_SHARED,
-                                            prot=host_mmap.PROT_READ | host_mmap.PROT_WRITE)
+                    region = map_unlinked_shared_file(file.host, info.st_size)
                     self.shared_files[key] = region
                 if region is not None and offset + requested > len(region):
                     return -errno.EINVAL
@@ -2278,14 +2489,17 @@ class LinuxProcess:
         data = memory = None
         if file and file.host >= 0 and not shared and pcm is None and region is None:
             font = offset == 0 and protection == UC_PROT_READ and file.path in self.native_memory.approved_fonts
-            if (flags & 3 == 1 and protection == UC_PROT_READ and file.device is None
+            read_view = flags & 3 == 1 and protection == UC_PROT_READ
+            direct = (flags & 3 == 2 and length >= DIRECT_IO_MIN and not font
+                      and hasattr(os, "preadv") and os.getenv("AGENTICOS_COPIED_FILE_MAPPING") != "1")
+            if ((read_view or direct) and file.device is None
                     and stat.S_ISREG((info := os.fstat(file.host)).st_mode)):
-                view = info
-                memory, size = self.map_private_file(file.host, length, offset)
-            elif ((flags & 3) == 2 and length >= DIRECT_IO_MIN and not font and file.device is None
-                    and hasattr(os, "preadv") and os.getenv("AGENTICOS_COPIED_FILE_MAPPING") != "1"
-                    and stat.S_ISREG(os.fstat(file.host).st_mode)):
-                memory, size = self.map_private_file(file.host, length, offset)
+                if read_view:
+                    view = info
+                if self.browser_session:
+                    memory, size = self.browser_session.map_runtime_file(self, file, info, length, offset)
+                else:
+                    memory, size = self.map_private_file(file.host, length, offset)
             else:
                 data = os.pread(file.host, length, offset)
         if overlaps:
@@ -2375,6 +2589,8 @@ class LinuxProcess:
                                           shared_on_fork=shared_on_fork, venus_memory=venus_memory, readonly_file=readonly_file,
                                           metal_import={} if venus_memory else None),
                                    [(address, address + length)]))
+        if readonly_file:
+            self.readonly_ranges = self.add_range(self.readonly_ranges, address, address + length)
 
     def munmap(self, address, length, *_):
         if not length or address % PAGE or address + length > 1 << 48:
@@ -2396,6 +2612,7 @@ class LinuxProcess:
             else:
                 mapping.release()
         self.host_mappings = remaining
+        self.readonly_ranges = self.remove_range(self.readonly_ranges, address, stop)
         if self.native_orb:
             self.native_orb.unmap(address, length)
         return 0
@@ -2428,9 +2645,7 @@ class LinuxProcess:
         regions = memory_regions(self.uc)
         if not self.covers_range(address, stop, regions):
             return -errno.ENOMEM
-        if protection & UC_PROT_WRITE and any(
-                backing.readonly_file and any(lo < stop and hi > address for lo, hi in spans)
-                for backing, spans in self.host_mappings):
+        if protection & UC_PROT_WRITE and self.overlap_bytes(self.readonly_ranges, address, stop):
             return -errno.EACCES
         if protection & 6 == 2 and self.exceeds_data_limit(address, stop, protect=True, regions=regions):
             return -errno.ENOMEM
@@ -2454,19 +2669,38 @@ class LinuxProcess:
             self.uc.mem_protect(lo, hi - lo, protection)
         return 0
 
+    def private_segments(self, address, stop, regions):
+        # ram_view 只接受位於單一引擎映射內、最長 128 MiB 的存取。
+        limit = 128 * 1024 * 1024
+        for first, last, protection in regions:
+            if first >= stop or last < address:
+                continue
+            for lo, hi in self.private_anonymous:
+                if lo >= stop or lo > last:
+                    break
+                left, right = max(address, first, lo), min(stop, last + 1, hi)
+                for start in range(left, right, limit):
+                    yield start, min(start + limit, right), protection
+
     def mincore(self, address, length, output, *_):
         if address % PAGE or length > 256 * 1024 * 1024:
             return -errno.EINVAL
         if not length:
             return 0
         stop = address + page_up(length)
-        if not self.covers_range(address, stop):
+        regions = memory_regions(self.uc)
+        if not self.covers_range(address, stop, regions):
             return -errno.ENOMEM
         resident = bytearray(b"\1") * ((stop - address) // PAGE)
         for lo, hi in self.reservations:
             first, last = max(address, lo), min(stop, hi)
             if first < last:
                 resident[(first-address)//PAGE:(last-address)//PAGE] = bytes((last-first)//PAGE)
+        for first, last, protection in self.private_segments(address, stop, regions):
+            if protection & UC_PROT_READ:
+                bits = private_residency(self.uc, first, last - first, PAGE)
+                if bits is not None:
+                    resident[(first-address)//PAGE:(last-address)//PAGE] = bits
         self.uc.mem_write(output, bytes(resident))
         return 0
 
@@ -2482,22 +2716,19 @@ class LinuxProcess:
         if not self.covers_range(address, stop, regions):
             return -errno.ENOMEM
         # 已提交的匿名頁須在下次讀取時回傳零。無讀寫權的頁面可退回純保留區。
-        zero = bytes(min(64 * 1024, page_up(length)))
-        for first, last, protection in regions:
-            if first >= stop or last < address:
+        for left, right, protection in self.private_segments(address, stop, regions):
+            if not protection:
+                self.uc.mem_unmap(left, right - left)
+                self.reservations = self.add_range(self.reservations, left, right)
                 continue
-            for lo, hi in self.private_anonymous:
-                left, right = max(address, first, lo), min(stop, last + 1, hi)
-                if left >= right:
-                    continue
-                if not protection:
-                    self.uc.mem_unmap(left, right - left)
-                    self.reservations = self.add_range(self.reservations, left, right)
-                else:
-                    while left < right:
-                        count = min(right - left, len(zero))
-                        self.uc.mem_write(left, zero[:count])
-                        left += count
+            # 只有完整宿主頁可歸還。邊界、唯讀頁或宿主不支援時沿用引擎清零。
+            cleared = discard_private_pages(self.uc, left, right - left)
+            spans = ((left, cleared[0]), (cleared[1], right)) if cleared else ((left, right),)
+            for first, last in spans:
+                while first < last:
+                    count = min(last - first, 64 * 1024)
+                    self.uc.mem_write(first, bytes(count))
+                    first += count
         return 0
 
     def getsockname(self, fd, pointer, length, *_):
@@ -2787,7 +3018,7 @@ class LinuxProcess:
         if limit == (1 << 64) - 1:
             return False
         def shared_bytes(lo, hi):
-            return sum(max(0, min(b, hi) - max(a, lo)) for a, b in self.shared_ranges)
+            return self.overlap_bytes(self.shared_ranges, lo, hi)
         growth = end - start - (shared_bytes(start, end) if protect else 0)
         used = 0
         if regions is None:
@@ -3032,9 +3263,7 @@ class LinuxProcess:
         return child
 
     def browser_write(self, address, data):
-        if data and any(backing.readonly_file and any(lo < address + len(data) and hi > address
-                                                      for lo, hi in spans)
-                        for backing, spans in self.host_mappings):
+        if data and self.overlap_bytes(self.readonly_ranges, address, address + len(data)):
             raise OSError(errno.EFAULT, "唯讀映射")
         Uc.mem_write(self.uc, address, data)
 
@@ -3066,6 +3295,7 @@ class LinuxProcess:
                 child.host_mappings.append((backing, spans.copy()))
                 shared.extend((lo, hi, backing) for lo, hi in spans)
             shared.sort()
+            child.readonly_ranges = [(lo, hi) for lo, hi, backing in shared if backing.readonly_file]
             for start, last, protection in memory_regions(self.uc):
                 cursor = start
                 for lo, hi, backing in shared:
@@ -3439,7 +3669,7 @@ class LinuxProcess:
             files = poll.files
         ready = 0
         results = []
-        poll.host, poll.host_only = self.host_poll_fds(poll.slots, files)
+        poll.host, poll.event_driven = self.host_poll_fds(poll.slots, files)
         host_events = {} if observed is not None and poll.host.keys().isdisjoint(observed) else poll_host(poll.host)
         if isinstance(poll, EventWait):
             # kqueue 只需在休眠時登記。收取邊緣後不必再對同一個佇列呼叫 poll。
@@ -3464,6 +3694,8 @@ class LinuxProcess:
                 file.mount_generation = self.volumes.generation
             elif file.desktop_stdin and self.desktop_input.messages:
                 returned = events & select.POLLIN
+            elif file.desktop_stdout:
+                returned = host_events.get(self.wire, 0) & (events | select.POLLERR | select.POLLHUP | select.POLLNVAL)
             elif file.device is os.urandom:
                 returned = events & select.POLLIN
             elif file.device is self.events and self.events.pending:
@@ -3518,29 +3750,38 @@ class LinuxProcess:
                 return count
         elif refresh_host:
             # Metal 完成通知可能在檢查期間移除描述符。
-            poll.host, poll.host_only = self.host_poll_fds(poll.slots, files)
+            poll.host, poll.event_driven = self.host_poll_fds(poll.slots, files)
         return ready
 
     def host_poll_fds(self, interests, files=None):
         if files is None:
             files = self.files
         descriptors = {}
-        host_only = True
+        event_driven = True
         for fd, events in interests:
             file = files.get(fd)
+            # 標準輸出的複本與子程序共用桌面管線，等待宿主真正可寫再喚醒。
+            if file is not None and file.desktop_stdout:
+                descriptors[self.wire] = descriptors.get(self.wire, 0) | (events & select.POLLOUT)
+                continue
             if file is not None and (isinstance(file.device, (SocketState, PipeEnd)) or file.path == "venus-fence"):
                 if isinstance(file.device, UnixStream) and file.device.limit is not None:
                     events &= select.POLLIN
                 descriptors[file.host] = descriptors.get(file.host, 0) | events
                 continue
-            host_only = False
+            # eventfd 和封包佇列的就緒狀態由 EventCounter.update 與
+            # SeqPacket.changed 通知所有共用的程序。混合監看管線或
+            # socket 時仍可等宿主事件，毋須每次排程都重建 epoll 清單。
+            if file is not None and isinstance(file.device, (EventCounter, SeqPacket)):
+                continue
+            event_driven = False
             if file is not None and isinstance(file.device, (PcmStream, PtyEnd)):
                 descriptors[file.host] = select.POLLIN
             elif file is not None and isinstance(file.device, GraphicsSocket):
                 completion = file.device.completion_fd
                 if completion is not None:
                     descriptors[completion] = select.POLLIN
-        return descriptors, host_only
+        return descriptors, event_driven
 
     def pselect6(self, count, read, write, exceptional, timeout, siginfo):
         count = signed(count, 32)
@@ -3829,9 +4070,9 @@ class LinuxProcess:
             now = time.monotonic()
             poll = thread.poll
             input_arrived = poll and (poll.generation != self.poll_generation or
-                                      (not poll.host_only and poll.input_generation != self.desktop_input.generation))
+                                      (not poll.event_driven and poll.input_generation != self.desktop_input.generation))
             if thread.runnable_at > now and not input_arrived and (
-                    not poll or not poll.host or (poll.host_only and poll.host.keys().isdisjoint(observed))):
+                    not poll or not poll.host or (poll.event_driven and poll.host.keys().isdisjoint(observed))):
                 if poll:
                     poll.register(wait_host)
                 wake_at = min(wake_at, thread.runnable_at)
@@ -4064,6 +4305,7 @@ class LinuxProcess:
         for backing, _ in self.host_mappings:
             backing.release()
         self.host_mappings.clear()
+        self.readonly_ranges.clear()
         self.graphics = None
         self.allocate_graphics = None
         self.stage_source = None
@@ -4106,7 +4348,7 @@ def run_mesa_smoke(folder, executable, control, output, diagnostics):
 
 
 def run_embedded(root, profile, control, wire, log, present, graphics, width, height, surface=0,
-                 create_surface=None, open_webview=None):
+                 create_surface=None, open_webview=None, native_zone=None):
     import traceback
 
     with os.fdopen(os.dup(log), "w", encoding="utf-8", buffering=1) as diagnostics:
@@ -4124,6 +4366,7 @@ def run_embedded(root, profile, control, wire, log, present, graphics, width, he
                                    present=present, graphics=graphics, width=width, height=height,
                                    surface=surface, create_surface=create_surface)
             process.open_webview = open_webview
+            process.zone_env = device_time_zone(native=native_zone)
             prepare_guest(process.root, diagnostics)
             install_shell(process, Path(__file__).with_name("GuestShell"))
             print(f"display_framebuffer width={width} height={height}", file=diagnostics)
@@ -4139,20 +4382,49 @@ def run_embedded(root, profile, control, wire, log, present, graphics, width, he
 
 
 def unpack_embedded(archive, target):
+    import copy
+    import shutil
     import tarfile
 
     root = Path(target).resolve()
 
-    def guest_member(member, destination):
+    def guest_member(member):
         if member.issym() and member.linkname.startswith("/"):
             # Linux 的絕對連結從該環境的根目錄起算。父目錄本身也可能是連結。
             parent = (root / member.name.lstrip("/")).parent.resolve()
             prefix = os.path.relpath(root, parent)
-            member = member.replace(linkname=posixpath.join(prefix, member.linkname.lstrip("/")))
-        return tarfile.data_filter(member, destination)
+            member = copy.copy(member)
+            member.linkname = posixpath.join(prefix, member.linkname.lstrip("/"))
+        return member
 
     with tarfile.open(archive, "r:gz") as release:
-        release.extractall(root, filter=guest_member)
+        if hasattr(tarfile, "data_filter"):
+            release.extractall(root, filter=lambda item, dest: tarfile.data_filter(guest_member(item), dest))
+            return 0
+        # Xcode 內嵌的 Python 3.9 沒有解包過濾器。只在新目錄中逐筆建立套件所需
+        # 的檔案、目錄和符號連結，檢查實際父目錄，禁止覆寫、外部連結及特殊裝置。
+        for item in release:
+            member = guest_member(item)
+            relative = Path(member.name.lstrip("/"))
+            if ".." in relative.parts or not relative.parts and not member.isdir():
+                raise ValueError("套件路徑無效")
+            path = root / relative
+            if not path.resolve().is_relative_to(root) or path.is_symlink():
+                raise ValueError("套件路徑超出安裝目錄或覆寫連結")
+            if member.isdir():
+                path.mkdir(parents=True, exist_ok=True)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if member.issym():
+                if not (path.parent / member.linkname).resolve().is_relative_to(root):
+                    raise ValueError("套件連結超出安裝目錄")
+                path.symlink_to(member.linkname)
+            elif member.isfile():
+                with release.extractfile(member) as source, path.open("xb") as output:
+                    shutil.copyfileobj(source, output, 256 * 1024)
+                    os.fchmod(output.fileno(), 0o600 | (member.mode & 0o755))
+            else:
+                raise ValueError("套件含未支援的檔案類型")
     return 0
 
 

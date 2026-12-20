@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-Hant"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent 流程工作台</title>
+<script defer src="/app.js"></script>
+<style>
+:root{
+ color-scheme:var(--aos-color-scheme,light);
+ --paper:var(--aos-surface,#fff);--line:var(--aos-border,#cddbea);
+ --canvas:var(--aos-canvas,#f3f7fc);--muted:var(--aos-secondary,#475f77);
+ --accent:var(--aos-accent,#1765bd);--ink:var(--aos-on-accent,#fff);
+ --tint:color-mix(in srgb,var(--accent) 9%,var(--paper));--error:var(--aos-danger-text,#ac3234);
+ background:var(--canvas);color:var(--aos-text,#172c40);font:15px/1.5 system-ui,sans-serif
+}
+*{box-sizing:border-box;min-width:0}
+body,h1,h2,p,ol,pre{margin:0}
+[hidden]{display:none!important}
+main{max-width:1360px;margin:auto;padding:16px;font-variant-numeric:tabular-nums}
+.row,header,footer,.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{margin-bottom:14px}
+header svg{width:27px;height:27px;color:var(--accent)}
+h1{font-size:1.35rem;flex:auto}
+h2,.title{font-size:1.04rem;font-weight:650;margin-inline-end:auto}
+small,p,footer,label{color:var(--muted);font-size:.88rem}
+button,select,textarea{font:inherit;color:inherit;max-width:100%;border:1px solid var(--aos-control-boundary,var(--line));border-radius:var(--aos-radius,8px);background:var(--paper);padding:6px 10px}
+button,select{cursor:pointer;font-size:.92rem;min-height:36px}
+button:disabled{cursor:default;opacity:.52}
+button:enabled:hover,select:hover{border-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#run{color:var(--ink);background:var(--accent);border-color:transparent;font-weight:650;flex:auto}
+.grid{display:grid;grid-template-columns:minmax(320px,.92fr) minmax(0,1.08fr);gap:12px;min-height:clamp(510px,calc(100vh - 116px),890px)}
+form,section{border:1px solid var(--line);background:var(--paper);border-radius:13px;padding:14px;display:flex;flex-direction:column;gap:10px}
+textarea,pre,code{font:.9rem/1.55 ui-monospace,monospace;tab-size:2;overflow-wrap:anywhere;white-space:pre-wrap}
+textarea,pre{padding:10px;background:var(--canvas);width:100%;overflow:auto}
+textarea{resize:vertical;min-height:9rem;height:25vh;flex:auto}
+textarea:user-invalid,textarea[aria-invalid=true]{border-color:var(--error)}
+.segments{display:flex;border-radius:9px;background:var(--canvas);padding:3px}
+.segments button{flex:1;background:none;border-color:transparent;min-height:32px;padding:4px}
+.segments [aria-pressed=true]{background:var(--paper);border-color:var(--line);font-weight:650;color:var(--accent)}
+#fields{display:flex;flex-direction:column;gap:10px;flex:auto}
+#fields label{display:flex;flex-direction:column;font-weight:600;gap:4px;flex:auto;color:inherit;font-size:.97rem}
+#fields textarea{height:15vh;min-height:5rem;font-weight:400}
+.entry{padding:5px 10px 10px;margin:0;border:1px solid var(--line);border-radius:9px}
+.entry legend{font-size:.86rem;color:var(--accent);font-weight:650;padding:0 5px}
+.cells{display:flex;flex-wrap:wrap;align-items:end;gap:7px}
+#fields .entry label{font-size:.84rem;flex:1 1 4.7rem;overflow-wrap:anywhere;color:var(--muted)}
+.entry input{font:inherit;font-size:.96rem;font-weight:400;color:inherit;min-height:36px;width:100%;border-radius:6px;padding:4px 7px;background:var(--canvas);border:1px solid var(--line)}
+.entry button{font-size:.85rem;padding-inline:7px}
+#rowPolicy label{display:flex;align-items:center;gap:7px;cursor:pointer;min-height:32px;color:inherit}
+#retryScope{padding:6px 10px;margin-block:6px;background:var(--tint);border-radius:8px;overflow-wrap:anywhere}
+#retryScope label{min-block-size:44px;font-weight:600}
+#rowPolicy input[type=checkbox]{margin:0;width:17px;height:17px;accent-color:var(--accent);flex:none}
+#batchTable tr[data-error=true] td{color:var(--error);text-align:start;white-space:normal;overflow-wrap:anywhere}
+#batchTable button{font-size:.86rem;min-height:30px;padding:2px 8px;margin-inline-start:8px}
+#addRow{align-self:flex-start;color:var(--accent)}
+.visuallyHidden{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#edit{flex:auto;display:flex;flex-direction:column;gap:7px}
+#edit label{color:inherit}
+#edit textarea{min-height:18rem;flex:auto}
+#problem,#status[data-error=true]{color:var(--error)}
+#steps{list-style:none;padding:0 2px;overflow:auto;max-height:38vh}
+li{position:relative;padding:0 0 16px 40px;overflow-wrap:anywhere}
+li:last-child{padding-bottom:0}
+li:before{content:"";position:absolute;left:14px;top:28px;bottom:0;border-left:2px solid var(--line)}
+li:last-child:before{display:none}
+.num{position:absolute;left:0;top:0;border-radius:50%;background:var(--tint);color:var(--accent);width:30px;height:30px;display:grid;place-items:center;font-weight:650}
+[data-state=planned] .num{border:2px solid currentColor}
+[data-state=planned] small{color:var(--accent);font-weight:600}
+[data-state=done] .num{color:var(--ink);background:var(--accent)}
+[data-state=failed] .num{color:var(--ink);background:var(--error)}
+[data-state=failed] small{color:var(--error);font-weight:650}
+[data-state=skipped] .num{background:transparent;color:var(--muted);border:1px dashed currentColor}
+[data-state=skipped] code{color:var(--muted)}
+li code{font-weight:650;font-size:.95rem;flex:auto}
+li details{font-size:.86rem;color:var(--muted)}
+li pre{margin-top:4px;max-height:14rem;font-size:.85rem}
+summary{cursor:pointer;overflow-wrap:anywhere}
+summary:hover{color:var(--accent)}
+/* 批次表單可以很長。讓結果跟在步驟下方，桌面捲動輸入時仍能核對。 */
+@media(min-width:781px){.grid>section{align-self:start;position:sticky;inset-block-start:12px}}
+#output{margin-top:8px;padding-top:12px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+#metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(108px,100%),1fr));gap:8px;margin:0;background:var(--tint);border-radius:10px;padding:10px 12px;overflow-wrap:anywhere}
+dt{color:var(--muted);font-size:.86rem}
+dd{font-size:1.16rem;font-weight:650;margin:2px 0 0}
+#json{border-radius:8px;max-height:clamp(152px,30vh,360px);min-height:9rem}
+#batchTable{container-type:inline-size;overflow:auto;max-height:clamp(200px,36vh,420px);border:1px solid var(--line);border-radius:8px}
+#batchTable table{width:100%;border-spacing:0;font-size:.93rem;text-align:end;white-space:nowrap}
+#batchTable :is(th,td){padding:8px 12px;border-block-end:1px solid var(--line)}
+#batchTable :is(thead,tbody th){position:sticky;background:var(--paper)}
+#batchTable thead{inset-block-start:0;z-index:1;color:var(--accent)}
+#batchTable th:first-child{text-align:start;position:sticky;inset-inline-start:0;background:var(--paper)}
+#batchTable thead th{background:var(--tint)}
+#batchTable tr:last-child :is(td,th){border-block-end:0}
+#batchTable tbody tr:hover{background:var(--tint)}
+@container (width < 360px){
+ #batchTable :is(table,tbody,tr,th,td){display:block;text-align:start;white-space:pre-wrap;overflow-wrap:anywhere}
+ #batchTable thead{display:none}
+ #batchTable tbody th{inset-block-start:0;color:var(--accent);background:var(--canvas)}
+ #batchTable td::before{content:attr(data-label) "　";color:var(--muted)}
+}
+#resultNote{padding:20px 12px;min-height:9rem;display:grid;align-content:center;background:var(--canvas);border-radius:8px;text-align:center;overflow-wrap:anywhere}
+#resultNote[data-error=true]{color:var(--error)}
+#status{margin-inline-end:auto;overflow-wrap:anywhere}
+footer{padding-top:7px}
+@media(max-width:780px){.grid{grid-template-columns:1fr}main{padding:10px}form,section{padding:12px}#steps{max-height:55vh}h1{min-width:calc(100% - 36px)}}
+@media(pointer:coarse){#batchTable button,#rowPolicy label,button,select,.segments button,summary{min-height:48px}textarea,select{font-size:16px}}
+</style></head>
+<body><main>
+<header>
+<svg viewBox="0 0 28 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="8" height="7" rx="2"/><rect x="18" y="3" width="8" height="7" rx="2"/><path d="M6 10v4h16v-4M14 14v4"/><rect x="10" y="18" width="8" height="7" rx="2"/></svg>
+<h1>Agent 流程工作台</h1>
+<label for="example">範例</label><select id="example" name="example">
+<option value="compare">表格版本比對</option><option value="quotes">批次報價</option><option value="mask">按代號彙總</option><option value="inventory">跨頁盤點</option><option value="ledger">雙表對帳</option><option value="trace">首筆差異追查</option><option value="usage">模型用量</option><option value="calc">計算與字數</option>
+</select>
+<button type="button" id="load">載入範例</button><button type="button" id="clear">清除</button>
+</header>
+<div class="grid">
+<form id="form" method="post" autocomplete="off" aria-labelledby="title">
+<div class="row"><h2 id="title">流程設定</h2><small id="size"></small></div>
+<div class="segments" role="group" aria-label="編輯內容">
+<button type="button" id="values" aria-pressed="true" aria-controls="fields">填寫資料</button>
+<button type="button" id="inputs" aria-pressed="false" aria-controls="edit">輸入 JSON</button>
+<button type="button" id="template" aria-pressed="false" aria-controls="edit">流程範本</button>
+</div>
+<p id="hint"></p>
+<div id="fields"></div>
+<div id="edit" hidden>
+<label class="title" for="source" id="editorTitle">輸入 JSON</label>
+<textarea id="source" name="source" aria-describedby="hint" aria-invalid="false" autocorrect="off" autocapitalize="none" spellcheck="false" disabled></textarea>
+</div>
+<p id="problem" hidden></p>
+<div id="rowPolicy" hidden>
+<label><input type="checkbox" id="continueRows" aria-describedby="rowHint">單筆出錯時繼續，保留成功結果</label>
+<small id="rowHint"></small>
+<div id="retryScope" hidden>
+<label for="retryRows"><input type="checkbox" id="retryRows" name="retryRows" aria-describedby="retryHint"><span id="retryLabel"></span></label>
+<small id="retryHint">只預檢、執行和輸出所選列。複製請求仍包含全部輸入。</small>
+</div>
+</div>
+<div class="row"><button type="button" id="copyPlan">複製範本</button><button type="button" id="copyRequest">複製請求</button><button type="button" id="check">預檢流程</button><button type="submit" id="run">執行流程</button></div>
+</form>
+<section aria-labelledby="stage">
+<div class="row"><h2 id="stage">執行步驟</h2><small id="count"></small></div>
+<ol id="steps" aria-label="本機計算步驟"></ol>
+<p id="empty" hidden>請貼上流程範本，或載入範例。</p>
+<div id="output">
+<div class="row"><h2 id="heading">輸出結果</h2><button type="button" id="viewBatch" aria-controls="batchTable json" hidden>查看 JSON</button><button type="button" id="copy" disabled>複製結果</button></div>
+<dl id="metrics" hidden></dl>
+<div id="batchTable" tabindex="0" role="region" aria-labelledby="heading" hidden></div>
+<p id="resultNote"></p>
+<pre id="json" tabindex="0" aria-labelledby="heading" hidden></pre>
+</div>
+</section>
+</div>
+<footer><p role="status" id="status"></p><span>本機純計算 · Ctrl / ⌘ + Enter</span></footer>
+</main></body></html>

@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>費用報銷</title>
+<script defer src="/app.js"></script>
+<style>
+:root{
+ color-scheme:var(--aos-color-scheme,light);
+ --paper:var(--aos-surface,#fff);--line:var(--aos-border,#d6e1e5);--accent:var(--aos-accent,#126753);
+ --soft:var(--aos-selection,#e0f3ed);--muted:var(--aos-secondary,#506575);--radius:var(--aos-radius,.55rem);
+ --danger:var(--aos-danger,#ac3030);background:var(--aos-canvas,#f2f6f8);color:var(--aos-text,#1b3541);
+ font:1rem/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums
+}
+*{box-sizing:border-box}
+body{max-inline-size:70rem;margin:auto;padding:.9rem;container-type:inline-size}
+header,.bar{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
+header svg{inline-size:1.7rem;color:var(--accent)}
+h1,h2,p,dl,dd{margin:0}
+h1,h2{flex:auto;font-size:1.3rem}
+h2{font-size:1rem}
+button,input,select,textarea{font:inherit;background:var(--paper);color:inherit;border-radius:var(--radius);
+ border:1px solid var(--aos-control-boundary,#8b9da9);padding:.4rem .65rem;min-block-size:2.25rem;min-inline-size:0}
+button,select{cursor:pointer;max-inline-size:100%}
+button{font-weight:550}
+select{max-inline-size:min(16rem,100%)}
+.primary{background:var(--accent);color:var(--aos-on-accent,white);border-color:transparent}
+button:enabled:hover{background:var(--soft);color:inherit;border-color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+section,details{background:var(--paper);border:1px solid var(--line);border-radius:calc(var(--radius) + .3rem);padding:.75rem;margin-block-start:.65rem}
+summary{cursor:pointer;font-weight:600}
+summary,p,label,#status{font-size:.86rem}
+textarea{inline-size:100%;min-block-size:7rem;white-space:pre;overflow:auto;resize:vertical;tab-size:12;margin-block:.4rem}
+p,dt,label,#status{color:var(--muted)}
+#status{overflow-wrap:anywhere;margin-block-start:.45rem;min-block-size:1.25rem}
+#status.bad{color:var(--danger)}
+.scroll{overflow:auto;max-block-size:min(41vh,22rem);margin-block-start:.5rem;border:1px solid var(--line);border-radius:var(--radius)}
+.settings{display:grid;grid-template-columns:1.1fr 1.6fr .65fr 1fr;gap:.6rem;align-items:end}
+label{min-inline-size:0}
+.settings input:not([type=checkbox]){display:block;inline-size:100%;margin-block-start:.25rem;color:var(--aos-text,#1b3541)}
+#currency{text-transform:uppercase}
+#balance{border-radius:var(--radius);padding:.25rem .8rem;color:inherit;background:var(--soft)}
+#balance strong{font-size:1.13rem;overflow-wrap:anywhere}
+#tools{justify-content:end}
+#rule{margin-block-start:.45rem}
+#missing{color:var(--muted);font-size:.9rem;border-color:transparent}
+#missing:enabled{color:var(--accent);text-decoration:underline;text-underline-offset:.18rem}
+#missing:disabled{opacity:1}
+.scroll{container-type:inline-size;scroll-padding-block:3.2rem}
+table{border-spacing:0;inline-size:100%;font-size:.875rem}
+th,td{text-align:start;padding:.24rem;font-weight:500;border-block-end:1px solid var(--line)}
+thead{position:sticky;inset-block-start:0;z-index:2}
+thead th{background:var(--soft);padding:.4rem .65rem;white-space:nowrap}
+tr:last-child>*{border:0}
+tbody th{position:sticky;inset-inline-start:0;background:var(--paper);inline-size:9rem}
+table input,table select{inline-size:100%;min-block-size:2rem;padding:.25rem .35rem;border-color:transparent}
+table :is(input,select):hover{border-color:var(--line)}
+table :focus-visible{outline-offset:-2px}
+tr:focus-within :is(input,select){background:var(--soft)}
+td:nth-child(3){inline-size:8.6rem}
+td:nth-child(4){inline-size:8rem}
+td:nth-child(5){inline-size:9rem}
+td:nth-child(6),td:last-child{inline-size:1%;white-space:nowrap;text-align:center}
+td:nth-child(6){font-weight:600;padding-inline:.65rem}
+input[name=amount],#advance{text-align:end}
+table button{font-size:1.15rem;padding:.1rem;inline-size:2rem;min-block-size:2rem;border-color:transparent;color:var(--muted)}
+table button:enabled:hover,tr.missing td:nth-child(6){color:var(--danger)}
+tr.missing input[name=receipt]{border-color:var(--danger);border-style:dashed}
+dl{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.6rem;padding-block:.85rem}
+dt{font-size:.83rem}
+dd{font-weight:650;font-size:1.06rem;overflow-wrap:anywhere}
+.vh{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+input:is(:user-invalid,[aria-invalid=true]){border-color:var(--danger)}
+.err{display:block;color:var(--danger);font-size:.8rem}
+@container (width < 45rem){
+ .settings,dl{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #balance{flex:1 0 100%;justify-content:space-between;min-block-size:2.6rem}
+ header>button{flex:1 1 40%}
+}
+@container (width < 50rem){
+ table,tbody,tr{display:block}
+ thead{display:none}
+ tbody tr{border-block-end:2px solid var(--line)}
+ tbody th,tbody tr td:nth-child(n){display:grid;grid-template-columns:2fr minmax(0,3fr);align-items:center;inline-size:100%;gap:.4rem;text-align:start;padding-inline:.65rem}
+ tbody th{position:sticky;inset-block-start:0;z-index:1;background:var(--soft)}
+ td:last-child button{justify-self:end}
+ tbody :is(th,td)::before{content:attr(data-label);color:var(--muted);font-weight:500;white-space:normal}
+ table input,table select{border-color:var(--line)}
+ .err{grid-column:1/-1}
+}
+@media(pointer:coarse){button,table button,input,select,table input,table select,summary{min-block-size:3rem}table button{inline-size:3rem}}
+</style>
+</head>
+<body>
+<main>
+<form id="claim" action="#" method="post" autocomplete="off" aria-labelledby="title">
+<header>
+ <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 2h16v20l-4-2-4 2-4-2-4 2zM8 6h8m-8 4h6m-6 4 3 3 5-5"/></svg>
+ <h1 id="title"></h1>
+ <div id="balance" class="bar"><span id="direction"></span><strong><span id="code"></span> <span id="due"></span><span id="refund"></span></strong></div>
+ <button id="save" type="button" disabled></button><button id="run" class="primary" type="submit"></button>
+</header>
+<p id="status" role="status" tabindex="-1"></p>
+<section class="settings" id="editor">
+ <div><label for="claimant" id="who"></label><input id="claimant" name="claimant"></div>
+ <div><label for="project" id="what"></label><input id="project" name="project"></div>
+ <div><label for="currency" id="unit"></label><input id="currency" name="currency" pattern="[a-zA-Z]{3}" spellcheck="false"></div>
+ <div><label for="advance" id="paid"></label><input id="advance" name="advance" inputmode="decimal" required></div>
+</section>
+<details id="importer">
+ <summary id="importTitle"></summary>
+ <label for="paste" id="format"></label>
+ <textarea id="paste" name="paste" spellcheck="false"></textarea>
+ <button type="button" id="load"></button>
+</details>
+<section>
+ <div class="bar"><h2 id="heading"></h2><button id="missing" type="button" disabled></button><button type="button" id="add"></button></div>
+ <div class="scroll" tabindex="0" role="region" aria-labelledby="heading">
+  <table><caption class="vh" id="caption"></caption><thead><tr id="columns"></tr></thead><tbody id="rows"></tbody></table>
+ </div>
+ <p id="rule"></p>
+ <dl id="totals"></dl>
+ <div class="bar" id="tools"><button type="button" id="copy" disabled></button><button type="button" id="export" disabled></button></div>
+</section>
+</form>
+</main>
+</body>
+</html>

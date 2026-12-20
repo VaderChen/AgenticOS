@@ -50,7 +50,7 @@ static void check_join(void) {
   assert(!view.picked);
   clipboard_view_key(KEY_F8,true,false,h);
   assert(clipboard_copy("新內容"));
-  assert(!clipboard_history_join(view.picks,view.picked,view.revision));
+  assert(!clipboard_history_join(view.picks,view.picked,view.revision,view.separator));
   clipboard_view_key(KEY_ENTER,true,false,h);
   assert(!view.picked && clipboard_paste(buffer) && !strcmp(buffer,"新內容"));
   clipboard_history_clear();
@@ -75,12 +75,67 @@ static void check_join(void) {
   clipboard_view_key(KEY_DOWN,true,false,h);
   clipboard_view_key(KEY_F8,true,false,h);
   assert(view.bytes==CLIPBOARD_CAPACITY-1);
+  clipboard_view_key(KEY_F9,true,false,h);
+  assert(view.bytes==CLIPBOARD_CAPACITY);
+  strcpy(buffer,"保留");
+  assert(!clipboard_view_share(line.x+42,line.y+10,w,h,buffer) && !strcmp(buffer,"保留"));
+  clipboard_view_key(KEY_ENTER,true,false,h);
+  assert(view.picked==2 && view.copy_failed);
+  clipboard_view_key(KEY_F9,true,true,h);
+  assert(view.bytes==CLIPBOARD_CAPACITY-1 && !view.copy_failed);
   clipboard_view_key(KEY_ENTER,true,false,h);
   assert(clipboard_paste(buffer) && strlen(buffer)==CLIPBOARD_CAPACITY-1);
   assert(!strcmp(buffer+sizeof buffer-5,"\n字"));
   clipboard_view_close();
   clipboard_history_enable(false);
   puts("依序合併、跨搜尋勾選、重排保護、取消與 16 KiB 邊界通過");
+}
+static void check_separators(void) {
+  const int w=496,h=370;
+  char buffer[CLIPBOARD_CAPACITY];
+  const char *glue[]={"\n","\n\n","\t"," ",", ",""};
+  assert(clipboard_view_prepare("pinned","tab") && !clipboard_history_enabled());
+  assert(!clipboard_view_prepare("clear","none") && !clipboard_view_prepare("all","invalid"));
+  assert(view.scope==CLIP_PINNED && view.separator==CLIP_TAB);
+  clipboard_view_key(KEY_ENTER,true,false,h);
+  sample();
+  clipboard_view_draw(w,h);
+  assert(view.count==2 && view.separator==CLIP_TAB);
+  assert(clipboard_view_prepare("all","line"));
+  clipboard_view_key(KEY_F8,true,false,h);
+  clipboard_view_key(KEY_DOWN,true,false,h);
+  clipboard_view_key(KEY_F8,true,false,h);
+  clipboard_view_key(KEY_DOWN,true,false,h);
+  clipboard_view_key(KEY_F8,true,false,h);
+  assert(!clipboard_view_prepare("unpinned","tab") && view.scope==CLIP_ALL);
+  struct ControlRect row=list_view_row(rows(w,h),1);
+  struct ControlRect reverse=reverse_button(w);
+  clipboard_view_tap(reverse.x+5,reverse.y+5,w,h);
+  assert(pick_number(2)==1 && pick_number(1)==2 && pick_number(0)==3);
+  for (unsigned i=0;i<CLIP_SEPARATOR_COUNT;++i) {
+    char expected[128];
+    snprintf(expected,sizeof expected,"筆記 C%s筆記 B%s筆記 A",glue[i],glue[i]);
+    assert(view.separator==i && view.bytes==strlen(expected));
+    assert(clipboard_view_share(row.x+43,row.y+12,w,h,buffer) && !strcmp(buffer,expected));
+    assert(clipboard_paste(buffer) && !strcmp(buffer,"筆記 C"));
+    int width=i%2 ? w : 320;
+    clipboard_view_draw(width,h);
+    struct ControlRect format=separator_button(width);
+    clipboard_view_tap(format.x+5,format.y+5,width,h);
+  }
+  assert(view.separator==CLIP_LINE);
+  assert(!clipboard_history_join(view.picks,1,view.revision,CLIP_SEPARATOR_COUNT));
+  clipboard_view_key(KEY_F8,true,true,h);
+  clipboard_view_key(KEY_F9,true,true,h);
+  assert(view.separator==CLIP_NONE);
+  clipboard_view_key(KEY_F8,true,false,h);
+  assert(view.bytes==strlen("筆記 A筆記 B"));
+  clipboard_view_key(KEY_ENTER,true,false,h);
+  assert(clipboard_paste(buffer) && !strcmp(buffer,"筆記 A筆記 B"));
+  clipboard_view_close();
+  assert(view.separator==CLIP_LINE);
+  clipboard_history_enable(false);
+  puts("六種分隔、反轉、拖曳分享、超限後恢復及勾選保護通過");
 }
 static void check_filter(void) {
   const int w=480,h=370;
@@ -142,6 +197,7 @@ int main(int argc,char **argv) {
   if (argc==1) {
     check_filter();
     check_join();
+    check_separators();
     puts("剪貼簿篩選、關鍵字、取消釘選和空清單通過");
     return 0;
   }
@@ -156,9 +212,12 @@ int main(int argc,char **argv) {
     desktop_open_waiters(fds);
     assert(poll(fds,DESKTOP_OPEN_FDS,30000)>0);
     enum ClipboardScope before=view.scope;
+    enum ClipboardSeparator old_separator=view.separator;
     desktop_open_poll(fds,hal.millis(),strcmp(argv[1],"locked")!=0);
-    if (before!=view.scope) {
-      puts(view.scope==CLIP_PINNED?"pinned":view.scope==CLIP_UNPINNED?"unpinned":"all");
+    if (before!=view.scope || old_separator!=view.separator) {
+      const char *scope=view.scope==CLIP_PINNED?"pinned":view.scope==CLIP_UNPINNED?"unpinned":"all";
+      if (old_separator!=view.separator) printf("%s %s\n",scope,clipboard_separator_id(view.separator));
+      else puts(scope);
       fflush(stdout);
     }
   }

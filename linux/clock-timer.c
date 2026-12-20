@@ -362,6 +362,7 @@ bool clock_timer_finished(void) {
   return false;
 }
 void clock_timer_poll(bool can_draw) {
+  clock_zone_poll(linux_retention_ms());
   bool visible = can_draw && window_content_visible(WIN_TIME);
   clock_alarm_poll(visible && page == ALARM_PAGE);
   clock_world_tick((visible && page == WORLD_PAGE) ||

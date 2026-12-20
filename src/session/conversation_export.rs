@@ -170,6 +170,14 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                 writeln!(out, "{label}的輸入 token  {}（{}/{} 回合）",
                     usage.input_tokens, usage.reported_rounds, usage.rounds)?;
             }
+            if let Some(read) = usage.output {
+                writeln!(out, "{label}的輸出 token  {}（{}/{} 回合）",
+                    read.output_tokens, read.reported_rounds, usage.rounds)?;
+                if read.reasoning_rounds > 0 {
+                    writeln!(out, "其中推理 token  {} / {}（{} 個回合回報）",
+                        read.reasoning_tokens, read.reasoning_base_tokens, read.reasoning_rounds)?;
+                }
+            }
             if let Some(cache) = usage.cache {
                 writeln!(out, "快取讀取 token  {} / {}（{} 個回合回報）",
                     cache.cached_tokens, cache.input_tokens, cache.reported_rounds)?;

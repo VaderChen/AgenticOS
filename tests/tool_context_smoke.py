@@ -27,6 +27,8 @@ cases = {
 }
 
 
+cases["host_git_history_filter"] += ["搜尋 Git 提交訊息", "依作者搜尋 Git 提交", "git log --author",
+                                     "git log --grep", "Git コミットメッセージ検索", "Git 커밋 메시지 검색"]
 cases["office_read"] += ["preview sort slides by title", "preview sort Word paragraphs", "預覽 Word 全部取代", "預覽簡報更換標題", "預覽投影片物件互換並寫回"]
 cases["office_save"] += ["Word 另存副本", "Word 全部取代後另存副本", "簡報更換標題並另存副本", "save a copy of report.docx"]
 cases["office_update"] += ["段落不分頁", "將 Word 段落排序寫回原檔", "overwrite report.pptx"]

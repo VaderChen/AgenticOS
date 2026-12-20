@@ -6,14 +6,27 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-snapshot.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 xcrun clang -O3 -Wall -Wextra -Werror Scripts/web-pixels-smoke.c -o "$work/pixels"
 "$work/pixels"
+xcrun -sdk macosx metal -c Native/iPadDesktop.metal -o "$work/web.air"
+xcrun -sdk macosx metallib "$work/web.air" -o "$work/default.metallib"
 {
-    printf 'import Foundation\nimport Accelerate\nimport CoreGraphics\n'
-    sed -n '/^    private final class SnapshotBitmap {/,/^    }$/p' Sources/GuestWebViewHost.swift
-    sed -n '/^    private actor SnapshotRenderer {/,/^    }$/p' Sources/GuestWebViewHost.swift
+    printf 'import Metal\nimport Foundation\nimport Accelerate\nimport CoreGraphics\nimport os\n'
+    sed -n '/^final class WebSnapshotUsage:/,/^}/p' Sources/GuestWebViewHost.swift
+    sed -n '/^    private final class SnapshotMetal {/,/^    private func publish(/{ /^    private func publish(/!p; }' Sources/GuestWebViewHost.swift
     sed -n '/^    private struct Outgoing {/,/^    }$/p' Sources/GuestWebViewHost.swift
     sed -n '/^    private static func configureSendBuffer(/,/^    }$/p' Sources/GuestWebViewHost.swift | sed 's/private static func/func/'
     sed -n '/^    private static func snapshotInterval(/,/^    }$/p' Sources/GuestWebViewHost.swift | sed 's/private static func/func/'
     cat <<'SWIFT'
+private extension SnapshotRenderer {
+    // 避免 Swift 6.4 在 checkResize 展開跨 actor 的選擇性回傳值時使最佳化器中斷。
+    @inline(never)
+    func render(_ image: CGImage, width: Int, height: Int, previous: Data?) -> Data? {
+        let update = prepare(image, width: width, height: height, prior: previous ?? Data(),
+                             still: previous != nil, delta: true, spans: true)
+        guard case let .frame(frame, _, _) = update else { return nil }
+        return frame
+    }
+}
+
 final class WakeProbe {
     var timer: Timer?
     var resizingStillPage = false
@@ -38,6 +51,10 @@ func checkCadence() {
         precondition(interval(0, false) == period)
         precondition(interval(0.1, false) == max(period, 1 / 30.0))
         precondition(interval(0.6, true) == 0.25 && interval(0.6, false) == 0.25)
+        precondition(snapshotInterval(period: period, still: 0.6, resizingStillPage: false,
+                                      hasFrame: true, contended: true) == 0.25 + min(period, 1.0 / 60))
+        precondition(snapshotInterval(period: period, still: 0, resizingStillPage: false,
+                                      hasFrame: true, contended: true) == period)
     }
     let probe = WakeProbe()
     probe.unchangedSince = 0
@@ -203,10 +220,257 @@ func checkResize() async {
     let invalid = await renderer.render(source, width: Int.max, height: 1, previous: nil)
     precondition(invalid == nil)
     print("縮放、換行距、擴充容量、拒絕越界與持有舊畫格檢查通過")
+
+    // 4 MiB 縮至 3 MiB，首張仍應重用舊空間。第二張像素相同才能直接更換基準。
+    for change in [false, true] {
+        let usage = WebSnapshotUsage()
+        let page = SnapshotRenderer(usage: usage)
+        let mib = 1024 * 1024
+        var large: Data? = await page.render(image(1024,1024,40), width: 1024, height: 1024, previous: nil)
+        let original = large!.withUnsafeBytes { UInt(bitPattern: $0.baseAddress!) }
+        large = nil
+        let short = image(1024,768,77)
+        let prior = await page.render(short, width: 1024, height: 768, previous: nil)!
+        precondition(usage.current.bytes == 4*mib && prior.withUnsafeBytes { UInt(bitPattern: $0.baseAddress!) } == original)
+        let next = await page.prepare(change ? image(1024,768,190) : short, width: 1024, height: 768,
+                                      prior: prior, still: false, delta: true, spans: true)
+        switch next {
+        case .compactBaseline(let data)?:
+            precondition(!change && data == prior)
+            precondition(data.withUnsafeBytes { UInt(bitPattern: $0.baseAddress!) } != original)
+        case .frame(let data, _, _)?:
+            precondition(change && data.first == 190 && data.count == prior.count)
+        default: preconditionFailure("縮小後未建立正確基準")
+        }
+        precondition(prior.first == 77 && prior[prior.count - 2] == 77 && usage.current.bytes == 7*mib)
+    }
+    print("持有縮放前的配置、相同像素換小與變動畫格送出通過")
 }
 await checkResize()
+
+// 由同一份來源分別產生 CPU 與 Metal 畫格，檢查最後一組未滿 32 個像素的遮罩。
+func checkMetal(width: Int, height: Int, bgra: Bool, opaque: Bool = false) {
+    let row = width * 4 + 12, count = width * height
+    var source = Data(repeating: 213, count: row * height)
+    source.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = y * row + x * 4
+                let alpha = opaque ? UInt8.max : UInt8(truncatingIfNeeded: x * 13 + y * 71)
+                bytes[offset] = alpha / 2
+                bytes[offset + 1] = alpha / 3
+                bytes[offset + 2] = alpha / 7
+                bytes[offset + 3] = alpha
+            }
+        }
+    }
+    func image() -> CGImage {
+        let bits = bgra ? CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+                        : CGImageAlphaInfo.premultipliedLast.rawValue
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: row,
+                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: bits),
+                       provider: CGDataProvider(data: source as CFData)!, decode: nil, shouldInterpolate: false,
+                       intent: .defaultIntent)!
+    }
+    let first = SnapshotBitmap(width: width, height: height)!
+    let second = SnapshotBitmap(width: width, height: height)!
+    let cpu = SnapshotBitmap(width: width, height: height, useMetal: false)!
+    precondition(first.metal != nil && second.metal != nil && cpu.metal == nil)
+    let prior = first.render(image(), width: width, height: height, previous: nil)!
+    // 同時跨過四像素、遮罩、SIMD 群組、執行緒群組與換列邊界。
+    let changes = [0, 1, 3, 4, 31, 32, 33, 63, 64, 127, 128, 511, 512, width - 1, width, count - 2, count - 1]
+        + Array(stride(from: 768, to: 896, by: 3))
+    // 最後一個向量的填充刻意不同，不得計入畫面差異。
+    let padding = (4 - count % 4) % 4 * 4
+    if padding > 0 {
+        memset(first.metal!.contents().advanced(by: count * 4), 0, padding)
+        memset(second.metal!.contents().advanced(by: count * 4), 73, padding)
+    }
+    var expected = [UInt32](repeating: 0, count: (count + 31) / 32)
+    for i in changes {
+        let offset = (i / width) * row + (i % width) * 4
+        source[offset] = 0
+        source[offset + 1] = 0
+        source[offset + 2] = 0
+        source[offset + 3] = 255
+        expected[i / 32] |= 1 << (i % 32)
+    }
+    let changed = image()
+    let reference = cpu.render(changed, width: width, height: height, previous: nil)!
+    let result = second.render(changed, width: width, height: height, previous: nil, comparison: first.metal)!
+    precondition(result == reference && result != prior)
+    let mask = UnsafeBufferPointer(start: second.changeMask!, count: expected.count)
+    precondition(mask.elementsEqual(expected))
+    let span = aos_web_mask_span(mask.baseAddress, UInt32(count))
+    precondition(span.start == 0 && span.count == count)
+    // 先將遮罩填滿，再傳入相同圖片。每個字都應改寫為零，兩張舊圖也都要保留。
+    let usage = WebSnapshotUsage()
+    let third = SnapshotBitmap(width: width, height: height, usage: usage)!
+    memset(third.metal!.contents().advanced(by: third.capacity), 255, expected.count * 4)
+    let same = third.render(changed, width: width, height: height, previous: nil, comparison: second.metal)!
+    precondition(same == reference && aos_web_mask_span(third.changeMask!, UInt32(count)).count == 0)
+    precondition(result == reference && prior != reference)
+    // 以獨立的暫存驗證低頻探測沒有重建相同畫格。接著換圖須照常產生結果。
+    let probe = SnapshotBitmap(width: width, height: height, usage: usage)!
+    let still = probe.render(changed, width: width, height: height, previous: same, comparison: third.metal)
+    precondition(still == nil && probe.changeSpan?.count == 0 && probe.changeMask != nil)
+    let next = probe.render(changed, width: width, height: height, previous: prior, comparison: first.metal)
+    precondition(next == reference && probe.changeSpan?.count == UInt32(count))
+    let (counts, gpu) = usage.sample()
+    precondition(counts.metalFrames == 3 && counts.metalFailures == 0)
+    precondition(gpu.count == 3 && gpu.p95_us > 0 && gpu.max_us == gpu.p95_us)
+    print("Metal 與 CPU 逐像素、位元遮罩及尾端核對通過", width, height, bgra ? "BGRA" : "RGBA", opaque ? "不透明" : "混合透明度")
+}
+// 成功但未提供有效硬體時間仍算一次成功；失敗不應計入計時。
+let timed = WebSnapshotUsage()
+timed.completedGPU(success: true, start: 0, end: 0)
+timed.completedGPU(success: false, start: 1, end: 2)
+let (totals, metrics) = timed.sample()
+precondition(totals.metalFrames == 1 && totals.metalFailures == 1 && metrics.count == 0)
+for bgra in [false, true] {
+    for width in 1509...1512 {
+        checkMetal(width: width, height: 947, bgra: bgra)
+    }
+    checkMetal(width: 1511, height: 947, bgra: bgra, opaque: true)
+    checkMetal(width: 1920, height: 1200, bgra: bgra)
+}
+
+// 模擬四個靜止頁面，分別保留每頁的傳送基準，並使用不同像素偵測跨頁覆寫。
+private extension SnapshotRenderer {
+    @inline(never)
+    func probe(_ image: CGImage, prior: Data, idle: Bool, contended: Bool = false) -> Data? {
+        let update = prepare(image, width: image.width, height: image.height, prior: prior,
+                             still: !prior.isEmpty, delta: true, spans: true, idle: idle)
+        if case .idleContention? = update {
+            precondition(contended)
+            return nil
+        }
+        precondition(!contended)
+        if case let .frame(frame, _, _) = update { return frame }
+        return nil
+    }
+}
+
+func checkSharing(_ width: Int, _ heights: [Int], usage: WebSnapshotUsage, pool: IdlePool) async {
+    let renderers = heights.indices.map { _ in SnapshotRenderer(usage: usage, idlePool: pool) }
+    func image(_ height: Int, gray: UInt8) -> CGImage {
+        var bytes = Data(repeating: gray, count: width * height * 4)
+        for i in stride(from: 3, to: bytes.count, by: 4) { bytes[i] = 255 }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width*4,
+                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                       provider: CGDataProvider(data: bytes as CFData)!, decode: nil,
+                       shouldInterpolate: false, intent: .defaultIntent)!
+    }
+    let images = heights.indices.map { image(heights[$0], gray: UInt8($0 + 10)) }
+    var held = [Data]()
+    for (i, renderer) in renderers.enumerated() {
+        let first = await renderer.probe(images[i], prior: Data(), idle: false)!
+        held.append(first)
+        let same = await renderer.probe(images[i], prior: first, idle: false)
+        precondition(same == nil)
+    }
+    let active = usage.current
+    precondition(active.buffers == 8)
+    for _ in 0..<4 {
+        for i in renderers.indices {
+            let same = await renderers[i].probe(images[i], prior: held[i], idle: true)
+            precondition(same == nil)
+        }
+        precondition(usage.current.buffers == 5)
+    }
+    let shared = usage.current
+    let capacities = heights.map { SnapshotBitmap.capacityFor(width: width, height: $0) }
+    let largest = capacities.max()!
+    let metal = width * heights.min()! >= WebSnapshotUsage.minimumMetalPixels
+    let spareBytes = metal ? largest + largest / 32 : largest
+    print("四頁快照配置", width, heights, active.bytes, shared.bytes)
+    precondition(shared.bytes == active.bytes / 2 + spareBytes)
+    if metal {
+        precondition(shared.metalBytes == shared.bytes && shared.metalFrames == active.metalFrames + 16)
+    } else {
+        precondition(shared.metalBytes == 0)
+    }
+    let slot = pool.slot(for: largest)
+    // 小視窗先探測時也要保留可供最大頁面使用的同一份暫存。
+    weak var saved: SnapshotBitmap?
+    slot.spare.withLockUnchecked { saved = $0 }
+    precondition(saved?.capacity == largest)
+    for i in renderers.indices.reversed() {
+        let same = await renderers[i].probe(images[i], prior: held[i], idle: true)
+        precondition(same == nil && slot.spare.withLockUnchecked { $0 === saved && saved != nil })
+    }
+    // 固定占住共用暫存，驗證別頁仍能獨立比對，競爭結束後收回額外配置。
+    let release = DispatchSemaphore(value: 0)
+    let finished = DispatchGroup()
+    finished.enter()
+    await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global().async {
+            slot.spare.withLockUnchecked { spare in
+                precondition(spare != nil)
+                ready.resume()
+                precondition(release.wait(timeout: .now() + 5) == .success)
+            }
+            finished.leave()
+        }
+    }
+    let separate = await renderers[0].probe(images[0], prior: held[0], idle: true, contended: true)
+    precondition(separate == nil && usage.current.buffers == 6)
+    do {
+        let urgent = await renderers[0].probe(image(heights[0], gray: 73), prior: held[0], idle: true)
+        precondition(urgent?.first == 73 && urgent?.count == held[0].count)
+    }
+    release.signal()
+    await withCheckedContinuation { ready in finished.notify(queue: .global()) { ready.resume() } }
+    let merged = await renderers[0].probe(images[0], prior: held[0], idle: true)
+    precondition(merged == nil && usage.current.buffers == 5)
+    // 最小頁面借用大暫存後變更內容，只能回傳有效像素，不能夾帶上一頁的尾端。
+    let small = heights.firstIndex(of: heights.min()!)!
+    let changed = await renderers[small].probe(image(heights[small], gray: 37), prior: held[small], idle: true)!
+    var expected = Data(repeating: 37, count: width * heights[small] * 4)
+    for offset in stride(from: 3, to: expected.count, by: 4) { expected[offset] = 255 }
+    precondition(changed == expected)
+    // 同時更新，保留舊封包至下一輪完成。新畫格必須和對應頁面逐位元相等。
+    let originals = held
+    await withTaskGroup(of: Void.self) { group in
+        for i in renderers.indices {
+            group.addTask {
+                let next = (i+1) % renderers.count
+                let changed = await renderers[i].probe(images[next], prior: originals[i], idle: true)
+                precondition(changed == originals[next])
+                let again = await renderers[i].probe(images[i], prior: changed!, idle: false)
+                precondition(again == originals[i] && changed == originals[next])
+            }
+        }
+    }
+    precondition(changed == expected)
+    for i in originals.indices {
+        precondition(originals[i].first == UInt8(i + 10) && originals[i].last == 255)
+    }
+    print("四頁靜止與同步更新通過", width, heights, active, shared)
+}
+let boundary = WebSnapshotUsage.minimumMetalPixels * 4
+precondition(IdleSlot.group(for: boundary) != IdleSlot.group(for: boundary - 256 * 1024))
+for (width, heights) in [(480, [320,320,320,320]), (1511, [947,947,947,947]),
+                         (1024, [500,550,630,690]), (1536, [1121,1050,970,900])] {
+    let usage = WebSnapshotUsage()
+    let pool = IdlePool()
+    await checkSharing(width, heights, usage: usage, pool: pool)
+    withExtendedLifetime(pool) {
+        precondition(usage.current.buffers == 0 && usage.current.bytes == 0)
+    }
+}
 SWIFT
 } > "$work/main.swift"
 xcrun swiftc -O -module-cache-path "$work/cache" -import-objc-header Native/SwiftBridge.h \
     "$work/main.swift" -o "$work/snapshot"
 "$work/snapshot"
+
+if [ "${1:-}" = --webkit ]; then
+    # 只排除相依於桌布服務的外層容器，保留正式 WebKit、傳輸及差分處理。
+    sed '/^final class GuestWebViewHost {/,/^@MainActor$/d' Sources/GuestWebViewHost.swift > "$work/delivery.swift"
+    cat Scripts/web-delivery-smoke.swift >> "$work/delivery.swift"
+    xcrun swiftc -O -module-cache-path "$work/cache" -import-objc-header Native/SwiftBridge.h \
+        "$work/delivery.swift" -o "$work/delivery"
+    "$work/delivery"
+fi

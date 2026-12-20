@@ -10,6 +10,7 @@ const lang=navigator.language.split("-")[0], t=(words[lang]||words.en).split("|"
 const $=id=>document.getElementById(id), rows=$("rows");
 document.documentElement.lang=words[lang]?navigator.language:"en";
 document.title=t[0];
+$("overview").textContent=({zh:"評分總覽",ja:"成績概要",ko:"성적 개요"})[lang]||"Grade overview";
 document.querySelectorAll("[data-t]").forEach(el=>el.textContent=t[el.dataset.t]);
 $("fallback").setAttribute("aria-label",t[28]);
 let serial=0, version=0;

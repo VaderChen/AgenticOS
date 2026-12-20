@@ -1,0 +1,108 @@
+//go:build linux
+
+// 只替換 YourDesk 原生版的平台介面。協商、快照、傳輸及確認仍由 Sync 負責。
+package clipboard
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"yourdesk/internal/p2p"
+)
+
+const attachmentLimit = 8 << 20
+
+type DesktopItem struct {
+	Kind, Name string
+	Data       []byte
+	offer      *pullOffer
+}
+type Desktop struct {
+	current  atomic.Pointer[DesktopItem]
+	revision atomic.Int64
+	publish  func(DesktopItem) error
+}
+
+var activeDesktop atomic.Pointer[Desktop]
+
+func (d *Desktop) Run(ctx context.Context, s *Sync, peer *p2p.Peer, publish func(DesktopItem) error) {
+	d.publish = publish
+	if !activeDesktop.CompareAndSwap(nil, d) {
+		return
+	}
+	defer activeDesktop.CompareAndSwap(d, nil)
+	// 標準輸出是桌面的二進位通道。沿用原生 UI 回呼接收進度，
+	// 避免長時間傳輸的 YOURDESK_UI_EVENT 文字插入影格或輸入封包。
+	s.SetProgressHandler(func([]Progress) {})
+	s.Run(ctx, peer)
+}
+func (s *Sync) DesktopReady() bool { return s.remote.Load() && s.newChannelReady() }
+func nativeRevision() int64 {
+	if d := activeDesktop.Load(); d != nil {
+		return d.revision.Load()
+	}
+	return 0
+}
+func (d *Desktop) Local(item DesktopItem) {
+	d.current.Store(&item)
+	d.revision.Add(1)
+}
+func readContent() (content, error) {
+	item := activeDesktop.Load().current.Load()
+	if item == nil || item.offer != nil {
+		return content{}, nil
+	}
+	if item.Kind == "files" {
+		return content{Kind: "files", Paths: []string{item.Name}}, nil
+	}
+	return content{Kind: item.Kind, Data: item.Data}, nil
+}
+func readLegacyText() (content, error) { return content{}, nil }
+func writeContent(c content) error {
+	if c.Kind != "text" && c.Kind != "image" {
+		return errors.New("不支援此剪貼簿格式")
+	}
+	d := activeDesktop.Load()
+	if err := d.publish(DesktopItem{Kind: c.Kind, Data: c.Data}); err != nil {
+		return err
+	}
+	d.Local(DesktopItem{})
+	return nil
+}
+func nativePullSupported() bool { return true }
+func nativePublishOffer(o *pullOffer) error {
+	if len(o.entries) != 1 || o.entries[0].Directory || o.entries[0].Size <= 0 || o.entries[0].Size > attachmentLimit {
+		return errors.New("對話一次可貼上一個非空白檔案，最大 8 MiB")
+	}
+	activeDesktop.Load().Local(DesktopItem{offer: o})
+	return nil
+}
+
+// 僅在貼上鍵到達時用原生 pullOffer 讀取，絕不使用對方的路徑開檔。
+func (d *Desktop) PasteFile() error {
+	item := d.current.Load()
+	if item == nil || item.offer == nil {
+		return nil
+	}
+	o := item.offer
+	entry := o.entries[0]
+	data := make([]byte, entry.Size)
+	defer clear(data)
+	for pos := 0; pos < len(data); {
+		if item != d.current.Load() {
+			return context.Canceled
+		}
+		n, err := o.read(0, int64(pos), data[pos:])
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return errors.New("檔案內容不完整")
+		}
+		pos += n
+	}
+	if item != d.current.Load() {
+		return context.Canceled
+	}
+	return d.publish(DesktopItem{Kind: "files", Name: entry.Name, Data: data})
+}

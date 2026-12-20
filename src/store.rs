@@ -213,6 +213,22 @@ impl Thread {
         trace_runs(&self.question_traces, message)
     }
 
+    // 延用已保存的執行時間。舊紀錄或分支若無對應資料，不以開啟時間代替。
+    pub(crate) fn message_time_ms(&self, index: usize) -> Option<u64> {
+        let message = self.messages.get(index.checked_sub(1)?)?;
+        let runs = self.question_runs(index)?;
+        let reply = message.role == "assistant";
+        let run = if reply { runs.last()? } else {
+            let trace = &self.question_traces[self.question_traces.partition_point(|t| t.last < index)];
+            if index == trace.first { runs.first()? }
+            else if trace.last == index || (trace.last == index + 1 && self.messages.get(index)?.role == "assistant") {
+                runs.last()?
+            } else { return None }
+        };
+        let attempt = self.reply_attempts.iter().rev().find(|a| &a.run_id == run)?;
+        if reply { attempt.end.finished_at_ms } else { attempt.started_at_ms }
+    }
+
     pub(crate) fn completed_reply(&self, attempt: &ReplyAttempt) -> Option<&str> {
         if attempt.end.state != AttemptState::Completed {
             return None;
@@ -1403,20 +1419,32 @@ impl Store {
         // 個別套件的版本或資料衝突不能阻止桌面啟動，也不應在每次啟動重寫設定。
         let mut updates = Vec::new();
         let bundled = crate::apps::bundled_apps(root)?;
-        let daily = bundled.iter().find(|(m, _)| m.id == crate::daily::ID)
-            .context("缺少生活試算套件")?;
-        let consolidate = match self.desktop.apps.get(crate::daily::ID) {
-            None => true,
-            Some(old) => crate::daily::stock(old, &daily.0)?,
-        };
-        let mut folded = Vec::new();
-        for (m, _) in bundled {
-            if consolidate && crate::daily::PAGES.contains(&m.id.as_str()) {
-                if let Some(old) = self.desktop.apps.get(&m.id)
-                    && crate::daily::stock(old, &m)? {
-                    folded.push(m.id);
-                }
+        // 分組獨立升級，某一組被自訂套件占用時，保留該組的獨立入口。
+        let mut consolidate = BTreeSet::new();
+        for group in crate::daily::GROUPS {
+            let (new, _) = bundled.iter().find(|(m, _)| m.id == group.id)
+                .context("缺少試算套件")?;
+            if let Some(old) = self.desktop.apps.get(group.id)
+                && !crate::daily::stock(old, new)? {
                 continue;
+            }
+            consolidate.insert(group.id);
+        }
+        let mut folded = BTreeMap::new();
+        for (m, _) in bundled {
+            if crate::daily::group(&m.id).is_some() && !consolidate.contains(m.id.as_str()) {
+                continue;
+            }
+            if let Some(group) = crate::daily::parent(&m.id) {
+                if let Some(old) = self.desktop.apps.get(&m.id) {
+                    if !crate::daily::stock(old, &m)? { continue; }
+                    if consolidate.contains(group.id) {
+                        folded.insert(m.id, group.id);
+                        continue;
+                    }
+                } else if consolidate.contains(group.id) {
+                    continue;
+                }
             }
             let mut refresh = false;
             if let Some(old) = self.desktop.apps.get(&m.id) {
@@ -1450,6 +1478,13 @@ impl Store {
                         m.id.as_str(),
                         crate::workbench_apps::PAINT
                             | crate::workbench_apps::MAIL
+                            | crate::workbench_apps::DAYBOOK
+                            | crate::workbench_apps::MATTER
+                            | crate::workbench_apps::HABITS
+                            | crate::workbench_apps::LENDING
+                            | crate::workbench_apps::INVENTORY
+                            | crate::workbench_apps::TASKS
+                            | crate::workbench_apps::CONTACTS
                             | crate::workbench_apps::CALENDAR
                             | crate::table_tools::ID
                             | crate::codec::ID
@@ -1475,13 +1510,13 @@ impl Store {
                 }
             }
             if !folded.is_empty() {
-                let mut pinned = !d.apps[crate::daily::ID].installed;
+                let mut pinned = BTreeSet::new();
                 d.dock_apps.retain_mut(|id| {
-                    if folded.contains(id) { *id = crate::daily::ID.into(); }
-                    if id != crate::daily::ID { return true; }
-                    !std::mem::replace(&mut pinned, true)
+                    if let Some(group) = folded.get(id) { *id = (*group).into(); }
+                    crate::daily::group(id).is_none()
+                        || (d.apps[id].installed && pinned.insert(id.clone()))
                 });
-                for id in folded { d.apps.remove(&id); }
+                for id in folded.keys() { d.apps.remove(id); }
             }
             Ok(())
         })
@@ -1682,6 +1717,10 @@ mod tests {
         assert_eq!(thread.messages.len(), 4);
         assert_eq!(thread.messages[3].role, "assistant");
         assert_eq!(thread.messages[3].content, "第二個回答");
+        assert_eq!(thread.message_time_ms(1), thread.reply_attempts[0].started_at_ms);
+        assert_eq!(thread.message_time_ms(2), thread.reply_attempts[0].end.finished_at_ms);
+        assert!(thread.message_time_ms(4).is_some());
+        assert!(thread.message_time_ms(5).is_none());
         assert_eq!(thread.question_runs(1),thread.question_runs(2));
         assert_eq!(thread.question_runs(3),thread.question_runs(4));
         assert_ne!(thread.question_runs(1),thread.question_runs(3));

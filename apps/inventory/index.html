@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>物品庫存</title>
+<script defer src="/app.js"></script>
+<style>
+:root{
+ color-scheme:var(--aos-color-scheme,light);
+ --canvas:var(--aos-canvas,#f5f8fc);--surface:var(--aos-surface,#fff);
+ --ink:var(--aos-text,#182735);--muted:var(--aos-secondary,#526679);--line:var(--aos-border,#d2ddea);
+ --tint:var(--aos-selection,#dfeefe);--accent:var(--aos-accent,#1666b8);--on:var(--aos-on-accent,#fff);
+ --side:var(--aos-title-surface,#edf3fa);--danger:var(--aos-danger,#b52d34);
+ font:15px/1.45 system-ui,sans-serif;color:var(--ink);background:var(--canvas);
+ font-variant-numeric:tabular-nums
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body,h1,h2,p,ul,ol{margin:0}
+h1{font-size:21px}h2{font-size:17px}
+button,input,select{min-width:0;min-height:36px;font:inherit;background:var(--surface);color:inherit;border:1px solid var(--line);border-radius:8px;padding:6px 12px}
+button{font-weight:550;cursor:pointer}
+button:enabled:hover{background:var(--tint)}
+button.primary{background:var(--accent);color:var(--on);border-color:transparent}
+button.primary:enabled:hover{background:var(--accent);filter:brightness(1.1)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+main{height:100vh;height:100dvh;display:grid;grid-template-columns:187px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+header,.row,footer,li,nav button{display:flex;gap:10px;align-items:center}
+header{grid-column:1/-1;background:var(--surface);border-bottom:1px solid var(--line);padding:13px 18px}
+header h1,.fill{flex:1}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+header svg{color:var(--accent);width:27px;height:27px}
+aside{background:var(--side);padding:14px 10px;border-right:1px solid var(--line);overflow:auto}
+nav{display:grid;gap:4px}
+nav button{border-color:transparent;background:transparent;text-align:left;gap:8px;padding:9px}
+nav button[aria-pressed=true]{background:var(--tint);color:var(--accent)}
+nav b{margin-left:auto}
+aside label{margin:18px 6px 0}
+section{display:flex;flex-direction:column;gap:12px;min-width:0;padding:16px;overflow:auto}
+input,select{width:100%}
+#location{max-width:34%}
+#search{flex:1}
+#scope{justify-content:space-between}
+small,label,time,#status,#total,#date,#page,#pickPage{color:var(--muted);font-size:14px}
+label{display:grid;gap:5px;min-width:0}
+label input,label select{color:var(--ink);font-size:15px}
+li,.panel{background:var(--surface);border:1px solid var(--line);border-radius:11px}
+ul,ol{list-style:none;padding:0}
+#items{display:grid;align-content:start;gap:8px;overflow:auto;padding:4px;margin:-4px;flex:1;min-height:120px}
+li{padding:9px 12px;overflow-wrap:anywhere}
+li button.info{border:0;background:transparent;text-align:left;padding:3px 5px;flex:1}
+.info strong,.info small{display:block}
+.quantity{font-weight:650;text-align:right;max-width:25%}
+.due{min-width:104px;text-align:right;display:grid;gap:1px}
+.due b{font-size:14px;font-weight:600}
+.soon{color:var(--accent)}
+.alert,[role=alert],#remove,#confirmDelete,#status.alert{color:var(--danger)}
+#empty{text-align:center;padding:36px 12px;color:var(--muted);flex:1;align-content:center}
+#empty svg{width:52px;height:52px;margin-bottom:8px}
+footer{flex-wrap:wrap;justify-content:flex-end}
+#status{margin-right:auto;overflow-wrap:anywhere}
+dialog{width:min(450px,94vw);max-width:none;max-height:94vh;padding:20px;border-radius:15px;background:var(--canvas);border:1px solid var(--line);color:var(--ink);box-shadow:0 15px 52px #071c3333;overflow-wrap:anywhere}
+dialog:modal{overscroll-behavior:contain}
+dialog::backdrop{background:#10243955;overflow:hidden;overscroll-behavior:contain}
+form{display:grid;gap:14px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#remove{margin-right:auto}
+[role=alert]:empty{display:none}
+#plan{display:grid;gap:5px;max-height:30vh;overflow:auto}
+#plan li{display:grid;grid-template-columns:1fr auto;gap:6px;font-size:14px}
+#plan li strong{text-align:right}
+#planFooter{justify-content:flex-end;flex-wrap:wrap}
+@media(max-width:770px){
+ main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr)}
+ aside{display:flex;align-items:center;gap:6px;padding:6px 10px;border:0;border-bottom:1px solid var(--line)}
+ nav{display:flex;gap:2px;overflow:auto;min-width:0;padding:4px}
+ nav button{padding:6px 8px;white-space:nowrap;gap:5px;flex:none}
+ nav svg,aside label span{display:none}
+ aside label{margin:0 0 0 auto;min-width:max-content}
+ header{padding:10px 12px}section{padding:12px}
+}
+@media(max-width:520px){
+ header{gap:6px}header h1{font-size:18px}header svg{width:23px}
+ button{padding:6px 9px}section{gap:8px}
+ #items li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px}
+ .due{text-align:left;display:flex;gap:6px;flex-wrap:wrap}
+ .quantity{max-width:105px;grid-column:2;grid-row:1}
+ .due{grid-column:1;grid-row:2;padding-inline-start:5px}
+ aside label{min-width:0;flex:none;max-width:39%}
+ #items li>button:not(.info){justify-self:end}
+ #scope{flex-wrap:wrap}#scope h2{flex-basis:100%}
+ #status:not(:empty){flex-basis:100%}
+ dialog{padding:14px}
+ .pair{grid-template-columns:minmax(0,1fr)}
+}
+</style></head>
+<body>
+<main aria-busy="true">
+<header>
+<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 7 9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5V14"/></svg>
+<h1 data-t="title"></h1>
+<button id="refresh" data-t="refresh"></button><button id="add" class="primary" data-t="add"></button>
+</header>
+<aside><nav id="views"></nav>
+<label for="days"><span data-t="period"></span><select id="days"></select></label>
+</aside>
+<section aria-labelledby="heading">
+<div class="row"><input id="search" type="search" maxlength="160"><select id="location"></select></div>
+<div class="row" id="scope"><h2 id="heading" class="fill"></h2><time id="date"></time><button id="copy" data-t="copy"></button></div>
+<div id="empty" class="panel" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18v13H3zM2 3h20v5H2zM9 12h6"/></svg><p></p></div>
+<ul id="items" aria-labelledby="heading"></ul>
+<footer><span id="status" role="status"></span><button id="prev" data-t="prev"></button><span id="page"></span><button id="next" data-t="next"></button></footer>
+</section>
+</main>
+<dialog id="editor" aria-labelledby="editTitle">
+<form id="editForm">
+<h1 id="editTitle"></h1>
+<label for="name"><span data-t="name"></span><input id="name" required autofocus maxlength="160"></label>
+<div class="pair">
+<label for="quantity"><span data-t="quantity"></span><input id="quantity" type="number" min="0" max="1000000" step="1" required></label>
+<label for="unit"><span data-t="unit"></span><input id="unit" required maxlength="32"></label>
+<label for="place"><span data-t="place"></span><input id="place" list="places" maxlength="80"><datalist id="places"></datalist></label>
+<label for="lot"><span data-t="lot"></span><input id="lot" maxlength="80"></label>
+</div>
+<label for="expires"><span data-t="expires"></span><input id="expires" type="date" min="0001-01-01" max="9999-12-31"></label>
+<p role="alert"></p>
+<footer><button id="remove" type="button" data-t="remove"></button><button type="button" data-close data-t="cancel"></button><button id="save" class="primary" data-t="save"></button></footer>
+</form>
+</dialog>
+<dialog id="deleting" aria-labelledby="deleteTitle">
+<form id="deleteForm"><h1 id="deleteTitle" data-t="confirm"></h1><p id="removeName"></p><p role="alert"></p>
+<footer><button type="button" data-close data-t="cancel" autofocus></button><button id="confirmDelete" data-t="remove"></button></footer></form>
+</dialog>
+<dialog id="picking" aria-labelledby="pickTitle">
+<form id="pickForm"><h1 id="pickTitle"></h1><small data-t="rule"></small>
+<label for="amount"><span data-t="amount"></span><input id="amount" type="number" min="1" max="4294967295" step="1" required autofocus></label>
+<p id="summary" role="status"></p><ol id="plan"></ol>
+<div id="planFooter" class="row" hidden><button type="button" id="back" data-t="prev"></button><span id="pickPage"></span><button type="button" id="more" data-t="next"></button></div>
+<p role="alert"></p>
+<footer><button type="button" data-close data-t="cancel"></button><button id="preview" data-t="preview"></button><button type="button" id="withdraw" class="primary" data-t="withdraw" disabled></button></footer>
+</form>
+</dialog>
+</body></html>

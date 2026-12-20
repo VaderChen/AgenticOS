@@ -24,6 +24,15 @@ if ! grep -qs " $data " /proc/mounts; then
     blkid /dev/disk/by-partlabel/userdata | grep -q 'LABEL="AGENTICDEV"'
     mount -t ext4 -o nosuid,nodev /dev/disk/by-partlabel/userdata "$data"
 fi
+# 只有完成校驗且受 root 管理的程式樹可以取代 /usr。舊安裝與救援保留原目錄。
+programs="$data/system/usr"
+if [ -f "$data/system/.usr-ready" ] && ! grep -qs ' /usr ' /proc/mounts; then
+    [ ! -L "$data/system" ] && [ "$(stat -c '%u:%g:%a' "$data/system")" = 0:0:700 ] &&
+        [ ! -L "$programs" ] && [ "$(stat -c '%u:%g:%a' "$programs")" = 0:0:755 ] &&
+        [ -x "$programs/bin/env" ] && [ -d "$programs/lib" ] ||
+        { echo '程式目錄權限或內容不完整' >&2; exit 1; }
+    mount -o bind "$programs" /usr
+fi
 # 先掛載大容量程式目錄，再啟動桌面。初次建置及救援仍可使用根分割區上的程式。
 desktop="$data/system/desktop"
 if [ ! -L "$desktop" ] && [ -x "$desktop/agenticos" ] && [ -x "$desktop/agenticos-desktop" ] &&

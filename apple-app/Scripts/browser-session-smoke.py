@@ -4,6 +4,7 @@ import argparse
 import errno
 import json
 import os
+import re
 import resource
 import subprocess
 import select
@@ -12,9 +13,101 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Userland"))
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("archive", type=Path, nargs="?", help="搭配工作區 Python 模組的瀏覽器封裝")
+parser.add_argument("--app", type=Path, help="直接測試指定 Mac App 內的模組、引擎與瀏覽器封裝")
+parser.add_argument("--tabs", action="store_true", help="用完整 Chrome 驗證兩個分頁的互動與畫面")
+parser.add_argument("--incremental", action="store_true", help="依桌面的 RFB 增量更新通知量測，搭配 --tabs")
+parser.add_argument("--full-frame", choices=("desktop", "raw"), nargs="?", const="desktop",
+                    help="接收 960×520 視窗的增量更新，預設使用桌面像素編碼，指定 raw 則只用原始像素")
+parser.add_argument("--rounds", type=int, default=1, help="完整視窗點擊與按鍵輪數，1 到 30")
+parser.add_argument("--gpu-probe", choices=("angle", "vulkan"),
+                    help="以獨立程序測試 Chrome 的 ANGLE 或 Vulkan 繪圖，搭配 --app 和 --tabs")
+parser.add_argument("--trace-child", action="store_true", help=argparse.SUPPRESS)
+args = parser.parse_args()
+if bool(args.app) == bool(args.archive):
+    parser.error("請指定 --app 或瀏覽器封裝路徑，兩者擇一")
+if (args.incremental or args.full_frame) and not args.tabs:
+    parser.error("--incremental 或 --full-frame 需搭配 --tabs")
+if not 1 <= args.rounds <= 30 or (not args.tabs and args.rounds != 1):
+    parser.error("指定輪數需搭配 --tabs 且介於 1 到 30")
+if args.gpu_probe and not (args.app and args.tabs):
+    parser.error("--gpu-probe 需搭配 --app 及 --tabs")
+
+
+def graphics_probe():
+    # 在載入圖形程式庫前設定追蹤。獨立程序結束後才能統計完整的原生輸出。
+    env = dict(os.environ, MVK_CONFIG_TRACE_VULKAN_CALLS="1", MVK_CONFIG_LOG_LEVEL="3")
+    run = subprocess.run([sys.executable, "-IBu", __file__, *sys.argv[1:], "--trace-child"],
+                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, errors="replace", timeout=360)
+    log = run.stdout
+    if run.returncode:
+        print(log[-3000:], file=sys.stderr)
+        return 1
+    devices = sorted(set(re.findall(r"Created VkDevice to run on GPU (.+?) with ", log)))
+    submits = log.count("[mvk-trace] vkQueueSubmit")
+    draws = log.count("[mvk-trace] vkCmdDraw")
+    exits = log.count("Exiting GPU process due to errors")
+    results = dict(re.findall(r"AOS_WEBGL (webgl2?) (missing|pass|mismatch)", log))
+    passed = (devices and submits and not exits and
+              ("pass" in results.values() if args.gpu_probe == "angle" else draws > 0))
+    print(json.dumps({"backend": args.gpu_probe, "devices": devices, "webgl": results,
+                      "queueSubmits": submits, "drawCommands": draws, "gpuInitExits": exits,
+                      "gles3Failed": "eglCreateContext ES 3.0 failed" in log,
+                      "interactionPassed": True, "hardwareVerified": bool(passed)}, ensure_ascii=False))
+    return 0 if passed else 2
+
+
+if args.gpu_probe and not args.trace_child:
+    sys.exit(graphics_probe())
+
+if args.app:
+    runtime = (args.app / "Contents/Resources/Arm64Userland").resolve(strict=True)
+    engine = runtime / "unicorn/lib/libunicorn.2.dylib"
+    args.archive = runtime / "BrowserRuntime.tar.gz"
+    for item in (engine, args.archive, runtime / "browser_session.py", runtime / "linuxarm64.py"):
+        if not item.is_file():
+            parser.error(f"App 缺少測試所需檔案 {item}")
+    os.environ["LIBUNICORN_PATH"] = str(engine.parent)
+    sys.path.insert(0, str(runtime))
+    from unicorn.unicorn_py3.unicorn import uclib
+    if not engine.samefile(uclib._name):
+        raise RuntimeError("未載入指定 App 的 ARM64 引擎")
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Userland"))
+
 import browser_session
 from linuxarm64 import File, LinuxProcess, unpack_embedded, host_poller, ExternalVolumes, SocketState
+
+
+def graphics_load(process, binary, arguments, environment=None, executable=None):
+    # 只變更測試頁主程序的繪圖參數。保留沙箱與禁止軟體模擬 WebGL 的設定。
+    if executable == "/opt/google/chrome/chrome" and "--new-window" in arguments:
+        options = (["--use-gl=angle", "--use-angle=vulkan", "--enable-features=Vulkan,VulkanFromANGLE"]
+                   if args.gpu_probe == "angle" else
+                   ["--use-gl=disabled", "--enable-features=Vulkan", "--disable-vulkan-surface"])
+        arguments = list(arguments)
+        index = arguments.index("--disable-gpu")
+        arguments[index:index+1] = [*options, "--enable-logging=stderr", "--use-vulkan=native",
+                                    "--enable-gpu-rasterization"]
+    return original_load(process, binary, arguments, environment, executable)
+
+
+WEBGL_PROBE = """
+for (const api of ['webgl2', 'webgl']) {
+    const gl = document.createElement('canvas').getContext(api);
+    let result = 'missing';
+    if (gl) {
+        gl.clearColor(0.25, 0.5, 1, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const pixel = new Uint8Array(4);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        result = gl.getError() === gl.NO_ERROR && pixel.join() === '64,128,255,255' ? 'pass' : 'mismatch';
+    }
+    console.log('AOS_WEBGL ' + api + ' ' + result);
+}
+"""
 
 
 def check(folder):
@@ -147,14 +240,14 @@ class BrowserCost:
         del self.leader.retire
 
 
-def tabs(profile, rounds):
+def tabs(profile, rounds, incremental, full_frame):
     probe = profile / "probe"
     subprocess.run(["zig", "cc", "-target", "aarch64-linux-musl", "-static", "-O2", "-Wall",
                     "-Wextra", "-Werror", Path(__file__).with_name("chrome-window-smoke.c"),
-                    "-o", probe], check=True)
+                    Path(__file__).resolve().parents[2] / "linux/browser/tiles.c", "-o", probe], check=True)
     home = profile / "Browser/home/browser"
     (home / "index.html").write_text("""<!doctype html><title>AgenticOS</title>
-<body style="background:#ee3322"><script>
+<body style="background:#ee3322"><script>""" + (WEBGL_PROBE if args.gpu_probe else "") + """
 document.onclick = () => document.body.style.background = '#06db7a';
 document.onkeydown = e => {
     if (e.key === 'a') document.body.style.background = '#7c49e6';
@@ -171,7 +264,12 @@ document.onkeydown = e => {
                 desktop.setblocking(False)
                 endpoint.setblocking(False)
                 leader.descriptors[0] = File("socket", desktop.detach(), device=SocketState(1, 1, 0, False))
-                leader.load(probe, ["/probe", "--tabs", str(rounds)])
+                command = ["/probe", "--tabs", str(rounds)]
+                if full_frame:
+                    command.append("--raw-frame" if full_frame == "raw" else "--full-frame")
+                elif incremental:
+                    command.append("--incremental")
+                leader.load(probe, command)
                 server = leader.new_process(next(leader.identifiers), leader.pid)
                 leader.processes[server.pid] = server
                 server.volumes = ExternalVolumes()
@@ -201,13 +299,6 @@ document.onkeydown = e => {
         os.close(writer)
 
 
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("archive", type=Path)
-parser.add_argument("--tabs", action="store_true", help="用完整 Chrome 驗證兩個分頁的互動與畫面")
-parser.add_argument("--rounds", type=int, default=1, help="完整視窗點擊與按鍵輪數，1 到 30")
-args = parser.parse_args()
-if not 1 <= args.rounds <= 30 or (not args.tabs and args.rounds != 1):
-    parser.error("指定輪數需搭配 --tabs 且介於 1 到 30")
 browser_session.ARCHIVE = args.archive.resolve(strict=True)
 with tempfile.TemporaryDirectory() as temp:
     profile = Path(temp).resolve()
@@ -226,4 +317,10 @@ with tempfile.TemporaryDirectory() as temp:
     assert marker.read_bytes() == b"test"
     print("兩次啟動、私有連線、關閉及資料保留通過")
     if args.tabs:
-        tabs(profile, args.rounds)
+        original_load = LinuxProcess.load
+        if args.gpu_probe:
+            LinuxProcess.load = graphics_load
+        try:
+            tabs(profile, args.rounds, args.incremental, args.full_frame)
+        finally:
+            LinuxProcess.load = original_load

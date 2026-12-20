@@ -26,7 +26,19 @@ pub use commit::{inspect_commit, write_commit_view};
 pub(crate) use diff::diff_as_desktop;
 pub use diff::diff_command;
 pub(crate) use history::{filtered_history_as_desktop, history_as_desktop};
-pub use history::{HistoryFilter, inspect_history, write_history_view};
+pub use history::{
+    HistoryFilter, HistoryQuery, inspect_history, inspect_history_query, write_history_view,
+    write_history_view_query,
+};
+
+#[derive(Debug)]
+pub struct GitUnavailable;
+
+impl std::fmt::Display for GitUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("找不到可執行的 Git")
+    }
+}
 
 const MAX_ENTRIES: usize = 24;
 const MAX_VIEW_ENTRIES: usize = 256;
@@ -486,7 +498,7 @@ impl<'a> Repository<'a> {
         stop: Option<&'a AtomicBool>,
     ) -> Result<Self> {
         ensure!(path.is_absolute(), "請指定 Git 工作樹中的絕對目錄路徑");
-        let git = executable("git").context("系統未安裝 Git")?;
+        let git = executable("git").context(GitUnavailable)?;
         let deadline = Instant::now() + TIMEOUT;
         let mut repo = Self {
             path,

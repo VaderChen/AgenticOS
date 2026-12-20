@@ -43,3 +43,7 @@ https://gitlab.freedesktop.org/slirp/libslirp
 系統工具包的 Git 由 Alpine Linux 提供，主要採 GNU GPL 第 2 版。套件內附 GPL 條款，上游授權及原始碼可從 Git 專案查閱，Alpine 的套件資料記錄對應建置版本。
 https://github.com/git/git/blob/master/COPYING
 https://pkgs.alpinelinux.org/packages?name=git&branch=v3.24
+
+pico-facefinder.bin：本機圖生圖的正面臉部偵測模型
+來源 https://github.com/nenadmarkus/pico/blob/6ed0feb156a66965b0383fa0e1f5cf2573239567/bench/cascades/facefinder
+Copyright (c) 2013 Nenad Markus，MIT 授權見 pico-MIT.txt。

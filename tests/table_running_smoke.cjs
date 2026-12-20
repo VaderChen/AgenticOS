@@ -37,7 +37,34 @@ const shifted="店,序,狀態,lag_3,lead_3\n乙,2,取消,,\n甲,3,,,結案\n乙,
 const coverage={header:true,partition_by:[1],moving_nonblank:[2],moving_blank:[2],window:2};
 const records="組,狀態\n甲,\n乙,0\n甲,正常\n甲, \n乙,異常\n甲,\n甲,0";
 const covered="組,狀態,moving_nonblank_2,moving_blank_2\n甲,,0,1\n乙,0,1,0\n甲,正常,1,1\n甲, ,1,1\n乙,異常,2,0\n甲,,0,2\n甲,0,1,1";
+const visits="店,會員\n甲,01\n乙,01\n甲,01\n甲,1\n乙, \n甲,1\n甲,\n甲,01\n乙,01\n乙,0\n乙,0";
+const repeatSpec={header:true,partition_by:[1],moving_distinct:[2],moving_duplicates:[2],window:3};
+const repeatResult="店,會員,moving_distinct_2,moving_duplicates_2\n甲,01,1,0\n乙,01,1,0\n甲,01,1,1\n甲,1,2,1\n乙, ,1,0\n甲,1,2,1\n甲,,1,1\n甲,01,2,0\n乙,01,1,1\n乙,0,2,0\n乙,0,2,1";
 function cli(){
+  assert.equal(run(args(repeatSpec),visits),repeatResult);
+  assert.equal(run(["--transform",JSON.stringify([{op:"table_query",from:"csv",to:"csv",query:repeatSpec}])],visits),repeatResult);
+  assert.equal(run(args({...repeatSpec,offset:6,limit:1,columns:[3,4]}),visits),"moving_distinct_2,moving_duplicates_2\n1,1");
+  assert.equal(run(args({moving_distinct:[1],filter:{column:1,equals:"x"}}),"a"),"");
+  assert.equal(run(args({moving_duplicates:[1],window:1}),"a\na"),"a,0\na,0");
+  assert.equal(run(args({moving_blank:[1],moving_distinct:[1],moving_duplicates:[1],frequency:[1]}),"a\na"),"a,0,1,0,2\na,0,1,1,2");
+  for(const key of ["moving_distinct","moving_duplicates"]){
+    run(args({header:true,[key]:[1]}),key+"_1\na",false);
+    for(const cols of [[],[1,1],[2]])run(args({[key]:cols}),"a",false);
+  }
+  const multi={moving_distinct:[2,1],moving_duplicates:[1,2],window:2};
+  assert.equal(run(args(multi),"a,x\na,y\nb,y\nb, "), "a,x,1,1,0,0\na,y,2,1,1,0\nb,y,1,2,0,1\nb, ,1,1,1,0");
+  for(const window of [1,2,13,32768]){
+    const rows=Array.from({length:333},(_,i)=>[String(i%5),[""," ","0","01","1","a","A","乙","a "][(i+Math.floor(i/11))%9]]);
+    const groups=new Map();
+    const expected=rows.map(([k,id])=>{
+      if(!groups.has(k))groups.set(k,[]);
+      const group=groups.get(k);
+      group.push(id);
+      const recent=group.slice(-window).filter(x=>x.trim()), count=new Set(recent).size;
+      return [k,id,String(count),String(recent.length-count)];
+    });
+    assert.deepEqual(JSON.parse(run(["--table","json","json","--query",JSON.stringify({...repeatSpec,header:false,window})],JSON.stringify(rows))),expected);
+  }
   assert.equal(run(args(spread),prices),spans);
   assert.equal(run(["--transform",JSON.stringify([{op:"table_query",from:"csv",to:"csv",query:spread}])],prices),spans);
   assert.equal(run(args({...spread,columns:[3],offset:2,limit:1}),prices),"moving_range_2\n9007199254740993.01");
@@ -133,9 +160,10 @@ function cli(){
   messages.push({...messages[2],id:6,params:{name:"table_query",arguments:{text:records,from:"csv",to:"csv",query:JSON.stringify(coverage)}}});
   messages.push({...messages[2],id:7,params:{name:"table_query",arguments:{text:prices,from:"csv",to:"csv",query:JSON.stringify(spread)}}});
   messages.push({...messages[2],id:8,params:{name:"table_query",arguments:{text:scores,from:"csv",to:"csv",query:JSON.stringify(both)}}});
+  messages.push({...messages[2],id:9,params:{name:"table_query",arguments:{text:visits,from:"csv",to:"csv",query:JSON.stringify(repeatSpec)}}});
   const reply=run(["--mcp","--allow","table_query"],messages.map(m=>JSON.stringify({jsonrpc:"2.0",...m})).join("\n")+"\n");
   const replies=reply.trim().split("\n").map(line=>JSON.parse(line));
-  for(const [id,result] of [[2,want],[3,ranked],[4,exactResult],[5,shifted],[6,covered],[7,spans],[8,bothResult]])assert.equal(replies.find(r=>r.id===id).result.structuredContent.text,result);
+  for(const [id,result] of [[2,want],[3,ranked],[4,exactResult],[5,shifted],[6,covered],[7,spans],[8,bothResult],[9,repeatResult]])assert.equal(replies.find(r=>r.id===id).result.structuredContent.text,result);
   console.log("CLI、轉換管線、MCP、欄名衝突與容量限制通過");
 }
 async function gui(){
@@ -264,6 +292,21 @@ async function gui(){
         assert.equal(await page.inputValue("#result"),"");
         await page.click("#clear");
         for(const key of ["lag","lead","shift"])assert.equal(await page.inputValue("#"+key),"");
+        await page.fill("#source",visits);
+        await page.selectOption("#action","query");
+        await page.click("#editQuery");
+        await page.fill("#queryText",JSON.stringify(repeatSpec));
+        await page.click("#applyQuery");
+        assert.equal(await page.inputValue("#result"),repeatResult);
+        for(const key of ["moving_distinct","moving_duplicates"]){
+          assert.equal(await page.inputValue("#"+key),"2");
+          assert((await page.locator("#"+key).locator("..").textContent()).trim().length>0);
+        }
+        await page.fill("#windowRows","2");
+        await page.click("#convert");
+        assert.equal(await page.inputValue("#result"),run(args({...repeatSpec,window:2}),visits));
+        await page.click("#clear");
+        for(const key of ["moving_distinct","moving_duplicates"])assert.equal(await page.inputValue("#"+key),"");
         await page.fill("#source",records);
         await page.selectOption("#action","query");
         await page.click("#editQuery");
@@ -281,7 +324,7 @@ async function gui(){
         for(const key of ["moving_blank","moving_nonblank"])assert.equal(await page.inputValue("#"+key),"");
         assert.deepEqual(errors,[]);
         await page.close();
-        console.log(engine.name(),locale,width,"累計加總、前筆差額、移動平均、移動加總、移動極值與全距、移動空白與非空白數、分區排名與前後列取值通過");
+        console.log(engine.name(),locale,width,"累計加總、前筆差額、移動平均、移動加總、移動極值與全距、移動相異值數與重複筆數、移動空白與非空白數、分區排名與前後列取值通過");
       }
     }finally{await browser.close();}
   }

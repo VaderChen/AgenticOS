@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>規格遷移測試</title>
+<script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);--paper:var(--aos-surface,#fff);--line:var(--aos-border,#ccd9e3);--accent:var(--aos-accent,#1b62a2);--soft:var(--aos-selection,#e5f1fb);--dim:var(--aos-secondary,#4c6478);--radius:var(--aos-radius,.55rem);--danger:var(--aos-danger,#ae3242);--mono:ui-monospace,monospace;color:var(--aos-text,#152f43);background:var(--aos-canvas,#eff4f8);font:1rem/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}
+body{margin:auto;max-width:80rem;padding:.85rem;container-type:inline-size}
+h1,h2,p{margin:0}h1{font-size:1.24rem}h2{font-size:1rem}
+header,.bar,footer,.tools{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
+h1,h2,.grow{flex:1 1 auto}
+header svg{color:var(--accent);width:1.55rem;flex:none}
+button,textarea{border:1px solid var(--aos-control-boundary,#859bae);background:var(--paper);color:inherit;border-radius:var(--radius);font:inherit}
+button{cursor:pointer;min-height:2.3rem;padding:.32rem .68rem;font-size:.91rem;font-weight:550;overflow-wrap:anywhere}
+button:disabled{opacity:.55;cursor:default}
+button[aria-pressed=true],button:hover:enabled{background:var(--soft);border-color:var(--accent)}
+#run{background:var(--accent);color:var(--aos-on-accent,#fff);border-color:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+main{display:grid;grid-template-columns:minmax(18rem,2fr) minmax(0,3fr);gap:.8rem;margin-top:.8rem}
+section{min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);padding:.88rem}
+.inputs{display:flex;flex-direction:column;gap:.44rem}
+label,.bar{font-size:.89rem;font-weight:650}
+textarea{resize:vertical;width:100%;min-width:0;padding:.55rem;font: .84rem/1.45 var(--mono);min-height:5.6rem;tab-size:2}
+#samples{flex:auto;min-height:8.5rem}
+#before,#after{font-size:.80rem;min-height:7.25rem}
+#swap{border-color:var(--line);min-height:2rem;padding:.16rem .55rem;color:var(--accent)}
+.results{display:flex;flex-direction:column;gap:.68rem}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.4rem}
+.metrics button{padding:.5rem .4rem;text-align:center;font-size:.84rem;border-color:var(--line)}
+.metrics strong{display:block;font-size:1.3rem;line-height:1.25}
+[data-state=regressed],.error{color:var(--danger)}
+[data-state=accepted]{color:var(--accent)}
+#summary{font-size:.9rem;color:var(--dim)}
+#status,.hint,footer{font-size:.83rem;color:var(--dim);overflow-wrap:anywhere}
+#status{min-height:1.3rem;margin-top:.6rem}#status.error{color:var(--danger)}
+.tablebox{overflow:auto;max-height:clamp(14rem,50vh,34rem);border:1px solid var(--line);border-radius:var(--radius);container-type:inline-size}
+table{border-spacing:0;width:100%;font-size:.85rem}
+caption{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+th,td{padding:.20rem .54rem;border-bottom:1px solid var(--line);text-align:start;vertical-align:middle;white-space:nowrap}
+th{background:var(--paper);position:sticky;inset-inline-start:0}
+thead th{padding-block:.42rem;background:var(--soft);inset-block-start:0;inset-inline-start:auto;z-index:1}
+thead th:first-child{inset-inline-start:0;z-index:2}
+tbody tr:last-child>*{border-bottom:0}
+th button{font-family:var(--mono);padding:.14rem .5rem;min-width:2rem;min-height:2rem;color:var(--accent);border-color:var(--line)}
+td code{display:block;font:.82rem/1.4 var(--mono);color:var(--dim);white-space:pre}
+td[data-state]{font-weight:650}
+footer{margin-top:auto}
+@container (max-width:47rem){main{grid-template-columns:minmax(0,1fr)}header h1{flex-basis:70%}}
+@container (max-width:25rem){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}section{padding:.64rem}}
+@container (max-width:23rem){
+ table,tbody,tr,td,th{display:block}
+ thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ tbody tr{border-bottom:1px solid var(--line);padding:.3rem}
+ tbody th{position:static;display:flex;align-items:center;gap:.55rem}
+ td,tbody th{white-space:normal;border:0;padding:.28rem .48rem}
+ td::before,tbody th::before{content:attr(data-label);font-weight:400;color:var(--dim);margin-inline-end:.55rem}
+ td code{white-space:pre-wrap;overflow-wrap:anywhere}
+}
+@media(pointer:coarse){button,th button,#swap{min-height:2.75rem;min-width:2.75rem}}
+</style>
+</head>
+<body>
+<header>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3H2v18h3M19 3h3v18h-3M7 9h10l-3-3m3 9H7l3 3"/></svg>
+<h1 id="title"></h1>
+<div class="tools"><button id="example"></button><button id="copy" disabled></button><button id="run" aria-keyshortcuts="Control+Enter Meta+Enter"></button></div>
+</header>
+<main>
+<section class="inputs" aria-labelledby="beforeLabel">
+<div class="bar"><label class="grow" id="beforeLabel" for="before"></label><button id="swap"></button></div>
+<textarea id="before" rows="5" spellcheck="false" autocapitalize="off"></textarea>
+<label for="after"></label>
+<textarea id="after" rows="5" spellcheck="false" autocapitalize="off"></textarea>
+<label for="samples"></label>
+<textarea id="samples" rows="6" spellcheck="false" autocapitalize="off"></textarea>
+</section>
+<section class="results" aria-labelledby="heading">
+<div class="bar"><h2 id="heading"></h2><button id="all" aria-pressed="true"></button></div>
+<p id="summary"></p>
+<div class="metrics"></div>
+<div class="tablebox" tabindex="0" role="region" aria-labelledby="caption">
+<table role="table"><caption id="caption"></caption><thead role="rowgroup"><tr role="row"></tr></thead><tbody role="rowgroup"></tbody></table>
+</div>
+<p class="hint" id="hint"></p>
+<footer><span class="grow" id="range"></span><button id="prev" disabled></button><button id="next" disabled></button></footer>
+</section>
+</main>
+<p role="status" id="status"></p>
+</body>
+</html>

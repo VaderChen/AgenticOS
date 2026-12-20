@@ -2,6 +2,8 @@
 #include "client.h"
 #include "../../kernel/system.h"
 #include "../graphics/pixels.h"
+#include "../graphics/damage.h"
+#include "../graphics/idle-canvas.h"
 #include "../surface.h"
 #include "protocol.h"
 #include "dma-frame.h"
@@ -38,10 +40,16 @@ static struct WebClient {
   unsigned retiring_count;
   uint8_t *output;
   size_t output_start, output_end, output_capacity;
+  bool queued_hover;
   uint32_t *front, *back;
   struct WebPixelSpan frame_damage;
-  size_t back_bytes;
-  uint64_t back_deadline;
+  struct WebPixelSpan damage_spans[GFX_LAYER_PATCH_LIMIT];
+  unsigned damage_span_count;
+  uint16_t damage_rows[GFX_LAYER_PATCH_LIMIT];
+  bool strided_damage;
+  size_t back_bytes; /* 實際配置容量，壓縮畫格與差分的有效長度以 header.bytes 為準。 */
+  uint64_t back_deadline, trim_deadline, canvas_deadline;
+  struct IdleCanvas idle;
   uint32_t *last_runs;
   unsigned last_run_words, last_run_capacity;
   struct WebPacket header;
@@ -59,9 +67,9 @@ static struct WebClient {
   uint32_t decoded_pixels;
   unsigned frame_width, frame_height, desired_width, desired_height;
   bool failed;
-  bool ready, attached, allow_delta, allow_raw_delta, allow_raw_spans, raw_base;
-  bool allow_drop_text, allow_control_key, allow_hover, allow_reduced_motion;
-  bool allow_theme;
+  bool ready, attached, allow_delta, allow_raw_delta, allow_raw_spans, allow_raw_rows, allow_row_groups, raw_base;
+  bool allow_secondary_tap, allow_drop_text, allow_control_key, allow_hover, allow_reduced_motion;
+  bool allow_theme, allow_visibility;
   int hover_x, hover_y;
   bool frames_visible, frame_ack_pending;
   uint64_t next_warm;
@@ -69,10 +77,41 @@ static struct WebClient {
       language[16];
   uint64_t opened;
 
-} clients[CONTENT_LIMIT] = {
-  [0 ... CONTENT_LIMIT-1] = {.channel=-1,.child=-1,.dma_fd=-1,.hover_x=-1,.hover_y=-1,.frames_visible=true}
+} clients[CONTENT_LIMIT+1] = {
+  [0 ... CONTENT_LIMIT] = {.channel=-1,.child=-1,.dma_fd=-1,.hover_x=-1,.hover_y=-1,.frames_visible=true}
 };
 static struct WebClient *wc=clients;
+static struct WebviewStats totals;
+
+#include "../gpu-clients.h"
+void webview_gpu_roots(struct GpuRoots *roots) {
+  for (unsigned i=0;i<CONTENT_LIMIT;i++)
+    if (clients[i].attached) roots->web[i]=clients[i].child;
+  if (clients[CONTENT_LIMIT].attached) roots->chat=clients[CONTENT_LIMIT].child;
+}
+struct WebviewStats webview_stats(void) {
+  struct WebviewStats stats=totals;
+  for (unsigned i=0; i<=CONTENT_LIMIT; ++i) {
+    const struct WebClient *c=&clients[i];
+    if (c->attached && c->channel>=0) {
+      ++stats.attached;
+      stats.visible+=c->frames_visible;
+      stats.dma_active+=c->dma_active;
+    }
+    if (c->front) {
+      uint64_t bytes=(uint64_t)c->frame_width*c->frame_height*sizeof *c->front;
+      stats.buffers+=bytes-c->idle.released;
+      /* 色段和 DMA-BUF 都有自己的生命週期，此處只計入隱藏的原始畫布。 */
+      if (!c->frames_visible && !c->last_runs && !c->dma_active) {
+        stats.hidden_canvas+=bytes;
+        stats.reclaimed+=c->idle.released;
+      }
+    }
+    if (c->back) stats.buffers+=c->back_bytes;
+    if (c->last_runs) stats.buffers+=(uint64_t)c->last_run_capacity*sizeof *c->last_runs;
+  }
+  return stats;
+}
 void webview_bind(unsigned slot) { wc=&clients[slot]; }
 
 static void release_back(void) {
@@ -88,9 +127,51 @@ unsigned webview_idle_wait(uint64_t now, unsigned wait_ms) {
     if (delay < wait_ms) wait_ms = (unsigned)delay;
   }
   /* 完整表頭之後，暫存正在接收或解碼該畫格。 */
-  if (wc->back_bytes <= WEB_RETAIN_BYTES || wc->offset >= sizeof wc->header)
+  if (wc->offset >= sizeof wc->header)
     return wait_ms;
-  if (now >= wc->back_deadline) {
+  /* 沒有色段表的軟體畫格仍是下次差分的基底，不能直接丟棄。 */
+  if (!wc->frames_visible && wc->front && !wc->last_runs && !wc->dma_active)
+    wait_ms = idle_canvas_wait(&wc->idle, wc->front, wc->frame_width, wc->frame_height,
+                               now, wait_ms, linux_image_detach);
+  /* 大型畫布在背景只需保留已驗證的完整色段。短暫遮擋不拆掉畫布。 */
+  if (!wc->frames_visible && wc->front && wc->last_runs &&
+      (size_t)wc->frame_width * wc->frame_height * sizeof *wc->front > WEB_RETAIN_BYTES) {
+    if (!wc->canvas_deadline) wc->canvas_deadline = now + WEB_SCRATCH_IDLE_MS;
+    if (now >= wc->canvas_deadline) {
+      linux_image_detach(wc->front);
+      free(wc->front);
+      wc->front = NULL;
+      wc->canvas_deadline = 0;
+    } else if (wc->canvas_deadline - now < wait_ms) {
+      wait_ms = (unsigned)(wc->canvas_deadline - now);
+    }
+  } else {
+    wc->canvas_deadline = 0;
+  }
+  /* 色段表是下次差分的基準。只退還空餘容量，保留有效資料。
+   * 前景至少閒置半張表且能省下一頁時，才安排延後收縮。 */
+  unsigned spare = wc->last_run_capacity - wc->last_run_words;
+  if (spare && (!wc->frames_visible ||
+                (spare >= wc->last_run_words && spare * sizeof *wc->last_runs >= 4096))) {
+    if (!wc->trim_deadline)
+      wc->trim_deadline = now + WEB_SCRATCH_IDLE_MS;
+    if (!wc->frames_visible || now >= wc->trim_deadline) {
+      uint32_t *next = realloc(wc->last_runs, wc->last_run_words * sizeof *next);
+      if (next) {
+        wc->last_runs = next;
+        wc->last_run_capacity = wc->last_run_words;
+      }
+      wc->trim_deadline = 0;
+    } else if (wc->trim_deadline - now < wait_ms) {
+      wait_ms = (unsigned)(wc->trim_deadline - now);
+    }
+  } else {
+    wc->trim_deadline = 0;
+  }
+  if (!wc->back || (wc->frames_visible && wc->back_bytes <= WEB_RETAIN_BYTES))
+    return wait_ms;
+  /* 背景視窗暫停送圖，保留顯示畫布和差分基準即可。 */
+  if (!wc->frames_visible || now >= wc->back_deadline) {
     release_back();
     return wait_ms;
   }
@@ -115,8 +196,15 @@ static void reap_retiring(void) {
     ++i;
   }
 }
+static void release_page(void) {
+  free(wc->document); wc->document = NULL;
+  free(wc->javascript); wc->javascript = NULL;
+}
 static void disconnect(void) {
+  release_page();
   wc->frame_damage = (struct WebPixelSpan){0};
+  wc->damage_span_count = 0;
+  wc->strided_damage = false;
   if (wc->dma_fd >= 0) close(wc->dma_fd);
   wc->dma_fd = -1;
   wc->native_size = false;
@@ -135,9 +223,11 @@ static void disconnect(void) {
   free(wc->last_runs);
   wc->last_runs = NULL;
   wc->last_run_words = wc->last_run_capacity = 0;
+  wc->trim_deadline = wc->canvas_deadline = 0;
   free(wc->output);
   wc->output = NULL;
   wc->output_start = wc->output_end = wc->output_capacity = 0;
+  wc->queued_hover = false;
   free(wc->editor_input);
   free(wc->editor_request);
   wc->editor_input = wc->editor_request = NULL;
@@ -145,17 +235,16 @@ static void disconnect(void) {
   wc->game_request_ready = false;
   wc->ready = false;
   wc->allow_delta = false;
-  wc->allow_drop_text = wc->allow_control_key = wc->allow_hover = wc->allow_reduced_motion = false;
-  wc->allow_theme = false;
+  wc->allow_secondary_tap = wc->allow_drop_text = wc->allow_control_key = wc->allow_hover = wc->allow_reduced_motion = false;
+  wc->allow_theme = wc->allow_visibility = false;
   wc->hover_x = wc->hover_y = -1;
   wc->allow_slide_reverse = wc->allow_slide_bookmark = wc->allow_editor = wc->allow_editor_open = wc->allow_slides = wc->allow_jump = wc->allow_range = wc->allow_slide_pointer = wc->allow_slide_ink = wc->allow_slide_color = wc->allow_slide_highlight = wc->allow_slide_history = wc->allow_slide_redo = wc->allow_slide_shuffle = false;
-  wc->allow_raw_delta = wc->allow_raw_spans = wc->raw_base = false;
+  wc->allow_raw_delta = wc->allow_raw_spans = wc->allow_raw_rows = wc->allow_row_groups = wc->raw_base = false;
   wc->frame_ack_pending = false;
 }
 void webview_close(void) {
-  free(wc->document); wc->document = NULL;
-  free(wc->javascript); wc->javascript = NULL;
   disconnect();
+  idle_canvas_clear(&wc->idle);
   free(wc->front);
   wc->front = NULL;
   wc->frame_width = wc->frame_height = 0;
@@ -169,16 +258,32 @@ void webview_defer_prewarm(bool defer) {
 }
 bool webview_failed(void) { return wc->failed; }
 bool webview_ready(void) { return wc->ready; }
-void webview_set_visible(bool visible) { wc->frames_visible = visible; }
+
 int webview_descriptor(void) { return wc->channel; }
 short webview_events(void) {
-  return POLLIN | (wc->output_start < wc->output_end ? POLLOUT : 0);
+  bool pending = wc->output_start < wc->output_end || (wc->frames_visible && wc->frame_ack_pending);
+  return POLLIN | (pending ? POLLOUT : 0);
 }
 static void failure(void) {
   disconnect();
   wc->failed = true;
   wc->next_warm = hal.millis() + 60000;
   desktop_invalidate();
+}
+/* 還原完成後才公開新位址。失敗時由呼叫端終止通道。 */
+static bool restore_canvas(void) {
+  idle_canvas_restore(&wc->idle);
+  if (wc->front || !wc->last_runs) return true;
+  unsigned pixels = wc->frame_width * wc->frame_height;
+  uint32_t *canvas = malloc((size_t)pixels * sizeof *canvas);
+  if (!canvas) return false;
+  if (!web_unpack_runs(canvas,pixels,wc->last_runs,wc->last_run_words)) {
+    free(canvas);
+    return false;
+  }
+  wc->front = canvas;
+  wc->canvas_deadline = 0;
+  return true;
 }
 /* 客體忙碌時保留尚未送出的資料，繼續處理桌面事件。 */
 static bool flush_output(void) {
@@ -231,6 +336,14 @@ static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
     }
   }
   size_t remaining = total - sent, queued = wc->output_end - wc->output_start;
+  /* 只改寫佇列末尾尚未送出任何位元組的移動封包。離開、點擊及其他
+   * 指令皆保留順序，已送出部分表頭時不可改動剩下的座標。 */
+  bool move = kind == WEB_POINTER_HOVER && !bytes && x != UINT32_MAX && y != UINT32_MAX;
+  if (move && wc->queued_hover && queued >= sizeof packet) {
+    memcpy(wc->output + wc->output_end - sizeof packet, &packet, sizeof packet);
+    return true;
+  }
+  wc->queued_hover = move && !sent;
   size_t needed = remaining + queued;
   size_t limit = wc->output_capacity > OUTPUT_LIMIT ? wc->output_capacity : OUTPUT_LIMIT;
   if ((kind == WEB_SCRIPT || kind == WEB_LOAD) && needed > limit && needed <= PAGE_LIMIT)
@@ -272,6 +385,19 @@ static bool command(unsigned kind, unsigned x, unsigned y, const char *data) {
     wc->output_end += bytes - skip;
   }
   return true;
+}
+void webview_set_visible(bool visible) {
+  bool changed = wc->frames_visible != visible;
+  wc->frames_visible = visible;
+  if (visible) {
+    wc->canvas_deadline = 0;
+    if (!restore_canvas()) { failure(); return; }
+  }
+  if (changed && wc->allow_visibility) {
+    /* 恢復通知排在延後的 ACK 之前，避免主機在背景反覆取得靜止頁快照。 */
+    if (visible && !wc->front) wc->opened = hal.millis();
+    command(WEB_VISIBILITY, visible, 0, NULL);
+  }
 }
 static char render_node_env[64];
 static gid_t nvidia_render_group;
@@ -379,17 +505,17 @@ void webview_extent(unsigned w,unsigned h,unsigned *fw,unsigned *fh) {
   *fw = (unsigned)fmax(1., w * scale);
   *fh = (unsigned)fmax(1., h * scale);
 }
-static bool load_page(void) {
+static bool load_page(const char *html,const char *script) {
   webview_extent(wc->desired_width,wc->desired_height,&wc->desired_width,&wc->desired_height);
   return command(WEB_LANG, 0, 0, wc->language) &&
-         command(WEB_SCRIPT, 0, 0, wc->javascript) &&
-         command(WEB_LOAD, wc->desired_width, wc->desired_height, wc->document);
+         command(WEB_SCRIPT, 0, 0, script) &&
+         command(WEB_LOAD, wc->desired_width, wc->desired_height, html);
 }
 void webview_set_reduced_motion(bool reduced) {
   if (reduced_motion == reduced) return;
   reduced_motion = reduced;
   struct WebClient *saved=wc;
-  for (wc=clients; wc<clients+CONTENT_LIMIT; ++wc)
+  for (wc=clients; wc<=clients+CONTENT_LIMIT; ++wc)
     if (wc->allow_reduced_motion) command(WEB_REDUCED_MOTION,reduced,0,NULL);
   wc=saved;
 }
@@ -397,7 +523,7 @@ void webview_set_theme(unsigned preset) {
   if (preset >= THEME_PRESET_COUNT || preset == web_theme) return;
   web_theme = preset;
   struct WebClient *saved=wc;
-  for (wc=clients; wc<clients+CONTENT_LIMIT; ++wc)
+  for (wc=clients; wc<=clients+CONTENT_LIMIT; ++wc)
     if (wc->allow_theme) command(WEB_THEME,preset,0,NULL);
   wc=saved;
 }
@@ -412,13 +538,16 @@ bool webview_open(const char *html, const char *script, const char *locale,
     return false;
   wc->desired_width = w;
   wc->desired_height = h;
+  snprintf(wc->language, sizeof wc->language, "%s", locale);
+  /* 已預熱的通道可直接送出，command 自行複製未寫入的部分。 */
+  if (wc->ready) {
+    wc->opened = hal.millis();
+    return load_page(html,script);
+  }
   wc->document = strdup(html);
   wc->javascript = strdup(script);
   if (!wc->document || !wc->javascript) { webview_close(); return false; }
-  snprintf(wc->language, sizeof wc->language, "%s", locale);
-  if (wc->ready)
-    wc->opened = hal.millis();
-  return !wc->ready || load_page();
+  return true;
 }
 void webview_resize(unsigned w, unsigned h) {
   if (web_size(w, h) && (w != wc->desired_width || h != wc->desired_height)) {
@@ -437,9 +566,14 @@ bool webview_drop_text(unsigned x,unsigned y,const char *text,bool drop) {
       strlen(text)>WEB_DROP_TEXT_LIMIT || x>=wc->frame_width || y>=wc->frame_height) return false;
   return !drop || command(WEB_DROP_TEXT,x,y,text);
 }
+bool webview_secondary_tap(unsigned x, unsigned y) {
+  return wc->allow_secondary_tap && wc->attached && !wc->failed && command(WEB_SECONDARY_TAP, x, y, NULL);
+}
 void webview_tap(unsigned x, unsigned y) { command(WEB_TAP, x, y, NULL); }
 void webview_hover(int x,int y) {
-  if (!wc->allow_hover || !wc->attached || !wc->front || (x == wc->hover_x && y == wc->hover_y)) return;
+  /* DMA-BUF 匯入後不保留 CPU 畫布，仍可直接將座標送給 WebView。 */
+  if (!wc->allow_hover || !wc->attached || (!wc->front && !wc->dma_active) ||
+      (x == wc->hover_x && y == wc->hover_y)) return;
   if (command(WEB_POINTER_HOVER,(unsigned)x,(unsigned)y,NULL)) {
     wc->hover_x = x;
     wc->hover_y = y;
@@ -519,11 +653,26 @@ void webview_editor_pointer(unsigned kind,unsigned x,unsigned y) {
   if (webview_editor_supported()) command(kind,x,y,NULL);
 }
 const uint32_t *webview_pixels(unsigned *w, unsigned *h) {
+  /* 視窗縮圖或切換桌面可能早於下一輪可見性判斷。 */
+  if (!restore_canvas()) failure();
+  return webview_peek_pixels(w,h);
+}
+const uint32_t *webview_peek_pixels(unsigned *w, unsigned *h) {
   *w = wc->frame_width;
   *h = wc->frame_height;
-  return wc->front;
+  return wc->idle.released ? NULL : wc->front;
 }
 struct WebPixelSpan webview_frame_damage(void) { return wc->frame_damage; }
+/* 僅提供驗證完成的色段或原始像素分區，桌面會複製描述。 */
+unsigned webview_frame_patches(struct LayerPatch *patches,unsigned capacity) {
+  if (capacity<wc->damage_span_count) return 0;
+  for (unsigned i=0;i<wc->damage_span_count;++i) {
+    struct WebPixelSpan span=wc->damage_spans[i];
+    unsigned rows=wc->strided_damage ? wc->damage_rows[i] : 1;
+    patches[i]=(struct LayerPatch){span.start,span.count,rows>1 ? wc->frame_width : span.count,rows};
+  }
+  return wc->damage_span_count;
+}
 /* 封包可在任意位元組斷開。已完整收到的色段直接寫入尚未顯示的畫格。 */
 static ssize_t receive_runs(size_t have) {
   uint32_t runs[4096];
@@ -544,6 +693,92 @@ static ssize_t receive_runs(size_t have) {
   memcpy(wc->partial_run, bytes + complete, trailing);
   return got;
 }
+/* 首尾變更推算出同一欄的矩形。列數超出分區表時，逐一驗證所有
+   列間空隙，才可只同步矩形。取樣僅用來排除零散或密集的畫格。 */
+static bool split_vertical_span(struct WebPixelSpan span,const uint32_t *next) {
+  unsigned stride=wc->frame_width;
+  if (span.count<4096 || span.count<=WEB_RAW_MAX_SPANS*stride) return false;
+  unsigned rows=(span.count-1)/stride+1;
+  unsigned width=span.count-(rows-1)*stride;
+  /* 文件捲動也能沿用單一矩形。兩側至少省下四分之一列才值得檢查間隙。 */
+  if (width>stride*3/4 || span.start%stride+width>stride) return false;
+  const uint32_t *old=wc->front+span.start;
+  for (unsigned i=1;i<=3;++i) {
+    unsigned at=(rows*i/4)*stride;
+    if (same_pixels(old+at,next+at,width) ||
+        !same_pixels(old+at+width,next+at+width,stride-width)) return false;
+  }
+  for (unsigned row=0,at=width;row+1<rows;++row,at+=stride)
+    if (!same_pixels(old+at,next+at,stride-width)) return false;
+  wc->damage_spans[0]=(struct WebPixelSpan){span.start,width};
+  wc->damage_rows[0]=rows;
+  wc->damage_span_count=1;
+  wc->strided_damage=true;
+  return true;
+}
+
+/* 多段窄條可能錯開或中斷。逐列核對完整範圍，只合併相鄰且左右邊界
+   相同的列。所有分區確認後才公布數量，失敗時仍可走原來的連續更新。 */
+static bool split_row_bands(struct WebPixelSpan span,const uint32_t *next) {
+  unsigned stride=wc->frame_width;
+  if (span.count<4096 || span.count<=WEB_RAW_MAX_SPANS*stride) return false;
+  if (split_vertical_span(span,next)) return true;
+  unsigned words;
+  unsigned count=web_find_rows(wc->front+span.start,next,span,stride,stride/4,
+                               span.count/2+3*WEB_RAW_MAX_SPANS,wc->damage_spans,wc->damage_rows,&words);
+  if (!count || (words-3*count)*2>=span.count || wc->damage_spans[0].start!=span.start)
+    return false;
+  struct WebPixelSpan last=wc->damage_spans[count-1];
+  if (last.start+(wc->damage_rows[count-1]-1)*stride+last.count!=span.start+span.count)
+    return false;
+  wc->damage_span_count=count;
+  wc->strided_damage=true;
+  return true;
+}
+
+/* 兩個相距很遠的欄位同時更新時，單列外框會涵蓋中央未變的內容。
+ * 只在完整畫格上按帶檢查，因為首尾列也需要讀到外框以外的像素。 */
+static bool split_columns(struct WebPixelSpan span) {
+  unsigned stride=wc->frame_width;
+  if (stride<128 || span.count<=WEB_RAW_MAX_SPANS*stride) return false;
+  unsigned end=span.start+span.count;
+  unsigned left=span.start%stride, right=(end-1)%stride;
+  if (right<left+stride/3) return false;
+  unsigned row=(span.start/stride+(end-1)/stride)/2*stride;
+  if (wc->front[row+left]==wc->back[row+left] ||
+      wc->front[row+right]==wc->back[row+right] ||
+      !same_pixels(wc->front+row+(left+right)/2,wc->back+row+(left+right)/2,16))
+    return false;
+  unsigned words;
+  unsigned n=web_find_row_groups(wc->front,wc->back,span,stride,span.count/4,
+                                 wc->damage_spans,wc->damage_rows,&words);
+  /* 色帶可能延伸到首尾列未變動的區域。桌面要求分區與外框邊界完全一致。 */
+  if (!n || wc->damage_spans[0].start!=span.start) return false;
+  struct WebPixelSpan last=wc->damage_spans[n-1];
+  if (last.start+(wc->damage_rows[n-1]-1)*stride+last.count!=end) return false;
+  wc->damage_span_count=n;
+  wc->strided_damage=true;
+  return true;
+}
+
+/* next 指向外框首像素，完整畫格與單段差分共用相對偏移。
+ * 確認每個分區後才轉回桌面的絕對像素索引。 */
+static void split_pixels(struct WebPixelSpan span,const uint32_t *next,bool full) {
+  _Static_assert(GFX_LAYER_PATCH_LIMIT >= WEB_RAW_MAX_SPANS, "分區緩衝區不足");
+  if (span.count<4096 || split_row_bands(span,next)) return;
+  if (full && split_columns(span)) return;
+  const uint32_t *old=wc->front+span.start;
+  for (unsigned i=1; i<=3; ++i) {
+    unsigned at=i*(span.count/4);
+    if (!same_pixels(old+at,next+at,64)) continue;
+    uint32_t words;
+    wc->damage_span_count=web_split_pixels(old,next,(struct WebPixelSpan){0,span.count},
+                                          span.count/4,wc->damage_spans,&words);
+    for (unsigned j=0;j<wc->damage_span_count;++j)
+      wc->damage_spans[j].start+=span.start;
+    break;
+  }
+}
 /* 完整原始畫格與分段解碼後的色段共用相同的像素邊界。
    尺寸不同時沿用整層重繪，即使像素總數未變。 */
 static bool full_frame_changed(void) {
@@ -552,12 +787,30 @@ static bool full_frame_changed(void) {
   struct WebPixelSpan span = web_changed_pixels(wc->front, wc->back, wc->frame_width * wc->frame_height);
   if (!span.count) return false;
   wc->frame_damage = span;
+  split_pixels(span,wc->back+span.start,true);
   return true;
 }
 /* 兩份編碼合計最多半張像素畫布。高密度色段仍以 16 KiB 分段展開。 */
 static bool compact_frame(void) {
   return (wc->header.type & WEB_RLE_FLAG) && wc->header.bytes <= wc->header.x * wc->header.y;
 }
+/* 完整色段表會與接收暫存交換。只有同尺寸連續畫格且原容量不足時才分級增長，
+ * 每次最多多留 4 KiB，兩份表格合計仍不超過半張畫布。 */
+static size_t compact_capacity(size_t bytes) {
+  size_t limit = (size_t)wc->header.x * wc->header.y;
+  size_t current = wc->back_bytes;
+  if (current >= bytes) {
+    size_t spare = current - bytes;
+    return current <= limit && spare <= bytes / 4 && spare <= 4096 ? current : bytes;
+  }
+  if (!current || !wc->last_runs) return bytes;
+  size_t step = 8;
+  while (step < 4096 && step <= bytes / 8) step *= 2;
+  size_t rounded = (bytes + step - 1) & ~(step - 1);
+  /* 上限不一定是完整色段的倍數。靠近上限時仍可重用最後一級。 */
+  return rounded <= limit ? rounded : limit & ~(size_t)7;
+}
+
 static bool valid_runs(const uint32_t *runs, unsigned words, unsigned pixels) {
   for (unsigned i = 0; i < words; i += 2) {
     if (!runs[i] || runs[i] > pixels)
@@ -593,6 +846,125 @@ static unsigned matching_edge(const uint32_t *a, const uint32_t *b, unsigned lim
   return equal;
 }
 
+struct RunDamage {
+  unsigned count, covered, start, last;
+  unsigned head, tail;
+  uint8_t pending[GFX_LAYER_PATCH_LIMIT];
+};
+
+/* 同一列可能交錯更新多處。按最後一次寫入的起點排隊，保留下一列仍有
+   機會接續的分區。每段最多進出一次，不必逐段回掃整份清單。 */
+static inline void commit_run_damage(struct RunDamage *d) {
+  _Static_assert(WEB_MAX_EDGE<=UINT16_MAX, "畫格高度超過列數容量");
+  _Static_assert(GFX_LAYER_PATCH_LIMIT<=UINT8_MAX+1, "分區索引容量不足");
+  unsigned n=d->last-d->start, stride=wc->frame_width;
+  d->covered+=n;
+  /* 單一長條沿用原位，不必每列移動佇列。 */
+  if (d->count==1 && n<stride && n==wc->damage_spans[0].count &&
+      wc->damage_spans[0].start+wc->damage_rows[0]*stride==d->start) {
+    ++wc->damage_rows[0];
+    return;
+  }
+  unsigned index=d->count;
+  if (n<stride) {
+    while (d->head!=d->tail) {
+      unsigned i=d->pending[d->head%GFX_LAYER_PATCH_LIMIT];
+      struct WebPixelSpan prior=wc->damage_spans[i];
+      unsigned next=prior.start+wc->damage_rows[i]*stride;
+      if (next>d->start) break;
+      ++d->head;
+      if (next==d->start && prior.count==n) {
+        index=i;
+        break;
+      }
+    }
+  }
+  if (index==d->count) {
+    if (d->count++>=GFX_LAYER_PATCH_LIMIT) return;
+    wc->damage_spans[index]=(struct WebPixelSpan){d->start,n};
+    wc->damage_rows[index]=1;
+  } else {
+    ++wc->damage_rows[index];
+  }
+  if (n<stride) d->pending[d->tail++%GFX_LAYER_PATCH_LIMIT]=(uint8_t)index;
+}
+
+static inline void record_run_damage(struct RunDamage *d,unsigned start,unsigned n) {
+  if (!d->last) d->start=start;
+  else if (start-d->last>16 && d->count<=GFX_LAYER_PATCH_LIMIT) {
+    commit_run_damage(d);
+    d->start=start;
+  }
+  d->last=start+n;
+}
+
+static void finish_run_damage(struct RunDamage d) {
+  if (!d.last) return;
+  if (d.count<=GFX_LAYER_PATCH_LIMIT) commit_run_damage(&d);
+  unsigned first=wc->damage_spans[0].start;
+  wc->frame_damage=(struct WebPixelSpan){first,d.last-first};
+  if (d.count<=GFX_LAYER_PATCH_LIMIT &&
+      (d.covered*2<d.last-first || (d.count==1 && wc->damage_rows[0]>1))) {
+    wc->damage_span_count=d.count;
+    wc->strided_damage=true;
+  }
+}
+
+/* 原始畫格沒有舊色段表。分塊比對長色段，避免一個小變動重寫整段背景。 */
+static bool paint_mixed_runs(const uint32_t *runs,unsigned words,unsigned start) {
+  struct RunDamage d={0};
+  for (unsigned i=0;i<words;i+=2) {
+    unsigned end=start+runs[i];
+    uint32_t color=runs[i+1];
+    while (start<end) {
+      unsigned n=end-start<512 ? end-start : 512;
+      uint32_t *out=wc->front+start;
+      unsigned first=0,last=n;
+      if (out[0]==color) {
+        uint32_t different=0;
+        for (unsigned j=0;j<n;++j) different|=out[j]^color;
+        if (!different) { start+=n; continue; }
+        while (out[first]==color) ++first;
+      }
+      while (out[last-1]==color) --last;
+      for (unsigned j=first;j<last;++j) out[j]=color;
+      record_run_damage(&d,start+first,last-first);
+      start+=n;
+    }
+  }
+  finish_run_damage(d);
+  return d.last!=0;
+}
+
+/* 已驗證的兩份色段表涵蓋相同像素數。依兩邊最近的色段邊界前進，
+   即使同色背景在不同位置分段，也不必重寫未變的像素。 */
+static void paint_sparse_runs(const uint32_t *runs, const uint32_t *old, unsigned skip,
+                              unsigned start, unsigned length) {
+  unsigned left=skip, right=skip;
+  while (left>=runs[0]) { left-=runs[0]; runs+=2; }
+  while (right>=old[0]) { right-=old[0]; old+=2; }
+  left=runs[0]-left;
+  right=old[0]-right;
+  unsigned end=start+length;
+  struct RunDamage d={0};
+  while (start<end) {
+    unsigned n=left<right ? left : right;
+    if (n>end-start) n=end-start;
+    if (runs[1]!=old[1]) {
+      uint32_t color=runs[1];
+      for (unsigned i=0;i<n;++i) wc->front[start+i]=color;
+      record_run_damage(&d,start,n);
+    }
+    start+=n;
+    if (start==end) break;
+    left-=n;
+    right-=n;
+    if (!left) { runs+=2; left=runs[0]; }
+    if (!right) { old+=2; right=old[0]; }
+  }
+  finish_run_damage(d);
+}
+
 static void paint_runs(const uint32_t *restrict runs, unsigned words, unsigned start, unsigned length,
                        const uint32_t *old, unsigned old_words, bool *changed) {
   if (old) {
@@ -604,7 +976,11 @@ static void paint_runs(const uint32_t *restrict runs, unsigned words, unsigned s
     start+=skip;
     *changed=true;
     wc->frame_damage=(struct WebPixelSpan){start,length};
-    // 只裁切兩端，讓中間的色段沿用連續寫入。
+    // 大片、低密度色段才交叉比對。短更新、密集色段與單色填滿仍連續寫入。
+    if (length>=4096 && words+old_words<=length/8 && (words>2 || old_words>2)) {
+      paint_sparse_runs(runs,old,skip,start,length);
+      return;
+    }
     while (skip>=runs[0]) { skip-=runs[0]; runs+=2; words-=2; }
     while (tail>=runs[words-2]) { tail-=runs[words-2]; words-=2; }
     if (skip) {
@@ -632,21 +1008,16 @@ static void paint_runs(const uint32_t *restrict runs, unsigned words, unsigned s
     }
     return;
   }
-  // 從原始畫格轉成色段時沒有舊色段表，仍須核對已有的像素。
-  const struct WebPixelSpan damage={start,length};
-  for (unsigned i=0; i<words; i+=2) {
-    unsigned n=runs[i];
-    uint32_t color=runs[i+1];
-    if (!*changed) {
-      uint32_t different=0;
-      for (unsigned j=0; j<n; ++j) different|=wc->front[start+j]^color;
-      *changed=different!=0;
-    }
-    if (*changed)
-      for (unsigned j=0; j<n; ++j) wc->front[start+j]=color;
-    start+=n;
+  if (!*changed) {
+    *changed=paint_mixed_runs(runs,words,start);
+    return;
   }
-  if (*changed) wc->frame_damage=damage;
+  // 首幀和尺寸變更時，畫布內容尚未初始化。
+  wc->frame_damage=(struct WebPixelSpan){start,length};
+  for (unsigned i=0;i<words;i+=2) {
+    for (unsigned j=0;j<runs[i];++j) wc->front[start+j]=runs[i+1];
+    start+=runs[i];
+  }
 }
 /* 收齊的封包先驗證，再修改可見畫布。相同的首尾色段已由前一幀驗過。 */
 static bool apply_compact_frame(unsigned words, bool *changed) {
@@ -682,9 +1053,12 @@ static bool apply_compact_frame(unsigned words, bool *changed) {
   paint_runs(wc->back + begin, end - begin, left, right - left, old_runs, old_end - begin, changed);
   if (!same_size) wc->frame_damage = (struct WebPixelSpan){0};
   uint32_t *old = wc->last_runs;
+  unsigned capacity = wc->back_bytes / sizeof *wc->back;
   wc->back_bytes = wc->last_run_capacity * sizeof *wc->last_runs;
   wc->last_runs = wc->back;
-  wc->last_run_words = wc->last_run_capacity = words;
+  wc->last_run_words = words;
+  wc->last_run_capacity = capacity;
+  wc->trim_deadline = 0;
   wc->back = old;
   return true;
 }
@@ -730,11 +1104,21 @@ static bool apply_delta_frame(bool *changed) {
   if (!valid_runs(runs, replacement, length))
     return false;
   if (words > wc->last_run_capacity) {
-    uint32_t *next = realloc(wc->last_runs, words * sizeof *wc->last_runs);
+    /* 逐字更新時預留四分之一容量，仍受協定與畫布大小限制。 */
+    unsigned limit = web_delta_limit(wc->header.x, wc->header.y) / sizeof *wc->last_runs;
+    unsigned capacity = wc->last_run_capacity + wc->last_run_capacity / 4 + 2;
+    if (capacity < words) capacity = words;
+    if (capacity > limit) capacity = limit;
+    uint32_t *next = realloc(wc->last_runs, capacity * sizeof *next);
+    if (!next && capacity > words) {
+      capacity = words;
+      next = realloc(wc->last_runs, capacity * sizeof *next);
+    }
     if (!next)
       return false;
     wc->last_runs = next;
-    wc->last_run_capacity = words;
+    wc->last_run_capacity = capacity;
+    wc->trim_deadline = 0;
   }
   // 重排舊表之前計算差異。驗證和配置都已成功，後續不再有失敗路徑。
   paint_runs(runs, replacement, left, length, wc->last_runs + part.prefix, removed, changed);
@@ -752,16 +1136,32 @@ static bool apply_raw_delta(bool *changed) {
   unsigned count = wc->header.bytes / sizeof *wc->back - 1;
   if (start > total || count > total - start)
     return false;
-  *changed = count && !same_pixels(wc->front + start, wc->back + 1, count);
-  if (*changed) {
-    memcpy(wc->front + start, wc->back + 1, (size_t)count * sizeof *wc->front);
-    wc->frame_damage = (struct WebPixelSpan){start,count};
+  const uint32_t *next=wc->back+1;
+  struct WebPixelSpan span=web_trim_span(wc->front+start,next,count);
+  *changed=span.count!=0;
+  if (!*changed) return true;
+  next+=span.start;
+  span.start+=start;
+  wc->frame_damage=span;
+  split_pixels(span,next,false);
+  if (!wc->damage_span_count) {
+    memcpy(wc->front+span.start,next,(size_t)span.count*sizeof *next);
+  } else {
+    for (unsigned i=0;i<wc->damage_span_count;i++) {
+      struct WebPixelSpan part=wc->damage_spans[i];
+      size_t bytes=(size_t)part.count*sizeof *next;
+      unsigned rows=wc->strided_damage ? wc->damage_rows[i] : 1;
+      for (unsigned row=0,at=part.start;row<rows;++row,at+=wc->frame_width)
+        memcpy(wc->front+at,next+(at-span.start),bytes);
+    }
   }
   return true;
 }
 
 bool webview_poll_frame(void) {
   wc->frame_damage = (struct WebPixelSpan){0};
+  wc->damage_span_count = 0;
+  wc->strided_damage = false;
   reap_retiring();
   if (wc->channel < 0) {
     if (wc!=clients || !prewarm_enabled || defer_prewarm || wc->attached)
@@ -774,7 +1174,8 @@ bool webview_poll_frame(void) {
         memory_pages(true) < (1024u * 1024u / 4u) || !launch())
       return false;
   }
-  if ((!wc->ready || (wc->attached && !wc->front && !wc->dma_active)) && hal.millis() - wc->opened > 600000) {
+  bool paused = wc->allow_visibility && !wc->frames_visible;
+  if ((!wc->ready || (wc->attached && !paused && !wc->front && !wc->last_runs && !wc->dma_active)) && hal.millis() - wc->opened > 600000) {
     failure();
     return false;
   }
@@ -826,13 +1227,21 @@ bool webview_poll_frame(void) {
         wc->ready = true;
         wc->opened = hal.millis();
         unsigned features = wc->header.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD | WEB_RAW_DELTA_SUPPORT |
-                                        WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT | WEB_DROP_TEXT_SUPPORT);
+                                        WEB_EDITOR_SUPPORT | WEB_EDITOR_OPEN_SUPPORT | WEB_POINTER_HOVER_SUPPORT |
+                                        WEB_DROP_TEXT_SUPPORT | WEB_SECONDARY_TAP_SUPPORT);
+        wc->allow_secondary_tap = (features & WEB_SECONDARY_TAP_SUPPORT) != 0;
         wc->allow_drop_text = (features & WEB_DROP_TEXT_SUPPORT) != 0;
         wc->allow_delta = (features & WEB_RLE_SUPPORT) && (wc->header.x & WEB_RLE_DELTA_SUPPORT);
         wc->allow_raw_delta = (features & WEB_RAW_DELTA_SUPPORT) != 0;
         wc->allow_raw_spans = wc->allow_raw_delta && (wc->header.x & WEB_RAW_SPANS_SUPPORT);
         if (wc->allow_raw_spans)
           features |= WEB_RAW_SPANS_SUPPORT;
+        wc->allow_raw_rows = wc->allow_raw_delta && (wc->header.x & WEB_RAW_ROWS_SUPPORT);
+        if (wc->allow_raw_rows)
+          features |= WEB_RAW_ROWS_SUPPORT;
+        wc->allow_row_groups = wc->allow_raw_rows && (wc->header.x & WEB_ROW_GROUPS_SUPPORT);
+        if (wc->allow_row_groups)
+          features |= WEB_ROW_GROUPS_SUPPORT;
         wc->allow_control_key = (wc->header.x & WEB_KEY_CONTROL_SUPPORT) != 0;
         wc->allow_editor = (features & WEB_EDITOR_SUPPORT) != 0;
         wc->allow_slides = wc->allow_editor && (wc->header.x & WEB_SLIDE_SUPPORT);
@@ -851,19 +1260,24 @@ bool webview_poll_frame(void) {
         wc->allow_hover = (features & WEB_POINTER_HOVER_SUPPORT) != 0;
         wc->allow_reduced_motion = (wc->header.x & WEB_REDUCED_MOTION_SUPPORT) != 0;
         wc->allow_theme = (wc->header.x & WEB_THEME_SUPPORT) != 0;
+        wc->allow_visibility = (wc->header.x & WEB_VISIBILITY_SUPPORT) != 0;
         wc->native_size = (wc->header.x & WEB_NATIVE_SIZE_SUPPORT) != 0;
         wc->allow_dma = (wc->header.x & WEB_DMA_SUPPORT) != 0;
         if (wc->allow_reduced_motion && !command(WEB_REDUCED_MOTION,reduced_motion,0,NULL))
           return false;
         if (wc->allow_theme && !command(WEB_THEME,web_theme,0,NULL)) return false;
+        if (wc->allow_visibility && !wc->frames_visible && !command(WEB_VISIBILITY,0,0,NULL)) return false;
         if (wc->allow_delta)
           features |= WEB_RLE_DELTA_SUPPORT;
         if (features && !command(WEB_FEATURES, features,
                                  (features & WEB_DIRECT_LOAD) && !wc->attached, NULL))
           return false;
         update_dma_mode();
-        if (wc->attached && !load_page())
-          return false;
+        if (wc->attached) {
+          bool sent=load_page(wc->document,wc->javascript);
+          release_page();
+          if (!sent) return false;
+        }
         continue;
       }
       if (wc->header.type == WEB_GAME_REQUEST && wc->ready && wc->attached && wc->header.bytes > 0 && wc->header.bytes <= WEB_GAME_LIMIT)
@@ -875,11 +1289,17 @@ bool webview_poll_frame(void) {
         if (wc->editor_input) continue;
       }
       bool raw_spans = (wc->header.type & WEB_RAW_SPANS_FLAG) != 0;
-      bool raw_delta = raw_spans || (wc->header.type & WEB_RAW_DELTA_FLAG);
+      bool raw_rows = (wc->header.type & WEB_RAW_ROWS_FLAG) != 0;
+      bool raw_delta = raw_spans || raw_rows || (wc->header.type & WEB_RAW_DELTA_FLAG);
       if (!web_valid_frame(&wc->header) || ((wc->header.type & WEB_RLE_DELTA_FLAG) && !wc->allow_delta) ||
-          (raw_spans && !wc->allow_raw_spans) ||
+          (raw_spans && !wc->allow_raw_spans) || (raw_rows && !wc->allow_raw_rows) ||
           (raw_delta && (!wc->allow_raw_delta || !wc->raw_base ||
                          wc->header.x != wc->frame_width || wc->header.y != wc->frame_height))) {
+        failure();
+        return false;
+      }
+      /* 隱藏前送出的畫格仍可能抵達。換掉色段基準前先還原，以免中途顯示空白。 */
+      if (!restore_canvas()) {
         failure();
         return false;
       }
@@ -890,14 +1310,26 @@ bool webview_poll_frame(void) {
         wc->last_runs = NULL;
         wc->last_run_words = wc->last_run_capacity = 0;
       }
-      if (size != wc->back_bytes) {
-        uint32_t *next = realloc(wc->back, size);
+      /* 完整原始畫格會交換為畫布，按像素精確配置。差分不參與交換。 */
+      bool delta = raw_delta || (wc->header.type & WEB_RLE_DELTA_FLAG);
+      size_t capacity = size;
+      if (delta && wc->back_bytes >= size &&
+          (wc->back_bytes <= WEB_RETAIN_BYTES || wc->back_bytes <= 2 * size))
+        capacity = wc->back_bytes;
+      else if (compact && !delta)
+        capacity = compact_capacity(size);
+      if (!wc->back || capacity != wc->back_bytes) {
+        uint32_t *next = realloc(wc->back, capacity);
+        if (!next && capacity > size) {
+          capacity = size;
+          next = realloc(wc->back, capacity);
+        }
         if (!next) {
           failure();
           return false;
         }
         wc->back = next;
-        wc->back_bytes = size;
+        wc->back_bytes = capacity;
       }
       wc->decoded_pixels = 0;
     } else if (!reading_header && wc->offset == sizeof wc->header + wc->header.bytes) {
@@ -909,14 +1341,17 @@ bool webview_poll_frame(void) {
                   dma_frame_valid(&wc->dma_frame) && wc->dma_import(&wc->dma_frame,fd);
         close(fd);
         if (!ok) {
+          ++totals.rejected;
           webview_fallback_dma();
           return false;
         }
         if (!wc->dma_active) fprintf(stderr,"WebView 畫格已由 Vulkan 匯入\n");
+        ++totals.imports;
         wc->dma_active = true;
         wc->frame_width = wc->header.x;
         wc->frame_height = wc->header.y;
         wc->raw_base = false;
+        idle_canvas_clear(&wc->idle);
         free(wc->front);
         wc->front = NULL;
         release_back();
@@ -944,10 +1379,21 @@ bool webview_poll_frame(void) {
         return false;
       }
       bool changed;
-      if (wc->header.type & WEB_RAW_SPANS_FLAG) {
+      if (wc->header.type & WEB_RAW_ROWS_FLAG) {
+        enum WebSpansResult result = web_apply_rows(wc->front,wc->frame_width,wc->frame_height,
+            wc->back,wc->header.bytes / sizeof *wc->back,wc->allow_row_groups,&wc->frame_damage,
+            wc->damage_spans,wc->damage_rows,&wc->damage_span_count);
+        if (result == WEB_SPANS_INVALID) {
+          failure();
+          return false;
+        }
+        changed = result == WEB_SPANS_CHANGED;
+        wc->strided_damage = changed;
+      } else if (wc->header.type & WEB_RAW_SPANS_FLAG) {
         struct WebPixelSpan extent;
-        enum WebSpansResult result = web_apply_raw_spans(wc->front, wc->frame_width * wc->frame_height,
-                                                        wc->back, wc->header.bytes / sizeof *wc->back, &extent);
+        enum WebSpansResult result = web_apply_raw_regions(wc->front, wc->frame_width * wc->frame_height,
+                                                        wc->back, wc->header.bytes / sizeof *wc->back, &extent,
+                                                        wc->damage_spans,&wc->damage_span_count);
         if (result == WEB_SPANS_INVALID) {
           failure();
           return false;
@@ -977,10 +1423,22 @@ bool webview_poll_frame(void) {
           uint32_t *old = wc->front;
           wc->front = wc->back;
           wc->back = old;
-          wc->back_bytes = (size_t)wc->frame_width * wc->frame_height * sizeof *wc->back;
+          /* DMA-BUF 匯入成功後仍有尺寸，但沒有舊的 CPU 畫布可供交換。 */
+          wc->back_bytes = old ? (size_t)wc->frame_width * wc->frame_height * sizeof *old : 0;
         }
       }
       if (wc->dma_active) changed = true;
+      /* 收齊並通過格式檢查後才計數。差分先分類，避免重複計入色段。 */
+      if (wc->header.type & (WEB_RAW_ROWS_FLAG|WEB_RAW_SPANS_FLAG|WEB_RAW_DELTA_FLAG|WEB_RLE_DELTA_FLAG)) ++totals.delta;
+      else if (wc->header.type & WEB_RLE_FLAG) ++totals.rle;
+      else ++totals.raw;
+      totals.bytes+=wc->header.bytes;
+      totals.canvas_bytes+=(uint64_t)wc->header.x*wc->header.y*4;
+      if (wc->header.type & WEB_RAW_ROWS_FLAG) {
+        ++totals.row_frames;
+        totals.row_bytes+=wc->header.bytes;
+      }
+      if (!changed) ++totals.unchanged;
       wc->dma_active = false;
       if (changed) {
         wc->frame_width = wc->header.x;
@@ -1004,3 +1462,31 @@ void webview_poll(void) {
   if (webview_poll_frame())
     desktop_invalidate();
 }
+
+#include "../chat-web/view.h"
+extern const char local_chat_html[], local_chat_script[];
+static void chat_bind(bool enter) {
+  static struct WebClient *saved;
+  if (enter) { saved=wc; webview_bind(CONTENT_LIMIT); }
+  else wc=saved;
+}
+static bool chat_open(const char *locale,unsigned w,unsigned h) {
+  webview_extent(w,h,&w,&h);
+  return webview_open(local_chat_html,local_chat_script,locale,w,h);
+}
+static void chat_resize(unsigned w,unsigned h) {
+  webview_extent(w,h,&w,&h);
+  webview_resize(w,h);
+}
+static bool chat_poll(unsigned *first,unsigned *length) {
+  if (!webview_poll_frame()) return false;
+  struct WebPixelSpan damage=webview_frame_damage();
+  *first=damage.start;
+  *length=damage.count;
+  return true;
+}
+const struct ChatWebDriver chat_web_driver={
+  chat_bind,chat_open,webview_close,chat_poll,webview_failed,chat_resize,
+  webview_peek_pixels,webview_editor_request,webview_editor_reply,webview_editor_notify_open,webview_editor_pointer,webview_hover,webview_set_visible,
+  webview_frame_patches
+};

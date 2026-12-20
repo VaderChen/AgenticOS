@@ -27,7 +27,24 @@ for(const n of ["0","-0","--2","-33","-1.5","-"])
  assert.notEqual(spawnSync(bin,["--cron-preview",request.expression,request.after,n]).status,0);
 for(const q of ["回推排程時間","previous cron runs","前回の実行予定","이전 예약 시각"])
  assert.equal(JSON.parse(run(["--find-tools",q,"--limit","1","--json"])).matches[0].tool.name,name);
-for(const [request,result] of [[reverse,prior],[{...reverse,count:"8"},cli({...reverse,count:"8"})]])
+const pair={...request,other:"0 9 1 * *"};
+const overlap=({expression,after,count,other})=>JSON.parse(run(["--cron-preview",expression,after,count,"--with",other]));
+const shared=overlap(pair);
+const night={expression:"50 23 * * FRI",other:"5 0 * * SAT",minutes:"30",other_minutes:"20",after:"2026-12-19T00:00",count:"8"};
+const windows=({expression,after,count,other,minutes,other_minutes})=>JSON.parse(run(["--cron-preview",expression,after,count,"--with",other,"--minutes",minutes,other_minutes]));
+const clashes=windows(night);
+assert.equal(clashes.runs[0],"2026-12-19T00:05");
+assert.deepEqual(clashes.conflicts[0],{first:"2026-12-18T23:50",second:"2026-12-19T00:05",overlap_minutes:15});
+assert.deepEqual(JSON.parse(run(["--local-tool","cron_windows",JSON.stringify(night)])),clashes);
+assert.deepEqual(windows({...night,minutes:"15"}).runs,[]);
+assert.equal(JSON.parse(run(["--find-tools","排程時長","--limit","1","--json"])).matches[0].tool.name,"cron_windows");
+for(const n of ["0","1441","1.5","-5"])assert.notEqual(spawnSync(bin,["--cron-preview",night.expression,night.after,"--with",night.other,"--minutes",n,"1"]).status,0);
+
+assert.deepEqual(shared.runs.slice(0,3),["2027-01-01T09:00","2027-02-01T09:00","2027-03-01T09:00"]);
+assert.deepEqual(JSON.parse(run(["--local-tool","cron_overlap",JSON.stringify(pair)])),shared);
+assert(JSON.parse(run(["--find-tools","app:排程預覽","--json"])).matches.some(x=>x.tool.name==="cron_overlap"));
+assert.notEqual(spawnSync(bin,["--cron-preview",request.expression,request.after,"--with","bad"]).status,0);
+for(const [request,result,name] of [[night,clashes,"cron_windows"],[reverse,prior,"cron_preview"],[pair,shared,"cron_overlap"],[{...reverse,count:"8"},cli({...reverse,count:"8"}),"cron_preview"]])
 for(const opts of [["--allow",name],["--allow",name,"--defer-tools"],["--desktop-agent"]]){
   const params={name,arguments:request};
   const messages=[
@@ -111,6 +128,66 @@ console.log("排程 CLI、四語工具探索、一般與延遲 MCP、桌面 Agen
       assert.equal(await page.getAttribute("#expression","aria-invalid"),"true");
       assert.equal(await page.locator("li").count(),0);
     }
+    await page.fill("#expression",pair.expression);
+    await page.fill("#after",pair.after);
+    await page.fill("#other","bad");
+    await page.click("#preview");
+    assert.equal(await page.getAttribute("#other","aria-invalid"),"true");
+    await page.fill("#other","1 9 * * *");
+    await page.click("#preview");
+    assert.deepEqual(await times(),[]);
+    assert(await page.isDisabled("#copy"));
+    await page.fill("#other",pair.other);
+    for (const [mode,n] of [["previous",-16],["next",16]]) {
+      await page.selectOption("#direction",mode);
+      await page.press("#other","Enter");
+      const expected=overlap({...pair,count:String(n)}).runs;
+      assert.deepEqual(await times(),expected.slice(0,8));
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.click("#more");
+      assert.deepEqual(await times(),expected.slice(8));
+      await page.click("#back");
+      await page.click("#copy");
+      assert.equal(await page.evaluate(()=>window.report),"clip\n"+expected.slice(0,8).join("\n"));
+    }
+    if(process.env.SHOT&&engine===chromium&&locale==="zh-TW"){
+      await page.setViewportSize({width:960,height:710});
+      await page.screenshot({path:process.env.SHOT.replace(".png","-pair.png"),fullPage:true});
+    }
+    await page.fill("#other","");
+    await page.click("#preview");
+    assert.deepEqual(await times(),result.runs);
+    assert(await page.isHidden("#comparison"));
+    await page.fill("#expression",night.expression);
+    await page.fill("#other",night.other);
+    await page.fill("#after",night.after);
+    await page.selectOption("#mode","windows");
+    await page.fill("#minutes","1441");
+    await page.click("#preview");
+    assert.equal(await page.getAttribute("#minutes","aria-invalid"),"true");
+    await page.fill("#minutes",night.minutes);
+    await page.fill("#otherMinutes",night.other_minutes);
+    for(const [mode,n] of [["previous",-16],["next",16]]){
+      await page.selectOption("#direction",mode);
+      await page.click("#preview");
+      const expected=windows({...night,count:String(n)});
+      assert.deepEqual(await times(),expected.runs.slice(0,8));
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.click("#more");
+      assert.deepEqual(await times(),expected.runs.slice(8));
+      await page.click("#back");
+      await page.click("#copy");
+      const values=expected.conflicts.slice(0,8).map(({first,second,overlap_minutes},i)=>[expected.runs[i],first,second,overlap_minutes].join("\t"));
+      assert.equal(await page.evaluate(()=>window.report),"clip\n"+values.join("\n"));
+    }
+    if(process.env.SHOT&&engine===chromium&&locale==="zh-TW"){
+      await page.setViewportSize({width:980,height:920});
+      await page.click("#preview");
+      await page.screenshot({path:process.env.SHOT.replace(".png","-windows.png"),fullPage:true});
+    }
+    await page.selectOption("#mode","starts");
+    await page.click("#preview");
+    assert.deepEqual(await times(),[]);
     assert.deepEqual(errors,[]);
     await page.close();
    }

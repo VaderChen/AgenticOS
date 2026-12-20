@@ -27,7 +27,7 @@ struct ActiveTool { char scope[8], name[65]; };
 static struct {
   struct ActiveTool rows[ACTIVE_TOOLS];
   uint64_t started, next_redraw;
-  unsigned count;
+  unsigned count, completed, queued, total;
   bool open;
 } active_tools;
 
@@ -57,20 +57,44 @@ static unsigned activity_rows(const char *text,struct ActiveTool rows[ACTIVE_TOO
   return count;
 }
 bool tool_log_activity_frame(const char *message,char *summary,size_t capacity) {
-  unsigned previous = active_tools.count;
-  active_tools.count = 0;
+  unsigned previous = active_tools.count + active_tools.queued;
+  active_tools.count = active_tools.completed = active_tools.queued = active_tools.total = 0;
   active_tools.next_redraw = 0;
-  if (strncmp(message,"v1\t",3)) return false;
+  bool batch = !strncmp(message,"v2\t",3);
+  if (!batch && strncmp(message,"v1\t",3)) return false;
   if (capacity) summary[0] = 0;
-  bool start = !strncmp(message,"v1\tstart\n",9);
-  if (!start && strncmp(message,"v1\tupdate\n",10)) return true;
-  active_tools.count = activity_rows(message+(start ? 9 : 10),active_tools.rows);
-  if (active_tools.count && (start || !previous)) active_tools.started = hal.millis();
+  const char *text = message+3;
+  bool start = !strncmp(text,"start",5);
+  if (!start && strncmp(text,"update",6)) return true;
+  text += start ? 5 : 6;
+  unsigned completed = 0, queued = 0;
+  if (batch) {
+    // 每輪最多八次要求。只接受單位數及完整分隔符，避免把損毀的封包當成工具名稱。
+    if (text[0]!='\t' || text[1]<'0' || text[1]>'8' || text[2]!='\t' ||
+        text[3]<'0' || text[3]>'8') return true;
+    completed = (unsigned)(text[1]-'0');
+    queued = (unsigned)(text[3]-'0');
+    text += 4;
+  }
+  if (*text++!='\n') return true;
+  unsigned count = activity_rows(text,active_tools.rows);
+  if ((!count && (*text || !queued)) || completed+queued+count>8) return true;
+  active_tools.count = count;
+  active_tools.completed = completed;
+  active_tools.queued = queued;
+  active_tools.total = batch ? completed+queued+count : 0;
+  if (start || !previous) active_tools.started = hal.millis();
   size_t used = 0;
+  if (active_tools.total > 1 && capacity) {
+    int n = queued ? snprintf(summary,capacity,tr(T_tool_activity_queue),completed,active_tools.total,queued)
+                   : snprintf(summary,capacity,"%u/%u",completed,active_tools.total);
+    if (n<0 || (size_t)n>=capacity) return true;
+    used = (size_t)n;
+  }
   for (unsigned i=0; i<active_tools.count && used<capacity; ++i) {
     size_t length = strlen(active_tools.rows[i].name);
     const char separator[] = " · ";
-    size_t separator_length = i ? sizeof separator-1 : 0;
+    size_t separator_length = used ? sizeof separator-1 : 0;
     if (length+separator_length >= capacity-used) break;
     memcpy(summary+used,separator,separator_length);
     used += separator_length;
@@ -197,7 +221,7 @@ static struct ControlRect watch_button(int w) { return (struct ControlRect){w-90
 static struct ControlRect audit_button(int w) { return (struct ControlRect){w-132,table_top()+1,32,32}; }
 static struct ControlRect activity_button(int w) { return (struct ControlRect){w-52,header_shift()-(filter.summary ? 33 : -1),40,33}; }
 static bool activity_available(void) {
-  return !filter.message && (active_tools.count || reply_question_can_reveal());
+  return !filter.message && (active_tools.count || active_tools.queued || reply_question_can_reveal());
 }
 static struct ControlRect list_retry(void) { return (struct ControlRect){22,list_top()+39,40,36}; }
 static struct ListView layout(int w, int h) {
@@ -1681,7 +1705,7 @@ static void draw_activity(int w) {
   control_detail_title(16,w-16-44*(can_stop+question),tr(T_tool_activity_title),T_back);
   if (can_stop) control_icon_action(activity_stop_button(w),IC_STOP,T_stop_reply,false);
   if (question) control_icon_action(activity_question_button(w,can_stop),IC_CHAT,T_reply_question_title,false);
-  if (!active_tools.count && !question) {
+  if (!active_tools.count && !active_tools.queued && !question) {
     row_label(16,52,w-32,36,tr(stopping ? T_tool_activity_stopping : T_tool_activity_idle),DIM,1,false);
     return;
   }
@@ -1691,7 +1715,10 @@ static void draw_activity(int w) {
   uint64_t seconds = wait/1000;
   char elapsed[40], caption[144];
   snprintf(elapsed,sizeof elapsed,"%" PRIu64 ":%02" PRIu64,seconds/60,seconds%60);
-  snprintf(caption,sizeof caption,tr(question ? T_reply_question_elapsed : T_tool_activity_elapsed),elapsed);
+  if (!question && active_tools.total > 1)
+    snprintf(caption,sizeof caption,tr(T_tool_activity_batch),active_tools.completed,
+             active_tools.total,active_tools.queued,elapsed);
+  else snprintf(caption,sizeof caption,tr(question ? T_reply_question_elapsed : T_tool_activity_elapsed),elapsed);
   if (phase == REPLY_QUESTION_WAITING) linux_icon(IC_CHAT,16,55,20,ACCENT,0);
   else linux_activity(16,55,ACCENT);
   const char *status = stopping ? tr(T_tool_activity_stopping) :
@@ -2181,7 +2208,7 @@ void tool_log_hover(int x, int y, int w, int h) {
 void tool_log_tick(uint64_t now) {
   tool_catalog_tick(now);
   bool question = reply_question_can_reveal();
-  if (active_tools.open && (active_tools.count || question) && now >= active_tools.next_redraw &&
+  if (active_tools.open && (active_tools.count || active_tools.queued || question) && now >= active_tools.next_redraw &&
       window_content_visible(WIN_TOOL_LOG) && !screen_guard_active()) {
     uint64_t elapsed = question ? reply_question_wait_ms(now) :
                        now >= active_tools.started ? now-active_tools.started : 0;

@@ -250,7 +250,7 @@ actor LocalInference {
     }
 
     func reply(to prompt: String, history: [TranscriptEntry], conversation directory: URL, model option: LocalModel, file: URL,
-               preview: (@Sendable (String) -> Void)? = nil) async throws -> String {
+               preview: (@Sendable (String) -> Void)? = nil) async throws -> TranscriptEntry {
         beginUse()
         defer { endUse() }
         if option.usesNeuralEngine {
@@ -508,7 +508,7 @@ actor LocalInference {
 
     private func generate(_ tokens: [llama_token], model: OpaquePointer, vocabulary: OpaquePointer,
                           conversation: String, plainPreview: Bool,
-                          preview: (@Sendable (String) -> Void)?) throws -> String {
+                          preview: (@Sendable (String) -> Void)?) throws -> TranscriptEntry {
         let supportsPrefixReuse = llama_model_n_swa(model) == 0
             && !llama_model_is_recurrent(model) && !llama_model_is_hybrid(model)
         let context = try context(for: model, conversation: conversation,
@@ -573,7 +573,8 @@ actor LocalInference {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !text.isEmpty else { throw ProviderError.emptyResponse }
         completed = true
-        return text
+        let usage = ModelRound(input: tokens.count, prefix: prefix, output: evaluatedTokens.count - tokens.count)
+        return TranscriptEntry(kind: .assistant, text: text, usage: [usage])
     }
 
     static func visiblePreview(_ bytes: [UInt8], plain: Bool) -> String? {

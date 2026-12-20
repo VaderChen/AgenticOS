@@ -154,42 +154,22 @@ const CUDA_STREAM_MIN_MIB: u64 = 2048;
 
 #[cfg(target_os = "linux")]
 pub(super) fn release_idle_cuda() -> Result<()> {
-    use crate::local_ai::{performance::Backend, status::backend_identity};
-    use std::fs;
-    let Some(model) = crate::local_ai::installed_alias() else {
+    use super::standalone::{Strata, Unload};
+    let Some(runtime) = Strata::loaded_cuda() else {
         return Ok(());
     };
-    let Some(runtime @ (pid, _, Backend::Cuda)) = backend_identity(model) else {
-        return Ok(());
-    };
-    if !fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|s| s.trim() == "strata-host")
-        || !matches!(free_cuda_mib(), Some(free) if free < CUDA_STREAM_MIN_MIB)
-    {
+    if !matches!(free_cuda_mib(), Some(free) if free < CUDA_STREAM_MIN_MIB) {
         return Ok(());
     }
-    let key = crate::local_ai_api::engine_key()?;
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(8))
-        .build()?;
-    if backend_identity(model) != Some(runtime) {
-        return Ok(());
-    }
-    let response = client
-        .post(format!("{}/unload?wait=0", crate::provider::LOCAL_BASE))
-        .bearer_auth(key.as_str())
-        .json(&serde_json::json!({}))
-        .send()?;
-    anyhow::ensure!(response.status().is_success(),
-        "本地推論服務尚未釋放 GPU（{}），請稍後重試", response.status());
+    anyhow::ensure!(runtime.unload()? != Unload::Busy,
+        "本地推論服務忙碌，請稍後重試");
     for _ in 0..6 {
         if free_cuda_mib().is_none_or(|free| free >= CUDA_STREAM_MIN_MIB) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(150));
     }
-    anyhow::bail!("GPU 可用顯存仍不足，請稍後再試")
+    anyhow::bail!(super::memory_error("GPU 可用顯存仍不足，請稍後再試"))
 }
 
 fn weights_mib(cfg: &Engine) -> Option<u64> {
@@ -238,12 +218,12 @@ pub(super) fn select(
         anyhow::ensure!(
             !budget.critical
                 && weights_mib(cfg).is_none_or(|w| budget.ram_mib.is_none() || enough_ram(w)),
-            "指定的 GPU 不可用，主機記憶體不足以改用 CPU"
+            super::memory_error("指定的 GPU 不可用，主機記憶體不足以改用 CPU")
         );
         return Ok(Cpu);
     }
     let configured = || {
-        anyhow::ensure!(previous.is_none(), "GPU 記憶體不足，請先釋放其他工作");
+        anyhow::ensure!(previous.is_none(), super::memory_error("GPU 記憶體不足，請先釋放其他工作"));
         Ok(Configured)
     };
     let cuda = cfg.args
@@ -266,7 +246,15 @@ pub(super) fn select(
         return configured();
     };
     if !enough_ram(weights) {
-        anyhow::ensure!(previous.is_none(), "GPU 顯存不足，主機記憶體也無法承接權重");
+        anyhow::ensure!(previous.is_none(), super::memory_error("GPU 顯存不足，主機記憶體也無法承接權重"));
+        // 只在兩邊都已知不足時攔下大型模型，避免啟動引擎載入後才失敗。
+        // 記憶體資料不完整或小模型仍可能放得下時，交由原設定處理。
+        if cuda && (budget.critical || budget.ram_mib.is_some()) && weights >= CUDA_STREAM_MIN_MIB {
+            anyhow::ensure!(
+                !matches!(free_cuda(), Some(free) if free < CUDA_STREAM_MIN_MIB),
+                super::memory_error("GPU 可用顯存低於 2 GiB，主機記憶體也無法承接權重")
+            );
+        }
         return Ok(Configured);
     }
     // 顯存不足後只向下一階移動。分批載入仍失敗時，不能再次使用同一模式。
@@ -458,6 +446,30 @@ mod tests {
         assert!(select(&cfg, &devices, &host, None, no_probe).is_err());
         host.critical = false;
         assert_eq!(select(&cfg, &devices, &host, None, no_probe)?, Cpu);
+        devices.gpu = Some(true);
+        devices.requested = "cuda0".into();
+        cfg.args = ["--backend", "cuda0", "--diffusion-fa", "--mmap", "--rng", "cuda",
+                    "--sampler-rng", "cuda"].map(String::from).into();
+        host.critical = true;
+        assert_eq!(select(&cfg, &devices, &host, None, no_probe)?, Configured);
+        // 三個欄位共用稀疏測試檔，權重合計 3072 MiB。
+        weight.as_file().set_len(1 << 30)?;
+        for (ram, critical) in [(Some(8192), true), (Some(4096), false)] {
+            host.ram_mib = ram;
+            host.critical = critical;
+            let err = select(&cfg, &devices, &host, None, || Some(2047)).unwrap_err();
+            assert_eq!(crate::status_code(&err), "out_of_memory");
+            assert_eq!(select(&cfg, &devices, &host, None, || Some(2048))?, Configured);
+            assert_eq!(select(&cfg, &devices, &host, None, || None)?, Configured);
+        }
+        host.ram_mib = None;
+        assert_eq!(select(&cfg, &devices, &host, None, no_probe)?, Configured);
+        host.ram_mib = Some(8192);
+        assert_eq!(select(&cfg, &devices, &host, None, || Some(1024))?, Cpu);
+        assert_eq!(select(&cfg, &devices, &host, None, || Some(2048))?, Stream);
+        host.critical = true;
+        cfg.args.push("--custom".into());
+        assert_eq!(select(&cfg, &devices, &host, None, no_probe)?, Configured);
         Ok(())
     }
 

@@ -1,5 +1,5 @@
 //! 主執行緒持續讀取取消通知。桌面及檔案操作只交給一名工作者，維持派送順序。
-use super::{LIMIT, Service, State, error, respond};
+use super::{LIMIT, QUEUE_URI, Service, State, error, respond};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
@@ -18,6 +18,7 @@ const SLOTS: usize = crate::agent::MAX_PARALLEL_SAMPLES;
 const HELPER_IDLE: Duration = Duration::from_secs(1);
 const MAX_PENDING: usize = 64;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
+const UPDATE_WINDOW: Duration = Duration::from_millis(40);
 
 #[derive(Deserialize)]
 struct Header {
@@ -66,9 +67,17 @@ struct Pending {
     query_budget: Option<Sample>,
     rejected: u64,
     cancelled: u64,
+    updates: Option<mpsc::SyncSender<()>>,
 }
 
 impl Pending {
+    // 只傳遞變動訊號。滿了表示已有通知待送，不需要保留更多工作或參數。
+    fn changed(&self) {
+        if let Some(updates) = &self.updates {
+            let _ = updates.try_send(());
+        }
+    }
+
     fn register(&mut self, id: Value, line: &[u8], independent: bool) -> Result<(), Value> {
         if self.running.iter().flatten().any(|v| v == &id)
             || self.waiting.iter().any(|job| job.id == id)
@@ -79,6 +88,7 @@ impl Pending {
         let count = self.waiting.len() + self.running.iter().flatten().count();
         if count >= MAX_PENDING || self.bytes + line.len() > MAX_BYTES {
             self.rejected += 1;
+            self.changed();
             let mut reply = error(&id, -32000, "工具佇列已滿，此要求未派送");
             reply["error"]["data"] = serde_json::json!({
                 "dispatched":false, "pending":count, "maxPending":MAX_PENDING,
@@ -92,6 +102,7 @@ impl Pending {
             independent,
             raw: line.to_vec(),
         });
+        self.changed();
         Ok(())
     }
 
@@ -99,11 +110,13 @@ impl Pending {
         if let Some(slot) = self.running.iter().position(|v| v.as_ref() == Some(id)) {
             if !stop[slot].swap(true, Ordering::AcqRel) {
                 self.cancelled += 1;
+                self.changed();
             }
         } else if let Some(i) = self.waiting.iter().position(|work| work.id == *id) {
             // 即使前一項仍在等待桌面回覆，也立即釋出已取消要求的容量。
             self.bytes -= self.waiting.remove(i).unwrap().raw.len();
             self.cancelled += 1;
+            self.changed();
         }
     }
 
@@ -147,21 +160,72 @@ impl Pending {
         };
         self.running[slot] = Some(work.id);
         stop.store(false, Ordering::Release);
+        self.changed();
         Some(work.raw)
     }
 
     fn finish(&mut self, slot: usize, len: usize, stop: &AtomicBool) -> bool {
         self.running[slot] = None;
         self.bytes -= len;
+        self.changed();
         !stop.load(Ordering::Acquire)
     }
 }
 
 fn send(output: &Mutex<impl Write>, reply: Value) -> Result<()> {
-    let mut out = output.lock().unwrap();
-    serde_json::to_writer(&mut *out, &reply)?;
+    write_packet(&mut *output.lock().unwrap(), &reply)
+}
+
+fn write_packet(out: &mut impl Write, reply: &Value) -> Result<()> {
+    serde_json::to_writer(&mut *out, reply)?;
     out.write_all(b"\n")?;
     out.flush()?;
+    Ok(())
+}
+
+pub(super) struct QueueResource<'a> {
+    pub snapshot: &'a dyn Fn() -> Value,
+    pub watch: &'a mut dyn FnMut(bool) -> Result<()>,
+}
+
+// 通知執行緒只存在於已訂閱的連線。寫出通知時不持有佇列鎖，慢速讀取端不阻塞取消。
+struct Subscription<'a, 'scope> {
+    pending: &'a Mutex<Pending>,
+    worker: Option<std::thread::ScopedJoinHandle<'scope, Result<()>>>,
+}
+
+impl Subscription<'_, '_> {
+    fn close(&mut self) -> Result<()> {
+        if let Some(worker) = self.worker.take() {
+            self.pending.lock().unwrap().updates = None;
+            worker.thread().unpark();
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("佇列通知異常停止"))??;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Subscription<'_, '_> {
+    fn drop(&mut self) {
+        // 輸入端提前失敗時也必須關閉傳送端，讓 scoped worker 能退出。
+        let _ = self.close();
+    }
+}
+
+fn queue_updates(rx: mpsc::Receiver<()>, output: &Mutex<impl Write>) -> Result<()> {
+    while rx.recv().is_ok() {
+        // 固定窗口合併連續變動，持續繁忙時仍會送出通知。閒置時停在 recv。
+        std::thread::park_timeout(UPDATE_WINDOW);
+        let _ = rx.try_recv();
+        send(
+            output,
+            serde_json::json!({
+                "jsonrpc":"2.0","method":"notifications/resources/updated","params":{"uri":QUEUE_URI}
+            }),
+        )?;
+    }
     Ok(())
 }
 
@@ -207,7 +271,7 @@ fn execute(
     Some(reply)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Sample {
     at: Instant,
     workers: usize,
@@ -260,7 +324,10 @@ fn resize_helpers(
 ) -> Result<()> {
     let keep = {
         let mut queue = pending.lock().unwrap();
-        queue.query_budget = budget;
+        if queue.query_budget != budget {
+            queue.query_budget = budget;
+            queue.changed();
+        }
         let needed = budget.map_or(0, |s| s.workers.saturating_sub(2));
         let busy = queue.running[2..].iter().rposition(Option::is_some);
         needed.max(busy.map_or(0, |index| index + 1))
@@ -361,6 +428,14 @@ fn query_workers(
     })
 }
 
+fn queued_method(method: &str) -> bool {
+    matches!(
+        method,
+        "tools/list" | "tools/call" | "agenticos/checkTools" | "agenticos/describeTools"
+            | "agenticos/calculateFlow" | "agenticos/planFlow" | "agenticos/findPrompts" | "agenticos/checkPrompt" | "agenticos/runPrompt"
+    )
+}
+
 pub(super) fn serve(
     bridge: &Service,
     mut input: impl BufRead,
@@ -376,7 +451,20 @@ pub(super) fn serve(
             return Ok(false);
         };
         drop(queue);
-        let reply = match serde_json::from_slice(&raw) {
+        let reply = match serde_json::from_slice::<Value>(&raw) {
+            // 擴充方法直接接收物件，與標準工具的 request 字串共用原文檢查。
+            Ok(request)
+                if matches!(request["method"].as_str(), Some("agenticos/calculateFlow" | "agenticos/planFlow"))
+                    && std::str::from_utf8(&raw).is_ok_and(|s| {
+                        super::super::argument_json::Format::Flow.issue(s).is_some()
+                    }) =>
+            {
+                Some(error(
+                    &request["id"],
+                    -32602,
+                    "請核對流程的重複欄位與數字精度",
+                ))
+            }
             Ok(request) => execute(bridge, request, flag, &output),
             Err(_) => Some(error(&Value::Null, -32700, "JSON 格式錯誤")),
         };
@@ -414,6 +502,10 @@ pub(super) fn serve(
             None
         };
         let snapshot = || pending.lock().unwrap().snapshot(queries.is_some());
+        let mut subscription = Subscription {
+            pending,
+            worker: None,
+        };
         let mut state = State::New;
         let mut line = Vec::new();
         loop {
@@ -436,7 +528,7 @@ pub(super) fn serve(
             if state == State::Ready
                 && let Ok(header) = serde_json::from_slice::<Header>(&line)
                 && header.jsonrpc == "2.0"
-                && matches!(header.method.as_str(), "tools/list" | "tools/call" | "agenticos/checkTools" | "agenticos/describeTools")
+                && queued_method(header.method.as_str())
                 && (header.id.is_string() || header.id.is_u64() || header.id.is_i64())
             {
                 let query = queries.is_some() && independent(&line, bridge.policy.deferred);
@@ -461,10 +553,7 @@ pub(super) fn serve(
             // 重複的標頭欄位會被 Value 合併，不得因此繞過工作佇列直接執行。
             if state == State::Ready
                 && request.get("id").is_some()
-                && matches!(
-                    request["method"].as_str(),
-                    Some("tools/call" | "tools/list" | "agenticos/checkTools" | "agenticos/describeTools")
-                )
+                && request["method"].as_str().is_some_and(queued_method)
             {
                 send(output, error(&Value::Null, -32600, "無效的工具要求"))?;
                 continue;
@@ -480,14 +569,38 @@ pub(super) fn serve(
                     .cancel(&request["params"]["requestId"], stop);
                 continue;
             }
+            let mut activate = None;
+            let mut watch = |enabled: bool| -> Result<()> {
+                if !enabled {
+                    return subscription.close();
+                }
+                if subscription.worker.is_none() {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    subscription.worker = Some(
+                        std::thread::Builder::new()
+                            .name("mcp-queue".into())
+                            .spawn_scoped(scope, move || queue_updates(rx, output))?,
+                    );
+                    activate = Some(tx);
+                }
+                Ok(())
+            };
             if let Some(reply) = respond(
                 bridge,
                 &mut state,
                 request,
                 super::Execution::default(),
-                Some(&snapshot),
+                Some(QueueResource {
+                    snapshot: &snapshot,
+                    watch: &mut watch,
+                }),
             ) {
-                send(output, reply)?;
+                // 先取得輸出鎖再啟用訂閱。確認回覆必定先送出，期間完成的工作也不會漏報。
+                let mut out = output.lock().unwrap();
+                if let Some(tx) = activate {
+                    pending.lock().unwrap().updates = Some(tx);
+                }
+                write_packet(&mut *out, &reply)?;
             }
         }
         drop((main_tx, query_tx));
@@ -496,7 +609,7 @@ pub(super) fn serve(
                 .join()
                 .map_err(|_| anyhow::anyhow!("工具工作者異常停止"))??;
         }
-        Ok(())
+        subscription.close()
     })
 }
 
@@ -504,6 +617,51 @@ pub(super) fn serve(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn queue_subscription_signals_only_changes_and_bounds_backlog() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut q = Pending {
+            updates: Some(tx),
+            ..Pending::default()
+        };
+        let flags = [const { AtomicBool::new(false) }; SLOTS];
+        let quiet = || assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+        for id in 0..MAX_PENDING {
+            q.register(json!(id), b"x", false).unwrap();
+        }
+        rx.try_recv().unwrap();
+        quiet();
+        q.register(json!(0), b"x", false).unwrap_err();
+        q.cancel(&json!("unknown"), &flags);
+        q.snapshot(false);
+        quiet();
+        q.register(json!("full"), b"x", false).unwrap_err();
+        rx.try_recv().unwrap();
+        q.start(0, &flags[0]).unwrap();
+        rx.try_recv().unwrap();
+        for id in [0, 1] {
+            q.cancel(&json!(id), &flags);
+            rx.try_recv().unwrap();
+            q.cancel(&json!(id), &flags);
+            quiet();
+        }
+        assert!(!q.finish(0, 1, &flags[0]));
+        rx.try_recv().unwrap();
+        let pending = Mutex::new(q);
+        let sample = Some(Sample {
+            at: Instant::now(),
+            workers: 1,
+            reason: "memory",
+        });
+        let mut helpers = Vec::new();
+        for budget in [sample, None] {
+            resize_helpers(&pending, &mut helpers, budget).unwrap();
+            rx.try_recv().unwrap();
+            resize_helpers(&pending, &mut helpers, budget).unwrap();
+            quiet();
+        }
+    }
 
     #[test]
     fn queue_snapshot_tracks_capacity_and_stale_samples() {

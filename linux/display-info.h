@@ -14,7 +14,13 @@ struct DisplayFrameWork {
   struct GraphicsTransfer vulkan;
 };
 struct DisplayScanoutStats { uint64_t presented_frames, reused_frames, reused_pixels; };
+enum { DISPLAY_SUBMIT_CAPACITY = 120 };
+struct DisplaySubmissions {
+  uint64_t us[DISPLAY_SUBMIT_CAPACITY];
+  unsigned next, count;
+};
 struct DisplayInfo {
+  const struct DisplaySubmissions *submissions;
   unsigned width, height, output_width, output_height, bits, rotation;
   enum GraphicsState state;
   enum GraphicsDeviceKind kind;
@@ -31,12 +37,14 @@ struct DisplayInfo {
 struct DisplayInfo linux_display_info(void);
 enum GraphicsRetry linux_retry_graphics(void);
 bool linux_select_display_gpu(const char *pci);
+size_t display_sample_line(char *out,size_t capacity);
 size_t display_info_line(char *out,size_t capacity,unsigned version);
 struct ControlRect;
 int display_info_bottom(int w,int y);
 struct ControlRect display_info_retry_button(int w,int y);
 struct ControlRect display_info_gpu_button(int w,int y);
-void display_info_draw(int w,int y,bool retry_focused,bool gpu_focused);
+void display_info_tick(int w,int y,int top,int bottom,uint64_t now);
+void display_info_draw(int w,int y,int top,int bottom,bool retry_focused,bool gpu_focused);
 void display_gpu_panel_open(void);
 void display_gpu_panel_draw(int w,bool focused);
 bool display_gpu_panel_tap(int x,int y,int w);

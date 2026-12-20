@@ -6,6 +6,9 @@ mod preview;
 pub(super) use preview::preview;
 #[path = "archive/verify.rs"]
 mod verify;
+#[path = "archive/volumes.rs"]
+mod volumes;
+pub(super) use volumes::pack_volumes;
 #[path = "archive/seven.rs"]
 mod seven;
 #[path = "archive/edit.rs"]
@@ -507,7 +510,7 @@ pub(super) fn pack_set(
     report(result, out)
 }
 
-pub(super) fn pack_cli(paths: &[OsString], out: &mut impl Write) -> io::Result<()> {
+fn sources(paths: &[OsString]) -> io::Result<(OwnedFd, Vec<&OsStr>)> {
     let Some((first, rest)) = paths
         .split_first()
         .filter(|_| paths.len() <= SELECTION_LIMIT)
@@ -531,6 +534,12 @@ pub(super) fn pack_cli(paths: &[OsString], out: &mut impl Write) -> io::Result<(
         names.push(name);
     }
     validate_file_names(&names)?;
+    Ok((directory, names))
+}
+
+pub(super) fn pack_cli(paths: &[OsString], out: &mut impl Write) -> io::Result<()> {
+    let (directory, names) = sources(paths)?;
+    let first = Path::new(&paths[0]);
     let (_, name) = pack_entries(
         &directory,
         &names,

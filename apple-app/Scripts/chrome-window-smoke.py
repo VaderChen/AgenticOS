@@ -98,7 +98,8 @@ def main():
         prepare(root)
         probe = profile / "probe"
         subprocess.run(["zig", "cc", "-target", "aarch64-linux-musl", "-static", "-O2", "-Wall",
-                        "-Wextra", "-Werror", Path(__file__).with_suffix(".c"), "-o", probe], check=True)
+                        "-Wextra", "-Werror", Path(__file__).with_suffix(".c"),
+                        Path(__file__).resolve().parents[2] / "linux/browser/tiles.c", "-o", probe], check=True)
         reader, writer = os.pipe()
         try:
             guest = LinuxProcess(root, profile, width=64, height=64, control=reader)

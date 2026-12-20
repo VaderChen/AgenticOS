@@ -21,9 +21,12 @@ static inline void image_wire_header(uint8_t *data,uint8_t opcode,uint32_t lengt
   data[3] = length >> 8;
   data[4] = length;
 }
-static inline bool image_wire_png(const uint8_t *data,size_t length) {
+static inline bool image_wire_png_header(const uint8_t data[24],size_t length) {
   static const uint8_t prefix[] = {137,80,78,71,13,10,26,10,0,0,0,13,'I','H','D','R'};
   if (length < 45 || length > IMAGE_MAX_BYTES || memcmp(data,prefix,sizeof prefix)) return false;
   uint32_t width = image_wire_u32(data+16), height = image_wire_u32(data+20);
   return width && height && width <= 8192 && height <= 8192 && width*height <= 8*1024*1024;
+}
+static inline bool image_wire_png(const uint8_t *data,size_t length) {
+  return length>=24 && image_wire_png_header(data,length);
 }

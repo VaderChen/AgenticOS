@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgenticOS</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.45 system-ui,sans-serif;color:var(--aos-text,#1e2935);--line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,#fff)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--aos-canvas,#f6f9fc);font-variant-numeric:tabular-nums}
+main{padding:16px;max-width:920px;margin:auto}
+header,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1{font-size:1.25rem;margin:0 auto 0 0}
+input,button,select,section{font:inherit;color:inherit;border:1px solid var(--line);background:var(--paper);border-radius:8px}
+button,input,select{padding:7px 10px;min-height:36px}
+button,select{cursor:pointer}
+button:hover,input:focus,select:focus{border-color:var(--accent)}
+button:disabled{opacity:.55}
+#copy{background:var(--accent);color:var(--aos-on-accent,white)}
+section{padding:14px;margin-top:12px}
+label,small,th,footer{font-size:.88rem}
+input,select{display:block;width:100%;margin-top:4px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}
+#preset{margin-right:auto}
+nav button{padding:4px 9px}
+nav button[aria-pressed=true]{color:var(--accent);border-color:currentColor}
+b{display:block;font-size:1.24rem;overflow-wrap:anywhere}
+#total{color:var(--accent)}
+#meter{display:flex;height:14px;border-radius:5px;overflow:hidden;margin:18px 0 9px;background:var(--line)}
+#meter span:first-child{background:var(--accent)}
+#meter span:nth-child(2){background:#219990}
+#legend{display:flex;gap:16px;flex-wrap:wrap;font-size:.85rem}
+#legend span:before{content:"";display:inline-block;width:10px;height:10px;background:var(--line);border-radius:2px;margin-right:6px}
+#legend span:first-child:before{background:var(--accent)}
+#legend span:nth-child(2):before{background:#219990}
+.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap;margin-top:14px;text-align:right}
+td,th{border-top:1px solid var(--line);padding:8px 6px}
+td:first-child,th:first-child{text-align:left}
+footer{margin-top:12px;opacity:.8}
+#error{color:var(--aos-danger,#bd3d38)}
+@media(max-width:590px){.grid{grid-template-columns:1fr 1fr}main{padding:10px}.stats>div:first-child{grid-column:1/-1}}
+</style></head><body><main>
+<header><h1 data-t="0"></h1><button id="reset" data-t="1"></button><button id="copy" data-t="2"></button></header>
+<section><nav><small id="preset" data-t="3"></small></nav>
+<div class="grid">
+<label><span data-t="4"></span><input id="width" inputmode="numeric" maxlength="6"></label>
+<label><span data-t="5"></span><input id="height" inputmode="numeric" maxlength="6"></label>
+<label><span data-t="6"></span><select id="format"></select></label>
+<label><span data-t="7"></span><select id="alignment"></select></label>
+<label><span data-t="8"></span><input id="buffers" inputmode="numeric" maxlength="2"></label>
+<label><span data-t="9"></span><input id="fps" inputmode="numeric" maxlength="4"></label>
+</div></section>
+<p role="alert" id="error" hidden></p>
+<section id="result" aria-live="polite">
+<div class="grid stats"><div><small data-t="10"></small><b id="total"></b></div><div><small data-t="11"></small><b id="frame"></b></div><div><small data-t="12"></small><b id="rate"></b></div></div>
+<div id="meter" aria-hidden="true"><span></span><span></span></div>
+<div id="legend"><span></span><span></span><span></span></div>
+<div class="scroll"><table><thead><tr><th data-t="14"></th><th data-t="15"></th><th data-t="16"></th><th data-t="17"></th><th data-t="18"></th></tr></thead><tbody></tbody></table></div>
+</section><footer data-t="19"></footer>
+</main></body></html>

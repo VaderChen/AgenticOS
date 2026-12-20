@@ -18,6 +18,24 @@ $('gapName').textContent=t[25];
 t.slice(9,15).concat(t.slice(23,25),t.slice(27,29)).forEach(label=>$('filter').add(new Option(label)));
 const unmatchedLabel=({zh:'未配對列',ja:'未照合の行',ko:'미대응 행'})[locale]||'Unmatched rows';
 $('filter').add(new Option(unmatchedLabel,'unmatched'));
+const pairLabel=({zh:'已配對列',ja:'照合済みの行',ko:'대응 행'})[locale]||'Paired rows';
+$('filter').add(new Option(pairLabel,'paired'));
+const cleanText=({
+  zh:['去重後保留列','去重後排除列','來源','保留首筆','保留末筆','保留列號','複製完整列','依選定清單的比對欄去重，點列號可查看原文。複製完整列會包含所有頁面，不會改動來源。'],
+  en:['Kept rows','Discarded rows','Source','Keep first','Keep last','Kept row','Copy full rows','Deduplicate the selected list by key. Select a row number to inspect it. Copy includes every page and leaves the source intact.'],
+  ja:['重複除去後の行','除外した行','対象','先頭を残す','末尾を残す','残す行番号','行全体をコピー','選択したリストのキー列で重複を除きます。行番号で原文を確認できます。全ページをコピーし、元のデータは変更しません。'],
+  ko:['유지한 행','제외한 행','원본','첫 행 유지','마지막 행 유지','유지한 행 번호','전체 행 복사','선택한 목록의 키 열로 중복을 제거합니다. 행 번호를 눌러 원문을 확인하세요. 원본은 변경하지 않고 모든 페이지를 복사합니다.']
+});
+const c=cleanText[locale]||cleanText.en;
+$('filter').add(new Option(c[0],'retained'));
+$('filter').add(new Option(c[1],'discarded'));
+$('sourceName').textContent=c[2];
+$('keep').add(new Option(c[3],'first'));
+$('keep').add(new Option(c[4],'last'));
+$('keep').setAttribute('aria-label',c[5]);
+const cleaning=()=>['retained','discarded'].includes($('filter').value);
+const sourceSide=()=>$('source').selectedIndex;
+const paired=()=>$('filter').value==='paired';
 $('copy').textContent=t[15];
 $('prev').ariaLabel=t[21];
 $('next').ariaLabel=t[22];
@@ -35,8 +53,15 @@ function setHeaders(columns){
   document.querySelector('thead tr').replaceChildren();
   const keys=columns[0].map((n,i)=>columns[0].length===1?t[16]:'A'+n+' ↔ B'+columns[1][i]);
   const label=$('filter').value==='unmatched'?unmatchedLabel:t[18];
-  headers=[...keys, 'A '+t[17], 'B '+t[17], 'A '+label, 'B '+label];
+  headers=[...keys];
+  if(!paired()) headers.push('A '+t[17],'B '+t[17]);
+  headers.push('A '+label,'B '+label);
   if($('gap').checked) headers.push('A − B');
+  if(cleaning()){
+    const side=sourceSide(),name=side?'B':'A';
+    headers=[...columns[side].map(n=>name+n),name+' '+t[18]];
+    if($('filter').value==='discarded')headers.push(c[5]);
+  }
   for(const title of headers){
     const th=document.createElement('th');
     th.scope='col';
@@ -44,9 +69,18 @@ function setHeaders(columns){
     document.querySelector('thead tr').append(th);
   }
 }
-let page=0, data=[];
+let page=0, data=[], keptLines=null, sourceRows=null;
+// 切換保留規則只重建列號索引，顯示或複製時才讀取該側實際欄值。
+function displayRow(item){
+  if(!cleaning())return item;
+  const fields=sourceRows[item-1].split('\t');
+  const parts=cached.columns[sourceSide()].map(n=>$('trim').checked?fields[n-1].trim():fields[n-1]);
+  return item===keptLines[item]?[parts,item]:[parts,item,keptLines[item]];
+}
 const grid=document.querySelector('.grid');
 function rowValues(row){
+  if(cleaning())return row.slice(1).map(n=>[n]);
+  if(paired()) return [[row[1]],[row[2]]];
   const skip=$('filter').value==='unmatched'?Math.min(row[1],row[2]):0;
   return [row[1],row[2],row[3].slice(skip,skip+8),row[4].slice(skip,skip+8)];
 }
@@ -63,25 +97,30 @@ function locate(side,number){
 function render(){
   const body=document.querySelector('tbody');
   body.replaceChildren();
-  for(const row of data.slice(page*50,page*50+50)){
+  for(const item of data.slice(page*50,page*50+50)){
+    const row=displayRow(item);
     const tr=body.insertRow();
-    if(row[1]!==row[2]) tr.dataset.diff='';
-      const th=document.createElement('th');
+    if(!cleaning() && !paired() && row[1]!==row[2]) tr.dataset.diff='';
+    const th=document.createElement('th');
     th.scope='row';
     th.textContent=row[0][0];
     tr.append(th);
     for(const part of row[0].slice(1)) tr.insertCell().textContent=part;
     rowValues(row).forEach((value,i)=>{
       const cell=tr.insertCell();
-      if(i<2) cell.className='count';
-      if(i<2) cell.textContent=value;
-      else for(const number of value){
+      if(!Array.isArray(value)){
+        cell.className='count';
+        cell.textContent=value;
+        return;
+      }
+      const side=cleaning()?sourceSide():i%2;
+      for(const number of value){
         if(cell.childNodes.length) cell.append(',');
         const jump=document.createElement('button');
         jump.className='line';
         jump.textContent=number;
-        jump.setAttribute('aria-label',(i===2?'A ':'B ')+t[18]+' '+number);
-        jump.onclick=()=>locate(i-2,number);
+        jump.setAttribute('aria-label',(side===0?'A ':'B ')+t[18]+' '+number);
+        jump.onclick=()=>locate(side,number);
         cell.append(jump);
       }
     });
@@ -91,26 +130,61 @@ function render(){
   $('prev').disabled=!page;
   $('next').disabled=(page+1)*50>=data.length;
   $('copy').disabled=!data.length;
-  $('sourceActions').hidden=$('filter').value!=='unmatched';
+  $('copyRows').disabled=!data.length;
+  $('copyRows').textContent=c[6]+' ('+data.length+')';
+  $('sourceActions').hidden=!paired() && $('filter').value!=='unmatched';
   for(const [i,key] of ['A','B'].entries()){
     const button=$('copy'+key);
-    const n=cached?.unmatched[i]||0;
+    const n=paired()?data.length:cached?.unmatched[i]||0;
     button.disabled=!n;
-    button.textContent=({zh:'複製 '+key+' 未配對列',ja:key+' の未照合行をコピー',ko:key+' 미대응 행 복사'})[locale]||'Copy unmatched '+key+' rows';
+    if(paired()) button.textContent=({zh:'複製 '+key+' 已配對列',ja:key+' の照合済み行をコピー',ko:key+' 대응 행 복사'})[locale]||'Copy paired '+key+' rows';
+    else button.textContent=({zh:'複製 '+key+' 未配對列',ja:key+' の未照合行をコピー',ko:key+' 미대응 행 복사'})[locale]||'Copy unmatched '+key+' rows';
     button.textContent+=' ('+n+')';
   }
   $('page').textContent=data.length ? (page*50+1)+'–'+Math.min(data.length,50*(page+1))+' / '+data.length : '0';
 }
 const encoder=new TextEncoder();
 let cached=null;
+const summary=()=>cached.summary+(paired()?' · '+pairLabel+' '+data.length:'');
 function applyFilter(){
+  $('hint').textContent=paired()?({
+    zh:'相同項目依出現順序逐筆配對。複製 A、B 完整列時，兩份結果都依 A 的列號排列。',
+    ja:'同じ項目を出現順に照合します。A と B の行はどちらも A の行番号順にコピーされます。',
+    ko:'같은 항목을 등장 순서대로 연결합니다. 양쪽의 전체 행을 A의 행 번호 순으로 복사합니다.'
+  })[locale]||'Repeated items pair in order. Copying full rows from either list follows the row order in A.':t[4];
+  $('clean').hidden=!cleaning();
+  if(cleaning())$('hint').textContent=c[7];
+  $('gap').disabled=paired()||cleaning();
+  if($('gap').disabled) $('gap').checked=false;
+  sourceRows=keptLines=null;
   if(!cached) return;
   page=0;
   setHeaders(cached.columns);
   const filter=$('filter').selectedIndex;
-  data=cached.rows.filter(([,a,b])=>[true,a!==b,!b,!a,a&&b,a>1||b>1,a>b,b>a,a===b,a&&b&&a!==b,a!==b][filter]);
+  if(cleaning()){
+    const side=sourceSide(),last=$('keep').value==='last',retain=$('filter').value==='retained';
+    // 以原始列號直接定位，沿用已分組的列號，不必對整份清單重新排序。
+    sourceRows=sides[side][0].value.replace(/^\uFEFF/,'').split('\n');
+    keptLines=new Uint16Array(sourceRows.length+1);
+    for(const row of cached.rows){
+      const lines=row[3+side];
+      if(!lines.length)continue;
+      const kept=last?lines.at(-1):lines[0];
+      for(const line of lines)if((line===kept)===retain)keptLines[line]=kept;
+    }
+    data=[];
+    for(let i=1;i<keptLines.length;i++)if(keptLines[i])data.push(i);
+  }else if(paired()){
+    // 依 A 實際列號排列，兩側相同鍵值的第 n 筆只配對一次。
+    const ordered=[];
+    for(const [parts,,,left,right] of cached.rows){
+      for(let i=0;i<Math.min(left.length,right.length);i++)
+        ordered[left[i]-1]=[parts,left[i],right[i]];
+    }
+    data=ordered.filter(Boolean);
+  }else data=cached.rows.filter(([,a,b])=>[true,a!==b,!b,!a,a&&b,a>1||b>1,a>b,b>a,a===b,a&&b&&a!==b,a!==b][filter]);
   if($('gap').checked) data.sort((x,y)=>Math.abs(y[1]-y[2])-Math.abs(x[1]-x[2]));
-  $('status').textContent=cached.summary;
+  $('status').textContent=summary();
   render();
 }
 function compare(){
@@ -119,6 +193,7 @@ function compare(){
   const rows=new Map(), totals=[0,0];
   page=0;
   try {
+    const trim=$('trim').checked,fold=$('fold').checked;
     const columns=sides.map(([,col])=>{
       const tokens=col.value.split(/[,，、]/).map(v=>v.trim());
       const nums=tokens.map(Number);
@@ -138,11 +213,11 @@ function compare(){
         const parts=columns[side].map(n=>{
           const value=fields[n-1];
           if(value===undefined || /\p{Cc}/u.test(value)) throw Error(t[20]+' · '+(side?'B':'A')+' '+(i+1));
-          return $('trim').checked ? value.trim() : value;
+          return trim ? value.trim() : value;
         });
         if(parts.some(v=>!v.trim())) return;
         if(encoder.encode(parts.join('\t')).length>1024) throw Error(t[20]);
-        const key=($('fold').checked ? parts.map(v=>v.toLowerCase()) : parts).join('\t');
+        const key=(fold ? parts.map(v=>v.toLowerCase()) : parts).join('\t');
         if(!rows.has(key)) rows.set(key,[parts,0,0,[],[]]);
         const row=rows.get(key);
         row[1+side]++;
@@ -158,19 +233,19 @@ function compare(){
     cached={columns,unmatched:totals.map(n=>n-paired),rows:[...rows.values()],summary:'A '+totals[0]+' · B '+totals[1]+' · '+t[13]+' '+both+
       ' · '+t[26]+' A '+(totals[0]-paired)+' / B '+(totals[1]-paired)};
     return applyFilter();
-  } catch(e){data=[]; $('status').textContent=e.message;}
+  } catch(e){sourceRows=keptLines=null;data=[]; $('status').textContent=e.message;}
   render();
 }
 let timer;
 document.oninput=event=>{
-  if(event.target===$('filter') || event.target===$('gap')) return;
+  if(['filter','gap','keep','source'].includes(event.target.id)) return;
   cached=null;
   clearTimeout(timer);
-  $('copyA').disabled=$('copyB').disabled=true;
+  $('copyRows').disabled=$('copyA').disabled=$('copyB').disabled=true;
   $('copy').disabled=$('prev').disabled=$('next').disabled=true;
   timer=setTimeout(compare,100);
 };
-$('filter').onchange=$('gap').onchange=applyFilter;
+$('keep').onchange=$('source').onchange=$('filter').onchange=$('gap').onchange=applyFilter;
 $('next').onclick=()=>{page++;render()};
 $('prev').onclick=()=>{page--;render()};
 $('swap').onclick=()=>{
@@ -182,6 +257,7 @@ $('swap').onclick=()=>{
 };
 $('reset').onclick=()=>{
   for(const [input,col,header] of sides){input.value='';col.value=1;header.checked=false;}
+  $('source').selectedIndex=$('keep').selectedIndex=0;
   $('gap').checked=false;$('filter').selectedIndex=0;$('trim').checked=true;$('fold').checked=false;
   compare();
 };
@@ -192,9 +268,20 @@ $('demo').onclick=()=>{
   compare();
 };
 const escape=s=>/^\s*[=+@-]/.test(s)?"'"+s:s;
+function copySource(side){
+  const lines=sourceRows||sides[side][0].value.replace(/^\uFEFF/,'').split('\n');
+  const column=side+1;
+  copyText(data.map(row=>lines[(cleaning()?row:row[column])-1].split('\t').map(escape).join('\t')).join('\n'));
+}
+$('copyRows').onclick=()=>{if(cached&&cleaning())copySource(sourceSide())};
 for(const [side,key] of ['A','B'].entries()){
   $('copy'+key).onclick=()=>{
-    if(!cached||!cached.unmatched[side]) return;
+    if(!cached) return;
+    if(paired()){
+      copySource(side);
+      return;
+    }
+    if(!cached.unmatched[side]) return;
     const selected=new Set();
     for(const item of data){
       const lines=item[3+side];
@@ -207,7 +294,8 @@ for(const [side,key] of ['A','B'].entries()){
   };
 }
 $('copy').onclick=()=>{
-  const rows=data.map(item=>{
+  const rows=data.map(raw=>{
+    const item=displayRow(raw);
     const parts=item[0], rest=rowValues(item);
     const row=[...parts.map(escape),...rest];
     if($('gap').checked) row.push(rest[0]-rest[1]);
@@ -221,7 +309,7 @@ async function copyText(text){
   try {
     const bridge=window.webkit?.messageHandlers?.documentEditor;
     if(!bridge || await bridge.postMessage('clip\n'+text)!=='OK') await navigator.clipboard.writeText(text);
-    if(source===cached) $('status').textContent=source.summary+' · '+t[19];
+    if(source===cached) $('status').textContent=summary()+' · '+t[19];
   } catch {
     if(source!==cached) return;
     const output=document.createElement('textarea');

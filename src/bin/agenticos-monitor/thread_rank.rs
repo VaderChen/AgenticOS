@@ -18,7 +18,23 @@ struct Row {
     name: String,
 }
 
+// 所有排行只保留前十名。只有進榜時才配置名稱，掃描成本不隨程序數平方增長。
+fn insert_top<T>(top: &mut Vec<T>, before: impl FnMut(&T) -> bool, make: impl FnOnce() -> T) {
+    let pos = top.partition_point(before);
+    if pos < 10 {
+        if top.len() == 10 {
+            top.pop();
+        }
+        top.insert(pos, make());
+    }
+}
+
 fn leaders(root: &Path, metric: Metric) -> Result<Vec<Row>> {
+    if matches!(metric, Metric::MajorFaults | Metric::MinorFaults)
+        && root.join(".agenticos-userland").is_file()
+    {
+        anyhow::bail!("此執行環境沒有提供缺頁計數");
+    }
     let directory = File::open(root)?;
     let mut top: Vec<Row> = Vec::with_capacity(10);
     let mut path = String::with_capacity(24);
@@ -62,21 +78,16 @@ fn leaders(root: &Path, metric: Metric) -> Result<Vec<Row>> {
                 bytes / 1024
             }
         };
-        let pos = top.partition_point(|r| (Reverse(r.value), r.pid) < (Reverse(value), pid));
-        if pos < 10 {
-            if top.len() == 10 {
-                top.pop();
-            }
-            top.insert(
-                pos,
-                Row {
-                    pid,
-                    start_ticks,
-                    value,
-                    name: clean(name).into_owned(),
-                },
-            );
-        }
+        insert_top(
+            &mut top,
+            |r| (Reverse(r.value), r.pid) < (Reverse(value), pid),
+            || Row {
+                pid,
+                start_ticks,
+                value,
+                name: clean(name).into_owned(),
+            },
+        );
     })?;
     Ok(top)
 }
@@ -100,6 +111,128 @@ pub(super) fn print(metric: Metric, json: bool) -> Result<()> {
             println!("{}\t{}\t{}", row.pid, row.value, row.name);
         }
     }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TimeOrder {
+    Cpu,
+    Oldest,
+    Newest,
+}
+
+impl TimeOrder {
+    fn key(self, pid: u32, start: u64, cpu: u64) -> (u64, u32) {
+        let rank = match self {
+            Self::Cpu => u64::MAX - cpu,
+            Self::Oldest => start,
+            Self::Newest => u64::MAX - start,
+        };
+        (rank, pid)
+    }
+}
+
+#[derive(serde::Serialize)]
+struct TimeRow {
+    pid: u32,
+    name: String,
+    start_ticks: u64,
+    cpu_ticks: u64,
+    ticks_per_second: u64,
+    age_seconds: u64,
+    cpu_seconds: u64,
+}
+
+fn time_leaders(
+    root: &Path,
+    order: TimeOrder,
+    now: u64,
+    hz: u64,
+    sampler: u32,
+) -> Result<Vec<TimeRow>> {
+    let mut top = Vec::<TimeRow>::with_capacity(10);
+    super::visit_cpu_times(root, |pid, name, start, cpu| {
+        // 查詢期間剛出現的程序可能晚於取樣基準，留待下一輪。
+        if pid == sampler || start > now {
+            return;
+        }
+        let key = order.key(pid, start, cpu);
+        insert_top(
+            &mut top,
+            |r| order.key(r.pid, r.start_ticks, r.cpu_ticks) < key,
+            || TimeRow {
+                pid,
+                name: clean(name).into_owned(),
+                start_ticks: start,
+                cpu_ticks: cpu,
+                ticks_per_second: hz,
+                age_seconds: (now - start) / hz,
+                cpu_seconds: cpu / hz,
+            },
+        );
+    })?;
+    Ok(top)
+}
+
+pub(super) fn print_times(order: TimeOrder, json: bool) -> Result<()> {
+    let (hz, _) = activity::units()?;
+    let now = activity::boot_ticks(hz)?;
+    let rows = time_leaders(Path::new("/proc"), order, now, hz, std::process::id())?;
+    if json {
+        println!("{}", serde_json::to_string(&rows)?);
+    } else {
+        println!("PID\tAGE_S\tCPU_S\tSTART_TICKS\tCPU_TICKS\tHZ\tCOMMAND");
+        for p in rows {
+            println!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                p.pid,
+                p.age_seconds,
+                p.cpu_seconds,
+                p.start_ticks,
+                p.cpu_ticks,
+                p.ticks_per_second,
+                p.name
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn time_ranking() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    for pid in 1..=18 {
+        let path = root.path().join(pid.to_string());
+        std::fs::create_dir(&path)?;
+        let start = if pid == 4 { 3 } else { pid };
+        let user = if pid == 16 { u64::MAX } else { pid / 2 };
+        let child = 9999 - pid;
+        let stat = format!(
+            "{pid} (a) b\nc) S 1 2 3 4 5 6 7 8 9 10 {user} 202 {child} 0 0 0 1 0 {start} 0 0\n"
+        );
+        std::fs::write(path.join("stat"), stat)?;
+    }
+    let rows = |order| time_leaders(root.path(), order, 17, 100, 17);
+    let ids = |order| -> Result<Vec<_>> { Ok(rows(order)?.iter().map(|p| p.pid).collect()) };
+    // 16 溢位，17 是取樣器，18 在取樣之後開始。所有其餘程序均未滿一秒。
+    assert_eq!(ids(TimeOrder::Oldest)?, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!(
+        ids(TimeOrder::Newest)?,
+        [15, 14, 13, 12, 11, 10, 9, 8, 7, 6]
+    );
+    assert_eq!(ids(TimeOrder::Cpu)?, [14, 15, 12, 13, 10, 11, 8, 9, 6, 7]);
+    let top = rows(TimeOrder::Cpu)?;
+    assert_eq!(
+        (
+            top[0].age_seconds,
+            top[0].cpu_seconds,
+            top[0].cpu_ticks,
+            top[0].name.as_str()
+        ),
+        (0, 2, 209, "a) b c")
+    );
+    let old = time_leaders(root.path(), TimeOrder::Oldest, 251, 250, 17)?;
+    assert_eq!((old[0].age_seconds, old[1].age_seconds), (1, 0));
     Ok(())
 }
 
@@ -166,5 +299,9 @@ fn fault_ranking() -> Result<()> {
         read(Metric::MinorFaults)?,
         [(1, 123, 100), (4, 8, 400), (2, 4, 200)]
     );
+    std::fs::write(root.path().join(".agenticos-userland"), "")?;
+    assert!(read(Metric::MajorFaults).is_err());
+    assert!(read(Metric::MinorFaults).is_err());
+    assert_eq!(read(Metric::Threads)?.len(), 4);
     Ok(())
 }

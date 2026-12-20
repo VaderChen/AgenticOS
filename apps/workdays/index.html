@@ -20,7 +20,7 @@ button:enabled:hover,:focus-visible{outline:2px solid var(--accent);outline-offs
 #week,#grid,.names{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin:6px 0;text-align:center}
 #week{margin-bottom:14px}
 #week button{padding:6px 0}
-button[aria-pressed=true],#grid button.edge{color:white;background:var(--accent)}
+button[aria-pressed=true],#grid button.edge{color:var(--aos-on-accent,white);background:var(--accent)}
 #grid button{position:relative;padding:8px 0;border-color:transparent;font-variant-numeric:tabular-nums}
 #grid .inside{background:color-mix(in srgb,var(--accent) 11%,var(--paper))}
 #grid .off{text-decoration:line-through;text-decoration-thickness:1px;color:color-mix(in srgb,currentColor 65%,var(--paper))}

@@ -14,6 +14,11 @@ enum { W = 192, H = 96 };
 static int peer;
 static uint32_t expected[H][W], source_pixels[H][W];
 static atomic_uint released;
+static unsigned detached;
+void linux_image_detach(const uint32_t *frame) {
+  assert(frame && frame == pixels);
+  ++detached;
+}
 
 static void track_free(void *ptr) {
   if (ptr) {
@@ -88,8 +93,27 @@ pid_t desktop_start_file_input(const char *path,char *const args[],int input,int
   return pid;
 }
 void desktop_invalidate(void) { redraws++; }
+/* 由桌面執行緒重播局部更新，不讀取下一批尚未通知的像素。 */
+static uint32_t *motion_frame;
+static uint64_t motion_pixels;
+static unsigned motion_frames;
 bool linux_refresh_browser_frame(const uint32_t *frame, unsigned w, unsigned h,
                                  const struct DamageRegions *damage) {
+  if (motion_frame) {
+    assert(w == 1188 && h == 650);
+    for (unsigned i=0; i<damage->count; ++i) {
+      struct Region r = damage->areas[i];
+      assert(r.x<w && r.y<h && r.w && r.h && r.w<=w-r.x && r.h<=h-r.y);
+      for (unsigned y=r.y; y<r.y+r.h; ++y) {
+        size_t offset = (size_t)y*w+r.x;
+        memcpy(motion_frame+offset,frame+offset,r.w*sizeof *frame);
+      }
+      motion_pixels += r.w*r.h;
+    }
+    assert(!memcmp(motion_frame,frame,(size_t)w*h*sizeof *frame));
+    ++motion_frames;
+    return true;
+  }
   if (real_chrome) return false;
   assert(frame == pixels && w == W && h == H);
   refreshed = *damage;
@@ -317,7 +341,7 @@ static void check_damage_updates(void) {
          refreshed.areas[0].w==1 && refreshed.areas[0].h==1);
   check_frame();
   refreshed.count=0;
-  /* 整片單色背景只擦除中央一列，重繪範圍應跟著縮小。 */
+  /* 整片單色背景只擦除一個像素，重繪範圍應跟著縮小。 */
   uint32_t flat[16][48] = {0};
   flat[7][13]=color;
   update(60,30,48,16,0);
@@ -329,11 +353,27 @@ static void check_damage_updates(void) {
   take(10);
   browser_poll();
   for (unsigned row=30;row<46;++row) memset(&expected[row][60],0,sizeof flat[0]);
-  assert(refreshed.count==1 && refreshed.areas[0].x==60 && refreshed.areas[0].y==37 &&
-         refreshed.areas[0].w==48 && refreshed.areas[0].h==1);
+  assert(refreshed.count==1 && refreshed.areas[0].x==73 && refreshed.areas[0].y==37 &&
+         refreshed.areas[0].w==1 && refreshed.areas[0].h==1);
   check_frame();
   refreshed.count=0;
-  /* 透過真實接收路徑在中央修改與復原，兩次只需刷新一列的中間 8 像素。 */
+  /* 非零起點、跨列擦除，保留相鄰的畫素。 */
+  flat[7][13]=0;
+  for (unsigned row=1;row<15;++row) flat[row][25]=color;
+  update(60,30,48,16,0);
+  put(flat,sizeof flat);
+  take(10);
+  browser_poll();
+  update(60,30,48,16,2);
+  put((const uint8_t[8]){0},8);
+  take(10);
+  browser_poll();
+  assert(refreshed.count==1 && refreshed.areas[0].x==85 && refreshed.areas[0].y==31 &&
+         refreshed.areas[0].w==1 && refreshed.areas[0].h==14);
+  check_frame();
+  memset(flat,0,sizeof flat);
+  refreshed.count=0;
+  /* 透過真實接收路徑在中央修改與復原，兩次只需刷新一列的單一異動畫素。 */
   for (unsigned step = 0; step < 2; ++step) {
     flat[7][13] = 0;
     flat[8][22] = step ? 0 : color;
@@ -342,8 +382,8 @@ static void check_damage_updates(void) {
     put(flat,sizeof flat);
     take(10);
     browser_poll();
-    assert(refreshed.count == 1 && refreshed.areas[0].x == 76 && refreshed.areas[0].y == 38 &&
-           refreshed.areas[0].w == 8 && refreshed.areas[0].h == 1);
+    assert(refreshed.count == 1 && refreshed.areas[0].x == 82 && refreshed.areas[0].y == 38 &&
+           refreshed.areas[0].w == 1 && refreshed.areas[0].h == 1);
     check_frame();
     refreshed.count = 0;
   }
@@ -414,8 +454,7 @@ static void check_medium_rectangle_damage(void) {
       assert(changes.count == 1);
       struct Region part = changes.areas[0];
       assert(part.y == box.y+y && part.h == 1);
-      assert(part.x >= box.x && part.x <= box.x+x && part.x+part.w > box.x+x &&
-             part.x+part.w <= box.x+box.w && part.w <= 15);
+      assert(part.x == box.x+x && part.w == 1);
       incoming_frame[y][x] = 0;
     }
   }
@@ -428,7 +467,7 @@ static void check_medium_rectangle_damage(void) {
       incoming_frame[y][w-1] = 1;
       struct DamageRegions hit = rectangle_damage(base[0],83,incoming_frame[0],73,icon,W*H);
       assert(hit.count == 1 && hit.areas[0].y == icon.y+y && hit.areas[0].h == 1);
-      assert(hit.areas[0].x+hit.areas[0].w == icon.x+w && hit.areas[0].w <= 8);
+      assert(hit.areas[0].x+hit.areas[0].w == icon.x+w && hit.areas[0].w == 1);
       incoming_frame[y][w-1] = 0;
     }
     assert(!rectangle_damage(base[0],83,incoming_frame[0],73,icon,W*H).count);
@@ -437,7 +476,7 @@ static void check_medium_rectangle_damage(void) {
     assert(corners.count == 1 && !memcmp(corners.areas,&icon,sizeof icon));
     incoming_frame[0][0] = incoming_frame[h-1][w-1] = 0;
   }
-  /* 寬度跨過 8、16 的倍數時，兩側都只允許多保留不足半塊的像素。 */
+  /* 寬度跨過 8、16 的倍數時，兩側都必須收窄至實際變更的像素。 */
   for (unsigned w = 16; w <= box.w; ++w) {
     struct Region narrow = {box.x,box.y,w,box.h};
     for (unsigned x = 0; x < w; ++x) {
@@ -445,26 +484,253 @@ static void check_medium_rectangle_damage(void) {
       struct DamageRegions changes = rectangle_damage(base[0],83,incoming_frame[0],73,narrow,W*H);
       assert(changes.count == 1);
       struct Region part = changes.areas[0];
-      assert(part.x == box.x + (x / 8) * 8);
-      assert(part.x + part.w == box.x + w - ((w - 1 - x) / 8) * 8);
+      assert(part.x == box.x + x);
+      assert(part.w == 1);
       assert(part.y == box.y+7 && part.h == 1);
       incoming_frame[7][x] = 0;
     }
   }
   incoming_frame[2][32] = incoming_frame[14][39] = 1;
   struct DamageRegions changes = rectangle_damage(base[0],83,incoming_frame[0],73,box,W*H);
-  assert(changes.count == 1 && changes.areas[0].x == box.x+32 && changes.areas[0].w == 9 &&
+  assert(changes.count == 1 && changes.areas[0].x == box.x+32 && changes.areas[0].w == 8 &&
          changes.areas[0].y == box.y+2 && changes.areas[0].h == 13);
   /* 只有中間列的邊緣出現變更，逐一覆蓋左右兩段的每個像素。 */
   for (unsigned x = 0; x < 16; ++x) {
     incoming_frame[8][x] = incoming_frame[8][box.w-1-x] = 2;
     changes = rectangle_damage(base[0],83,incoming_frame[0],73,box,W*H);
-    unsigned inset = x < 8 ? 0 : 8;
-    assert(changes.count == 1 && changes.areas[0].x == box.x+inset &&
-           changes.areas[0].w == box.w-2*inset && changes.areas[0].y == box.y+2 &&
+    assert(changes.count == 1 && changes.areas[0].x == box.x+x &&
+           changes.areas[0].w == box.w-2*x && changes.areas[0].y == box.y+2 &&
            changes.areas[0].h == 13);
     incoming_frame[8][x] = incoming_frame[8][box.w-1-x] = 0;
   }
+}
+
+static void check_strip_damage(void) {
+  /* 首尾覆疊時仍需驗證中間每個像素，緊鄰色帶的異色像素不可影響判定。 */
+  for (unsigned n=1;n<=65;++n) {
+    uint32_t row[67]={0};
+    for (unsigned i=1;i<=n;++i) row[i]=0x123456;
+    assert(solid_row(row+1,n,0x123456));
+    for (unsigned i=1;i<=n;++i) {
+      row[i]^=1;
+      assert(!solid_row(row+1,n,0x123456));
+      row[i]^=1;
+    }
+  }
+  enum { PITCH=960, HEIGHT=600 };
+  static uint32_t screen[HEIGHT][PITCH], next[900*128];
+  const struct Region boxes[]={{13,11,900,44},{37,17,128,560},{37,17,321,221},{29,7,217,289}};
+  for (unsigned i=0;i<sizeof boxes/sizeof *boxes;i++) {
+    struct Region r=boxes[i];
+    for (unsigned j=0;j<2;j++) {
+      next[9*r.w+17]=next[(r.h-7)*r.w+r.w-19]=j?0:1;
+      frame_damage.count=0;
+      commit_rectangle(screen[0],next,NULL,PITCH,HEIGHT,r);
+      assert(frame_damage.count==2);
+      for (unsigned k=0;k<frame_damage.count;k++)
+        assert(frame_damage.areas[k].w==1 && frame_damage.areas[k].h==1);
+      for (unsigned y=0;y<r.h;y++)
+        assert(!memcmp(screen[r.y+y]+r.x,next+y*r.w,r.w*sizeof(uint32_t)));
+      frame_damage.count=0;
+      commit_rectangle(screen[0],next,NULL,PITCH,HEIGHT,r);
+      assert(!frame_damage.count);
+    }
+  }
+  /* 奇數寬高的中央行與列不能被略過。密集區應保持整塊。 */
+  const struct Region panel={9,13,321,221};
+  for (unsigned step=0;step<5;++step) {
+    for (unsigned y=0;y<panel.h;++y) for (unsigned x=0;x<panel.w;++x) {
+      bool corner=(x<72 || x>=panel.w-72) && (y<52 || y>=panel.h-52);
+      bool small=(x<8 || x>=panel.w-8) && (y<8 || y>=panel.h-8);
+      bool center=x==panel.w/2 || y==panel.h/2;
+      next[y*panel.w+x]=step==0?corner:step==1?(corner || center):step==2?1:step==4 && small;
+    }
+    frame_damage.count=0;
+    commit_rectangle(screen[0],next,NULL,PITCH,HEIGHT,panel);
+    if (!step) {
+      assert(frame_damage.count==4);
+      for (unsigned k=0;k<frame_damage.count;k++)
+        assert(frame_damage.areas[k].w==72 && frame_damage.areas[k].h==52);
+    }
+    if (step==4) {
+      /* 四個小角落依繪圖層的合併成本，會形成兩條橫帶。 */
+      assert(frame_damage.count==2);
+      for (unsigned k=0;k<frame_damage.count;k++)
+        assert(frame_damage.areas[k].w==panel.w && frame_damage.areas[k].h==8);
+    }
+    if (step==3) assert(frame_damage.count==1 && frame_damage.areas[0].w==panel.w &&
+                        frame_damage.areas[0].h==panel.h);
+    for (unsigned y=0;y<panel.h;++y)
+      assert(!memcmp(screen[panel.y+y]+panel.x,next+y*panel.w,panel.w*sizeof *next));
+  }
+  frame_damage.count=0;
+  preview_pending=false;
+}
+
+/* 以逐像素真值核對跨列距、窄邊、單色來源和非整塊寬度。 */
+static void check_scroll_bounds(void) {
+  enum { PITCH=521, ROWS=93 };
+  static uint32_t original[ROWS][PITCH], patch[ROWS][PITCH-2];
+  unsigned seed=137;
+  for (unsigned i=0; i<1200; ++i) {
+    unsigned w=9+i*47%(PITCH-10), h=8+i*31%(ROWS-8);
+    unsigned stride=i%3 ? PITCH-2 : 0;
+    unsigned left=w, right=0, top=h, bottom=0;
+    for (unsigned j=0; j<1+i%7; ++j) {
+      seed=seed*1664525u+1013904223u;
+      unsigned x=seed%w;
+      seed=seed*1664525u+1013904223u;
+      unsigned y=seed%h;
+      if (!j) y=0;
+      if (j==1) y=h-1;
+      original[y][x]=1;
+      if (x<left) left=x;
+      if (x+1>right) right=x+1;
+      if (y<top) top=y;
+      if (y+1>bottom) bottom=y+1;
+    }
+    struct Region box={17,33,w,h};
+    struct DamageRegions changed=rectangle_damage(original[0],PITCH,patch[0],stride,box,1920*1080);
+    struct Region expected_box={17+left,33+top,right-left,bottom-top};
+    assert(changed.count && changed.count<=GFX_DAMAGE_MAX_REGIONS);
+    struct Region bounds=changed.areas[0];
+    for (unsigned j=0;j<changed.count;j++) {
+      struct Region r=changed.areas[j];
+      assert(r.w && r.h && r.x>=box.x && r.y>=box.y &&
+             r.x+r.w<=box.x+w && r.y+r.h<=box.y+h);
+      unsigned x=r.x<bounds.x?r.x:bounds.x, y=r.y<bounds.y?r.y:bounds.y;
+      unsigned end_x=r.x+r.w>bounds.x+bounds.w?r.x+r.w:bounds.x+bounds.w;
+      unsigned end_y=r.y+r.h>bounds.y+bounds.h?r.y+r.h:bounds.y+bounds.h;
+      bounds=(struct Region){x,y,end_x-x,end_y-y};
+      for (unsigned k=0;k<r.h;k++)
+        memset(original[r.y-box.y+k]+r.x-box.x,0,r.w*sizeof(uint32_t));
+    }
+    assert(!memcmp(&bounds,&expected_box,sizeof bounds));
+    for (unsigned y=0;y<h;y++) assert(!memcmp(original[y],patch[0],w*sizeof(uint32_t)));
+    memset(original,0,h*sizeof original[0]);
+  }
+}
+
+/* 檢查每一格的遮罩，含不滿八列、單色背景、未對齊列距及最右位元。
+ * 左右兩條捲軸同時更新時，不得擴大到中央未變的文件。 */
+static void check_damage_bands(void) {
+  enum { PITCH=RFB_FRAME_MAX_W+7, ROWS=103 };
+  static uint32_t frame[PITCH*ROWS], source[RFB_FRAME_MAX_W*ROWS];
+  const unsigned widths[]={1,31,32,33,63,64,65,959,960,1889,1919,RFB_FRAME_MAX_W};
+  for (unsigned k=0;k<sizeof widths/sizeof *widths;k++) {
+    unsigned width=widths[k];
+    for (unsigned h=1;h<=8;h++) {
+      for (unsigned start=0;start<width;start+=32) {
+        unsigned x=start+31<width ? start+31 : width-1;
+        unsigned offset=(h-1)*PITCH+x;
+        frame[offset]=1;
+        uint64_t expected=UINT64_C(1)<<(start/32);
+        assert(band_changes(frame,PITCH,source,width,width,h)==expected);
+        assert(band_changes(frame,PITCH,source,0,width,h)==expected);
+        frame[offset]=0;
+      }
+    }
+    if (width<512) continue;
+    for (unsigned row=0;row<ROWS;row++) {
+      frame[row*PITCH+1]=7;
+      frame[row*PITCH+width-1]=9;
+    }
+    struct Region box={5,7,width,ROWS};
+    for (unsigned mode=0;mode<2;mode++) {
+      struct DamageRegions r=rectangle_damage(frame,PITCH,source,mode ? width : 0,box,width*ROWS);
+      assert(r.count==2);
+      unsigned left=0,right=0;
+      for (unsigned i=0;i<r.count;i++) {
+        struct Region part=r.areas[i];
+        assert(part.w==1 && part.h==ROWS && part.y==box.y);
+        left+=part.x==box.x+1;
+        right+=part.x==box.x+width-1;
+      }
+      assert(left==1 && right==1);
+    }
+    memset(frame,0,sizeof frame);
+  }
+}
+
+/* 合併後的分區可能含有沒變的邊條，裁切後仍須能完全還原畫格。 */
+static void check_merged_damage(void) {
+  enum { ROWS=101, COLS=199, PITCH=211 };
+  static uint32_t frame[ROWS][PITCH],incoming[ROWS][COLS];
+  unsigned seed=101;
+  for (unsigned trial=0;trial<500;trial++) {
+    unsigned pitch=trial%2 ? COLS : 0;
+    memset(frame,0,sizeof frame);
+    for (unsigned j=0;j<=trial%23;j++) {
+      seed=seed*1664525u+1013904223u;
+      unsigned x=seed%COLS;
+      seed=seed*1664525u+1013904223u;
+      frame[seed%ROWS][x]=1;
+    }
+    struct Region box={7,11,COLS,ROWS};
+    struct DamageRegions changes=rectangle_damage(frame[0],PITCH,incoming[0],pitch,box,COLS*ROWS);
+    assert(changes.count && changes.count<=GFX_DAMAGE_MAX_REGIONS);
+    for (unsigned j=0;j<changes.count;j++) {
+      struct Region r=changes.areas[j];
+      assert(r.w && r.h && r.x>=box.x && r.y>=box.y &&
+             r.x+r.w<=box.x+COLS && r.y+r.h<=box.y+ROWS);
+      for (unsigned y=0;y<r.h;y++) memset(frame[r.y-box.y+y]+r.x-box.x,0,r.w*sizeof(uint32_t));
+    }
+    for (unsigned y=0;y<ROWS;y++) assert(!memcmp(frame[y],incoming[0],sizeof incoming[0]));
+  }
+}
+
+/* 中央文件捲動，左右固定欄可能各有一個未被取樣的小變更。 */
+static void check_dense_margins(void) {
+  enum { PITCH=341, COLS=319, ROWS=181 };
+  static uint32_t frame[ROWS][PITCH],incoming[ROWS][COLS];
+  for (unsigned trial=0;trial<160;trial++) {
+    unsigned pitch=trial%2 ? COLS : 0;
+    unsigned left=trial%97, right=COLS-1-((trial*13)%100);
+    unsigned top=trial%17, bottom=ROWS-1-trial%23;
+    memset(frame,0,sizeof frame);
+    for (unsigned y=top;y<=bottom;y++)
+      for (unsigned x=left;x<=right;x++) frame[y][x]=1;
+    if (trial%3==0) frame[79][left/=2]=2;
+    if (trial%5==0) frame[92][right=(right+COLS)/2]=3;
+    struct Region box={9,7,COLS,ROWS};
+    struct DamageRegions changes=rectangle_damage(frame[0],PITCH,incoming[0],pitch,box,COLS*ROWS);
+    assert(changes.count==1);
+    struct Region r=changes.areas[0];
+    assert(r.x==box.x+left && r.y==box.y+top && r.w==right-left+1 && r.h==bottom-top+1);
+  }
+}
+
+/* 同一份資料以緊密和帶填充的列距比對，並逐列插入不對齊的側欄變更。 */
+static void check_contiguous_margins(void) {
+  enum { ROWS=79, STRIDE=962 };
+  static uint32_t a[STRIDE*ROWS],b[STRIDE*ROWS];
+  const unsigned widths[]={255,319,960,961};
+  for (unsigned w=0;w<sizeof widths/sizeof *widths;w++) {
+    unsigned width=widths[w];
+    struct Region box={2,3,width,ROWS};
+    for (unsigned i=0;i<ROWS*4;i++) {
+      unsigned left=i%4==0 ? 0 : width/4-1;
+      unsigned right=i%4==1 ? width : width*3/4;
+      unsigned top=i%5,bottom=ROWS-i%7;
+      memset(a,0,sizeof a);
+      for (unsigned y=top;y<bottom;y++)
+        for (unsigned x=left;x<right;x++) a[y*width+x]=1;
+      unsigned y=i/4;
+      if (y>=top && y<bottom) {
+        if (left && i%4!=3) { left/=2; a[y*width+left]=2; }
+        if (right<width && i%4!=2) { right+=(width-right)/2; a[y*width+right-1]=3; }
+      }
+      struct Region fast=trim_rectangle(a,width,b,width,box);
+      struct Region padded=trim_rectangle(a,width,b,STRIDE,box);
+      assert(fast.x==box.x+left && fast.y==box.y+top && fast.w==right-left && fast.h==bottom-top);
+      assert(!memcmp(&fast,&padded,sizeof fast));
+    }
+  }
+#if defined(__x86_64__)
+  printf("Chrome 連續側欄與非對齊邊界通過，AVX2=%d\n",browser_has_avx2());
+#else
+  puts("Chrome 連續側欄與非對齊邊界通過");
+#endif
 }
 
 static void check_large_rectangle_damage(void) {
@@ -484,7 +750,7 @@ static void check_large_rectangle_damage(void) {
   take(10);
   memcpy(expected,frame,sizeof expected);
   browser_poll();
-  const struct Region sparse[] = {{0,0,32,8},{W-32,H-8,32,8}};
+  const struct Region sparse[] = {{4,5,1,1},{W-5,H-6,1,1}};
   assert(redraws == before && refreshed.count == 2 && !memcmp(refreshed.areas,sparse,sizeof sparse));
   check_frame();
 
@@ -498,7 +764,7 @@ static void check_large_rectangle_damage(void) {
   expected[1][8] = partial[0][0];
   expected[H-2][W-9] = partial[H-3][W-17];
   browser_poll();
-  const struct Region clipped[] = {{8,1,32,8},{168,89,16,6}};
+  const struct Region clipped[] = {{8,1,1,1},{W-9,H-2,1,1}};
   assert(redraws == before && refreshed.count == 2 && !memcmp(refreshed.areas,clipped,sizeof clipped));
   check_frame();
 
@@ -521,26 +787,76 @@ static void check_large_rectangle_damage(void) {
   retain_frame = false;
 }
 
-static void check_hidden_updates(void) {
+static void check_hidden_updates(bool gradient) {
+  /* 每個圖樣獨立計算隱藏與還原造成的重繪。上一輪回到前景時已有一次重繪。 */
+  const unsigned initial_redraws=redraws;
   const uint32_t color = 0x123456;
   struct pollfd requests = {.fd = peer, .events = POLLIN};
   struct pollfd event = {.fd = update_fd, .events = POLLIN};
+  uint32_t saved[H][W];
+  memcpy(saved,expected,sizeof saved);
+  for (unsigned y=0;y<H;++y)
+    for (unsigned x=0;x<W;++x) expected[y][x]=x+0x50500+(gradient ? y*0x100 : 0);
+  update(0,0,W,H,0);
+  put(expected,sizeof expected);
+  take(10);
+  acknowledge();
+  check_frame();
+  assert(browser_idle_wait(1000,30000)==30000);
   visible = false;
   browser_poll();
   assert(browser_update_fd() == -1);
+  unsigned before=detached;
+  assert(browser_idle_wait(1000,30000)==2000);
+  assert(browser_idle_wait(2999,30000)==1 && detached==before);
+  pthread_mutex_lock(&lock);
+  assert(browser_idle_wait(3000,30000)==30000 && !idle_frame.base);
+  pthread_mutex_unlock(&lock);
+  assert(browser_idle_wait(3000,30000)==30000 && detached==before+1);
+  bool small_pages=sysconf(_SC_PAGESIZE)<=16384;
+  if (small_pages) assert(browser_buffers().frame<(gradient ? sizeof expected : sizeof expected/2));
+  struct BrowserBuffers hidden=browser_buffers();
+  assert(hidden.hidden_canvas==sizeof expected && hidden.reclaimed==sizeof expected-hidden.frame);
+  unsigned char snapshot[BROWSER_PERF_V3_BYTES];
+  assert(browser_performance(snapshot,3)==sizeof snapshot && snapshot[1]==3);
+  assert(be32(snapshot+94)==hidden.hidden_canvas && be32(snapshot+102)==hidden.reclaimed);
   /* 已請求的畫面可完整接收，隱藏期間不會送下一次請求。 */
   update(0, 0, 1, 1, 0);
+  uint64_t limit=monotonic_ms()+2000;
+  for (;;) {
+    pthread_mutex_lock(&lock);
+    bool reading=receiving_frame;
+    pthread_mutex_unlock(&lock);
+    if (reading) break;
+    assert(monotonic_ms()<limit);
+    poll(NULL,0,1);
+  }
+  assert(browser_idle_wait(6000,30000)==30000);
+  assert(browser_buffers().frame==sizeof expected);
+  check_frame();
   put(&color, sizeof color);
   expected[0][0] = color;
   assert(poll(&event, 1, 1000) == 1);
   assert(poll(&requests, 1, 120) == 0);
   browser_poll();
-  assert(!redraws);
+  assert(redraws==initial_redraws);
   check_frame();
+  assert(browser_idle_wait(7000,30000)==2000);
+  browser_idle_wait(9000,30000);
+  pthread_mutex_lock(&lock);
+  assert(visible_frame().data==pixels && !idle_frame.base);
+  pthread_mutex_unlock(&lock);
+  assert(browser_buffers().hidden_canvas==sizeof expected && !browser_buffers().reclaimed);
+  check_frame();
+  assert(browser_idle_wait(10000,30000)==2000);
+  browser_idle_wait(12000,30000);
+  if (small_pages) assert(browser_buffers().frame<(gradient ? sizeof expected : sizeof expected/2));
   visible = true;
   assert(browser_update_fd() == update_fd);
   browser_poll();
-  assert(redraws == 1 && poll(&event, 1, 0) == 0);
+  assert(!browser_buffers().hidden_canvas && !browser_buffers().reclaimed);
+  check_frame();
+  assert(redraws == initial_redraws+1 && poll(&event, 1, 0) == 0);
   const uint8_t incremental[] = {3, 1, 0, 0, 0, 0, 0, W, 0, H};
   uint8_t request[sizeof incremental];
   assert(recv(peer, request, sizeof request, MSG_WAITALL) == sizeof request);
@@ -562,7 +878,14 @@ static void check_hidden_updates(void) {
   assert(recv(peer, request, sizeof request, MSG_WAITALL) == sizeof request);
   assert(memcmp(request, incremental, sizeof request) == 0);
   browser_poll();
-  assert(redraws == 1);
+  assert(redraws == initial_redraws+1);
+  check_frame();
+  memcpy(expected,saved,sizeof expected);
+  expected[0][0]=color;
+  update(0,0,W,H,0);
+  put(expected,sizeof expected);
+  take(10);
+  acknowledge();
   check_frame();
 }
 
@@ -579,7 +902,68 @@ static void copy_update(unsigned x, unsigned y, unsigned w, unsigned h,
   check_frame();
 }
 
+/* 用快照比對重疊搬移，也要求所有變更區外的像素完全不寫入。 */
+static void check_sparse_bands(void) {
+  enum { pitch = 160, height = 56, width = 128, rows = 40 };
+  uint32_t before[pitch*height], actual[pitch*height], want[pitch*height];
+  for (unsigned i = 0; i < pitch*height; ++i) before[i] = i + 1;
+  unsigned seed = 73;
+  for (unsigned trial = 0; trial < 1000; ++trial) {
+    unsigned x = trial & 1 ? 24 : 2, sx = 26 - x;
+    unsigned y = trial & 2 ? 12 : 1, sy = trial & 4 ? y : 13 - y;
+    struct Region box = {x,y,width,rows};
+    struct DamageRegions updates = {.count=4, .areas={
+      {x+120,y,8,rows},{x,y,8,rows},{x+5,y+4,6,7},{x+11,y+8,3,11}
+    }};
+    if (trial >= 8) {
+      updates.count = 2 + trial%3;
+      for (unsigned i = 0; i < updates.count; ++i) {
+        unsigned v[4];
+        for (unsigned j=0;j<4;++j) {
+          seed = seed*1664525u + 1013904223u;
+          v[j] = seed >> 8;
+        }
+        unsigned left = v[0]%width, top = v[1]%rows;
+        updates.areas[i] = (struct Region){x+left,y+top,1+v[2]%(width-left),1+v[3]%(rows-top)};
+      }
+    }
+    memcpy(actual,before,sizeof actual);
+    memcpy(want,before,sizeof want);
+    for (unsigned i = 0; i < updates.count; ++i) {
+      struct Region part = updates.areas[i];
+      for (unsigned j = 0; j < part.h; ++j) {
+        unsigned start = (part.y+j)*pitch + part.x;
+        unsigned from = (sy+part.y-y+j)*pitch + sx+part.x-x;
+        memcpy(want+start,before+from,part.w*sizeof *want);
+      }
+    }
+    copy_sparse_rows(actual+y*pitch+x,actual+sy*pitch+sx,pitch,box,&updates,y>sy,x>sx);
+    assert(!memcmp(actual,want,sizeof want));
+  }
+  puts("Chrome 1000 組稀疏區間與重疊捲動逐像素比對通過");
+}
+
 /* 大面積搬移時只有少數文字改變，兩個方向都要保留重疊來源。 */
+static void check_center_scroll(void) {
+  retain_frame=true;
+  for (unsigned down=0;down<2;down++) {
+    memset(expected,0,sizeof expected);
+    for (unsigned y=0;y<H;y++)
+      for (unsigned x=62;x<W-62;x++) expected[y][x]=y+1;
+    update(0,0,W,H,0);
+    put(expected,sizeof expected);
+    take(10);
+    browser_poll();
+    refreshed.count=0;
+    copy_update(0,down,W,H-1,0,1-down);
+    browser_poll();
+    assert(refreshed.count==1);
+    struct Region r=refreshed.areas[0];
+    assert(r.x==62 && r.y==down && r.w==W-124 && r.h==H-1);
+  }
+  retain_frame=false;
+}
+
 static void check_sparse_scroll(void) {
   const unsigned moves[][4] = {{6,4,1,1},{1,1,6,4},{6,1,1,1},{1,1,6,1}};
   retain_frame = true;
@@ -628,7 +1012,7 @@ static void check_raw_tiles(void) {
 static void check_fragmented_hextile(void) {
   enum { SIDE = 64, TILES_PER_ROW = SIDE / 16, COUNT = 255 };
   uint8_t tiles[TILES_PER_ROW * TILES_PER_ROW][6 + COUNT * 6] = {0};
-  _Static_assert(sizeof tiles > sizeof incoming, "Hextile 測試須跨越接收緩衝區");
+  _Static_assert(sizeof tiles > sizeof input_buffer.bytes, "Hextile 測試須跨越接收緩衝區");
   const unsigned left = 9, top = 6;
   for (unsigned tile = 0; tile < TILES_PER_ROW * TILES_PER_ROW; tile++) {
     uint8_t *wire = tiles[tile];
@@ -643,7 +1027,7 @@ static void check_fragmented_hextile(void) {
   }
   update(left, top, SIDE, SIDE, 5);
   const uint8_t *wire = (const uint8_t *)&tiles;
-  size_t cut = sizeof incoming - 5;
+  size_t cut = sizeof input_buffer.bytes - 5;
   put(wire, cut);
   check_frame(); /* 整個矩形完整前，仍顯示上一個畫格。 */
   put(wire + cut, sizeof tiles - cut);
@@ -655,7 +1039,284 @@ static void check_fragmented_hextile(void) {
   check_frame();
 }
 
+static void check_buffered_rre(void) {
+  enum { STRIDE = 48, ROWS = 32, START = 3 };
+  struct Region box = {5, 3, 35, 27};
+  static uint32_t canvas[ROWS][STRIDE], reference[ROWS][STRIDE];
+  uint8_t *wire = input_buffer.bytes + START;
+  for (unsigned count = 1; count <= 9; ++count) {
+    memset(wire, 0, 8 + 12 * count);
+    wire[3] = count;
+    wire[4] = 41;
+    /* 每多一條垂直線就多出兩個色塊。第八條開始須退回一般解碼。 */
+    for (unsigned i = 0; i < count; ++i) {
+      uint8_t *part = wire + 8 + 12 * i;
+      part[0] = i + 1;
+      part[5] = 2 * i + 1;
+      part[9] = 1;
+      part[11] = box.h;
+    }
+    input_end = START + 8 + 12 * count;
+    input_buffer.bytes[input_end++] = 0x55;
+    input_start = START;
+    assert(decode_rectangle(2, &reference[box.y][box.x], box.w, box.h, STRIDE));
+    assert(input_start == input_end - 1);
+    input_start = START;
+    frame_damage.count = 0;
+    preview_pending = false;
+    if (2 * count + 1 > RFB_BANDS) {
+      assert(!try_buffered_plan(*canvas, STRIDE, box, true));
+      assert(input_start == START && !frame_damage.count && !preview_pending);
+      assert(canvas[box.y][box.x + 2 * count - 1] == 41);
+      assert(decode_rectangle(2, &canvas[box.y][box.x], box.w, box.h, STRIDE));
+    } else {
+      assert(try_buffered_plan(*canvas, STRIDE, box, true));
+      assert(frame_damage.count && preview_pending);
+      frame_damage.count = 0;
+      preview_pending = false;
+      input_start = START;
+      assert(try_buffered_plan(*canvas, STRIDE, box, true));
+      assert(!frame_damage.count && !preview_pending);
+    }
+    assert(input_start == input_end - 1 && input_buffer.bytes[input_start] == 0x55);
+    assert(!memcmp(canvas, reference, sizeof canvas));
+  }
+  input_start = input_end = 0;
+}
+
+static void check_buffered_tiles(void) {
+  check_buffered_rre();
+  uint32_t color=0;
+  const uint8_t tile[]={2,1,2,3,0,0,0,0,0x55};
+  input_start=3;
+  memcpy(input_buffer.bytes+input_start,tile,sizeof tile);
+  input_end=input_start+7;
+  assert(!buffered_solid_tile(17,17,&color) && input_start==3);
+  input_end=input_start+sizeof tile;
+  for (unsigned i=5;i<8;++i) {
+    input_buffer.bytes[3+i]=8;
+    assert(!buffered_solid_tile(17,17,&color) && input_start==3);
+    input_buffer.bytes[3+i]=0;
+  }
+  assert(buffered_solid_tile(17,17,&color) && color==0x030201);
+  assert(input_start==11 && input_buffer.bytes[input_start]==0x55);
+  /* 非對齊起點、跨列繼承背景、右下裁切及下一筆資料。 */
+  const uint8_t bands[]={2,1,2,3,0,0,2,4,5,6,0, 2,1,2,3,0,0,2,4,5,6,0, 0,0,0, 0x55};
+  uint32_t canvas[40][40]={0}, reference[40][40]={0};
+  struct Region box={3,2,35,33};
+  input_start=3;
+  memcpy(input_buffer.bytes+3,bands,sizeof bands);
+  for (input_end=3;input_end<3+sizeof bands-1;++input_end)
+    assert(!commit_buffered_bands(*canvas,40,box) && input_start==3);
+  ++input_end;
+  input_buffer.bytes[input_end-2]=8;
+  assert(!commit_buffered_bands(*canvas,40,box) && input_start==3);
+  input_buffer.bytes[input_end-2]=0;
+  assert(!memcmp(canvas,reference,sizeof canvas) && !frame_damage.count && !preview_pending);
+  assert(decode_rectangle(5,&reference[2][3],35,33,40));
+  assert(input_start==input_end-1);
+  input_start=3;
+  assert(commit_buffered_bands(*canvas,40,box) && input_start==input_end-1);
+  assert(!memcmp(canvas,reference,sizeof canvas) && frame_damage.count && preview_pending);
+  frame_damage.count=0;
+  preview_pending=false;
+  input_start=3;
+  assert(commit_buffered_bands(*canvas,40,box) && !frame_damage.count && !preview_pending);
+  input_start=input_end=0;
+  for (unsigned i=0;i<25;++i) {
+    input_buffer.bytes[input_end++]=2;
+    uint32_t bg=i+1;
+    memcpy(input_buffer.bytes+input_end,&bg,sizeof bg);
+    input_end+=sizeof bg;
+  }
+  static uint32_t complex[80*80];
+  assert(!commit_buffered_bands(complex,80,(struct Region){0,0,80,80}));
+  assert(!input_start && !frame_damage.count && !preview_pending);
+  assert(decode_rectangle(5,complex,80,80,80) && complex[80*80-1]==25);
+  input_start=input_end=0;
+}
+
+/* 先傳跨列背景，再穿插兩個相距較遠的細節格和不足 16 像素的尾格。 */
+static void check_mixed_tiles(void) {
+  enum { STRIDE=355, ROWS=75, RW=345, RH=68 };
+  static uint32_t screen[ROWS][STRIDE], expected[ROWS][STRIDE];
+  struct Region box = {5, 4, RW, RH};
+  const unsigned start = 3;
+  uint8_t *p = input_buffer.bytes + start;
+  *p++ = 2;
+  const uint32_t bg = 0x224466;
+  memcpy(p, &bg, 4);
+  p += 4;
+  for (unsigned i=1; i<110; ++i) {
+    if (i==22 || i==85 || i==109) {
+      /* 同一像素覆寫兩次。 */
+      const uint8_t two[] = {24,2, 0x55,0x22,0,0,0x83,0, 0xaa,0x77,0,0,0x83,0};
+      memcpy(p, two, sizeof two);
+      p += sizeof two;
+    } else *p++ = 0;
+  }
+  size_t end = p - input_buffer.bytes;
+  *p = 0xee;
+  input_start = start;
+  assert(!preview_pending && !frame_damage.count);
+  for (input_end = start; input_end < end; ++input_end) {
+    assert(!commit_buffered_bands(*screen, STRIDE, box));
+    assert(input_start == start && !preview_pending && !frame_damage.count);
+  }
+  assert(!memcmp(screen, expected, sizeof screen));
+  input_end = end + 1;
+  p[-1] = 1; /* 尾格只剩四列，第 4 列不可向下畫兩格。 */
+  assert(!commit_buffered_bands(*screen, STRIDE, box) && input_start == start);
+  assert(!preview_pending && !frame_damage.count && !memcmp(screen, expected, sizeof screen));
+  p[-1] = 0;
+  assert(decode_rectangle(5, &expected[box.y][box.x], RW, RH, STRIDE) && input_start == end);
+  input_start = start;
+  assert(commit_buffered_bands(*screen, STRIDE, box) && input_start == end);
+  assert(!memcmp(screen, expected, sizeof screen) && preview_pending && frame_damage.count);
+  frame_damage.count = 0;
+  preview_pending = false;
+  input_start = start;
+  assert(commit_buffered_bands(*screen, STRIDE, box) && !preview_pending && !frame_damage.count);
+  input_start = start;
+  p[-6] ^= 1;
+  assert(commit_buffered_bands(*screen, STRIDE, box) && preview_pending);
+  expected[box.y+RH-1][box.x+RW-1] ^= 1;
+  assert(!memcmp(screen, expected, sizeof screen));
+  struct Region changed = frame_damage.areas[0];
+  assert(frame_damage.count == 1 && changed.w == 1 && changed.h == 1 &&
+         changed.x == box.x+RW-1 && changed.y == box.y+RH-1);
+  frame_damage.count = 0;
+  preview_pending = false;
+  /* 第九格超出細節容量時，整塊退回常規解碼器。 */
+  input_start = start;
+  p = input_buffer.bytes + start + 5;
+  for (unsigned i=0; i<=RFB_DETAILS; ++i) {
+    const uint8_t dot[] = {24,1, 0x11,0x22,0,0,0x00,0};
+    memcpy(p, dot, sizeof dot);
+    p += sizeof dot;
+  }
+  input_end = p - input_buffer.bytes;
+  struct Region wide = {0,0,(RFB_DETAILS+2)*16,16};
+  assert(!commit_buffered_bands(*screen, STRIDE, wide));
+  assert(input_start == start && !preview_pending && !frame_damage.count);
+  assert(!memcmp(screen, expected, sizeof screen));
+  assert(decode_rectangle(5, *screen, wide.w, wide.h, STRIDE) && input_start == input_end);
+  assert(screen[0][wide.w-16] == 0x2211);
+  input_start = input_end = 0;
+}
+
+/* 單列或單欄的細線跨越細節格容量。測試前景繼承與逐格指定色彩兩條路徑。 */
+static void check_stripe_tiles(void) {
+  enum { LONG=317, SHORT=13, STRIDE=LONG+9, ROWS=LONG+7, START=3 };
+  static uint32_t screen[ROWS][STRIDE], reference[ROWS][STRIDE];
+  for (unsigned axis=0;axis<2;axis++) for (unsigned colored=0;colored<2;colored++) {
+    struct Region box={4,3,axis?SHORT:LONG,axis?LONG:SHORT};
+    uint8_t *p=input_buffer.bytes+START;
+    for (unsigned i=0;i<LONG;i+=16) {
+      unsigned n=LONG-i<16?LONG-i:16;
+      *p++=(i?0:2)|(colored?24:(i?8:12));
+      if (!i) {memset(p,0,4);p+=4;}
+      if (!colored && !i) {memset(p,0x23,4);p+=4;}
+      *p++=1;
+      if (colored) {memset(p,0x23,4);p+=4;}
+      *p++=axis?0x40:4;
+      *p++=axis?16+n-1:((n-1)<<4)|1;
+    }
+    size_t end=p-input_buffer.bytes;
+    *p=0x55;
+    memset(screen,0,sizeof screen);
+    memset(reference,0,sizeof reference);
+    input_start=START;
+    frame_damage.count=0;
+    preview_pending=false;
+    for (input_end=START;input_end<end;input_end++) {
+      assert(!commit_buffered_bands(*screen,STRIDE,box));
+      assert(input_start==START && !frame_damage.count && !preview_pending);
+    }
+    uint8_t last=p[-1];
+    p[-1]=0xff;
+    assert(!commit_buffered_bands(*screen,STRIDE,box));
+    assert(input_start==START && !memcmp(screen,reference,sizeof screen));
+    p[-1]=last;
+    input_end=end+1;
+    assert(decode_rectangle(5,&reference[box.y][box.x],box.w,box.h,STRIDE));
+    assert(input_start==end);
+    input_start=START;
+    assert(commit_buffered_bands(*screen,STRIDE,box));
+    assert(input_start==end && !memcmp(screen,reference,sizeof screen));
+    assert(frame_damage.count==1 && preview_pending);
+    struct Region changed=frame_damage.areas[0];
+    assert(changed.x==box.x+(axis?4:0) && changed.y==box.y+(axis?0:4));
+    assert(changed.w==(axis?2:LONG) && changed.h==(axis?LONG:2));
+    input_start=START;
+    frame_damage.count=0;
+    preview_pending=false;
+    assert(commit_buffered_bands(*screen,STRIDE,box));
+    assert(input_start==end && !frame_damage.count && !preview_pending);
+  }
+  input_start=input_end=0;
+}
+
+/* 讓原始格指標在緩衝區尾端建立，下一格背景色必須搬移後重試。 */
+static void check_plan_refill(void) {
+  struct RfbTilePlan plan;
+  uint8_t wire[1025 + 5 + 70 + 1] = {1};
+  memset(wire+1,0x35,1024);
+  wire[1025] = 2;
+  wire[1026] = 0x61;
+  wire[sizeof wire-1] = 0xe3;
+  for (size_t left=1025; left<=1030; ++left) {
+    input_start = sizeof input_buffer.bytes - left;
+    input_end = sizeof input_buffer.bytes;
+    memcpy(input_buffer.bytes+input_start,wire,left);
+    put(wire+left,sizeof wire-left);
+    size_t used = receive_tile_plan(&plan,W,H);
+    assert(used == sizeof wire-1 && plan.details == 1);
+    assert(plan.tile[0].pixels[255] == 0x35353535 && plan.solid[0].color == 0x61);
+    input_start += used;
+    uint8_t sentinel;
+    assert(readall(&sentinel,1) && sentinel == 0xe3);
+  }
+  /* 第九格超出細節容量，原解碼器必須能從第一格完整重讀。 */
+  uint8_t raw[9][1025];
+  for (unsigned i=0; i<9; ++i) {
+    memset(raw[i],i+1,sizeof raw[i]);
+    raw[i][0]=1;
+  }
+  input_start = input_end = 0;
+  put(raw,sizeof raw);
+  assert(!receive_tile_plan(&plan,144,16) && !input_start);
+  uint32_t decoded[16][144];
+  assert(decode_rectangle(5,*decoded,144,16,144));
+  for (unsigned y=0; y<16; ++y)
+    for (unsigned x=0; x<144; ++x) assert(decoded[y][x] == (x/16+1)*0x01010101u);
+  /* 8 個原始格加上 9,000 個旗標，僅超過預讀容量，細節格仍未超限。 */
+  enum { COLS=1920, ROWS=1200, FLAGS=COLS/16*(ROWS/16) };
+  static uint8_t large[FLAGS+8*1024+4+1];
+  memcpy(large,raw,8*1025);
+  large[8*1025]=2;
+  large[8*1025+1]=0x73;
+  large[sizeof large-1]=0xf1;
+  input_start = input_end = 0;
+  put(large,sizeof large);
+  assert(!receive_tile_plan(&plan,COLS,ROWS) && !input_start);
+  assert(input_end == sizeof input_buffer.bytes);
+  uint32_t *screen = malloc(COLS*ROWS*sizeof *screen);
+  assert(screen && decode_rectangle(5,screen,COLS,ROWS,COLS));
+  for (unsigned y=0; y<ROWS; ++y)
+    for (unsigned x=0; x<COLS; ++x)
+      assert(screen[y*COLS+x] == (y<16 && x<128 ? (x/16+1)*0x01010101u : 0x73));
+  free(screen);
+  uint8_t marker;
+  assert(readall(&marker,1) && marker==0xf1);
+  input_start = input_end = 0;
+}
+
 static void check_idle_scratch(void) {
+  assert(!renew_scratch(RFB_RETAIN_PIXELS, RFB_RETAIN_PIXELS));
+  assert(!renew_scratch(320 * 200, 1920 * 1080));
+  assert(renew_scratch(960 * 540, 1920 * 1080));
+  assert(renew_scratch(320 * 200, 320 * 200));
   _Static_assert(W * H > RFB_RETAIN_PIXELS, "完整畫格必須達到回收門檻");
   memset(source_pixels, 0x34, sizeof source_pixels);
   update(0, 0, W, H, 0);
@@ -675,9 +1336,72 @@ static void check_idle_scratch(void) {
   while (atomic_load(&released) == before && monotonic_ms() < limit)
     poll(NULL, 0, 25);
   assert(atomic_load(&released) == before + 1);
+  struct BrowserBuffers b=browser_buffers();
+  assert(b.frame==sizeof source_pixels && !b.previous && !b.scratch);
+  unsigned char out[BROWSER_PERF_V2_BYTES];
+  assert(browser_performance(out,2)==sizeof out && out[1]==2 && be32(out+70)==sizeof source_pixels);
+  assert(browser_performance(out,1)==BROWSER_PERF_BYTES && out[1]==1);
+  assert(!browser_performance(out,4));
   check_frame();
 
-  /* 回收後的第一次更新會重新配置暫存。 */
+  /* 預讀上限內的原始矩形不配置暫存，半包也不可提早公布。 */
+  uint32_t patch[32][128];
+  memset(patch,0x52,sizeof patch);
+  _Static_assert(sizeof patch == sizeof input_buffer.bytes, "覆蓋預讀容量邊界");
+  update(5,3,128,32,0);
+  put(patch,sizeof patch-1);
+  poll(NULL,0,30);
+  check_frame();
+  put((uint8_t *)patch+sizeof patch-1,1);
+  take(10);
+  for (unsigned y=0; y<32; ++y) memcpy(&expected[3+y][5],patch[y],sizeof patch[y]);
+  check_frame();
+  assert(!browser_buffers().scratch);
+  /* 重疊 RRE 的最後一個位元組未收到前，不能改動畫布或配置像素暫存。 */
+  const uint8_t layers[] = {0,0,0,2, 1,0,0,0,
+                            2,0,0,0, 0,7,0,5,0,40,0,25,
+                            3,0,0,0, 0,12,0,8,0,35,0,60};
+  update(0,0,W,H,2);
+  put(layers, sizeof layers - 1);
+  poll(NULL,0,30);
+  check_frame();
+  assert(!browser_buffers().scratch);
+  put(layers + sizeof layers - 1, 1);
+  take(10);
+  for (unsigned y=0; y<H; ++y)
+    for (unsigned x=0; x<W; ++x)
+      expected[y][x] = x>=12 && x<47 && y>=8 && y<68 ? 3 :
+                       x>=7 && x<47 && y>=5 && y<30 ? 2 : 1;
+  check_frame();
+  assert(!browser_buffers().scratch);
+  /* Hextile 矩形跨多次收取，混合背景及細節格，最後一格前不得改動畫布。 */
+  uint8_t split[72+4+4+1+2] = {14, 0x11,0,0,0, 0x22,0,0,0, 1,0x23,0x11};
+  update(0,0,W,H,5);
+  put(split,3);
+  poll(NULL,0,20);
+  check_frame();
+  put(split+3,sizeof split-4);
+  poll(NULL,0,20);
+  check_frame();
+  put(split+sizeof split-1,1);
+  take(10);
+  for (unsigned y=0; y<H; ++y)
+    for (unsigned x=0; x<W; ++x)
+      expected[y][x] = (x==2 || x==3) && (y==3 || y==4) ? 0x22 : 0x11;
+  check_frame();
+  assert(!browser_buffers().scratch);
+  /* 同一封包後面的原始像素可能未對齊。 */
+  const uint8_t mixed[] = {0,0,0,2, 0,0,0,0,0,17,0,33,0,0,0,5,
+      2,0x12,0x34,0x56,0,0,0,0,0,0,
+      0,20,0,4,0,1,0,1,0,0,0,0, 0x89,0x67,0x45,0};
+  put(mixed,sizeof mixed);
+  take(10);
+  for (unsigned y=0; y<33; ++y)
+    for (unsigned x=0; x<17; ++x) expected[y][x]=0x563412;
+  expected[4][20]=0x456789;
+  check_frame();
+  assert(!browser_buffers().scratch);
+
   const uint32_t color = 0x42a511;
   update(3, 2, 1, 1, 0);
   put(&color, sizeof color);
@@ -1018,9 +1742,19 @@ static void wait_chrome_change(const uint32_t *snapshot,unsigned w,unsigned h,un
   } while (changed < minimum && monotonic_ms() < deadline);
   assert(changed >= minimum);
 }
+/* 沙箱把獨立的 browser-profile 掛到 /tmp/browser。此時從該設定目錄
+ * 執行測試，Chrome 開啟的網址和測試端建立的檔案才會對應到同一份內容。 */
+#ifdef AGENTICOS_TEST_BROWSER_SANDBOX
+#define CHROME_FIXTURE_DIR "./"
+#define CHROME_FIXTURE_URL "file:///tmp/browser/%s"
+#else
+#define CHROME_FIXTURE_DIR "/tmp/"
+#define CHROME_FIXTURE_URL "file://%s"
+#endif
+
 static void check_real_chrome_mouse(void) {
   const char *sample = "AgenticOS-pointer-row";
-  char path[] = "/tmp/agenticos-pointer-XXXXXX.txt", url[128];
+  char path[] = CHROME_FIXTURE_DIR "agenticos-pointer-XXXXXX.txt", url[128];
   int fd = mkstemps(path,4);
   assert(fd >= 0);
   FILE *document = fdopen(fd,"w");
@@ -1028,7 +1762,7 @@ static void check_real_chrome_mouse(void) {
   for (unsigned i=0; i<180; ++i)
     assert(fprintf(document,"%s %u %.*s\n",sample,i,(int)(i%19),"abcdefghijklmnopqrs") > 0);
   assert(!fclose(document));
-  snprintf(url,sizeof url,"file://%s",path);
+  snprintf(url,sizeof url,CHROME_FIXTURE_URL,path);
 
   pthread_mutex_lock(&lock);
   unsigned w = width, h = height;
@@ -1101,14 +1835,14 @@ static void wait_chrome_viewport(unsigned w,unsigned h,unsigned color) {
   assert(painted == 80*50);
 }
 static void check_real_chrome_viewport(void) {
-  char path[] = "/tmp/agenticos-viewport-XXXXXX.html", url[128];
+  char path[] = CHROME_FIXTURE_DIR "agenticos-viewport-XXXXXX.html", url[128];
   int fd = mkstemps(path,5);
   assert(fd >= 0);
   assert(dprintf(fd,"<!DOCTYPE html><meta charset=utf-8><title>Viewport</title>"
                     "<style>div{width:80px;height:50px;background:#19753f}"
                     "@media(min-width:1000px){div{background:#c12971}}</style><div></div>") > 0);
   assert(!close(fd));
-  snprintf(url,sizeof url,"file://%s",path);
+  snprintf(url,sizeof url,CHROME_FIXTURE_URL,path);
   chrome_address_paste(url);
   browser_enter();
   const unsigned widths[] = {1188,757,1188};
@@ -1125,7 +1859,7 @@ static void check_real_chrome_viewport(void) {
 
 static void check_chrome_png(int w,int h) {
   const unsigned color = 0xd91d57;
-  char path[] = "/tmp/agenticos-chrome-image-XXXXXX.html", url[128];
+  char path[] = CHROME_FIXTURE_DIR "agenticos-chrome-image-XXXXXX.html", url[128];
   int fd = mkstemps(path,5);
   assert(fd >= 0);
   assert(dprintf(fd,"<!DOCTYPE html><title>Clipboard</title>"
@@ -1133,7 +1867,7 @@ static void check_chrome_png(int w,int h) {
                     "<div contenteditable style='position:absolute;left:216px;top:24px;width:400px;"
                     "height:210px;padding:16px;background:#e0f6ed'></div>",sample_png) > 0);
   assert(!close(fd));
-  snprintf(url,sizeof url,"file://%s",path);
+  snprintf(url,sizeof url,CHROME_FIXTURE_URL,path);
   uint32_t *snapshot = malloc((size_t)w*h*sizeof *snapshot);
   assert(snapshot);
   copy_chrome_frame(snapshot,(unsigned)w,(unsigned)h);
@@ -1213,7 +1947,96 @@ static void check_chrome_png(int w,int h) {
   free(snapshot);
 }
 
-static void check_real_chrome(const char *session_path,bool images_enabled,bool viewport_only) {
+/* 不依賴外部網站或檔案掛載。只驗證接收端已通知的畫面。 */
+static void check_real_chrome_motion(void) {
+  chrome_address_paste("data:text/html,%3Cstyle%3E"
+      "div{width:80px;height:50px;background:%23c12971}"
+      "i{display:block;width:64px;height:48px;background:%2319753f;"
+      "animation:move%201s%20steps(64)%20infinite%20alternate}"
+      "@keyframes%20move{to{transform:translate(512px,128px)}}"
+      "%3C/style%3E%3Cdiv%3E%3C/div%3E%3Ci%3E%3C/i%3E");
+  browser_enter();
+  wait_chrome_viewport(1188,650,0xc12971);
+  /* 動畫仍在執行，隱藏後先等最後一批矩形到齊，再以實際畫面測試喚醒。 */
+  visible=false;
+  browser_poll();
+  uint64_t limit=monotonic_ms()+3000;
+  for (;;) {
+    pthread_mutex_lock(&lock);
+    if (!refresh_inflight && !receiving_frame) break;
+    pthread_mutex_unlock(&lock);
+    assert(monotonic_ms()<limit);
+    poll(NULL,0,5);
+  }
+  size_t bytes = (size_t)width*height*sizeof *pixels;
+  motion_frame = malloc(bytes);
+  assert(motion_frame);
+  memcpy(motion_frame,pixels,bytes);
+  pthread_mutex_unlock(&lock);
+  uint64_t now=monotonic_ms();
+  for (unsigned i=0;i<IDLE_SLICE_COUNT+3;++i) {
+    unsigned delay=browser_idle_wait(now,30000);
+    if (delay==30000) break;
+    now+=delay;
+  }
+  pthread_mutex_lock(&lock);
+  assert(idle_frame.released && idle_frame.next==idle_frame.count);
+  fprintf(stderr,"Chrome 隱藏後歸還 %u / %zu 位元組。\n",idle_frame.released,bytes);
+  assert(!memcmp(visible_frame().data,motion_frame,bytes));
+  struct BrowserCounters start = counters;
+  pthread_mutex_unlock(&lock);
+  visible=true;
+  browser_poll();
+  uint64_t begin = monotonic_ms(), last = begin, gap = 0;
+  unsigned moves = 0, incomplete = 0, previous = 1188, low = 1188, high = 0;
+  struct pollfd event = {.fd=update_fd,.events=POLLIN};
+  while (monotonic_ms()-begin < 3000) {
+    if (poll(&event,1,50) <= 0) continue;
+    unsigned before=motion_frames;
+    browser_poll();
+    if (motion_frames == before) continue;
+    unsigned left=1188, right=0, top=650, bottom=0, count=0;
+    for (unsigned y=0; y<650; ++y)
+      for (unsigned x=0; x<1188; ++x)
+        if ((motion_frame[(size_t)y*1188+x]&0xffffff) == 0x19753f) {
+          if (x < left) left = x;
+          if (x > right) right = x;
+          if (y < top) top = y;
+          bottom = y;
+          ++count;
+        }
+    if (count != 64*48 || right-left != 63 || bottom-top != 47) {
+      if (incomplete < 6) fprintf(stderr,"Chrome 破格 %u x=%u..%u y=%u..%u 前=%u\n",count,left,right,top,bottom,previous);
+      ++incomplete;
+      continue;
+    }
+    if (previous == left) continue;
+    previous = left;
+    if (left < low) low = left;
+    if (left > high) high = left;
+    uint64_t now=monotonic_ms();
+    if (now-last > gap) gap=now-last;
+    last=now;
+    ++moves;
+  }
+  pthread_mutex_lock(&lock);
+  assert(!failed);
+  struct BrowserCounters end = counters;
+  pthread_mutex_unlock(&lock);
+  free(motion_frame);
+  motion_frame = NULL;
+  fprintf(stderr,"Chrome 局部重繪 %u 次，複製 %llu 像素，逐像素比對通過。\n",
+          motion_frames,(unsigned long long)motion_pixels);
+  fprintf(stderr,"Chrome 動畫 %llu ms，位移 %u 次，跨距 %u，最長間隔 %llu ms，"
+          "不完整 %u，更新 %llu 批，像素 %llu，重繪 %llu\n",
+          (unsigned long long)(monotonic_ms()-begin),moves,high>low?high-low:0,
+          (unsigned long long)gap,incomplete,(unsigned long long)(end.batches-start.batches),
+          (unsigned long long)(end.pixels-start.pixels),(unsigned long long)(end.redraws-start.redraws));
+  assert(moves >= 12 && high > low+384 && !incomplete && end.redraws > start.redraws);
+}
+
+static void check_real_chrome(const char *session_path,bool images_enabled,bool viewport_only,bool motion) {
+  viewport_only |= motion;
   int pair[2];
   int images[2] = {-1,-1};
   assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
@@ -1229,7 +2052,8 @@ static void check_real_chrome(const char *session_path,bool images_enabled,bool 
       if (!inherit_endpoint(images[1],BROWSER_IMAGE_FD) ||
           setenv("AGENTICOS_CHROME_IMAGE_FD","7",1)) _exit(126);
     }
-    execl("/bin/bash","bash",session_path,(char *)NULL);
+    if (access(session_path,X_OK) == 0) execl(session_path,session_path,(char *)NULL);
+    else execl("/bin/bash","bash",session_path,(char *)NULL);
     _exit(127);
   }
   close(pair[1]);
@@ -1276,7 +2100,8 @@ static void check_real_chrome(const char *session_path,bool images_enabled,bool 
     fprintf(stderr,"Chrome 剪貼簿往返未取得測試文字，收到 %zu 位元組\n",strlen(actual));
   assert(!strcmp(actual,phrase));
   puts("Google Chrome 網址列與 AgenticOS 剪貼簿的四語文字往返通過。");
-  if (viewport_only) check_real_chrome_viewport();
+  if (motion) check_real_chrome_motion();
+  else if (viewport_only) check_real_chrome_viewport();
   else check_real_chrome_mouse();
   if (images_enabled) {
     browser_poll();
@@ -1382,12 +2207,49 @@ static void check_viewport(void) {
   puts("Chrome 視窗尺寸協商、拒絕回退、連續調整和指標座標通過。");
 }
 
+/* 每次換尺寸後先解碼首幀，再觸發完整畫布與暫存區交換。 */
+static void check_resize_swap(void) {
+  const unsigned widths[] = {W,W/2,W};
+  for (unsigned i=0; i<3; ++i) {
+    unsigned w=widths[i];
+    if (i) {
+      pthread_mutex_lock(&lock);
+      set_viewport(w,H);
+      pthread_mutex_unlock(&lock);
+      expect_viewport(w,H);
+      unsigned before=atomic_load(&released);
+      send_layout(1,0,w,H);
+      take(10);
+      if (w<W) assert(atomic_load(&released)>before);
+    }
+    for (unsigned phase=0; phase<2; ++phase) {
+      for (unsigned y=0; y<H; ++y)
+        for (unsigned x=0; x<w; ++x) expected[y][x]=(i<<20)|(phase<<16)|(y<<8)|x;
+      update(0,0,w,H,0);
+      for (unsigned y=0; y<H; ++y) put(expected[y],w*sizeof(uint32_t));
+      take(10);
+      pthread_mutex_lock(&lock);
+      assert(first_content && width==w && height==H);
+      for (unsigned y=0; y<H; ++y) assert(!memcmp(pixels+y*w,expected[y],w*sizeof(uint32_t)));
+      pthread_mutex_unlock(&lock);
+      acknowledge();
+    }
+  }
+  puts("Chrome 縮小、整幀交換及重新放大逐列核對通過。");
+}
+
 int main(int argc,char **argv) {
+  check_contiguous_margins();
+  check_buffered_tiles();
+  check_mixed_tiles();
+  check_stripe_tiles();
+  check_strip_damage();
   signal(SIGALRM, timed_out);
   if (argc == 3 && (!strcmp(argv[1],"--chrome") || !strcmp(argv[1],"--chrome-image") ||
-                    !strcmp(argv[1],"--chrome-viewport"))) {
+                    !strcmp(argv[1],"--chrome-motion") || !strcmp(argv[1],"--chrome-viewport"))) {
     alarm(60);
-    check_real_chrome(argv[2],!strcmp(argv[1],"--chrome-image"),!strcmp(argv[1],"--chrome-viewport"));
+    check_real_chrome(argv[2],!strcmp(argv[1],"--chrome-image"),!strcmp(argv[1],"--chrome-viewport"),
+                      !strcmp(argv[1],"--chrome-motion"));
     return 0;
   }
   assert(argc == 1);
@@ -1397,6 +2259,7 @@ int main(int argc,char **argv) {
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
   linkfd = pair[0];
   peer = pair[1];
+  check_plan_refill();
   update_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   assert(update_fd >= 0);
   /* 半張畫面的資料大於傳送緩衝區，返回時接收端已讀取部分畫素。 */
@@ -1418,6 +2281,7 @@ int main(int argc,char **argv) {
   struct pollfd requests = {.fd = peer, .events = POLLIN};
   assert(poll(&requests, 1, 50) == 0);
   browser_screen_changed(true);
+  expect_pointer(0,0,0);
   uint8_t request[10];
   const uint8_t full[] = {3, 0, 0, 0, 0, 0, 0, W, 0, H};
   assert(recv(peer, request, sizeof request, MSG_WAITALL) == sizeof request);
@@ -1457,11 +2321,17 @@ int main(int argc,char **argv) {
   check_slow_batch();
   check_empty_updates(true);
   check_duplicate_updates();
-  check_hidden_updates();
+  check_hidden_updates(false);
+  check_hidden_updates(true);
   check_damage_updates();
   check_copy_widths();
+  check_sparse_bands();
   check_span_widths();
   check_medium_rectangle_damage();
+  check_scroll_bounds();
+  check_damage_bands();
+  check_merged_damage();
+  check_dense_margins();
   check_large_rectangle_damage();
   check_clipboard();
   check_image_clipboard();
@@ -1538,14 +2408,16 @@ int main(int argc,char **argv) {
   check_frame();
 
   check_sparse_scroll();
+  check_center_scroll();
   check_raw_tiles();
   check_fragmented_hextile();
   check_idle_scratch();
   check_viewport();
+  check_resize_swap();
 
   /* 超過預讀緩衝區後中斷，已直接收進暫存區的半張新畫面也不能提前公布。 */
   update(0, 0, W, H, 0);
-  _Static_assert(sizeof source_pixels / 2 > sizeof incoming, "測試必須跨越預讀邊界");
+  _Static_assert(sizeof source_pixels / 2 > sizeof input_buffer.bytes, "測試必須跨越預讀邊界");
   memset(source_pixels, 0x27, sizeof source_pixels / 2);
   put(source_pixels, sizeof source_pixels / 2);
   check_frame();

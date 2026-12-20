@@ -16,8 +16,23 @@ static void check(AOSGraphics *g, id<MTLComputePipelineState> packed, unsigned r
                 .format={264,136,8,392},.bar_height=30,
                 .layer_rgba=graphics_color_flags((rotation/90)%4,scale ? 35 : 0)}};
     struct Region areas[]={{0,0,31,29},{31,0,53,29},{88,121,1,1},{230,197,90,43}};
-    bool useLinear = strips == 2 || strips == 4;
-    if (strips == 4) {
+    // 依測資指定預期路徑，避免把實作的判斷式當作測試答案。
+    bool useLinear = strips == 2 || strips == 3 || strips == 4 ||
+                     strips == 6 || (strips == 8 && count == 4);
+    if (strips == 7 || strips == 8) {
+        // 四區共 8191 或 8192 像素。172 個方形群組降為 128 個，節省超過四分之一。
+        req.frame.dw=640;
+        req.frame.sw=scale ? 480 : 640;
+        for(unsigned i=0;i<3;i++) areas[i]=(struct Region){64,60+6*i,455,6};
+        areas[3]=(struct Region){64,78,strips == 7 ? 1u : 2u,1};
+    } else if (strips == 5 || strips == 6) {
+        // 每一列只有一個像素高，分別測試 1023 和 1024 像素。
+        req.frame.dw=640;
+        req.frame.sw=scale ? 480 : 640;
+        unsigned total=strips == 5 ? 1023 : 1024, width=total/count;
+        for(unsigned i=0;i<count;i++)
+            areas[i]=(struct Region){64,60+i,i+1==count ? total-i*width : width,1};
+    } else if (strips == 4) {
         req.frame.dw=3840;
         req.frame.dh=2160;
         req.frame.sw=scale ? 2560 : 3840;
@@ -30,7 +45,7 @@ static void check(AOSGraphics *g, id<MTLComputePipelineState> packed, unsigned r
         req.frame.dh=720;
         req.frame.sw=scale ? 960 : 1280;
         req.frame.sh=scale ? 540 : 720;
-        // 小批次即使能減少群組，仍保留方形派送。
+        // 窄條混合更新超過 1024 像素，線性派送可省下一半以上的群組。
         struct Region mixed[]={{2,90,1025,1},{2,91,1025,1},{1100,31,1,603},{1279,719,1,1}};
         memcpy(areas,mixed,sizeof mixed);
     } else if (strips == 2) {
@@ -129,12 +144,12 @@ int main(void) {
         for(unsigned rotation=0;rotation<360;rotation+=90)
             for(unsigned scale=0;scale<2;scale++)
                 for(unsigned count=2;count<=4;count++) @autoreleasepool {
-                    for(unsigned strips=0;strips<5;strips++) {
+                    for(unsigned strips=0;strips<9;strips++) {
                         check(g,packed,rotation,scale,count,false,strips);
                         check(g,packed,rotation,scale,count,true,strips);
                     }
                 }
-        printf("%s，240 組逐像素與緩衝區邊界核對通過\n",g.device.name.UTF8String);
+        printf("%s，432 組逐像素與緩衝區邊界核對通過\n",g.device.name.UTF8String);
     }
 }
 OBJC

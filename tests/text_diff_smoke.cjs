@@ -46,6 +46,15 @@ const changes=[
   {hunk:3,old_start:4,old_count:1,new_start:4,new_count:1}
 ];
 const jsonl=items=>items.map(item=>JSON.stringify(item)+"\n").join("");
+const leftInline="版本 = 1.0\n顏色 = 🟢\n伺服器 = prod\n😀設定 = 30 秒\n備註 = <b>\n";
+const rightInline="版本 = 1.2\n顏色 = 🟡\n伺服器 = prod\n😀設定 = 300 秒\n備註 = <b>";
+const span=(line,column,old_chars,new_chars,old_lf=true,new_lf=true)=>({
+  hunk:1,old_start:line,old_count:1,new_start:line,new_count:1,column,old_chars,new_chars,old_lf,new_lf
+});
+const multiOld="😀甲共同乙尾",multiNew="😀AB共同丙尾";
+const part=(old_column,new_column,old_chars,new_chars)=>({old_column,new_column,old_chars,new_chars});
+const multiRecord={...span(1,2,4,5,false,false),segments:[part(2,2,1,2),part(5,6,1,1)],coarse:false};
+const inlineExpected=jsonl([span(1,8,1,1),span(2,6,1,1),span(4,9,0,1),span(5,9,0,0,true,false)]);
 const pickedRanges=jsonl([changes[0],changes[2]]);
 const beforeCase="Äpfel\t 1\n舊版\nKeep",afterCase="äPFEL 1\n新版\nkeep",mergedCase="Äpfel\t 1\n新版\nKeep";
 const spaced="  a \nb\nc d\n",reformatted="a\nB\ncd\n";
@@ -55,6 +64,36 @@ let gitPatch,selectedPatch,spacePatch;
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),"aos-text-diff-"));
 try{
   const file=path.join(dir,"text");
+  fs.writeFileSync(file,leftInline);
+  const spans=["--text-diff","--output","spans",file,"-"];
+  assert.equal(invoke(spans,rightInline),inlineExpected);
+  const inlineSteps=JSON.stringify([{op:"text_diff",right:rightInline,output:"spans"}]);
+  assert.equal(mcp({text:leftInline,steps:inlineSteps},"data_pipeline").structuredContent.text,inlineExpected);
+  for(const [a,b,expected] of [
+    ["😀xx🎵","😀y🎵",span(1,2,2,1,false,false)],
+    ["a\n","a",span(1,2,0,0,true,false)],
+    ["a\r\n","a\n",span(1,2,1,0)],
+    ["a\n","b\nc\n",{hunk:1,old_start:1,old_count:1,new_start:1,new_count:2}],
+    ["x\n".repeat(600),"y\n".repeat(600),{hunk:1,old_start:1,old_count:600,new_start:1,new_count:600}]
+  ]){
+    fs.writeFileSync(file,a);assert.equal(invoke(spans,b),jsonl([expected]));
+  }
+  const segments=["--text-diff","--output","segments",file,"-"];
+  for(const [a,b,expected] of [
+    [multiOld,multiNew,multiRecord],
+    ["x共同","共同y",{...span(1,1,3,3,false,false),segments:[part(1,1,1,0),part(4,3,0,1)],coarse:false}],
+    ["a\n","a",{...span(1,2,0,0,true,false),segments:[part(2,2,0,0)],coarse:false}],
+    ["a","b\nc",{hunk:1,old_start:1,old_count:1,new_start:1,new_count:2}],
+    ...[33,2049].map(n=>["a".repeat(n),"b".repeat(n),{...span(1,1,n,n,false,false),segments:[part(1,1,n,n)],coarse:true}])
+  ]){
+    fs.writeFileSync(file,a);
+    assert.equal(invoke(segments,b),jsonl([expected]));
+    const steps=JSON.stringify([{op:"text_diff",right:b,output:"segments"}]);
+    assert.equal(mcp({text:a,steps},"data_pipeline").structuredContent.text,jsonl([expected]));
+  }
+  fs.writeFileSync(file,"A\n=\n"+multiOld);
+  assert.equal(invoke(["--text-diff","--context","0","--hunks","2","--output","segments",file,"-"],"B\n=\n"+multiNew),
+    jsonl([{...multiRecord,hunk:2,old_start:3,new_start:3}]));
   fs.writeFileSync(file,oldDoc);
   const args=["--text-diff","--patch-path",gitPath,file,"-"];
   gitPatch=invoke(args,newDoc);
@@ -294,6 +333,26 @@ try{
           Object.defineProperty(window,"webkit",{value:{messageHandlers:{documentEditor:{postMessage(text){window.copied=text;return "OK";}}}}});
         });
         await page.goto("https://diff.test/");
+        await page.fill("#left",multiOld);
+        await page.fill("#right",multiNew);
+        await page.click("#compare");
+        assert.deepEqual(await page.locator(".remove mark").allTextContents(),["甲","乙"]);
+        assert.deepEqual(await page.locator(".add mark").allTextContents(),["AB","丙"]);
+        await page.selectOption("#output","segments");
+        await page.click("#copy");
+        assert.equal(await page.evaluate(()=>window.copied),"clip\n"+jsonl([multiRecord]));
+        await page.fill("#left",leftInline);
+        await page.fill("#right",rightInline);
+        await page.click("#compare");
+        assert.deepEqual(await page.locator(".remove mark").allTextContents(),["0","🟢","",""]);
+        assert.deepEqual(await page.locator(".add mark").allTextContents(),["2","🟡","0",""]);
+        assert.equal(await page.locator(".line b").count(),0);
+        await page.selectOption("#output","spans");
+        await page.click("#copy");
+        assert.equal(await page.evaluate(()=>window.copied),"clip\n"+inlineExpected);
+        if(locale==="zh-TW"&&engine===chromium&&process.env.INLINE_SCREEN)
+          await page.screenshot({path:process.env.INLINE_SCREEN,fullPage:true});
+        await page.selectOption("#output","patch");
         await page.fill("#left",oldDoc);
         await page.fill("#right",newDoc);
         await page.click("#compare");

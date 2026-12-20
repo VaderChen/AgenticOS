@@ -43,6 +43,7 @@ int graphics_allocate_video(struct VideoMemory *);
 bool graphics_supports_scanout(void);
 int graphics_scanout_allocate(unsigned slot,unsigned width,unsigned height,struct GraphicsScanout *);
 void graphics_scanout_release(void);
+uint64_t graphics_dma_generation(void);
 bool graphics_import_dma(const struct DmaFrame *,int fd);
 bool graphics_dma_active(void);
 void graphics_release_dma(void);

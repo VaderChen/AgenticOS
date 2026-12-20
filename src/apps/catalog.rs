@@ -38,7 +38,7 @@ impl Search {
             .collect();
         if !self.0.split(' ').all(|word| {
             display.contains(word)
-                || (id == crate::daily::ID && crate::daily::aliases().iter().any(|s| s.contains(word)))
+                || crate::daily::matches_alias(id, word)
                 || id.contains(word)
                 || other.iter().any(|name| name.contains(word))
         }) {

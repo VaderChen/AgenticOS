@@ -15,6 +15,7 @@ const $ = id => document.getElementById(id);
 document.documentElement.lang = lang;
 document.title = t[0];
 ["title","validate","pretty","compact","input","output","copy"].forEach((id,i) => $(id).textContent = t[i]);
+$("infer-schema").textContent=({zh:"推導 JSON Schema",ja:"JSON Schema を推論",ko:"JSON 스키마 추론"})[locale]||"Infer JSON Schema";
 $("summary").textContent = ({zh:"結構摘要",ja:"構造の概要",ko:"구조 요약"})[locale] || "Summary";
 $("flatten").textContent = ({zh:"展開路徑",ja:"パス展開",ko:"경로 펼치기"})[locale] || "Flatten paths";
 $("duplicates").textContent = ({zh:"找重複鍵",ja:"重複キー",ko:"중복 키"})[locale] || "Duplicate keys";
@@ -258,7 +259,7 @@ for(const suffix of ["","-jsonl"]) {
 $("strip-nulls").textContent=({zh:"移除 null 欄位",ja:"null 項目を削除",ko:"null 필드 제거"})[locale]||"Remove null fields";
 $("unique").textContent=({zh:"資料去重",ja:"重複削除",ko:"중복 제거"})[locale]||"Remove duplicates";
 $("summary-jsonl").onclick=()=>run("summary-jsonl");
-for (const mode of ["duplicates","flatten","profile","strip-nulls","unique","frequency","reverse"]) {
+for (const mode of ["duplicates","flatten","infer-schema","profile","strip-nulls","unique","frequency","reverse"]) {
   const button=$(mode+"-jsonl");
   button.textContent="JSONL · "+$(mode).textContent;
   button.onclick=()=>run(mode+"-jsonl");
@@ -897,17 +898,97 @@ function sortScalars(text,descending,indices){
     if(a.kind!==b.kind)return a.kind-b.kind;
     if(a.kind===3)return compareNumbers(a.key,b.key);
     if(a.kind!==4)return 0;
-    for(let i=0;i<Math.min(a.key.length,b.key.length);){
-      const left=a.key.codePointAt(i), right=b.key.codePointAt(i);
-      if(left!==right)return left-right;
-      i+=left>65535?2:1;
-    }
-    return a.key.length-b.key.length;
+    return compareStrings(a.key,b.key);
   }
   items.sort((a,b)=>descending?compare(b,a):compare(a,b));
   return "["+items.map(item=>item.raw).join(",")+"]";
 }
+function compareStrings(a,b){
+    for(let i=0;i<Math.min(a.length,b.length);){
+      const left=a.codePointAt(i), right=b.codePointAt(i);
+      if(left!==right)return left-right;
+      i+=left>65535?2:1;
+    }
+    return a.length-b.length;
+}
+// 陣列共用元素規格。只保存欄名與型別，不讓 JS 浮點數轉型影響整數判斷。
+function schemaBuilder(){
+  let iter;
+  const next=()=>iter.next().value[0];
+  const kinds=["null","boolean","integer","number","string","array","object"];
+  const shape=()=>({types:new Set(),objects:0,fields:new Map()});
+  let count=0;
+  function decode(token){
+    const value=JSON.parse(token);
+    if(/[\uD800-\uDFFF]/u.test(value))throw new SyntaxError("Unicode");
+    return value;
+  }
+  function observe(s,token){
+    if(token==="{"){
+      s.types.add("object");
+      s.objects++;
+      for(let key=next();key!=="}";key=next()){
+        if(key===",")continue;
+        const name=decode(key);
+        let field=s.fields.get(name);
+        if(!field){
+          if(++count>4096)throw Error(profileLabels[2]);
+          field={shape:shape(),last:0,present:0};
+          s.fields.set(name,field);
+        }
+        if(field.last===s.objects)throw Error(d[6]);
+        field.last=s.objects;
+        field.present++;
+        next();
+        observe(field.shape,next());
+      }
+    }else if(token==="["){
+      s.types.add("array");
+      for(let value=next();value!=="]";value=next()){
+        if(value!==",")observe(s.items??=shape(),value);
+      }
+    }else if(token[0]==='"'){
+      if(token.includes("\\"))decode(token);
+      s.types.add("string");
+    }else s.types.add(token==="null"?"null":token==="true"||token==="false"?"boolean":
+      /[.eE]/.test(token)?"number":"integer");
+  }
+  function schema(s){
+    if(s.types.has("number"))s.types.delete("integer");
+    const types=kinds.filter(k=>s.types.has(k)),out=[];
+    if(s.items)out.push('"items":'+schema(s.items));
+    if(s.fields.size){
+      const fields=[],required=[];
+      // 手動組合可保留數字鍵的排序，並避免 __proto__ 影響物件原型。
+      for(const name of [...s.fields.keys()].sort(compareStrings)){
+        const field=s.fields.get(name), key=JSON.stringify(name);
+        fields.push(key+":"+schema(field.shape));
+        if(field.present===s.objects)required.push(key);
+      }
+      out.push('"properties":{'+fields.join(",")+'}');
+      if(required.length)out.push('"required":['+required.join(",")+']');
+    }
+    out.push('"type":'+JSON.stringify(types.length===1?types[0]:types));
+    return "{"+out.join(",")+"}";
+  }
+  const root=shape();
+  return {
+    add(raw){
+      iter=raw.matchAll(tokens);
+      observe(root,next());
+    },
+    finish(){
+      if(!root.types.size)throw Error(lineLabels[3]);
+      return format(schema(root),"pretty");
+    }
+  };
+}
 function format(text,mode,base=0,maxDepth=128,totals=null) {
+  if(mode==="infer-schema"){
+    const builder=schemaBuilder();
+    builder.add(format(text,"compact",0,20));
+    return builder.finish();
+  }
   if(mode==="number-range"||mode==="percentiles")return numberRange(text,mode==="percentiles");
   if(["sort-asc","sort-desc","argsort-asc","argsort-desc"].includes(mode))
     return sortScalars(text,mode.endsWith("-desc"),mode.startsWith("argsort-"));
@@ -947,7 +1028,7 @@ function format(text,mode,base=0,maxDepth=128,totals=null) {
       if (last === ":") output += " ";
       else if (last === "," || opening !== closing) output += "\n" + "  ".repeat(depth);
     }
-    if ((token === "[" || token === "{") && ++depth > maxDepth) throw Error(t[13]);
+    if ((token === "[" || token === "{") && ++depth > maxDepth) throw Error(t[13].replace("128",String(maxDepth)));
     if (stats) {
       if (token === ":") {
         stats.keys++;
@@ -1149,6 +1230,7 @@ function reorder(text,lines,action) {
 }
 function readLines(text,mode) {
   const action=mode.replace(/-jsonl$/,""), fields=fieldModes.has(action);
+  const builder=mode==="infer-schema-jsonl"?schemaBuilder():null;
   const profile=mode==="profile-jsonl"?fieldProfile():null;
   const merge=mode==="from-jsonl", totals=mode==="summary-jsonl"?emptySummary():null;
   const report=mode==="duplicates-jsonl"||mode==="flatten-jsonl"?pathRows():null;
@@ -1157,7 +1239,8 @@ function readLines(text,mode) {
     index++;
     if (/^[ \t\r\n]*$/.test(line)) continue;
     try {
-      const item=format(line,fields?action:merge?"compact":"validate",merge?1:0,128,totals);
+      const item=format(line,fields?action:merge||builder?"compact":"validate",merge?1:0,builder?20:128,totals);
+      if(builder)builder.add(item);
       if (fields) output+=(count?"\n":"")+item;
       if (merge) output+=(count?",":"")+item;
       if (profile) profile.add(line.trim());
@@ -1172,6 +1255,7 @@ function readLines(text,mode) {
     totals.records=count;
     return JSON.stringify(totals);
   }
+  if (builder) return builder.finish();
   if (profile) return profile.finish();
   if (report) return report.finish();
   return merge?"["+output+"]":fields?output:"";
@@ -1524,6 +1608,11 @@ function run(mode) {
     const length = bytes(output);
     if (length > 4 * limit) throw Error(t[12]);
     if (!ordering && !reading && mode!=="patch") status.textContent = mode === "steps" ? b[14] : mode === "project" || mode === "select" || mode === "keys" || mode === "find-key" ? pt[5] : t[8];
+    if(action==="infer-schema"){
+      const note=({zh:"已推導規格草稿，請確認必填欄位與型別。",ja:"推論したスキーマの必須項目と型を確認してください。",
+        ko:"추론한 스키마의 필수 필드와 유형을 확인하세요."})[locale]||"Schema draft ready. Review required fields and types.";
+      status.textContent=(reading?status.textContent+" · ":"")+note;
+    }
     if (mode !== "validate" && mode !== "validate-jsonl") {
       result.wrap = mode==="project" || mode==="steps" || mode==="keys" || mode==="find-key" ? "soft" : "off";
       result.value = output;
@@ -1541,7 +1630,7 @@ function run(mode) {
     status.textContent = error instanceof SyntaxError ? t[14] + " · " + error.message : error.message;
   }
 }
-for (const mode of ["validate","compact","pretty","sort","from-jsonc","duplicates","flatten","summary","profile","strip-nulls","unique","frequency","reverse","entries","from-entries","to-columns","from-columns","to-matrix","from-matrix","transpose"]) $(mode).onclick = () => run(mode);
+for (const mode of ["validate","compact","pretty","sort","from-jsonc","duplicates","flatten","summary","infer-schema","profile","strip-nulls","unique","frequency","reverse","entries","from-entries","to-columns","from-columns","to-matrix","from-matrix","transpose"]) $(mode).onclick = () => run(mode);
 $("keys").textContent=keysLabel[0];
 $("keys").onclick=()=>run("keys");
 const searchLabels=({

@@ -303,7 +303,8 @@ static void verify_process_columns(void) {
     assert(c.name-186>=62 && c.cpu-c.name>=58 && c.rss-c.cpu>=65);
     assert(c.state-c.threads==(width>=656 ? 88 : 0));
     assert(c.threads-c.virt==(width>=784 ? 124 : 0));
-    assert(c.virt-c.rss>=83 && c.user>=c.state && c.user<=186+width);
+    assert(c.virt-c.change==(width>=888 ? 104 : 0));
+    assert(c.change-c.rss>=83 && c.user>=c.state && c.user<=186+width);
   }
   struct Columns large=columns(186,1016);
   process_view_tap(large.virt+8,HEAD_Y+10,186,1040,620);
@@ -329,6 +330,47 @@ static void verify_process_columns(void) {
   deliver("END");
   assert(current.rows[0].pid==30 && current.rows[1].pid==10);
   monitor_close();
+}
+
+static void verify_memory_changes(void) {
+  page=PROCESSES;
+  order=BY_NAME;
+  descending=false;
+  deliver("BEGIN");
+  deliver("P\t20\t10\t1\tS\t1\t0\t0\t1000\t0\t0\tBeta");
+  deliver("P\t30\t11\t1\tR\t1\t0\t0\t900\t0\t0\tAlpha");
+  deliver("P\t40\t12\t1\tR\t1\t0\t0\t333\t0\t0\tOther");
+  deliver("P\t50\t13\t1\tR\t1\t0\t0\t18446744073709551615\t0\t0\tUnknown");
+  deliver("END");
+  for (int i=0;i<current.count;++i) assert(current.rows[i].rss_change==INT64_MIN);
+  deliver("BEGIN");
+  deliver("P\t10\t80\t1\tS\t1\t0\t0\t9999\t0\t0\tNew");
+  deliver("P\t30\t11\t1\tR\t1\t0\t0\t800\t0\t0\tAlpha");
+  deliver("P\t20\t10\t1\tS\t1\t0\t0\t2024\t0\t0\tBeta");
+  deliver("P\t40\t92\t1\tR\t1\t0\t0\t9000\t0\t0\tReused");
+  deliver("P\t50\t13\t1\tR\t1\t0\t0\t1024\t0\t0\tUnknown");
+  deliver("END");
+  struct Columns c=columns(186,1230);
+  process_view_tap(c.change+30,HEAD_Y+10,186,1240,620);
+  assert(order==BY_RSS_CHANGE && descending);
+  assert(current.rows[0].pid==20 && current.rows[0].rss_change==1024);
+  assert(current.rows[1].pid==30 && current.rows[1].rss_change==-100);
+  for (int i=2;i<5;++i) assert(current.rows[i].rss_change==INT64_MIN);
+  process_view_tap(c.change+30,HEAD_Y+10,186,1240,620);
+  assert(!descending && current.rows[0].pid==30 && current.rows[1].pid==20);
+  deliver("BEGIN");
+  deliver("P\t20\t10\t1\tS\t1\t0\t0\t2024\t0\t0\tBeta");
+  deliver("END");
+  assert(current.count==1 && current.rows[0].rss_change==0);
+  char value[42];
+  memory_change_text(value,sizeof value,1024);
+  assert(!strcmp(value,"+1.0 MiB"));
+  memory_change_text(value,sizeof value,-100);
+  assert(!strcmp(value,"-100 KiB"));
+  memory_change_text(value,sizeof value,INT64_MIN);
+  assert(!strcmp(value,"—"));
+  monitor_close();
+  puts("常駐記憶體增減、程序換位、PID 重用、未知讀數及雙向排序通過。");
 }
 
 static void verify_process_search(void) {
@@ -2128,6 +2170,7 @@ int main(void) {
   assert(!current.rows && !incoming.rows);
   verify_io_overview_layout();
   verify_process_columns();
+  verify_memory_changes();
   verify_process_search();
   verify_process_refresh();
   verify_services();

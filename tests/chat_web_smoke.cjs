@@ -2,7 +2,7 @@ const {chromium,webkit}=require("playwright");
 const assert=require("node:assert/strict"),fs=require("node:fs");
 (async()=>{
  for(const engine of [webkit,chromium]){
-  const browser=await engine.launch();
+  const browser=await engine.launch(engine===webkit?{executablePath:process.env.WEBKIT_BIN}:{});
   try{
    for(const width of [375,1100]){
     const p=await browser.newPage({locale:width===375?"ko-KR":"ja-JP",viewport:{width,height:740}});
@@ -31,8 +31,9 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
        images.push(q.op);
        return route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")});
       }
-      return route.fulfill({json:({live:{state:"idle",profile},list:{hits},send:{thread_id:"abc"},history:{messages:[{role:"user",content:"測試"},{role:"assistant",content:"<b>純文字</b>\n\n**狀態**\n\n- 測試 `top`\n- [不允許](javascript:alert(1))\n\n|名稱|數量|\n|---|---|\n|CPU|16|\n\n```sh\necho ok\n```"},{role:"assistant",content:"模型 · cpu · PNG · --seed 1\n\n`/tmp/agenticos-12345678-1111-2222-3333-123456789abc.png`"}]}})[q.op]||{}});
+      return route.fulfill({json:({live:{state:"idle",profile},list:{hits},send:{thread_id:"abc"},history:{messages:[{role:"user",content:"測試"},{role:"assistant",content:"<b>純文字</b>\n\n**狀態**\n\n- 測試 `top`\n- [不允許](javascript:alert(1))\n\n|名稱|數量|\n|---|---|\n|CPU|16|\n\n```sh\necho ok\n```"},{role:"assistant",content:"模型 · cpu"+(width===375?" · edit-check=color_unconfirmed":"")+" · PNG · --seed 1\n\n`/tmp/agenticos-12345678-1111-2222-3333-123456789abc.png`"}]}})[q.op]||{}});
      }
+     if(path==="/app.js")return route.fulfill({contentType:"text/javascript; charset=utf-8",body:["messages.js","app.js"].map(f=>fs.readFileSync("linux/chat-web/"+f,"utf8")).join("\n")});
      const file={"/":"index.html","/mark.svg":"mark.svg","/i18n.js":"i18n.js","/marked.js":"vendor-js/marked.js","/app.js":"app.js","/style.css":"style.css"}[path];
      return file?route.fulfill({path:"linux/chat-web/"+file}):route.abort();
     });
@@ -112,6 +113,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     assert.equal(await p.inputValue("#model"),"Qwen4");
     assert.equal(await p.locator("#connected").count(),0);
     profile.models=[{name:"Inkling",efforts:["medium"]},{name:"Qwen4",efforts:profile.efforts}];
+    profile.automatic_edit_model="qwen-image-edit-2511-uncensored";
     profile.image_models=["qwen-image-2.1-turbo","z-image-turbo","qwen-image-edit-2511-uncensored"];
     await p.click("#sync");await p.waitForSelector("#model:enabled");
     await p.selectOption("#model","Inkling");await p.selectOption("#effort","medium");
@@ -183,13 +185,18 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
       }));
      }
      if(mode==="edit"){
-      await p.selectOption("#model","qwen-image-edit-2511-uncensored");
+      await p.selectOption("#model","z-image-turbo");
       const photo={name:"tiny.png",mimeType:"image/png",buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")};
       const [chooser]=await Promise.all([p.waitForEvent("filechooser"),p.click("#attach")]);
       await chooser.setFiles(photo);
       await p.waitForSelector("#preview:visible");
+      assert.equal(await p.inputValue("#model"),profile.automatic_edit_model);
+      await p.selectOption("#model","qwen-image-2.1-turbo");
       await p.click("#clear");assert(await p.isHidden("#file"));assert(!await p.isVisible("#preview"));
+      assert.equal(await p.inputValue("#model"),"z-image-turbo");
       assert(await paste(photo.name,photo.mimeType,photo.buffer.toString("base64")));await p.waitForSelector("#preview:visible");
+      assert.equal(await p.inputValue("#model"),"qwen-image-2.1-turbo");
+      await p.selectOption("#model",profile.automatic_edit_model);
       await p.selectOption("#resolution","720x1280");
       assert(!await p.isChecked("#keepFace")&&!await p.isChecked("#keepPose"));
       await p.check("#keepPose");assert(await p.isHidden("#markFace"));
@@ -245,6 +252,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
      window.copied=[];
      Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>window.copied.push(text)}});
     });
+    await copies.nth(1).locator("..").hover();
     await copies.nth(1).click();
     assert.equal(await copies.nth(1).getAttribute("data-state"),"done");
     const copied=await p.evaluate(()=>window.copied[0]);
@@ -257,9 +265,11 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
       window.copied.push(input.value.slice(input.selectionStart,input.selectionEnd));return true;
      };
     });
+    await copies.first().locator("..").hover();
     await copies.first().click();
+    await copies.last().locator("..").hover();
     await copies.last().click();
-    assert.deepEqual(await p.evaluate(()=>window.copied.slice(1)),["測試","圖片已經生成好了，點選縮圖就能查看原圖。"]);
+    assert.deepEqual(await p.evaluate(()=>window.copied.slice(1)),["測試",width===375?"未偵測到明顯改色。請指定要改色的部位，並試用指令編輯模型。":"圖片已經生成好了，點選縮圖就能查看原圖。"]);
     assert.equal(await p.locator(".copySource").count(),0);
     assert.equal(await p.locator("article.user>b").first().evaluate(el=>getComputedStyle(el).textAlign),"right");
     assert.notEqual(await p.locator("article.assistant>b").first().evaluate(el=>getComputedStyle(el).textAlign),"right");
@@ -294,6 +304,7 @@ const assert=require("node:assert/strict"),fs=require("node:fs");
     await p.waitForSelector(".thumbnail img");
     assert(!images.includes("image"));
     assert(!(await p.innerText("#messages")).includes("--seed"));
+    assert.equal((await p.innerText("#messages")).includes("未偵測到明顯改色"),width===375);
     await p.click(".thumbnail");await p.waitForSelector("#viewer #full");
     assert.equal(images.at(-1),"image");await p.click("#closeImage");
     if(width<720)await p.click("#menu");

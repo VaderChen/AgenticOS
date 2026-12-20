@@ -10,6 +10,12 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 **[下載安裝 ISO](#選擇安裝媒體)** · [快速安裝](#快速安裝) · [線上更新](#線上更新) · [桌面與應用程式](https://vaderchen.github.io/AgenticOS/desktop.html) · [Apple App](#apple-app) · [技術手冊](TECHNICAL.md)
 
+## OTA 0.26.1220 build 0808 · 全民打麻將與本機通訊錄
+
+在「應用程式」開啟《全民打麻將》，可自由選擇牌友與難度，或在故事模式《八盞燈》挑戰八位牌友。台灣十六張規則包含花牌、補花與算臺。初次上桌可開啟教學，查看建議出牌與原因。
+
+「聯絡人」支援以姓名、公司、電話或電子郵件搜尋。合併重複資料前可先比對欄位，按「寫郵件」會開啟草稿。
+
 ## OTA 0.26.1217 build 1747 · 上網搜尋與檔案下載
 
 試著說「找出 Python 官方教學，附上來源」。助理會先查 Google，沒有可用結果時改查 Yahoo! JAPAN，並標明來源。搜尋時請避免輸入私人資料。搜尋語言跟隨系統設定，輸入英文關鍵字也會沿用目前語言。
@@ -119,7 +125,10 @@ agenticos --local-tool local_image_generate '{"request":"{\"prompt\":\"改成綠
 
 ## 桌面操作（開發版）
 
+- 在「生產力」開啟 [預算執行分析](apps/budget/README.md)，貼上試算表明細，查看含承諾未付金額的可用餘額與各項超支合計。
+- 在「開發」開啟 [Agent 流程工作台](apps/flow-studio/README.md)，用同一份範本反覆比對表格、對帳或統計模型用量，逐步查看耗時與結果大小。命令列可用 `agenticos --local-tool --calculate-flow --template flow.json` 從標準輸入讀取資料，MCP 工具為 `desktop.calculate_flow`。
 - 活動監視器在「這台裝置」顯示負載最高的兩張顯卡。圖例分別標示卡名及使用率，缺少樣本時曲線會中斷。
+- 「程序列表」可按[記憶體增減](apps/local-tools/README.md#查看程序的記憶體增減)排序，快速找出兩次取樣間常駐記憶體增加或減少的程序。終端機執行 `agenticos-monitor processes --memory-change`，本機 Agent 可用 `top_memory_changes`。
 - 倉頡、注音與智慧注音可用上下鍵逐字選擇，Page Up 和 Page Down 翻頁。組字期間用左右鍵、Home 或 End 移動組字游標。日文與韓文依轉換單元移動。
 - 「清單核對」可貼上兩份試算表並依欄位核對數量與重複項目。命令列可用 `agenticos --compare-lists --files A.tsv B.tsv`，MCP 工具為 `compare_lists`。
 
@@ -130,6 +139,7 @@ agenticos --local-tool local_image_generate '{"request":"{\"prompt\":\"改成綠
 | 範本 | 用途 |
 | --- | --- |
 | `device-load` | Linux 本機 CPU、RAM 及多張 GPU 快照 |
+| `memory-changes` | [記憶體增減與壓力](apps/agent-workflows/README.md#記憶體增減與壓力)，同時查看程序增減排行、整機可用容量與記憶體停等 |
 | `gpu-load` | Linux 多卡短時取樣、型號與顯存 |
 | `process-gpu-load` | 比對 Linux 指定 PID 的 GPU 引擎活動與整卡負載，需要 `process_gpu` 及 `gpu_activity` |
 | `attendance-review` | 依班次開始日統計連續出勤，核對自訂最低班間休息時間 |
@@ -143,6 +153,7 @@ agenticos --local-tool local_image_generate '{"request":"{\"prompt\":\"改成綠
 
 ```sh
 agenticos --local-tool --prompts
+agenticos --local-tool --find-prompts 日誌 --allow log_query
 agenticos --local-tool --prompt schedule-review '{"expression":"0 9 * * MON-FRI","after":"2026-12-16T08:00"}'
 ```
 

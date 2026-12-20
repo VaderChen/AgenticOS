@@ -15,7 +15,7 @@ export const home = {
       ['開源，自己動手改','想換桌面配色，或替常用 App 加個功能？原始碼就在 GitHub，下載後就能動手改。']
     ],
     get:'下載 AgenticOS',devices:['Intel 或 AMD 電腦','ARM64 虛擬機器'],
-    extra:'OTA 0.26.1217 build 1747 · 上網搜尋與檔案下載 · ISO 0.26.1216 build 1741 · 雲端 Agent、終端機與 Office · 開發版 App 支援 iPadOS 17 以上及 macOS 14 以上的 Apple 晶片 Mac，需用 Xcode 建置。',apple:'Mac 與 iPad',back:'回到頁首'
+    extra:'OTA 0.26.1220 build 0808 · 全民打麻將與本機通訊錄 · ISO 0.26.1216 build 1741 · 雲端 Agent、終端機與 Office · 開發版 App 支援 iPadOS 17 以上及 macOS 14 以上的 Apple 晶片 Mac，需用 Xcode 建置。',apple:'Mac 與 iPad',back:'回到頁首'
   },
   en: {
     license:'MIT License',sourceTitle:'Public source code, yours to modify',sourceText:'Change desktop colors, add app features and build a version that works for you.',sourceLink:'View source',
@@ -33,7 +33,7 @@ export const home = {
       ['Open source, yours to change','Want a different desktop color or a new feature in a favorite app? Download the source from GitHub and make it your own.']
     ],
     get:'Download AgenticOS',devices:['Intel or AMD PC','ARM64 virtual machine'],
-    extra:'OTA 0.26.1217 build 1747 · Web search and downloads · ISO 0.26.1216 build 1741 · Desktop agents, Terminal and Office · Build the prototype app with Xcode for iPadOS 17 or later, or for a Mac with Apple silicon running macOS 14 or later.',apple:'Mac and iPad',back:'Back to top'
+    extra:'OTA 0.26.1220 build 0808 · Taiwanese Mahjong and Contacts · ISO 0.26.1216 build 1741 · Desktop agents, Terminal and Office · Build the prototype app with Xcode for iPadOS 17 or later, or for a Mac with Apple silicon running macOS 14 or later.',apple:'Mac and iPad',back:'Back to top'
   },
   ja: {
     license:'MIT ライセンス',sourceTitle:'ソースコードを公開。自分で改造できます',sourceText:'デスクトップの配色からアプリの機能まで、使い方に合わせて変更できます。',sourceLink:'ソースコードを見る',
@@ -51,7 +51,7 @@ export const home = {
       ['オープンソースで自由に変更','GitHub からソースコードをダウンロードして、デスクトップの配色を変えたり、よく使うアプリに機能を追加したりできます。']
     ],
     get:'AgenticOS をダウンロード',devices:['Intel または AMD 搭載のパソコン','ARM64 仮想マシン'],
-    extra:'OTA 0.26.1217 build 1747 · ウェブ検索とファイルのダウンロード · ISO 0.26.1216 build 1741 · デスクトップ Agent、ターミナルと Office · 開発版アプリは iPadOS 17 以降と macOS 14 以降の Apple シリコン搭載 Mac に対応しています。Xcode でビルドしてください。',apple:'Mac と iPad',back:'ページ上部へ'
+    extra:'OTA 0.26.1220 build 0808 · 台湾麻雀と連絡先 · ISO 0.26.1216 build 1741 · デスクトップ Agent、ターミナルと Office · 開発版アプリは iPadOS 17 以降と macOS 14 以降の Apple シリコン搭載 Mac に対応しています。Xcode でビルドしてください。',apple:'Mac と iPad',back:'ページ上部へ'
   },
   ko: {
     license:'MIT 라이선스',sourceTitle:'공개된 소스 코드를 직접 수정하세요',sourceText:'데스크톱 색상부터 앱 기능까지 원하는 대로 바꿀 수 있습니다.',sourceLink:'소스 코드 보기',
@@ -69,6 +69,6 @@ export const home = {
       ['직접 바꾸는 오픈 소스','GitHub에서 소스 코드를 내려받아 데스크톱 색상을 바꾸거나 즐겨 쓰는 앱에 원하는 기능을 추가해 보세요.']
     ],
     get:'AgenticOS 다운로드',devices:['Intel 또는 AMD PC','ARM64 가상 머신'],
-    extra:'OTA 0.26.1217 build 1747 · 웹 검색과 파일 다운로드 · ISO 0.26.1216 build 1741 · 데스크톱 Agent, 터미널 및 Office · 개발용 앱은 iPadOS 17 이상과 macOS 14 이상을 실행하는 Apple Silicon 탑재 Mac을 지원합니다. Xcode로 빌드해야 합니다.',apple:'Mac 및 iPad',back:'맨 위로'
+    extra:'OTA 0.26.1220 build 0808 · 대만 마작과 연락처 · ISO 0.26.1216 build 1741 · 데스크톱 Agent, 터미널 및 Office · 개발용 앱은 iPadOS 17 이상과 macOS 14 이상을 실행하는 Apple Silicon 탑재 Mac을 지원합니다. Xcode로 빌드해야 합니다.',apple:'Mac 및 iPad',back:'맨 위로'
   }
 };

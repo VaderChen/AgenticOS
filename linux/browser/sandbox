@@ -269,7 +269,9 @@ if [ "$mode" = chrome ]; then
     if [ "${AGENTICOS_CHROME_OPEN_FD:-}" = 5 ] && [ -e /proc/self/fd/5 ]; then
         mkdir "$runtime/commands"
         mkfifo "$runtime/commands/open"
-        cat <&5 5<&- 6<&- 7<&- 8<&- > "$runtime/commands/open" & commands=$!
+        # 部分 cat 會以 sendfile 從 socket 轉入 FIFO，等下一個網址時仍持有
+        # 管線鎖，導致瀏覽器無法讀完首行。用獨立的 read/write 轉送短訊息。
+        dd bs=4096 <&5 5<&- 6<&- 7<&- 8<&- > "$runtime/commands/open" & commands=$!
         mkfifo "$runtime/commands/mailto"
         # 反向使用同一條連線，隔離內的程序只能寫入命名管道。
         (exec 3<>"$runtime/commands/mailto"; exec cat <&3 >&5 3<&- 5<&- 6<&- 7<&- 8<&-) & mail_relay=$!

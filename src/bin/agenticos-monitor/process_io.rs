@@ -196,8 +196,17 @@ impl Metric {
     }
 }
 
+// 只累加同一組可比較的程序。排行有十筆上限，不能用前十名推算全體。
+#[derive(Default, Serialize)]
+struct Rates {
+    unit: &'static str,
+    read: f64,
+    write: f64,
+}
+
 #[derive(Serialize)]
 struct Report {
+    compared_rates: Rates,
     sort_by: Metric,
     first_scan: Coverage,
     second_scan: Coverage,
@@ -214,6 +223,7 @@ fn sample(root: &Path, sort_by: Metric, between_samples: impl FnOnce()) -> Resul
     between_samples();
     let mut compared_processes = 0;
     let mut active_processes = 0;
+    let mut compared_rates = Rates { unit: sort_by.unit(), ..Rates::default() };
     let mut processes: Vec<Row> = Vec::with_capacity(11);
     let second_scan = scan(root, |pid, name, now| {
         let Some(old) = first.get(&pid).filter(|old| old.start == now.start) else {
@@ -279,7 +289,10 @@ fn sample(root: &Path, sort_by: Metric, between_samples: impl FnOnce()) -> Resul
             calls,
             logical,
         };
-        let rate = row.rates()[sort_by.column()];
+        let rates = row.rates();
+        compared_rates.read += rates[0];
+        compared_rates.write += rates[1];
+        let rate = rates[sort_by.column()];
         if rate == 0. {
             return;
         }
@@ -295,6 +308,7 @@ fn sample(root: &Path, sort_by: Metric, between_samples: impl FnOnce()) -> Resul
         }
     })?;
     Ok(Report {
+        compared_rates,
         sort_by,
         first_scan,
         second_scan,
@@ -354,6 +368,8 @@ pub(super) fn print(args: &[String]) -> Result<()> {
             report.second_scan.unavailable_or_exited
         );
         let unit = metric.unit();
+        println!("可比對程序速率合計（含榜外）　讀取 {:.1} {unit}　寫入 {:.1} {unit}",
+                 report.compared_rates.read, report.compared_rates.write);
         println!("PID\t讀取 {unit}\t寫入 {unit}\t合計 {unit}\t程序");
         for row in report.processes {
             let [r, w, t] = row.rates();
@@ -464,6 +480,9 @@ mod tests {
             }
         })?;
         assert_eq!(report.compared_processes, 1);
+        assert_eq!(report.compared_rates.unit, "calls/s");
+        assert_eq!(report.compared_rates.read, report.processes[0].rates()[0]);
+        assert_eq!(report.compared_rates.write, report.processes[0].rates()[1]);
         let row = &report.processes[0];
         assert_eq!(row.pid, 1);
         assert_eq!(row.total_bytes_per_sec, 0.);
@@ -559,6 +578,9 @@ mod tests {
         assert_eq!(rows.second_scan.unavailable_or_exited, 1);
         assert_eq!((rows.compared_processes, rows.active_processes), (14, 12));
         assert_eq!(rows.processes.len(), 10);
+        assert_eq!(rows.compared_rates.unit, "B/s");
+        assert!(rows.compared_rates.read > rows.processes.iter().map(|r| r.read_bytes_per_sec).sum::<f64>());
+        assert!(rows.compared_rates.write > rows.processes.iter().map(|r| r.write_bytes_per_sec).sum::<f64>());
         assert!(
             rows.processes
                 .windows(2)

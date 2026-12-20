@@ -14,6 +14,35 @@
 enum { BATTERY_NAME_BYTES = 256, ESTIMATE_BYTES = 32, ESTIMATE_REFRESH_MS = 12000,
        ESTIMATE_TIMEOUT_MS = 3000 };
 static char current_battery[BATTERY_NAME_BYTES], flow;
+static int host_level = -1;
+static const char *host_state;
+
+/* 主機桌面沿用原有控制通道。只接受單一狀態與十進位百分比。 */
+bool linux_battery_host(const char *message) {
+  if (!strcmp(message,"unavailable")) {
+    host_level = -1;
+    host_state = NULL;
+    return true;
+  }
+  const char *state;
+  switch (*message) {
+    case 'C': state = "Charging"; break;
+    case 'F': state = "Full"; break;
+    case 'D': state = "Discharging"; break;
+    case 'U': state = "Unknown"; break;
+    default: return false;
+  }
+  if (message[1] != ':' || !message[2]) return false;
+  int level = 0;
+  for (const char *p = message+2; *p; ++p) {
+    if (p-message >= 5 || *p < '0' || *p > '9') return false;
+    level = level*10 + (*p-'0');
+    if (level > 100) return false;
+  }
+  host_state = state;
+  host_level = level;
+  return true;
+}
 
 static bool attribute(int dir, const char *name, char *out, size_t cap) {
   int fd = openat(dir, name, O_RDONLY | O_CLOEXEC);
@@ -51,6 +80,11 @@ void linux_battery_sample(uint64_t now, char *level, size_t cap, char *status, s
   *level = 0;
   if (status) *status = 0;
   select_estimate("",NULL);
+  if (host_level >= 0) {
+    snprintf(level,cap,"%d",host_level);
+    if (status) snprintf(status,status_cap,"%s",host_state);
+    return;
+  }
   if (battery >= 0) {
     if (now < rescan_at && charge_level(battery,level,cap)) {
       if (status && attribute(battery,"status",status,status_cap)) select_estimate(cached_name,status);

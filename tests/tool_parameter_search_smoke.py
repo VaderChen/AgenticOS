@@ -39,6 +39,29 @@ for q in ["param:*", "param:*=", "param:*=Sort cli.json_tools", "param:*=sor cli
 assert search("param:*=true param:*=32 param:base cli.calculate_integer") == (["calculate_integer"], None)
 assert search("param:base=true cli.calculate_integer") == ([], None)
 
+# inputs: 允許多帶欄位，依各工具宣告取子集合，絕不擴充實際呼叫的參數。
+pool = "cli:inputs:text,pointer,mode=sort app:development.json"
+eligible = ["json_tools", "json_pointer", "json_keys"]
+assert search(pool, 16) == (eligible, None), search(pool, 16)
+assert search(pool, 1) == (eligible[:1], 1)
+assert search(pool, 2, 1) == (eligible[1:], None)
+assert search(pool + " param:pointer") == (eligible[1:], None)
+assert search(pool + " exclude:json_keys") == (eligible[:2], None)
+assert search("ＣＬＩ：ＩＮＰＵＴＳ：ｍｏｄｅ＝ｓｏｒｔ，ｔｅｘｔ　ａｐｐ：development.json") == (eligible[:1], None)
+assert search("inputs:text,mode=Sort,pointer app:development.json") == (eligible[1:], None)
+assert search("inputs:text,mode,extra args:text,mode=sort cli.json_tools") == (eligible[:1], None)
+assert search("inputs:text,mode=sort first:cli.json_tools|cli.json_keys|cli.text_stats") == (["json_tools","text_stats"], None)
+assert search("inputs:text,mode=sort cli.current_identity") == ([],None)
+assert search("inputs:text=anything,mode=sort cli.json_tools") == ([],None)
+assert search("inputs:text,extra cli.json_tools") == ([],None)
+for bad in ["", "()", "text,,mode", "text,mode=", "text,text,mode", "text,mode,*=sort",
+            "text,mode inputs:text,mode", "text,mode," + ",".join("x"+str(n) for n in range(63))]:
+    assert search("inputs:" + bad + " cli.json_tools") == ([], None), bad
+local = subprocess.check_output([binary, "--local-tool", "desktop.list_tools",
+    json.dumps({"query":"brief:"+pool, "offset":"0"})], timeout=15)
+assert json.loads(local)["mcp_names"] == eligible
+assert json.loads(local)["params"] == [["mode","text"],["pointer","text"],["pointer","text"]]
+
 # args: 要求完整欄位集合，名稱不受順序影響，列舉值仍區分大小寫。
 for q in ["args:text,mode=sort cli.json_tools", "cli:ARGS:mode,text param:*=sort app:development.json",
           "param:mode=sort args:text,mode cli.json_tools", "args:mode,text JSON 鍵名排序"]:
@@ -80,6 +103,9 @@ messages.append(dict(id=7, method="tools/call", params=dict(name="agenticos.sear
 for i, query in enumerate(["args:text,pointer", "args:mode=sort,text", "args:text", "args:()"], 8):
     messages.append(dict(id=i, method="tools/call", params=dict(name="agenticos.search",
                          arguments=dict(query=query))))
+for i in range(2):
+    messages.append(dict(id=12+i, method="tools/call", params=dict(name="agenticos.search",
+                         arguments=dict(query="ids:"+pool, offset=i))))
 wire = "".join(json.dumps(dict(jsonrpc="2.0", **msg)) + "\n" for msg in messages)
 output = subprocess.check_output([binary, "--mcp", "--defer-tools", "--page-size", "1",
                                   "--allow", "json_keys,json_pointer,json_tools,data_checksums,data_codec",
@@ -95,5 +121,7 @@ assert [tool["name"] for tool in results[8]["tools"]] == ["json_keys"]
 assert results[8]["next_offset"] is None
 assert [tool["name"] for tool in results[9]["tools"]] == ["json_tools"]
 assert results[10]["tools"] == results[11]["tools"] == []
+assert results[12]["tools"] == ["cli.json_tools"] and results[12]["next_offset"] == 1
+assert results[13]["tools"] == ["cli.json_keys"] and results[13]["next_offset"] is None
 assert list(json.loads(results[6]["text"])) == ["a", "b"]
-print("完整參數比對、參數與選項、四語別名、分頁、MCP 權限及排序呼叫通過")
+print("可用欄位子集合、完整參數比對、參數與選項、四語別名、分頁、MCP 權限及排序呼叫通過")

@@ -154,3 +154,36 @@ kernel void desktop_snapshot(device const uint *source [[buffer(0)]],
         }
     }
 }
+
+// 每條執行緒載入四個預乘像素。主機為最後一組保留完整 16 位元組。
+// 每八條執行緒共用一個差異遮罩，無效通道仍參與歸約並回報零。
+kernel void web_snapshot_changes(device uint4 *pixels [[buffer(0)]],
+                                 const device uint4 *previous [[buffer(1)]],
+                                 device uint *changes [[buffer(2)]],
+                                 constant uint2 &params [[buffer(3)]],
+                                 uint i [[thread_position_in_grid]],
+                                 uint lane [[thread_index_in_simdgroup]]) {
+    const uint base = i * 4;
+    uint mark = 0;
+    if (base < params.x) {
+        const uint4 prior = previous[i];
+        uint4 p = pixels[i];
+        // 不透明 BGRA 已是目的格式。即使省下寫回，仍須和上一張比對。
+        if (!params.y || any(p < 0xff000000u)) {
+            for (uint j = 0; j < 4; ++j) {
+                uchar4 c = as_type<uchar4>(p[j]);
+                if (!params.y) c = c.zyxw;
+                p[j] = as_type<uint>(addsat(c, uchar4(255 - c.w)));
+            }
+            pixels[i] = p;
+        }
+        for (uint j = 0; j < 4; ++j) {
+            if (base + j < params.x && p[j] != prior[j]) mark |= 1u << j;
+        }
+    }
+    mark <<= (lane & 7u) * 4;
+    mark |= simd_shuffle_xor(mark, 1);
+    mark |= simd_shuffle_xor(mark, 2);
+    mark |= simd_shuffle_xor(mark, 4);
+    if (!(lane & 7u) && base < params.x) changes[base / 32] = mark;
+}

@@ -5,6 +5,7 @@ struct ProviderSettings: Sendable {
     let baseURL: String
     let model: String
     let apiKey: String
+    var stream = false
 
     func endpoint() throws -> URL {
         guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -19,6 +20,88 @@ struct ProviderSettings: Sendable {
             throw ProviderError.settings
         }
         return base.appending(path: "responses")
+    }
+}
+
+// 只在收到事件分隔空行後解碼，網路分段可以落在 UTF-8 字元或 CRLF 之間。
+private struct ResponseEvents {
+    private var line = [UInt8]()
+    private var data = Data()
+    private var afterCR = false
+    private var first = true
+
+    mutating func consume(_ byte: UInt8) throws -> [String: Any]? {
+        if afterCR {
+            afterCR = false
+            if byte == 10 { return nil }
+        }
+        if byte != 10 && byte != 13 {
+            line.append(byte)
+            return nil
+        }
+        afterCR = byte == 13
+        defer { line.removeAll(keepingCapacity: true) }
+        if first {
+            first = false
+            if line.starts(with: [0xef, 0xbb, 0xbf]) { line.removeFirst(3) }
+        }
+        if !line.isEmpty {
+            guard line.starts(with: "data:".utf8) else { return nil }
+            if !data.isEmpty { data.append(10) }
+            let value = line.dropFirst(5)
+            data.append(contentsOf: value.dropFirst(value.first == 32 ? 1 : 0))
+            return nil
+        }
+        guard !data.isEmpty else { return nil }
+        defer { data.removeAll(keepingCapacity: true) }
+        if data.elementsEqual("[DONE]".utf8) { throw ProviderError.unfinishedResponse }
+        guard let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw ProviderError.invalidResponse
+        }
+        return event
+    }
+}
+
+// 工具串流只用於核對。即使收到參數結束事件，也必須等整輪完成才允許執行。
+private struct ResponseToolHint: Hashable {
+    let index: Int?
+    let itemID, callID, name: String?
+    let arguments: Data?
+
+    init(_ event: [String: Any], item: [String: Any]) throws {
+        index = event["output_index"] as? Int
+        if let raw = event["output_index"] {
+            guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let index, index >= 0 else { throw ProviderError.invalidResponse }
+        }
+        itemID = (item["id"] ?? event["item_id"]) as? String
+        callID = (item["call_id"] ?? event["call_id"]) as? String
+        name = (item["name"] ?? event["name"]) as? String
+        let done = (event["type"] as? String)?.hasSuffix(".done") == true
+        if done, let raw = item["arguments"] ?? event["arguments"] {
+            guard let value = raw as? String else { throw ProviderError.invalidResponse }
+            arguments = Data(value.utf8)
+        } else {
+            arguments = nil
+        }
+        if done, let status = item["status"], status as? String != "completed" {
+            throw ProviderError.unfinishedResponse
+        }
+        guard index != nil || itemID?.isEmpty == false || callID?.isEmpty == false else {
+            throw ProviderError.invalidResponse
+        }
+    }
+
+    func confirmed(by output: [[String: Any]]) -> Bool {
+        func matches(_ item: [String: Any]) -> Bool {
+            item["type"] as? String == "function_call" &&
+                (itemID == nil || itemID == item["id"] as? String) &&
+                (callID == nil || callID == item["call_id"] as? String) &&
+                (name == nil || name == item["name"] as? String) &&
+                (arguments == nil || arguments == (item["arguments"] as? String).map { Data($0.utf8) })
+        }
+        if let index { return output.indices.contains(index) && matches(output[index]) }
+        return output.contains(where: matches)
     }
 }
 
@@ -50,6 +133,20 @@ private final class RejectRedirect: NSObject, URLSessionTaskDelegate {
     }
 }
 
+// 工具回覆和主機在通訊失敗時提供給模型的文字分開計算。
+private struct ToolOutput: Sendable {
+    let text: String
+    let failed: Bool
+
+    init(_ text: String) {
+        self.text = text
+        let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        let flag = object?["isError"] as? NSNumber
+        failed = flag.map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } == true ||
+            object?["error"].map { !($0 is NSNull) } == true
+    }
+}
+
 // 每個桌面環境各自持有一條請求佇列，回覆只能交付給相同識別碼的呼叫。
 @MainActor
 final class GuestAgentTools {
@@ -57,6 +154,9 @@ final class GuestAgentTools {
     static let workspacePermission = "agentBackgroundDesktop"
     nonisolated static let openBackground = "desktop_open_background"
     nonisolated static let openGroup = "desktop_open_group"
+    nonisolated static func changesState(_ name: String) -> Bool {
+        name == AppleDisplayTools.write || name == openBackground || name == openGroup
+    }
     private static let legacyWorkspaceNames: Set<String> = ["desktop_workspaces", openBackground]
     private static let workspaceNames = legacyWorkspaceNames.union([openGroup])
     private var advertisedWorkspaceNames = Set<String>()
@@ -121,7 +221,7 @@ final class GuestAgentTools {
         waiting.removeValue(forKey: id)?.resume(returning: nil)
     }
 
-    private func exchange(_ payload: String) async -> String? {
+    private func exchange(_ payload: String, accepted: (() -> Void)? = nil) async -> String? {
         guard !closed, !Task.isCancelled, waiting.count < 4 else { return nil }
         let id = UUID().uuidString
         let message = id + "\t" + payload
@@ -135,6 +235,7 @@ final class GuestAgentTools {
             await withCheckedContinuation { continuation in
                 waiting[id] = continuation
                 if Task.isCancelled || !send(message) { finish(id) }
+                else { accepted?() }
             }
         } onCancel: {
             Task { @MainActor [weak self] in self?.finish(id) }
@@ -185,29 +286,38 @@ final class GuestAgentTools {
     }
 
     func call(_ name: String, arguments: String) async -> String? {
+        await dispatch(name, arguments: arguments, observe: nil)?.text
+    }
+
+    fileprivate func dispatch(_ name: String, arguments: String, observe: ToolObserver?) async -> ToolOutput? {
         guard !closed, !Task.isCancelled, !name.contains("\t") else { return nil }
+        let write = Self.changesState(name)
+        func reply(_ text: String) -> ToolOutput {
+            let output = ToolOutput(text)
+            observe?(.replied(write: write, failed: output.failed))
+            return output
+        }
         if name == AppleDisplayTools.read || name == AppleDisplayTools.write {
             guard let display, arguments.utf8.count <= 16384,
                   let args = try? JSONSerialization.jsonObject(with: Data(arguments.utf8)) as? [String: Any] else {
-                return #"{"error":"顯示工具參數無效"}"#
+                return ToolOutput(#"{"error":"顯示工具參數無效"}"#)
             }
-            var result = display.invoke(name, arguments: args, writable: display.allowsChanges)
-            if name == AppleDisplayTools.read, result["error"] == nil, let snapshot = frameStatistics?() {
-                result["framebuffer"] = snapshot
-            }
-            return AppleDisplayTools.encode(result)
+            observe?(.sent(write: write))
+            let result = display.invoke(name, arguments: args, writable: display.allowsChanges,
+                                        frameStatistics: frameStatistics)
+            return reply(AppleDisplayTools.encode(result))
         }
-        if Self.workspaceNames.contains(name) {
-            guard workspaceAllowed, advertisedWorkspaceNames.contains(name) else {
-                return #"{"error":"尚未允許對話 Agent 使用背景桌面。"}"#
-            }
-            let result = await exchange("workspace\t" + name + "\t" + arguments)
-            if result == nil && (name == Self.openBackground || name == Self.openGroup) {
-                return #"{"error":"啟動結果未確認，請先查詢 desktop_workspaces，勿直接重送。"}"#
-            }
-            return result
+        let workspace = Self.workspaceNames.contains(name)
+        if workspace && !(workspaceAllowed && advertisedWorkspaceNames.contains(name)) {
+            return ToolOutput(#"{"error":"尚未允許對話 Agent 使用背景桌面。"}"#)
         }
-        return await exchange(name + "\t" + arguments)
+        let payload = (workspace ? "workspace\t" : "") + name + "\t" + arguments
+        let result = await exchange(payload) { observe?(.sent(write: write)) }
+        if let result { return reply(result) }
+        if workspace && write {
+            return ToolOutput(#"{"error":"啟動結果未確認，請先查詢 desktop_workspaces，勿直接重送。"}"#)
+        }
+        return nil
     }
 }
 
@@ -256,8 +366,11 @@ struct ResponsesClient {
     }
 
     func answer(prompt: String, history: [TranscriptEntry], settings: ProviderSettings,
+                onPreview: (@MainActor @Sendable (String) -> Void)? = nil,
                 linuxTool: URL? = nil, guest: GuestAgentTools? = nil,
-                onTool: (@MainActor @Sendable (String) -> Void)? = nil) async throws -> [TranscriptEntry] {
+                onActivity: (@MainActor @Sendable (ToolActivity) -> Void)? = nil,
+                onTool: (@MainActor @Sendable (String) -> Void)? = nil,
+                observe: ToolObserver? = nil) async throws -> [TranscriptEntry] {
         let endpoint = try settings.endpoint()
         var tools: [[String: Any]] = [[
                 "type": "function",
@@ -285,23 +398,25 @@ struct ResponsesClient {
         let offeredNames = Set(tools.compactMap { $0["name"] as? String })
         var input: [[String: Any]] = history.compactMap { entry in
             guard entry.kind != .tool else { return nil }
-            return ["role": entry.kind.rawValue, "content": entry.text]
+            return ["type": "message", "role": entry.kind.rawValue, "content": entry.text]
         }
-        input.append(["role": "user", "content": prompt])
+        input.append(["type": "message", "role": "user", "content": prompt])
         var entries = [TranscriptEntry(kind: .user, text: prompt)]
+        var usage = [ModelRound]()
         var ids = Set<String>()
         for round in 0...4 {
             try Task.checkCancellation()
             let baseline = cpuSample()
-            let output = try await request(endpoint, settings: settings, input: input, tools: tools)
+            let response = try await request(endpoint, settings: settings, input: input, tools: tools, onPreview: onPreview)
+            try Task.checkCancellation()
+            let output = response.output
+            usage.append(response.usage)
             let calls = output.filter { $0["type"] as? String == "function_call" }
             if calls.isEmpty {
-                let reply = output.compactMap { $0["content"] as? [[String: Any]] }.flatMap { $0 }
-                    .filter { $0["type"] as? String == "output_text" }
-                    .compactMap { $0["text"] as? String }.joined(separator: "\n")
+                let reply = Self.visibleParts(output).joined(separator: "\n")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !reply.isEmpty else { throw ProviderError.emptyResponse }
-                entries.append(TranscriptEntry(kind: .assistant, text: reply))
+                entries.append(TranscriptEntry(kind: .assistant, text: reply, usage: usage))
                 return entries
             }
             guard round < 4, calls.count <= 4 else { throw ProviderError.toolLimit }
@@ -309,16 +424,31 @@ struct ResponsesClient {
             let batch = try calls.map { call -> ToolCall in
                 guard let id = call["call_id"] as? String, !id.isEmpty, ids.insert(id).inserted,
                       let name = call["name"] as? String, offeredNames.contains(name),
-                      let arguments = call["arguments"] as? String else {
+                      let arguments = call["arguments"] as? String,
+                      (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) is [String: Any] else {
                     throw ProviderError.invalidResponse
                 }
-                return ToolCall(id: id, name: name, arguments: arguments)
+                return ToolCall(id: id, name: name, arguments: arguments, observe: observe)
             }
-            let replies = try await execute(batch, baseline: baseline, guest: guest, linuxTool: linuxTool, onTool: onTool)
+            if settings.stream { await onPreview?("") }
+            let plan = ToolPlan(batch)
+            await observe?(.planned(jobs: plan.jobs.count, coalesced: batch.count - plan.jobs.count))
+            let progress = await ToolProgress(plan: plan, onTool: onTool, onActivity: onActivity)
+            let replies: [ToolReply]
+            do {
+                let results = try await execute(plan.jobs, baseline: baseline, guest: guest, linuxTool: linuxTool, progress: progress)
+                replies = plan.slots.map { slot in
+                    let reply = results[slot.index]
+                    return slot.duplicate ? reply.reused : reply
+                }
+            } catch {
+                await progress.clear()
+                throw error
+            }
             input.append(contentsOf: output)
             for (call, result) in zip(batch, replies) {
-                entries.append(TranscriptEntry(kind: .tool, text: result, tool: call.name))
-                input.append(["type": "function_call_output", "call_id": call.id, "output": result])
+                entries.append(TranscriptEntry(kind: .tool, text: result.text, tool: call.name, run: result.run))
+                input.append(["type": "function_call_output", "call_id": call.id, "output": result.text])
             }
         }
         throw ProviderError.toolLimit
@@ -328,28 +458,94 @@ struct ResponsesClient {
         let id: String
         let name: String
         let arguments: String
-        var changesState: Bool {
-            name == AppleDisplayTools.write || name == GuestAgentTools.openBackground ||
-                name == GuestAgentTools.openGroup
+        let observe: ToolObserver?
+        var changesState: Bool { GuestAgentTools.changesState(name) }
+    }
+
+    // 進度與派送共用同一份去重結果。每個寫入會切斷兩側讀取的共用範圍。
+    private struct ToolPlan: Sendable {
+        var jobs: [ToolCall] = []
+        var slots: [(index: Int, duplicate: Bool)] = []
+
+        init(_ calls: [ToolCall]) {
+            var start = 0
+            for call in calls {
+                if !call.changesState, let index = jobs[start...].firstIndex(where: {
+                    $0.name == call.name && $0.arguments.utf8.elementsEqual(call.arguments.utf8)
+                }) {
+                    slots.append((index, true))
+                } else {
+                    slots.append((jobs.count, false))
+                    jobs.append(call)
+                    if call.changesState { start = jobs.count }
+                }
+            }
         }
+    }
+
+    // 以本輪已驗證的呼叫識別碼配對，讓同名但不同參數的工作能反序完成。
+    @MainActor private final class ToolProgress {
+        let onTool: (@MainActor @Sendable (String) -> Void)?
+        let onActivity: (@MainActor @Sendable (ToolActivity) -> Void)?
+        private var active: [ToolCall] = []
+        private var batch: ToolBatch
+
+        init(plan: ToolPlan, onTool: (@MainActor @Sendable (String) -> Void)?,
+             onActivity: (@MainActor @Sendable (ToolActivity) -> Void)?) {
+            batch = ToolBatch(total: plan.jobs.count, coalesced: plan.slots.count - plan.jobs.count)
+            self.onTool = onTool
+            self.onActivity = onActivity
+        }
+
+        func start(_ job: ToolCall) {
+            active.append(job)
+            onTool?(job.name)
+            publish()
+        }
+
+        func finish(_ job: ToolCall, _ reply: ToolReply) {
+            active.removeAll { $0.id == job.id }
+            batch.completed += 1
+            if case .executed(_, true) = reply.run { batch.failed += 1 }
+            publish()
+        }
+
+        private func publish() {
+            onActivity?(ToolActivity(names: active.map(\.name), batch: batch.completed < batch.total ? batch : nil))
+        }
+
+        func clear() {
+            active.removeAll()
+            onActivity?(ToolActivity(names: [], batch: nil))
+        }
+    }
+
+    private struct ToolReply: Sendable {
+        let text: String
+        let run: ToolRun
+
+        var reused: Self { Self(text: text, run: .reused) }
     }
 
     // 每次寫入都單獨派送。它前後的讀取分開去重，避免把變更前的狀態帶到下一段。
     private func execute(_ calls: [ToolCall], baseline: ToolCPUSample?, guest: GuestAgentTools?, linuxTool: URL?,
-                         onTool: (@MainActor @Sendable (String) -> Void)?) async throws -> [String] {
+                         progress: ToolProgress) async throws -> [ToolReply] {
         var pending = calls[...]
-        var replies: [String] = []
+        var replies: [ToolReply] = []
         replies.reserveCapacity(calls.count)
         while let first = pending.first {
             try Task.checkCancellation()
             if first.changesState {
-                await onTool?(first.name)
-                replies.append(try await invoke(first, guest: guest, linuxTool: linuxTool))
+                await progress.start(first)
+                try Task.checkCancellation()
+                let result = try await invoke(first, guest: guest, linuxTool: linuxTool)
+                replies.append(result)
+                await progress.finish(first, result)
                 pending.removeFirst()
             } else {
                 let reads = pending.prefix { !$0.changesState }
                 let results = try await executeReads(reads, baseline: baseline, guest: guest,
-                                                     linuxTool: linuxTool, onTool: onTool)
+                                                     linuxTool: linuxTool, progress: progress)
                 replies.append(contentsOf: results)
                 pending.removeFirst(reads.count)
             }
@@ -360,30 +556,23 @@ struct ResponsesClient {
 
     private func executeReads(_ calls: ArraySlice<ToolCall>, baseline: ToolCPUSample?,
                               guest: GuestAgentTools?, linuxTool: URL?,
-                              onTool: (@MainActor @Sendable (String) -> Void)?) async throws -> [String] {
-        var jobs: [ToolCall] = []
-        let positions = calls.map { call in
-            // 字數與雜湊會區分 Unicode 正規化前後的位元組。
-            if let existing = jobs.firstIndex(where: {
-                $0.name == call.name && $0.arguments.utf8.elementsEqual(call.arguments.utf8)
-            }) { return existing }
-            jobs.append(call)
-            return jobs.count - 1
-        }
+                              progress: ToolProgress) async throws -> [ToolReply] {
+        let jobs = Array(calls)
         if jobs.count == 1 {
             let job = jobs[0]
             try Task.checkCancellation()
-            await onTool?(job.name)
+            await progress.start(job)
             let result = try await invoke(job, guest: guest, linuxTool: linuxTool)
             try Task.checkCancellation()
-            return Array(repeating: result, count: calls.count)
+            await progress.finish(job, result)
+            return [result]
         }
-        return try await withThrowingTaskGroup(of: (Int, String)?.self) { group in
+        return try await withThrowingTaskGroup(of: (Int, ToolReply)?.self) { group in
             defer { group.cancelAll() }
             var previous = baseline
             var cpuLimit = 4
             var recheckPending = false
-            var results = Array(repeating: "", count: jobs.count)
+            var results = [Int: ToolReply]()
             var next = 0, running = 0
             repeat {
                 try Task.checkCancellation()
@@ -402,7 +591,7 @@ struct ResponsesClient {
                 while running < limit && next < jobs.count {
                     let index = next, job = jobs[index]
                     try Task.checkCancellation()
-                    await onTool?(job.name)
+                    await progress.start(job)
                     try Task.checkCancellation()
                     group.addTask {
                         let result = try await invoke(job, guest: guest, linuxTool: linuxTool)
@@ -425,26 +614,61 @@ struct ResponsesClient {
                     continue
                 }
                 results[index] = result
+                await progress.finish(jobs[index], result)
                 running -= 1
             } while running > 0 || next < jobs.count
             try Task.checkCancellation()
-            return positions.map { results[$0] }
+            return try jobs.indices.map { index in
+                guard let reply = results[index] else { throw ProviderError.invalidResponse }
+                return reply
+            }
         }
     }
 
-    private func invoke(_ job: ToolCall, guest: GuestAgentTools?, linuxTool: URL?) async throws -> String {
+    private func invoke(_ job: ToolCall, guest: GuestAgentTools?, linuxTool: URL?) async throws -> ToolReply {
+        let start = ContinuousClock.now
         try Task.checkCancellation()
+        let output: ToolOutput
         if job.name == LinuxTools.systemName {
             let installed = linuxTool.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
-            return try LinuxTools.invoke(name: job.name, arguments: job.arguments, executable: installed)
+            await job.observe?(.sent(write: false))
+            do {
+                output = ToolOutput(try LinuxTools.invoke(name: job.name, arguments: job.arguments, executable: installed))
+                await job.observe?(.replied(write: false, failed: output.failed))
+            } catch {
+                await job.observe?(.replied(write: false, failed: true))
+                throw error
+            }
+        } else {
+            let result = await guest?.dispatch(job.name, arguments: job.arguments, observe: job.observe)
+            try Task.checkCancellation()
+            output = result ?? ToolOutput(#"{"error":"本機工具未回覆，請確認環境或縮小輸入。"}"#)
         }
-        let result = await guest?.call(job.name, arguments: job.arguments)
-        try Task.checkCancellation()
-        return result ?? #"{"error":"本機工具未回覆，請確認環境或縮小輸入。"}"#
+        let elapsed = start.duration(to: .now).components
+        let ms = UInt32(clamping: elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+        return ToolReply(text: output.text, run: .executed(milliseconds: ms, failed: output.failed))
+    }
+
+    private static func visibleParts(_ output: [[String: Any]]) -> [String] {
+        output.filter { $0["type"] == nil || $0["type"] as? String == "message" }
+            .compactMap { $0["content"] as? [[String: Any]] }.flatMap { $0 }
+            .compactMap { part in
+                switch part["type"] as? String {
+                case "output_text": part["text"] as? String
+                case "refusal": part["refusal"] as? String
+                default: nil
+                }
+            }
+    }
+
+    private struct Completed {
+        let output: [[String: Any]]
+        let usage: ModelRound
     }
 
     private func request(_ endpoint: URL, settings: ProviderSettings,
-                         input: [[String: Any]], tools: [[String: Any]]) async throws -> [[String: Any]] {
+                         input: [[String: Any]], tools: [[String: Any]],
+                         onPreview: (@MainActor @Sendable (String) -> Void)?) async throws -> Completed {
         var request = URLRequest(url: endpoint, timeoutInterval: 120)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -457,15 +681,99 @@ struct ResponsesClient {
             "tool_choice": "auto",
             "max_output_tokens": 512,
             "include": ["reasoning.encrypted_content"],
-            "stream": false,
+            "stream": settings.stream,
             "store": false
         ])
+        if settings.stream {
+            request.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
+            return try await stream(request, onPreview: onPreview)
+        }
         let (data, response) = try await session.data(for: request)
+        try check(response)
+        return try completed(JSONSerialization.jsonObject(with: data))
+    }
+
+    private func check(_ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse else { throw ProviderError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else { throw ProviderError.http(http.statusCode) }
-        guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let output = body["output"] as? [[String: Any]] else { throw ProviderError.invalidResponse }
-        guard (body["status"] as? String ?? "completed") == "completed" else { throw ProviderError.unfinishedResponse }
-        return output
+    }
+
+    private func completed(_ value: Any?) throws -> Completed {
+        guard let body = value as? [String: Any] else { throw ProviderError.invalidResponse }
+        guard body["status"] == nil || body["status"] as? String == "completed",
+              body["error"] == nil || body["error"] is NSNull else { throw ProviderError.unfinishedResponse }
+        guard let output = body["output"] as? [[String: Any]] else { throw ProviderError.invalidResponse }
+        for item in output where ["function_call", "message"].contains(item["type"] as? String ?? "") {
+            guard item["status"] == nil || item["status"] as? String == "completed" else {
+                throw ProviderError.unfinishedResponse
+            }
+        }
+        return Completed(output: output, usage: ModelRound(usage: body["usage"]))
+    }
+
+    private func stream(_ request: URLRequest, onPreview: (@MainActor @Sendable (String) -> Void)?) async throws -> Completed {
+        let (bytes, response) = try await session.bytes(for: request)
+        let task = bytes.task
+        defer { task.cancel() }
+        try check(response)
+        let events = response.mimeType?.lowercased() == "text/event-stream"
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await receive(bytes, events: events, onPreview: onPreview)
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func receive(_ bytes: URLSession.AsyncBytes, events: Bool,
+                         onPreview: (@MainActor @Sendable (String) -> Void)?) async throws -> Completed {
+        var parser = ResponseEvents()
+        var json = Data()
+        var hints = Set<ResponseToolHint>()
+        var draft = ""
+        var nextPreview = ContinuousClock.now
+        var remaining = 8 * 1024 * 1024
+        for try await byte in bytes {
+            guard remaining > 0 else { throw ProviderError.invalidResponse }
+            remaining -= 1
+            if !events { json.append(byte); continue }
+            guard let event = try parser.consume(byte) else { continue }
+            try Task.checkCancellation()
+            guard let type = event["type"] as? String else { throw ProviderError.invalidResponse }
+            switch type {
+            case "response.output_text.delta", "response.refusal.delta":
+                guard let delta = event["delta"] as? String else { throw ProviderError.invalidResponse }
+                guard !delta.isEmpty else { continue }
+                draft += delta
+                if let onPreview, ContinuousClock.now >= nextPreview {
+                    await onPreview(draft)
+                    nextPreview = .now.advanced(by: .milliseconds(80))
+                }
+            case "response.output_item.added", "response.output_item.done",
+                 "response.function_call_arguments.delta", "response.function_call_arguments.done":
+                let item = event["item"] as? [String: Any] ?? [:]
+                if type.hasPrefix("response.output_item.") {
+                    guard let kind = item["type"] as? String else { throw ProviderError.invalidResponse }
+                    if kind != "function_call" { continue }
+                }
+                hints.insert(try ResponseToolHint(event, item: item))
+                guard hints.count <= 32 else { throw ProviderError.toolLimit }
+            case "response.completed":
+                let response = try completed(event["response"])
+                let output = response.output
+                guard hints.allSatisfy({ $0.confirmed(by: output) }),
+                      draft.isEmpty || Self.visibleParts(output).joined().utf8.starts(with: draft.utf8) else {
+                    throw ProviderError.unfinishedResponse
+                }
+                return response
+            case "response.failed", "response.incomplete", "response.cancelled", "response.error", "error":
+                throw ProviderError.unfinishedResponse
+            default: continue
+            }
+        }
+        try Task.checkCancellation()
+        // 有些相容服務會在同一請求直接回 JSON。切勿自動重送可能涉及工具的整輪請求。
+        guard !events else { throw ProviderError.unfinishedResponse }
+        return try completed(JSONSerialization.jsonObject(with: json))
     }
 }

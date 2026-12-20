@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "app-view.h"
+#include "display-info.h"
 #include "navigation-keys.h"
 #include "control-text.h"
 #include "collection.h"
@@ -9,6 +10,7 @@
 #include "file-picker.h"
 #include "files-view.h"
 #include "graphics/client.h"
+#include "graphics/damage.h"
 #include "power.h"
 #include "strings.h"
 #include "surface.h"
@@ -23,8 +25,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR,
-                 APP_EDITOR_WEATHER, APP_EDITOR_COPY, APP_EDITOR_REGEX, APP_EDITOR_ARCHIVE, APP_EDITOR_UART, APP_EDITOR_REA, APP_EDITOR_SPATIAL, APP_EDITOR_TABLE, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
+enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR, APP_EDITOR_CONTACTS, APP_EDITOR_TASKS, APP_EDITOR_INVENTORY, APP_EDITOR_LENDING, APP_EDITOR_MATTER, APP_EDITOR_HABITS, APP_EDITOR_DAYBOOK,
+                 APP_EDITOR_WEATHER, APP_EDITOR_COPY, APP_EDITOR_LOG, APP_EDITOR_FRAME, APP_EDITOR_WORKFLOWS, APP_EDITOR_ANALYSIS, APP_EDITOR_REGEX, APP_EDITOR_ARCHIVE, APP_EDITOR_UART, APP_EDITOR_REA, APP_EDITOR_SPATIAL, APP_EDITOR_TABLE, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
                  APP_EDITOR_OFFICE_SUITE, APP_EDITOR_SLIDES };
 enum CloseChoice { CLOSE_CANCEL, CLOSE_RETRY, CLOSE_FORCE, CLOSE_CHOICES };
 static char next_title[180], next_layout_id[49], *script;
@@ -47,6 +49,7 @@ static unsigned game_serial;
 static struct AppView {
   unsigned game_token;
   char title[180], layout_id[49];
+  size_t title_base;
   struct Vertex vertices[384];
   unsigned count, width, height, turn;
   uint32_t *scene;
@@ -141,7 +144,8 @@ bool app_view_open_archive(const char *path) { return open_editor_file(path,APP_
 bool app_view_open_document(const char *path) { return open_editor_file(path,APP_EDITOR_TEXT); }
 bool app_view_open_table(const char *path) {
   const char *ext = strrchr(path,'.');
-  return ext && (!strcasecmp(ext,".csv") || !strcasecmp(ext,".tsv") || !strcasecmp(ext,".json")) &&
+  return ext && (!strcasecmp(ext,".csv") || !strcasecmp(ext,".tsv") || !strcasecmp(ext,".json") ||
+                 !strcasecmp(ext,".jsonl") || !strcasecmp(ext,".ndjson")) &&
          open_editor_file(path,APP_EDITOR_TABLE);
 }
 bool app_view_open_spreadsheet(const char *path) { return open_editor_file(path,APP_EDITOR_SPREADSHEET); }
@@ -228,7 +232,8 @@ void app_view_poll(void) {
   if (locked || (mail_open.waiting && hal.millis()-mail_open.started >= 30000) ||
       (mail_open.draft && mail_open.owner==app_view_owner() && !mail_open.staged && av->active_editor == APP_EDITOR_MAIL && webview_failed()))
     clear_mail_open();
-  bool visible = av->is_web && window_content_visible(app_view_owner());
+  /* 鎖屏時仍處理文件及通道事件，但不要求被遮住的視窗連續送圖。 */
+  bool visible = av->is_web && !locked && window_content_visible(app_view_owner());
   if (locked || !visible || window_focus()!=app_view_owner()) {
     app_view_release_pointer();
     av->shift=false;
@@ -237,7 +242,9 @@ void app_view_poll(void) {
   bool webview_dma = visible && window_focus() == app_view_owner() && graphics_supports_dma();
   if (webview_dma || !window_is_content(window_focus())) wallpaper_video_yield_dma(webview_dma);
   unsigned w = 0, h = 0;
-  const uint32_t *previous = visible ? webview_pixels(&w, &h) : NULL;
+  const uint32_t *previous = webview_peek_pixels(&w, &h);
+  /* 最後一張在途畫格可能交換並回收舊畫布，先解除桌面的引用。 */
+  if (!visible && previous) linux_image_detach(previous);
   unsigned previous_dma_w = 0, previous_dma_h = 0, dma_w = 0, dma_h = 0;
   bool previous_dma = webview_dma_extent(&previous_dma_w,&previous_dma_h);
   webview_set_dma_import(webview_dma ?
@@ -300,7 +307,49 @@ void app_view_poll(void) {
     } else if (av->active_editor == APP_EDITOR_REGEX && !strncmp(request,"regex\n",6)) {
       if (!locked && !av->pending_view) app_document_regex_request(editor_id,request+6);
       else webview_editor_reply(editor_id,"E\tunavailable");
-    } else if (av->active_editor == APP_EDITOR_COPY || av->active_editor == APP_EDITOR_REGEX) {
+    } else if (av->active_editor == APP_EDITOR_LOG &&
+               (!strcmp(request,"log-open") || !strcmp(request,"log-refresh") || !strcmp(request,"log-system"))) {
+      if (visible && !av->pending_view && !app_document_busy()) app_document_log_request(editor_id,request);
+      else webview_editor_reply(editor_id,"E\tunavailable");
+    } else if (av->active_editor == APP_EDITOR_ANALYSIS && !strncmp(request,"table-copy\n",11)) {
+      /* 報表只經前景另存選檔器匯出，目的檔名由使用者指定。 */
+      if (visible && !locked && !av->pending_view && !app_document_busy())
+        app_document_request(editor_id,request);
+      else webview_editor_reply(editor_id,"E\tunavailable");
+    } else if (av->active_editor == APP_EDITOR_ANALYSIS &&
+               !strcmp(av->layout_id,"utilities.storage-report") && !strcmp(request,"storage-pick")) {
+      if (visible && !locked && !av->pending_view && !app_document_busy())
+        app_document_storage_request(editor_id);
+      else webview_editor_reply(editor_id,"E\tunavailable");
+    } else if ((av->active_editor == APP_EDITOR_WORKFLOWS && !strncmp(request,"prompt\n",7)) ||
+               (av->active_editor == APP_EDITOR_ANALYSIS && !strncmp(request,"analysis\n",9))) {
+      bool analysis = av->active_editor == APP_EDITOR_ANALYSIS;
+      if (visible && !locked && !av->pending_view && !app_document_busy())
+        app_document_local_request(editor_id,request+(analysis ? 9 : 7),analysis);
+      else webview_editor_reply(editor_id,"E\tunavailable");
+    } else if (av->active_editor == APP_EDITOR_FRAME && !strcmp(request,"frame-transfer")) {
+      if (visible && !av->pending_view && !app_document_busy()) app_document_frame_request(editor_id);
+      else webview_editor_reply(editor_id,"E\tunavailable");
+    } else if (av->active_editor == APP_EDITOR_FRAME && !strcmp(request,"frame-samples")) {
+      /* 與 CLI 共用唯讀快照，只回傳更新率與取樣，不開放其他桌面命令。 */
+      char samples[3072];
+      if (visible && !av->pending_view && display_sample_line(samples,sizeof samples))
+        webview_editor_reply(editor_id,samples);
+      else webview_editor_reply(editor_id,"E\tunavailable");
+    } else if (av->active_editor == APP_EDITOR_COPY && !strncmp(request,"page\n",5)) {
+      /* 受信任工具只能補上本視窗的子頁名稱，保留套件標題與視窗識別碼。 */
+      const char *label=request+5;
+      size_t n=strlen(label), base=av->title_base;
+      bool valid=!locked && !av->pending_view && base && n && base+sizeof(" · ")+n<=sizeof av->title;
+      for (size_t i=0;valid && i<n;++i)
+        if ((unsigned char)label[i]<32 || label[i]==127) valid=false;
+      if (valid && (!av->title[base] || strcmp(av->title+base+sizeof(" · ")-1,label))) {
+        memcpy(av->title+base," · ",sizeof(" · ")-1);
+        memcpy(av->title+base+sizeof(" · ")-1,label,n+1);
+        desktop_invalidate();
+      }
+      webview_editor_reply(editor_id,valid ? "OK" : "E\tunavailable");
+    } else if (av->active_editor == APP_EDITOR_COPY || av->active_editor == APP_EDITOR_LOG || av->active_editor == APP_EDITOR_FRAME || av->active_editor == APP_EDITOR_WORKFLOWS || av->active_editor == APP_EDITOR_ANALYSIS || av->active_editor == APP_EDITOR_REGEX) {
       if (!locked && !av->pending_view && !app_document_busy() && !strncmp(request,"clip\n",5))
         app_document_request(editor_id,request);
       else webview_editor_reply(editor_id,"E\tunavailable");
@@ -353,12 +402,41 @@ void app_view_poll(void) {
     } else if (av->active_editor == APP_EDITOR_OFFICE_SUITE) office_suite_request(editor_id,request);
     else if (av->active_editor == APP_EDITOR_ARCHIVE) app_document_archive_request(editor_id,request,NULL);
     else if (av->active_editor == APP_EDITOR_IMAGE) app_document_image_request(editor_id,request);
+    else if (av->active_editor == APP_EDITOR_MATTER) {
+      if (locked || av->pending_view || app_document_busy()) webview_editor_reply(editor_id,"E\tunavailable");
+      // Mac App 留存實際要求，只有目前的內建視窗能通過桌面授權。
+      else if (!strcmp(request,"matter-authorize")) webview_editor_reply(editor_id,"matter-ready");
+      else if (!strncmp(request,"matter\n{",8) && strlen(request)<=1031)
+        app_document_daily_request(editor_id,request+7,DAILY_MATTER);
+      else webview_editor_reply(editor_id,"E\tinvalid");
+    }
+    else if (av->active_editor == APP_EDITOR_CONTACTS || av->active_editor == APP_EDITOR_TASKS || av->active_editor == APP_EDITOR_INVENTORY || av->active_editor == APP_EDITOR_HABITS || av->active_editor == APP_EDITOR_LENDING || av->active_editor == APP_EDITOR_DAYBOOK) {
+      if (locked || av->pending_view || app_document_busy()) webview_editor_reply(editor_id,"E\tunavailable");
+      else if (!strncmp(request,"clip\n",5)) app_document_request(editor_id,request);
+      else if (av->active_editor == APP_EDITOR_DAYBOOK &&
+               (!strcmp(request,"daily-calendar") || !strcmp(request,"daily-tasks") ||
+                !strcmp(request,"daily-inventory") || !strcmp(request,"daily-habits") || !strcmp(request,"daily-lending"))) {
+        send_frame(APP_DOCUMENT_FRAME,request);
+        webview_editor_reply(editor_id,"OK");
+      }
+      else if (av->active_editor == APP_EDITOR_CONTACTS && !strncmp(request,"mailto:",7))
+        webview_editor_reply(editor_id,app_view_open_mailto(request) ? "OK" : "E\tunavailable");
+      else if (*request=='{') {
+        enum DailyPage page = av->active_editor == APP_EDITOR_DAYBOOK ? DAILY_DAYBOOK :
+                              av->active_editor == APP_EDITOR_HABITS ? DAILY_HABITS :
+                              av->active_editor == APP_EDITOR_LENDING ? DAILY_LENDING :
+                              av->active_editor == APP_EDITOR_INVENTORY ? DAILY_INVENTORY :
+                              av->active_editor == APP_EDITOR_TASKS ? DAILY_TASKS : DAILY_CONTACTS;
+        app_document_daily_request(editor_id,request,page);
+      }
+      else webview_editor_reply(editor_id,"E\tinvalid");
+    }
     else if (av->active_editor == APP_EDITOR_CALENDAR && !strncmp(request,"clip\n",5)) {
       if (locked || av->pending_view) webview_editor_reply(editor_id,"E\tunavailable");
       else app_document_request(editor_id,request);
     }
     else if (av->active_editor == APP_EDITOR_CALENDAR || av->active_editor == APP_EDITOR_WEATHER)
-      app_document_daily_request(editor_id,request,av->active_editor == APP_EDITOR_WEATHER);
+      app_document_daily_request(editor_id,request,av->active_editor == APP_EDITOR_WEATHER ? DAILY_WEATHER : DAILY_CALENDAR);
     else if (av->active_editor == APP_EDITOR_MAIL) app_document_mail_request(editor_id,request);
     else if (av->active_editor == APP_EDITOR_TABLE) {
       if (locked || av->pending_view || app_document_busy()) webview_editor_reply(editor_id,"E\tunavailable");
@@ -385,6 +463,14 @@ void app_view_poll(void) {
       snprintf(tagged,sizeof tagged,"@%u\t%s\t%s",av->game_token,av->layout_id,move);
       send_frame(APP_GAME_FRAME,tagged);
     } else send_frame(APP_GAME_FRAME,move);
+  } else if (move && av->game_enabled) {
+    /* 切換視窗時不啟動背景推論，立即讓棋盤採用已算好的本機走法。 */
+    size_t digits = strspn(move,"0123456789");
+    if (digits && digits <= 10 && move[digits] == '|') {
+      char reply[16];
+      snprintf(reply,sizeof reply,"%.*s|-2",(int)digits,move);
+      webview_game_reply(reply);
+    }
   }
   if (!changed || !visible)
     return;
@@ -398,8 +484,10 @@ void app_view_poll(void) {
   unsigned next_w, next_h;
   const uint32_t *pixels = webview_pixels(&next_w, &next_h);
   struct WebPixelSpan changed_pixels = webview_frame_damage();
-  if (w != next_w || h != next_h || !linux_refresh_image_layer_range(
-        previous, pixels, w * h, changed_pixels.start, changed_pixels.count)) {
+  struct LayerPatch patches[GFX_LAYER_PATCH_LIMIT];
+  unsigned n=webview_frame_patches(patches,GFX_LAYER_PATCH_LIMIT);
+  if (w != next_w || h != next_h || !linux_refresh_image_patches(
+        previous, pixels, w * h, changed_pixels.start, changed_pixels.count,patches,n)) {
     if (previous != pixels) linux_image_detach(previous);
     desktop_invalidate();
   }
@@ -411,7 +499,7 @@ static void close_content(void) {
   av->close_dialog = av->close_requested = av->pending_close_sent = false;
   if (av->is_web) {
     unsigned w, h;
-    linux_image_detach(webview_pixels(&w,&h));
+    linux_image_detach(webview_peek_pixels(&w,&h));
     bool dma=webview_dma_extent(&w,&h);
     webview_close();
     if (dma) graphics_release_dma();
@@ -433,7 +521,7 @@ void app_view_close(void) {
 }
 bool app_view_can_close(void) {
   app_view_release_pointer();
-  if (!av->active_editor || av->active_editor == APP_EDITOR_WEATHER || av->active_editor == APP_EDITOR_COPY || av->active_editor == APP_EDITOR_REGEX || av->active_editor == APP_EDITOR_REA || av->active_editor == APP_EDITOR_UART || av->active_editor == APP_EDITOR_ARCHIVE || av->active_editor == APP_EDITOR_OFFICE_SUITE || av->document_closing || !webview_editor_supported()) return true;
+  if (!av->active_editor || av->active_editor == APP_EDITOR_WEATHER || av->active_editor == APP_EDITOR_COPY || av->active_editor == APP_EDITOR_LOG || av->active_editor == APP_EDITOR_FRAME || av->active_editor == APP_EDITOR_WORKFLOWS || av->active_editor == APP_EDITOR_ANALYSIS || av->active_editor == APP_EDITOR_REGEX || av->active_editor == APP_EDITOR_REA || av->active_editor == APP_EDITOR_UART || av->active_editor == APP_EDITOR_ARCHIVE || av->active_editor == APP_EDITOR_OFFICE_SUITE || av->document_closing || !webview_editor_supported()) return true;
   unsigned w, h;
   if (!webview_pixels(&w,&h) && !webview_dma_extent(&w,&h)) return true;
   av->close_requested = true;
@@ -511,12 +599,23 @@ void app_view_message(char kind, const char *text) {
       next_editor = APP_EDITOR_MAIL;
     } else next_editor = !strcmp(text,"+") ? APP_EDITOR_TEXT : !strcmp(text,"paint") ? APP_EDITOR_IMAGE :
                          !strcmp(text,"mail") ? APP_EDITOR_MAIL : !strcmp(text,"calendar") ? APP_EDITOR_CALENDAR :
+                         !strcmp(text,"daybook") ? APP_EDITOR_DAYBOOK :
+                         !strcmp(text,"matter") ? APP_EDITOR_MATTER :
+                         !strcmp(text,"habits") ? APP_EDITOR_HABITS :
+                         !strcmp(text,"lending") ? APP_EDITOR_LENDING :
+                         !strcmp(text,"inventory") ? APP_EDITOR_INVENTORY :
+                         !strcmp(text,"tasks") ? APP_EDITOR_TASKS :
+                         !strcmp(text,"contacts") ? APP_EDITOR_CONTACTS :
                          !strcmp(text,"weather") ? APP_EDITOR_WEATHER :
                          !strcmp(text,"spatial-audio") ? APP_EDITOR_SPATIAL :
                          !strcmp(text,"archive") ? APP_EDITOR_ARCHIVE :
                          !strcmp(text,"uart") ? APP_EDITOR_UART :
                          !strcmp(text,"rea") ? APP_EDITOR_REA :
                          !strcmp(text,"regex") ? APP_EDITOR_REGEX :
+                         !strcmp(text,"log-viewer") ? APP_EDITOR_LOG :
+                         !strcmp(text,"analysis") ? APP_EDITOR_ANALYSIS :
+                         !strcmp(text,"agent-workflows") ? APP_EDITOR_WORKFLOWS :
+                         !strcmp(text,"frame-report") ? APP_EDITOR_FRAME :
                          !strcmp(text,"copy-only") ? APP_EDITOR_COPY :
                          !strcmp(text,"table") ? APP_EDITOR_TABLE :
                          !strcmp(text,"spreadsheet") ? APP_EDITOR_SPREADSHEET :
@@ -560,7 +659,7 @@ void app_view_message(char kind, const char *text) {
     av->document_open.editor = next_editor;
     av->document_open.command = next_editor == APP_EDITOR_SLIDES ? "new-pptx" : "new-docx";
   }
-  if (av->active_editor && av->active_editor != APP_EDITOR_WEATHER && av->active_editor != APP_EDITOR_COPY && av->active_editor != APP_EDITOR_REGEX && av->active_editor != APP_EDITOR_REA && av->active_editor != APP_EDITOR_UART && av->active_editor != APP_EDITOR_ARCHIVE && av->active_editor != APP_EDITOR_OFFICE_SUITE && webview_editor_supported()) {
+  if (av->active_editor && av->active_editor != APP_EDITOR_WEATHER && av->active_editor != APP_EDITOR_COPY && av->active_editor != APP_EDITOR_LOG && av->active_editor != APP_EDITOR_FRAME && av->active_editor != APP_EDITOR_WORKFLOWS && av->active_editor != APP_EDITOR_ANALYSIS && av->active_editor != APP_EDITOR_REGEX && av->active_editor != APP_EDITOR_REA && av->active_editor != APP_EDITOR_UART && av->active_editor != APP_EDITOR_ARCHIVE && av->active_editor != APP_EDITOR_OFFICE_SUITE && webview_editor_supported()) {
     char *pending = strdup(text);
     if (!pending) return;
     free(av->pending_view);
@@ -573,6 +672,7 @@ void app_view_message(char kind, const char *text) {
   close_content();
   if (kind=='b' && next_editor==APP_EDITOR_MAIL) mail_open.staged=false;
   snprintf(av->title, sizeof av->title, "%s", next_title);
+  av->title_base=strlen(av->title);
   strcpy(av->layout_id,next_layout_id);
   window_open_content(next_layout_id);
   av->opened = hal.millis();
@@ -730,6 +830,27 @@ void app_view_draw(int w, int h) {
       label(16, 20, tr(T_graphics_unavailable), DIM, 1, w - 10);
   }
 }
+static bool web_tap(int x, int y, int w, int h, bool secondary) {
+  unsigned fw, fh;
+  if (!av->is_web || av->close_dialog || x < 0 || y < 0 || x >= w || y >= h ||
+      (secondary && av->editor_drag) || webview_failed() ||
+      (!webview_pixels(&fw, &fh) && !webview_dma_extent(&fw,&fh))) return false;
+  /* 即使仍顯示上一幀，也先讓客體套用目前視窗的尺寸，再送對應座標。 */
+  webview_extent(w, h, &fw, &fh);
+  webview_resize(fw, fh);
+  unsigned px = (unsigned)x * fw / w, py = (unsigned)y * fh / h;
+  if (secondary) return webview_secondary_tap(px, py);
+  if ((av->active_editor || linux_host_fullscreen_supported()) && webview_editor_supported()) {
+    av->editor_drag = true;
+    av->drag_x = px;
+    av->drag_y = py;
+    webview_editor_pointer(WEB_EDITOR_POINTER_DOWN,px,py);
+  } else webview_tap(px, py);
+  return true;
+}
+bool app_view_secondary_tap(int x, int y, int w, int h) {
+  return web_tap(x, y, w, h, true);
+}
 void app_view_tap(int x, int y, int w, int h) {
   if (x < 0 || y < 0 || x >= w || y >= h)
     return;
@@ -741,18 +862,7 @@ void app_view_tap(int x, int y, int w, int h) {
     return;
   }
   if (av->is_web) {
-    unsigned fw, fh;
-    if (webview_failed() || (!webview_pixels(&fw, &fh) && !webview_dma_extent(&fw,&fh)))
-      return;
-    /* 即使仍顯示上一幀，也先讓客體套用目前視窗的尺寸，再送對應座標。 */
-    webview_extent(w, h, &fw, &fh);
-    webview_resize(fw, fh);
-    if ((av->active_editor || linux_host_fullscreen_supported()) && webview_editor_supported()) {
-      av->editor_drag = true;
-      av->drag_x=(unsigned)x*fw/w;
-      av->drag_y=(unsigned)y*fh/h;
-      webview_editor_pointer(WEB_EDITOR_POINTER_DOWN,av->drag_x,av->drag_y);
-    } else webview_tap((unsigned)x * fw / w, (unsigned)y * fh / h);
+    web_tap(x, y, w, h, false);
   } else {
     av->turn = (av->turn + (x < w / 2 ? 23 : 1)) % 24;
     av->width = 0;

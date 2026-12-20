@@ -8,7 +8,7 @@ header,nav,footer,.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 h1{font-size:19px;margin:0 auto 0 0;overflow-wrap:anywhere}
 button,input{font:inherit;color:inherit;padding:6px 11px;border:1px solid var(--line);background:var(--paper);border-radius:8px;max-width:100%}
 button{display:inline-flex;align-items:center;gap:6px;cursor:pointer}button:hover:enabled{border-color:var(--accent)}
-.primary{color:white;background:var(--accent);border-color:transparent}button:disabled{opacity:.5;cursor:default}
+.primary{color:var(--aos-on-accent,white);background:var(--accent);border-color:transparent}button:disabled{opacity:.5;cursor:default}
 svg{height:17px;width:17px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 section{display:flex;flex-direction:column;flex:1 0 210px;border:1px solid var(--line);background:var(--paper);border-radius:12px;overflow:hidden}
 .bar,footer{padding:10px 12px}.bar{border-bottom:1px solid var(--line)}
@@ -36,9 +36,12 @@ dialog::backdrop{background:#15233a55}
 dialog header{padding:10px 14px;border-bottom:1px solid var(--line)}
 dialog strong{flex:1;overflow-wrap:anywhere}dialog pre{padding:14px;margin:0;max-height:60vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;user-select:text}
 #partial{color:var(--accent)}
+#volumeForm{padding:16px}#volumeForm p{margin:8px 0 14px}
+#volumeForm footer{padding:14px 0 0;justify-content:flex-end}
+#volumeDialog{width:min(92vw,420px)}#mib{width:10em}
 </style></head>
 <body>
-<header><h1 data-i="0"></h1><button id="pack" data-i="1"></button><button id="folder" data-i="2"></button></header>
+<header><h1 data-i="0"></h1><button id="pack" data-i="1"></button><button id="folder" data-i="2"></button><button id="volumes"></button></header>
 <nav><button id="open" class="primary" data-i="3"></button><button id="extract" data-i="4"></button><button id="one" data-i="5"></button><button id="verify" data-i="6"></button><button id="add" data-i="28"></button><button id="remove" data-i="29"></button></nav>
 <div id="confirm" hidden><span data-i="31"></span> <strong id="amount"></strong> <button id="cancel" data-i="32"></button> <button id="apply" data-i="33"></button></div>
 <div id="dropPanel" hidden role="group" aria-labelledby="dropTitle">
@@ -52,4 +55,9 @@ dialog strong{flex:1;overflow-wrap:anywhere}dialog pre{padding:14px;margin:0;max
 </section>
 <div id="status" role="status"></div>
 <dialog id="reader" aria-labelledby="entryName"><header><strong id="entryName"></strong><span id="partial"></span><button id="dismiss">×</button></header><pre id="plain" tabindex="0"></pre></dialog>
+<dialog id="volumeDialog" aria-labelledby="volumeTitle">
+<form id="volumeForm"><strong id="volumeTitle"></strong><p id="volumeNote"></p>
+<label><span id="volumeLimit"></span> <input id="mib" type="number" required min="1" max="4294967295" step="1" value="700"> MiB</label>
+<footer><button type="button" id="volumeCancel"></button><button class="primary" id="volumePick"></button></footer>
+</form></dialog>
 </body></html>

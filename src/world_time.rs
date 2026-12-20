@@ -1,4 +1,5 @@
 mod meeting;
+pub mod windows;
 pub use meeting::meeting;
 use anyhow::{Context, Result, ensure};
 use jiff::{
@@ -7,6 +8,18 @@ use jiff::{
 };
 use serde::Serialize;
 pub const MAX_CLOCKS: usize = 12;
+// 與精簡桌面的 libc 共用內建 IANA 資料，即使沒有安裝 tzdata 也能套用夏令時間。
+pub fn zone_rule(name: &str) -> Option<(&'static str, &'static str)> {
+    let (id, bytes) = jiff_tzdb::get(name)?;
+    let footer = bytes.strip_suffix(b"\n")?.rsplit(|&b| b == b'\n').next()?;
+    let rule = std::str::from_utf8(footer).ok()?;
+    if rule.is_empty() { return None; }
+    // 只把相同的 TZif 資料視為別名，避免把相同 UTC 偏移的城市混在一起。
+    let city = cities().map(|(city, _)| city).find(|city| {
+        jiff_tzdb::get(city).is_some_and(|(_, other)| std::ptr::eq(other, bytes))
+    });
+    Some((city.unwrap_or(id), rule))
+}
 const MAX_SEARCH: usize = 24;
 pub(crate) fn cities() -> impl Iterator<Item = (&'static str, [&'static str; 4])> {
     include_str!("../assets/world-clock.tsv")

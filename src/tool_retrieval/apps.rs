@@ -19,7 +19,7 @@ const COMMON: &[&str] = &["desktop.describe_app", "desktop.open_app"];
 
 fn bindings(id: &str) -> Option<&'static [&'static str]> {
     Some(match id {
-        "utilities.archive" => &["host_archive_list","host_archive_search","host_archive_preview","host_archive_verify"],
+        "utilities.archive" => &["host_archive_list","host_archive_search","host_archive_preview","host_archive_verify","host_archive_volume_plan","host_archive_volumes"],
         "development.uart" => &["uart_ports", "uart_open", "uart_selftest"],
         crate::rea::ID => &["rea_disassemble"],
         crate::regex_lab::ID => &["regex_test"],
@@ -67,21 +67,63 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
         crate::apps::FRESHWATER_ID | crate::apps::MARINE_ID => {
             &["screen_saver", "desktop_control_screen_saver"]
         }
-        crate::cron_preview::ID => &["cron_preview"],
+        crate::cron_preview::ID => &["cron_preview","cron_overlap","cron_windows"],
         crate::list_compare::ID => &["compare_lists"],
-        crate::daily::ID => &["split_bill", "compare_unit_prices", "percentage_calc", "trip_cost", "energy_cost", "recipe_scale"],
+        _ if crate::daily::group(id).is_some() => &[],
         crate::recipe::ID => &["recipe_scale"],
         crate::percentage::ID => &["percentage_calc"],
         crate::weighted_average::ID => &["weighted_average"],
         crate::trip_cost::ID => &["trip_cost"],
+        crate::table_reports::DISK => &["disk_allocation"],
+        crate::table_reports::PRINT => &["print_plan"],
+        crate::table_reports::STOCK => &["restock"],
+        crate::gantt::ID => &["project_schedule"],
+        crate::frame_report::ID => &["frame_report","desktop_frame_report"],
+        crate::agent::local_tools::eval::ID => &["output_eval"],
+        crate::json_tools::schema::migration::ID => &["schema_migration"],
+        crate::json_tools::schema::ID => &["output_check"],
+        crate::reports::PROFILE => &["table_profile"],
+        crate::reports::RECONCILE => &["reconcile_report"],
+        crate::reports::BUDGET => &["budget_report"],
+        crate::reports::AGING => &["aging_report"],
+        crate::reports::har::ID => &["har_report"],
+        crate::reports::coverage::ID => &["coverage_report"],
+        crate::reports::junit::ID => &["junit_report"],
+        crate::reports::env_compare::ID => &["env_compare"],
+        crate::reports::claim::ID => &["expense_claim"],
+        crate::reports::quote::ID => &["sales_quote"],
+        crate::reports::teams::ID => &["team_plan"],
+        crate::reports::shifts::ID => &["shift_plan"],
+        crate::reports::purchase::ID => &["purchase_plan"],
+        crate::reports::subscriptions::ID => &["subscription_calendar"],
+        crate::reports::CASH => &["cashflow_report"],
+        crate::reports::STORAGE => &["storage_report"],
+        crate::reports::STUDIO => &["desktop.calculate_flow","desktop.find_tools","desktop.list_tools"],
+        crate::reports::CHECK => &["desktop.list_tools","desktop.find_tools","desktop.calculate_flow"],
+        crate::mail_merge::ID => &["mail_merge"],
+        crate::table_compare::ID => &["table_compare"],
+        crate::inference_report::ID => &["inference_report"],
+        crate::agent::local_tools::WORKFLOWS_APP => crate::agent::local_tools::workflow_tools(),
+        crate::tool_profile::ID => &["tool_profile"],
+        crate::usage_report::ID => &["usage_report"],
+        crate::log_viewer::ID => &["log_query", "host_log_tail", "system_logs", "service_logs"],
         crate::version_compare::ID => &["compare_versions"],
         crate::raid_capacity::ID => &["raid_capacity"],
+        crate::batch_plan::BACKUP => &["batch_plan","host_archive_volume_plan","host_archive_volumes","host_verify_sha256_manifest"],
+        crate::batch_plan::MEETING | crate::batch_plan::PACK => &["batch_plan"],
+        crate::batch_plan::CONTEXT => &["batch_plan", "usage_report"],
         crate::energy_cost::ID => &["energy_cost"],
         crate::url_inspect::ID => &["url_inspect"],
+        crate::xml_inspect::ID => &["xml_inspect"],
+        crate::table_mask::ID => &["table_mask"],
+        crate::world_time::windows::ID => &["meeting_windows"],
+        crate::meeting_poll::ID => &["meeting_poll"],
         crate::unit_price::ID => &["compare_unit_prices"],
         crate::bill_split::ID => &["split_bill"],
         crate::workdays::ID => &["workday_calc"],
         crate::timesheet::ID => &["timesheet_total"],
+        crate::break_even::ID => &["break_even"],
+        crate::image_size::FRAME_ID => &["frame_memory"],
         crate::image_size::ID => &["image_size_calc", "image_print_size"],
         crate::subnet::ID => &["subnet_calc"],
         crate::permission_mode::ID => &["permission_mode", "permission_compare", "permission_umask", "permission_apply_umask"],
@@ -99,9 +141,22 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
             "mail_draft_parse",
             "desktop_mail_compose",
         ],
+        workbench::DAYBOOK => &["daybook_query"],
+        workbench::MATTER => &["matter_status", "matter_devices", "matter_discover", "matter_set_power"],
+        workbench::HABITS => &["habit_query", "habit_create", "habit_mark", "habit_update", "habit_delete"],
+        workbench::LENDING => &["lending_query", "lending_history", "lending_create", "lending_update", "lending_return", "lending_undo_return", "lending_delete"],
+        workbench::INVENTORY => &["inventory_query", "inventory_create", "inventory_update", "inventory_pick", "inventory_withdraw", "inventory_delete"],
+        workbench::TASKS => &["task_query","task_create","task_update","task_delete"],
+        workbench::CONTACTS => &[
+            "contacts_query", "contacts_create", "contacts_update", "contacts_delete",
+            "contacts_merge_preview", "contacts_merge",
+            "mail_draft_link", "desktop_mail_compose",
+        ],
         workbench::CALENDAR => &[
             "calendar_query",
             "calendar_availability",
+            "calendar_import_preview",
+            "calendar_import",
             "calendar_create",
             "calendar_update",
             "calendar_delete",
@@ -135,7 +190,8 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
         "games.tide" => &["tide_drop", "tide_hint"],
         "games.starlight" => &["starlight_hint", "starlight_play"],
         // 沒有專用工具的套件仍有套件描述與開啟入口。
-        "media.h3-video"
+        "games.mahjong"
+        | "media.h3-video"
         | "media.netflix"
         | "media.spotify"
         | "system.solid"
@@ -162,7 +218,9 @@ fn names(id: &str) -> impl Iterator<Item = &'static str> {
             }
             _ => &[],
         };
-        tools.iter().chain(extra).chain(COMMON).chain(form).copied()
+        let pages = crate::daily::group(id).into_iter()
+            .flat_map(|g| g.pages).filter_map(|child| bindings(child)).flatten();
+        tools.iter().chain(pages).chain(extra).chain(COMMON).chain(form).copied()
     })
 }
 
@@ -170,7 +228,14 @@ fn names(id: &str) -> impl Iterator<Item = &'static str> {
 type Labels = std::collections::BTreeMap<String, Option<String>>;
 fn label_index() -> anyhow::Result<Labels> {
     let mut labels = Labels::new();
+    // 圖集等大型資源只留在套件，工具查詢只需識別碼與各語系名稱。
+    #[derive(serde::Deserialize)]
+    struct AppLabel {
+        id: String,
+        name: std::collections::BTreeMap<String, String>,
+    }
     let files = [
+        include_str!("../../apps/games/mahjong/manifest.json"),
         include_str!("../../apps/aquarium-freshwater.aosapp"),
         include_str!("../../apps/aquarium-marine.aosapp"),
         include_str!("../../apps/calculator.aosapp"),
@@ -187,8 +252,8 @@ fn label_index() -> anyhow::Result<Labels> {
     ];
     for manifest in crate::apps::builtin_manifests()?
         .into_iter()
-        .map(Ok)
-        .chain(files.into_iter().map(crate::apps::parse))
+        .map(|m| Ok(AppLabel { id: m.id, name: m.name }))
+        .chain(files.into_iter().map(serde_json::from_str::<AppLabel>))
     {
         let app = manifest?;
         for label in app.name.values().chain(std::iter::once(&app.id)) {
@@ -256,6 +321,31 @@ pub(super) fn split(input: &str) -> Option<(&str, &str)> {
 // 僅在套件已確定時使用短操作詞，避免把其他應用程式的「測試」導向封存檔。
 fn operation_labels(name: &str) -> &'static str {
     match name {
+        "daybook_query" => "總覽|查詢|今天|逾期|一覧|検索|overview|today|일정|오늘",
+        "habit_query" => "查詢|完成紀錄|連續完成|week|list|streak|履歴|기록",
+        "habit_create" => "新增|建立|create|add|登録|추가",
+        "habit_mark" => "打卡|補登|取消打卡|check in|mark|記録|체크",
+        "habit_update" => "修改|暫停|恢復|edit|pause|resume|変更|수정",
+        "habit_delete" => "刪除|delete|削除|삭제",
+        "lending_query" => "查詢|借還|未還|逾期|list|overdue|一覧|목록",
+        "lending_history" => "明細|歸還歷史|history|履歴|기록",
+        "lending_create" => "新增|借入|借出|lend|borrow|登録|등록",
+        "lending_update" => "修改|續借|改期|renew|edit|延長|연장",
+        "lending_return" => "歸還|還清|return|返却|반납",
+        "lending_undo_return" => "撤回歸還|undo return|返却取消|반납 취소",
+        "lending_delete" => "刪除|delete|削除|삭제",
+        "inventory_query" => "查詢|效期|list|一覧|목록",
+        "inventory_create" => "入庫|新增|create|add|入庫|입고",
+        "inventory_update" => "修改|盤點|edit|修正|수정",
+        "inventory_pick" => "預覽|揀貨|preview|出庫予定|미리보기",
+        "inventory_withdraw" => "領用|出庫|withdraw|出庫|출고",
+        "inventory_delete" => "刪除|delete|削除|삭제",
+        "task_query" => "查詢|列出|今天|逾期|list|today|overdue|一覧|목록",
+        "task_create" => "新增|建立|add|create|追加|추가",
+        "task_update" => "修改|完成|重開|批次修改|改期|移動清單|edit|complete|reopen|bulk edit|reschedule|完了|一括編集|완료|일괄 수정",
+        "task_delete" => "刪除|delete|削除|삭제",
+        "host_archive_volume_plan" => "分卷預檢|預估分卷|plan volumes|分割見積もり|분할 계획",
+        "host_archive_volumes" => "分卷備份|建立分卷|backup volumes|分割バックアップ|분할 백업",
         "host_archive_list" => "清單|列出|列出檔案|瀏覽|內容|list|list files|contents|browse|一覧|ファイル一覧|목록|파일 목록",
         "host_archive_preview" => "預覽文字|預覽|讀取文字|preview|read text|プレビュー|미리보기",
         "host_archive_search" => "搜尋|搜尋檔名|尋找|找檔案|search|search files|find|find file|find files|検索|ファイル検索|검색|파일 검색",

@@ -16,3 +16,11 @@ const char *provider_caption(void);
 bool provider_key(unsigned key, bool down);
 bool provider_agent_badge(const char *id,int x,int y,int size);
 bool provider_agent_login_needed(const char *id);
+static inline const char *provider_harness_label(unsigned lang,bool free_hand) {
+  static const char *const labels[][2] = {
+    {"Standard","Free Hand"}, {"標準模式","自由發揮"},
+    {"標準モード","おまかせ"}, {"표준 모드","자유 모드"}
+  };
+  if (lang>=sizeof labels/sizeof labels[0]) lang=0;
+  return labels[lang][free_hand];
+}

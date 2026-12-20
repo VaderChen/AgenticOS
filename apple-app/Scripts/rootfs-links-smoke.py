@@ -41,3 +41,20 @@ with tempfile.TemporaryDirectory() as temporary:
         assert link.is_symlink() and link.samefile(target) and link.read_bytes() == payload
     assert (root / "bin/root").samefile(root)
     print("客體絕對連結、相對連結與透過連結目錄的安裝均通過。")
+
+    for name, kind, link in (("../outside", tarfile.REGTYPE, ""),
+                             ("external", tarfile.SYMTYPE, "../outside"),
+                             ("special", tarfile.FIFOTYPE, "")):
+        with tarfile.open(archive, "w:gz") as package:
+            entry = tarfile.TarInfo(name)
+            entry.type, entry.linkname = kind, link
+            package.addfile(entry)
+        try:
+            unpack_embedded(archive, root)
+        except (ValueError, tarfile.TarError):
+            pass
+        else:
+            raise AssertionError(f"未拒絕無效項目 {name}")
+        assert not (directory / "outside").exists()
+        assert not (root / name).is_symlink() and not (root / name).exists()
+    print("已拒絕越界路徑、外部連結和特殊檔案。")

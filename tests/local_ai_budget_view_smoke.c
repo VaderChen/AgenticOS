@@ -11,6 +11,7 @@ void occlusion_begin(uint32_t *,int,int);
 void occlusion_finish(uint32_t *);
 
 static void await_budget(void) {
+  assert(!pool_info.controller[0] && !pool_info.seconds && !pool_busy);
   assert(page == INFERENCE_INFO && op == INFERENCE_BUDGET);
   assert(offload_state<0 && !budget_cache && !budget_threads && !launch_values[0][0] && !provider_copy_text());
   for (int i=0; i<1000 && op!=IDLE; i++) {
@@ -119,12 +120,59 @@ int main(void) {
   used=strlen(line);
   result_line();
   assert(!error && !strcmp(pool_free,"0") && !strcmp(pool_total,"24576"));
-  op=IDLE;
-  for (unsigned lang=0;lang<UI_LANGUAGE_COUNT;lang++) {
-    desktop_set_language(lang);
-    render();
+  for (const char **bad=(const char *[]){"R bad - - idle 0","R strata CUDA0 4294967296 busy 0",
+       "R strata CUDAA - idle 0","R - Vulkan0 - idle 1","R - Vulkan0 - - 9",
+       "R - Vulkan0 180 - 1 x","R strata CUDA0 18- busy 0",NULL};*bad;bad++) {
+    strcpy(line,*bad);
+    used=strlen(line);
+    result_line();
+    assert(error==T_monitor_unavailable && !pool_info.controller[0]);
+    error=0;
   }
-  op=INFERENCE_BUDGET;
+  const char *models[]={"P 819/8188 Qwen4-35B-A3B","P 47000/49152 -","P 0/24576 -","P - -"};
+  const char *info[]={"R strata CUDA0 180 idle 0","R - Vulkan0 180 - 1","R modelpool CUDA0 - busy 0","R strata HIP0 - idle 0"};
+  for (unsigned sample=0; sample<4; ++sample) {
+    pool_info=(struct PoolInfo){0};
+    pool_busy=false;
+    pool_models[0]=pool_total[0]=pool_free[0]=0;
+    strcpy(line,models[sample]);
+    used=strlen(line);
+    result_line();
+    strcpy(line,info[sample]);
+    used=strlen(line);
+    result_line();
+    assert(!error && pool_info.controller[0]);
+    op=IDLE;
+    const char *copy=provider_copy_text();
+    assert(copy && strstr(copy,sample==1 ? "\"available\":false,\"busy\":null" : "\"available\":true"));
+    if (!sample) assert(strstr(copy,"\"resident_models\":\"Qwen4-35B-A3B\"") && strstr(copy,"\"free_mib\":819,"));
+    if (sample==1) assert(strstr(copy,"\"estimated\":true,\"idle_unload_seconds\":180") && strstr(copy,"\"controller\":null"));
+    if (sample==2) assert(pool_busy && strstr(copy,"\"busy\":true") && strstr(copy,"\"total_mib\":24576"));
+    if (sample==3) assert(strstr(copy,"\"free_mib\":null,\"total_mib\":null"));
+    for (unsigned lang=0;lang<UI_LANGUAGE_COUNT;lang++) {
+      desktop_set_language(lang);
+      assert(text_width(tr(T_local_ai_model_release))+text_width("CUDA0 · ")+text_width(tr(T_proc_idle))<WIDTH-72);
+      render();
+      if (getenv("AGENTICOS_BUDGET_SAMPLES")) {
+        char name[64];
+        snprintf(name,sizeof name,"budget-%u-%u.ppm",sample,lang);
+        FILE *f=fopen(name,"wb");
+        assert(f);
+        fprintf(f,"P6\n%u %u\n255\n",WIDTH,HEIGHT);
+        for (int i=0;i<WIDTH*HEIGHT;i++) {
+          fputc(pixels[i]>>16,f);
+          fputc(pixels[i]>>8,f);
+          fputc(pixels[i],f);
+        }
+        assert(!fclose(f));
+      }
+    }
+    op=INFERENCE_BUDGET;
+    result_line();
+    assert(error==T_monitor_unavailable);
+    error=0;
+  }
+  pool_info=(struct PoolInfo){0};
   pool_models[0]=pool_free[0]=pool_total[0]=0;
   offload_state=-1;
   for (const char **s=(const char *[]){"I pressure 1","I available 0","I reserve -1",

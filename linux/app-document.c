@@ -24,12 +24,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum Operation { IDLE, PICK_ARCHIVE, PICK_PACK, PICK_EXTRACT, PICK_REA, PICK_OPEN, PICK_QUERY, PICK_TABLE, PICK_TABLE_COPY, COPY_TABLE, PICK_COPY, READ_TEXT, READ_QUERY, READ_TABLE, WRITE_TEXT, COPY_TEXT, MARKDOWN,
+enum Operation { IDLE, PICK_ARCHIVE, PICK_PACK, PICK_EXTRACT, PICK_REA, PICK_LOG, PICK_STORAGE, PICK_OPEN, PICK_QUERY, PICK_TABLE, PICK_TABLE_COPY, COPY_TABLE, PICK_COPY, READ_TEXT, READ_QUERY, READ_TABLE, WRITE_TEXT, COPY_TEXT, MARKDOWN,
                  PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, IMPORT_BITMAP, EXPORT_BITMAP,
-                 PICK_MAIL_ATTACH, PICK_MAIL_SAVE, PICK_CALENDAR_SAVE, MAIL, MAIL_SEND, MAIL_SAVE, CALENDAR, CALENDAR_SAVE, WEATHER, REA_HEX, REA_FILE, REGEX_TOOL, SPATIAL,
+                 PICK_MAIL_ATTACH, PICK_MAIL_SAVE, PICK_CALENDAR_SAVE, PICK_CALENDAR_OPEN, MAIL, MAIL_SEND, MAIL_SAVE, CALENDAR, CALENDAR_SAVE, CALENDAR_OPEN, CONTACTS, TASKS, INVENTORY, HABITS, LENDING, DAYBOOK, MATTER, WEATHER, REA_HEX, REA_FILE, LOG_FILE, LOG_SYSTEM, FRAME_TRANSFER, PROMPT_REQUEST, ANALYSIS_REQUEST, STORAGE_LIST, REGEX_TOOL, SPATIAL,
                  PICK_SHEET, PICK_SHEET_COPY, PICK_SHEET_PDF, SHEET_OPEN, SHEET_PDF, SHEET_NEW, SHEET_PAGE, SHEET_SAVE, SHEET_UPDATE, OFFICE_STATUS, ARCHIVE_OPEN, ARCHIVE_PAGE, ARCHIVE_VERIFY, ARCHIVE_PACK, ARCHIVE_EXTRACT, ARCHIVE_EDIT };
 enum { MAIL_ATTACHMENTS = 4 };
 #include "app-view.h"
+#include "windows.h"
 #include "app-uart.h"
 #include "archive-drop.h"
 static struct DocumentState {
@@ -39,7 +40,7 @@ static struct DocumentState {
     char path[PATH_MAX], target[PATH_MAX], name[768], version[160], format, office_kind, next_kind;
     char *input, *output;
     char rea_offset[12], archive_index[64 * 6];
-    char table_extension[5];
+    char table_extension[sizeof "jsonl"];
     size_t length, sent, received, capacity;
     int fd, preview_cache;
     pid_t worker, retiring;
@@ -167,10 +168,28 @@ static void begin(enum Operation operation) {
     args[3] = length;
     args[4] = NULL;
     break;
+  case CALENDAR_OPEN:
+    args[1] = "--calendar-import";
+    args[2] = "read";
+    args[3] = ds->doc.target;
+    args[4] = NULL;
+    break;
   case CALENDAR_SAVE:
     args[1] = "--calendar-ics";
     args[2] = ds->doc.target;
     args[3] = NULL;
+    break;
+  case MATTER:
+    args[1] = "--matter-ui";
+    args[2] = NULL;
+    break;
+  case DAYBOOK:
+    args[1] = "--daybook-ui";
+    args[2] = NULL;
+    break;
+  case HABITS: case LENDING: case INVENTORY: case TASKS: case CONTACTS:
+    args[1] = operation == HABITS ? "--habits-ui" : operation == LENDING ? "--lending-ui" : operation == INVENTORY ? "--inventory-ui" : operation == TASKS ? "--tasks-ui" : "--contacts-ui";
+    args[2] = NULL;
     break;
   case CALENDAR: case WEATHER: case MAIL: case MAIL_SEND: case MAIL_SAVE:
     args[1] = operation == CALENDAR ? "--calendar-ui" : operation == WEATHER ? "--weather-ui" : "--mail-ui";
@@ -195,6 +214,35 @@ static void begin(enum Operation operation) {
   case REA_HEX:
     args[1] = "--rea";
     args[2] = NULL;
+    break;
+  case FRAME_TRANSFER:
+    args[1] = "--render-performance";
+    args[2] = "--json";
+    args[3] = NULL;
+    break;
+  case PROMPT_REQUEST: case ANALYSIS_REQUEST:
+    args[1] = "--local-tool";
+    args[2] = operation == ANALYSIS_REQUEST ? "--analysis-request" : "--prompt-request";
+    args[3] = NULL;
+    break;
+  case STORAGE_LIST:
+    args[1] = "--storage-report";
+    args[2] = "--inventory";
+    args[3] = ds->doc.target;
+    args[4] = NULL;
+    break;
+  case LOG_FILE:
+    args[1] = "--log-tail";
+    args[2] = ds->doc.target;
+    args[3] = "100";
+    args[4] = NULL;
+    break;
+  case LOG_SYSTEM:
+    args[0] = "agenticos-monitor";
+    args[1] = "system-log";
+    args[2] = "100";
+    args[3] = "--json";
+    args[4] = NULL;
     break;
   case REGEX_TOOL:
     args[1] = "--regex-ui";
@@ -227,7 +275,8 @@ static void begin(enum Operation operation) {
 static void launch_document_job(enum Operation operation,char **args) {
   ds->doc.operation = operation;
   ds->doc.eof = false;
-  if (operation >= MAIL) ds->doc.deadline = hal.millis()+(operation>=ARCHIVE_OPEN ? 1800000 : 45000);
+  if (operation == MATTER) ds->doc.deadline = hal.millis()+95000;
+  else if (operation >= MAIL) ds->doc.deadline = hal.millis()+(operation>=ARCHIVE_OPEN ? 1800000 : 45000);
   const char *failure = operation == EXPORT_BITMAP ? "OK" : "E\tio";
   if (operation == SHEET_OPEN || operation == SHEET_NEW || operation == SHEET_UPDATE ||
       operation == SHEET_SAVE) clear_preview_cache();
@@ -236,7 +285,7 @@ static void launch_document_job(enum Operation operation,char **args) {
       ds->doc.preview_cache = memfd_create("agenticos-office",MFD_CLOEXEC);
     ds->doc.worker = desktop_start_office_read(args,&ds->doc.fd,ds->doc.preview_cache);
   } else {
-    ds->doc.worker = desktop_start_helper("/opt/agenticos/agenticos",args,&ds->doc.fd,false);
+    ds->doc.worker = desktop_start_helper(operation == LOG_SYSTEM ? MONITOR_CLI_PATH : "/opt/agenticos/agenticos",args,&ds->doc.fd,false);
   }
   if (ds->doc.worker <= 0) reply(failure);
   else if (fcntl(ds->doc.fd,F_SETFL,O_NONBLOCK) < 0) {
@@ -292,6 +341,7 @@ static void choose_copy(const char *value,bool table) {
   if (table) {
     if (mode == 3 && !memcmp(value,"csv",3)) extension = "csv";
     else if (mode == 3 && !memcmp(value,"tsv",3)) extension = "tsv";
+    else if (mode == 5 && !memcmp(value,"jsonl",5)) extension = "jsonl";
     else if (strcmp(extension,"json")) { reply("E\tinvalid"); return; }
     strcpy(ds->doc.table_extension,extension);
   }
@@ -327,7 +377,7 @@ void app_document_request(unsigned id,const char *request) {
     char *slash = strrchr(directory,'/');
     if (slash) slash[slash == directory ? 1 : 0] = 0;
     ds->doc.operation = query ? PICK_QUERY : table ? PICK_TABLE : PICK_OPEN;
-    file_picker_open(content_window((unsigned)(ds-documents)),directory,query ? "json" : table ? "csv,tsv,json" : "*",chosen,NULL);
+    file_picker_open(content_window((unsigned)(ds-documents)),directory,query ? "json" : table ? "csv,tsv,json,jsonl,ndjson" : "*",chosen,NULL);
   } else if (!strcmp(request,"new")) {
     forget_file();
     reply("D\t\n");
@@ -568,6 +618,70 @@ void app_document_rea_request(unsigned id,const char *request) {
   } else reply("E\tinvalid");
 }
 
+/* 路徑只由原生選檔器提供。網頁只能重讀本視窗先前成功載入的檔案。 */
+void app_document_frame_request(unsigned id) {
+  if (app_document_busy() || screen_guard_active() || power_waiting()) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  ds->doc.request=id;
+  begin(FRAME_TRANSFER);
+}
+
+static void read_source_chosen(const char *path,void *unused) {
+  (void)unused;
+  bool folder=ds->doc.operation==PICK_STORAGE;
+  if (!folder && ds->doc.operation!=PICK_LOG) return;
+  if (folder && (window_focus()!=app_view_owner() || !window_content_visible(app_view_owner()))) {
+    reply("E\tunavailable");
+    return;
+  }
+  if (screen_guard_active() || power_waiting() || path[0]!='/' ||
+      strnlen(path,sizeof ds->doc.target)>=sizeof ds->doc.target) {
+    reply("E\tunavailable");
+    return;
+  }
+  strcpy(ds->doc.target,path);
+  begin(folder ? STORAGE_LIST : LOG_FILE);
+}
+void app_document_storage_request(unsigned id) {
+  if (app_document_busy() || screen_guard_active() || power_waiting() ||
+      window_focus()!=app_view_owner() || !window_content_visible(app_view_owner())) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  ds->doc.request=id;
+  ds->doc.operation=PICK_STORAGE;
+  file_picker_open(content_window((unsigned)(ds-documents)),".",NULL,read_source_chosen,NULL);
+}
+void app_document_log_request(unsigned id,const char *request) {
+  if (app_document_busy() || screen_guard_active() || power_waiting()) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  ds->doc.request=id;
+  if (!strcmp(request,"log-open")) {
+    ds->doc.operation=PICK_LOG;
+    file_picker_open(content_window((unsigned)(ds-documents)),".","*",read_source_chosen,NULL);
+  } else if (!strcmp(request,"log-refresh") && ds->doc.path[0]=='/') {
+    strcpy(ds->doc.target,ds->doc.path);
+    begin(LOG_FILE);
+  } else if (!strcmp(request,"log-system")) begin(LOG_SYSTEM);
+  else reply("E\tunavailable");
+}
+
+/* 固定參數啟動背景程序。範本名稱、欄位與內容都留在標準輸入。 */
+void app_document_local_request(unsigned id,const char *request,bool analysis) {
+  if (app_document_busy() || screen_guard_active() || power_waiting() ||
+      window_focus()!=app_view_owner() || !window_content_visible(app_view_owner()) ||
+      !*request || strlen(request)>256*1024) {
+    webview_editor_reply(id,"E\tunavailable");
+    return;
+  }
+  ds->doc.request=id;
+  if (take_input(request)) begin(analysis ? ANALYSIS_REQUEST : PROMPT_REQUEST);
+}
+
 void app_document_regex_request(unsigned id,const char *request) {
   if (app_document_busy() || screen_guard_active() || power_waiting() || strlen(request)>256*1024) {
     webview_editor_reply(id,"E\tunavailable");
@@ -577,9 +691,9 @@ void app_document_regex_request(unsigned id,const char *request) {
   if (take_input(request)) begin(REGEX_TOOL);
 }
 
-static void calendar_save_chosen(const char *path,void *unused) {
+static void calendar_chosen(const char *path,void *unused) {
   (void)unused;
-  if (ds->doc.operation != PICK_CALENDAR_SAVE) return;
+  if (ds->doc.operation != PICK_CALENDAR_SAVE && ds->doc.operation != PICK_CALENDAR_OPEN) return;
   if (screen_guard_active() || power_waiting() || path[0] != '/' ||
       strnlen(path,sizeof ds->doc.target) >= sizeof ds->doc.target) {
     reply("E\tunavailable");
@@ -591,20 +705,37 @@ static void calendar_save_chosen(const char *path,void *unused) {
     return;
   }
   strcpy(ds->doc.target,path);
-  begin(CALENDAR_SAVE);
+  begin(ds->doc.operation == PICK_CALENDAR_OPEN ? CALENDAR_OPEN : CALENDAR_SAVE);
 }
 
-void app_document_daily_request(unsigned id,const char *request,bool weather) {
-  if (app_document_busy() || screen_guard_active() || power_waiting() || strlen(request)>4096) {
+void app_document_daily_request(unsigned id,const char *request,enum DailyPage page) {
+  size_t limit = page == DAILY_CALENDAR && *request == '{' ? 160*1024 : 4096;
+  if (app_document_busy() || screen_guard_active() || power_waiting() || strlen(request)>limit) {
     webview_editor_reply(id,"E\tunavailable");
     return;
   }
   ds->doc.request=id;
-  if (!weather && !strncmp(request,"ics\n",4)) {
+  if (page == DAILY_CALENDAR && !strcmp(request,"ics-open")) {
+    ds->doc.operation = PICK_CALENDAR_OPEN;
+    file_picker_open(content_window((unsigned)(ds-documents)),".","ics",calendar_chosen,NULL);
+  } else if (page == DAILY_CALENDAR && !strncmp(request,"ics\n",4)) {
     if (!take_input(request+4)) return;
     ds->doc.operation = PICK_CALENDAR_SAVE;
-    file_picker_save(content_window((unsigned)(ds-documents)),".","Calendar.ics",T_picker_save_document,calendar_save_chosen,NULL);
-  } else if (take_input(request)) begin(weather ? WEATHER : CALENDAR);
+    file_picker_save(content_window((unsigned)(ds-documents)),".","Calendar.ics",T_picker_save_document,calendar_chosen,NULL);
+  } else if (take_input(request)) {
+    switch (page) {
+    case DAILY_CALENDAR: begin(CALENDAR); break;
+    case DAILY_WEATHER: begin(WEATHER); break;
+    case DAILY_MATTER: begin(MATTER); break;
+    case DAILY_DAYBOOK: begin(DAYBOOK); break;
+    case DAILY_HABITS: begin(HABITS); break;
+    case DAILY_LENDING: begin(LENDING); break;
+    case DAILY_INVENTORY: begin(INVENTORY); break;
+    case DAILY_TASKS: begin(TASKS); break;
+    case DAILY_CONTACTS: begin(CONTACTS); break;
+    default: reply("E\tinvalid"); break;
+    }
+  }
 }
 
 void app_document_spatial_request(unsigned id,const char *request) {
@@ -793,6 +924,8 @@ static void result(void) {
       ds->doc.operation == IMPORT_BITMAP || ds->doc.operation >= MAIL) {
     if (ds->doc.operation >= MAIL && ds->doc.operation <= MAIL_SAVE && strstr(ds->doc.output,"\"code\":\"locked\""))
       clear_mail();
+    if (ds->doc.operation == LOG_FILE) strcpy(ds->doc.path,ds->doc.target);
+    if (ds->doc.operation == LOG_SYSTEM) forget_file();
     if (ds->doc.operation == CALENDAR_SAVE && strstr(ds->doc.output,"\"saved\":true"))
       files_text_created(ds->doc.target);
     if (ds->doc.operation == MAIL_SEND && strstr(ds->doc.output,"\"sent\":true"))
@@ -892,9 +1025,10 @@ void app_document_poll(void) {
     pid_t waited = waitpid(ds->doc.retiring,NULL,WNOHANG);
     if (waited > 0 || (waited < 0 && errno == ECHILD)) ds->doc.retiring = 0;
   }
-  if ((ds->doc.operation == PICK_ARCHIVE || ds->doc.operation == PICK_PACK || ds->doc.operation == PICK_EXTRACT || ds->doc.operation == PICK_REA || ds->doc.operation == PICK_OPEN || ds->doc.operation == PICK_QUERY || ds->doc.operation == PICK_TABLE || ds->doc.operation == PICK_TABLE_COPY || ds->doc.operation == PICK_COPY || ds->doc.operation == PICK_IMAGE ||
+  if ((ds->doc.operation == PICK_STORAGE || ds->doc.operation == PICK_LOG ||
+       ds->doc.operation == PICK_ARCHIVE || ds->doc.operation == PICK_PACK || ds->doc.operation == PICK_EXTRACT || ds->doc.operation == PICK_REA || ds->doc.operation == PICK_OPEN || ds->doc.operation == PICK_QUERY || ds->doc.operation == PICK_TABLE || ds->doc.operation == PICK_TABLE_COPY || ds->doc.operation == PICK_COPY || ds->doc.operation == PICK_IMAGE ||
        ds->doc.operation == PICK_IMAGE_SAVE || ds->doc.operation == PICK_MAIL_ATTACH ||
-       ds->doc.operation == PICK_MAIL_SAVE || ds->doc.operation == PICK_CALENDAR_SAVE || ds->doc.operation == PICK_SHEET ||
+       ds->doc.operation == PICK_MAIL_SAVE || ds->doc.operation == PICK_CALENDAR_SAVE || ds->doc.operation == PICK_CALENDAR_OPEN || ds->doc.operation == PICK_SHEET ||
        ds->doc.operation == PICK_SHEET_COPY || ds->doc.operation == PICK_SHEET_PDF) && !file_picker_belongs_to(content_window((unsigned)(ds-documents)))) {
     reply("C");
     return;
@@ -913,7 +1047,12 @@ void app_document_poll(void) {
     ds->mirror_revision = 0;
   }
   if (ds->doc.worker <= 0) return;
-  if (((ds->doc.operation == WEATHER || ds->doc.operation == REA_HEX || ds->doc.operation == REA_FILE || ds->doc.operation == REGEX_TOOL || ds->doc.operation == CALENDAR || ds->doc.operation == CALENDAR_SAVE || ds->doc.operation == SPATIAL) &&
+  bool foreground_read=ds->doc.operation==LOG_FILE || ds->doc.operation==LOG_SYSTEM ||
+                       ds->doc.operation==FRAME_TRANSFER || ds->doc.operation==PROMPT_REQUEST ||
+                       ds->doc.operation==ANALYSIS_REQUEST || ds->doc.operation==STORAGE_LIST;
+  if ((foreground_read && (guarded || hal.millis()>=ds->doc.deadline ||
+                    window_focus()!=app_view_owner() || !window_content_visible(app_view_owner()))) ||
+      ((ds->doc.operation == WEATHER || ds->doc.operation == MATTER || ds->doc.operation == DAYBOOK || ds->doc.operation == HABITS || ds->doc.operation == LENDING || ds->doc.operation == INVENTORY || ds->doc.operation == TASKS || ds->doc.operation == CONTACTS || ds->doc.operation == REA_HEX || ds->doc.operation == REA_FILE || ds->doc.operation == REGEX_TOOL || ds->doc.operation == CALENDAR || ds->doc.operation == CALENDAR_SAVE || ds->doc.operation == CALENDAR_OPEN || ds->doc.operation == SPATIAL) &&
        (guarded || hal.millis() >= ds->doc.deadline)) ||
       (ds->doc.operation >= SHEET_OPEN && (guarded || hal.millis() >= ds->doc.deadline)) ||
       (ds->doc.operation >= MAIL && ds->doc.operation <= MAIL_SAVE && (!*ds->mail_phrase || hal.millis() >= ds->doc.deadline)) ||

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>畫格分析</title><script src="/app.js" defer></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.5 system-ui,sans-serif;--accent:var(--aos-accent,#1765c0);--line:var(--aos-border,#cddbea);--paper:var(--aos-surface,#fff);--muted:var(--aos-secondary,#506379);--bar:#26887e;--slow:#d27730;color:var(--aos-text,#172c40);background:var(--aos-canvas,#f3f7fc)}
+*{box-sizing:border-box;min-width:0}body,p,h1,h2{margin:0}main{max-width:1100px;margin:auto;padding:16px}
+header,.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+h1,h2,.push{margin-right:auto}h1{font-size:1.35rem}h2{font-size:1rem}
+section,button,textarea,select{background:var(--paper);border:1px solid var(--line);color:inherit;border-radius:10px;font:inherit}
+button,select{padding:7px 12px;cursor:pointer}button:disabled,select:disabled{opacity:.5;cursor:default}button:enabled:hover{border-color:var(--accent)}button.primary{background:var(--accent);color:var(--aos-on-accent,white)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+p,small,label,.legend,output{color:var(--muted);font-size:.91rem}
+p{margin:7px 0 12px}section{margin:10px 0;padding:14px}strong,output{font-variant-numeric:tabular-nums}
+.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.metrics section{margin:0;border-top:3px solid var(--bar)}.metrics section:last-child{border-color:var(--slow)}
+strong{display:block;font-size:1.42rem;margin-top:3px;overflow-wrap:anywhere}
+canvas{display:block;width:100%;height:158px;margin:10px 0;cursor:crosshair}
+input{width:100%;accent-color:var(--accent);margin:0}textarea{display:block;width:100%;height:74px;padding:8px;margin-top:9px;resize:vertical;font:13px/1.45 monospace}
+.legend:before{content:"";display:inline-block;width:10px;height:10px;background:var(--bar);border-radius:3px;margin-right:5px}
+#slow:before{background:var(--slow)}.track{height:4px;margin:8px 0;border-radius:3px;background:var(--line);overflow:hidden}
+#progress{height:100%;background:var(--accent);transform-origin:left;transform:scaleX(0)}
+@media(max-width:630px){main,section{padding:10px}.metrics{grid-template-columns:repeat(2,1fr)}h1{width:100%}canvas{height:125px}}
+#intervals:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+#intervals small{margin-right:4px}#intervals button{font-size:.86rem;padding:5px 9px;border-radius:7px}
+#intervals button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--aos-on-accent,white)}
+#transfer{border-left:3px solid var(--accent)}
+#transfer small{display:block}#transferNote{margin:7px 0 0}
+#channels:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:16px;border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
+#channels article+article{padding-left:16px;border-left:1px solid var(--line)}
+#channels b{color:var(--accent)}#channels dl{display:grid;grid-template-columns:1fr auto;gap:3px 10px;font-size:.91rem;margin:6px 0 0}
+#channels dt{color:var(--muted)}#channels dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+#channels .canvasMemory{border-top:1px solid var(--line);margin-top:10px;padding-top:8px;font-size:.9rem;font-variant-numeric:tabular-nums}
+.canvasMemory>div{display:grid;grid-template-columns:1fr auto;align-items:center;gap:1px 8px;margin-top:6px}
+.canvasMemory span:first-child{color:var(--muted)}.canvasMemory span+span{text-align:right;max-width:20em}
+.canvasMemory meter{width:100%;height:12px;grid-column:1;accent-color:var(--bar)}
+.canvasMemory small{text-align:right;grid-column:2}
+@media(max-width:630px){#channels:not([hidden]){grid-template-columns:1fr;gap:10px}#channels article+article{padding:10px 0 0;border-left:none;border-top:1px solid var(--line)}}
+#compareBar{margin-top:12px;color:var(--muted);font-size:.9rem}
+#compareBar button{padding:5px 10px;border-radius:8px}
+#variation:not([hidden]){display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;margin-top:10px;font-variant-numeric:tabular-nums}
+#variation button{font-size:.88rem;padding:5px 9px;border-radius:7px;color:var(--accent)}
+#variation button[aria-pressed=true]{background:var(--accent);color:var(--aos-on-accent,white);border-color:var(--accent)}
+#variation output{overflow-wrap:anywhere}
+#changes:not([hidden]){display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-top:10px;padding:12px 0;border-block:1px solid var(--line)}
+@media(max-width:860px){#changes:not([hidden]){grid-template-columns:repeat(4,1fr)}}
+#changes strong{font-size:1.04rem}
+#changes .better{color:var(--bar)}
+#changes .worse{color:var(--slow)}
+@media(max-width:630px){#changes:not([hidden]){grid-template-columns:repeat(2,1fr)}}
+#periods:not([hidden]){display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:12px}
+#periods button{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 6px;justify-content:space-between;padding:6px 9px 8px;position:relative;overflow:hidden;font-variant-numeric:tabular-nums}
+#periods button::after{content:"";position:absolute;bottom:0;left:0;width:var(--share);height:3px;background:var(--slow)}
+#periods button:first-child::after{background:var(--bar)}
+#periods [aria-current=true]{border-color:var(--accent);color:var(--accent)}
+@media(max-width:640px){#periods:not([hidden]){grid-template-columns:repeat(2,1fr)}}
+</style></head><body><main>
+<header><h1 id="title"></h1><label><span id="rate"></span> <select id="hz"><option>60</option><option>90</option><option>120</option><option>144</option><option>165</option><option>240</option></select> Hz</label>
+<button id="demo"></button><button id="desktop" hidden></button><button class="primary" id="record"></button></header>
+<p id="hint"></p>
+<div class="metrics">
+<section><small id="median"></small><strong id="p50">—</strong></section>
+<section><small>P95 · ms</small><strong id="p95">—</strong></section>
+<section><small id="maximum"></small><strong id="max">—</strong></section>
+<section><small id="outside"></small><strong id="over">—</strong></section>
+</div>
+<section><div class="row"><h2 id="source"></h2><span class="legend" id="normal"></span><span class="legend" id="slow"></span></div>
+<div class="row" id="compareBar"><span id="basis" class="push" role="status"></span><button id="pin"></button><button id="forget" hidden></button></div>
+<div id="changes" hidden></div>
+<div class="track"><div id="progress"></div></div>
+<canvas id="plot" aria-hidden="true"></canvas>
+<input type="range" id="cursor" min="1" max="1" value="1" disabled>
+<div class="row"><output id="sample" class="push" for="cursor"></output><output id="run"></output></div>
+<div id="variation" hidden><button id="slowest"></button><small id="difference"></small><button id="jump-pair"></button><output id="pair" for="cursor"></output></div>
+<div id="periods" role="group" hidden></div>
+<div id="intervals" hidden></div>
+</section>
+<section id="transfer" hidden>
+<div class="row"><h2 id="transferTitle"></h2><button id="transferCopy" hidden></button><button id="measure"></button></div>
+<div id="channels" hidden></div><p id="transferNote" role="status"></p>
+</section>
+<section><div class="row"><h2><label for="data" id="input"></label></h2><button id="copy" disabled></button><button id="analyze"></button></div>
+<textarea id="data" spellcheck="false" maxlength="65536"></textarea></section>
+<p id="notice" role="status"></p>
+</main></body></html>

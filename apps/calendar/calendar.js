@@ -59,7 +59,7 @@ async function request(input) {
   if(!Array.isArray(data.events))throw Error(t[25]);
   calendarRevision=data.revision;
   repeatLimit=data.repeat_limit || 0;
-  $("agenda-open").hidden=!calendarRevision;
+  $("agenda-open").hidden=$("import-open").hidden=!calendarRevision;
   overlapIds=new Set(data.overlap_ids || []);
   overlap.hidden=!Array.isArray(data.overlap_ids);
   sameStartIds=new Set(data.same_start_ids || []);
@@ -835,4 +835,125 @@ async function prepareAgenda(copy){
 }
 inspect.onclick=()=>prepareAgenda(false);
 copyBody.onclick=()=>prepareAgenda(true);
+// 匯入只送出預覽過的內容與已選序號。依照日曆版本重新核對後，整批一次寫入。
+{
+  const labels=({
+    zh:["匯入 .ics","選取檔案","貼上日曆文字","僅匯入行程名稱與時間，不寄出邀請。最多 128 筆、64 KiB。","全選可匯入的行程","已選","已存在或重複","與其他行程重疊","略過","跨日行程","重複規則","已取消","無法判定夏令時間","無法辨識時區","含秒數","無法辨識的行程","請確認日曆格式及大小。","日曆或來源已變更，請重新預覽。","已匯入","剩餘可新增","匯入所選","不支援以時長指定結束時間","已匯入，請重新整理日曆。"],
+    ja:[".ics を読み込む","ファイルを選択","テキストを貼り付け","件名と日時だけを読み込みます。招待は送信しません。最大128件、64 KiB。","読み込める予定をすべて選択","選択済み","重複","時間の重複","除外","複数日の予定","繰り返し","取消済み","夏時間の曖昧な時刻","不明な時間帯","秒単位","無効な予定","形式とサイズを確認してください。","変更があります。再度プレビューしてください。","読み込み済み","残り","選択を読み込む","期間指定は未対応","読み込み済みです。更新してください。"],
+    ko:[".ics 가져오기","파일 선택","텍스트 붙여넣기","제목과 시간만 가져오며 초대를 보내지 않습니다. 최대 128개, 64 KiB.","가져올 수 있는 일정 모두 선택","선택","중복","시간 겹침","제외","여러 날 일정","반복 규칙","취소됨","일광 절약 시간 오류","알 수 없는 시간대","초 단위","잘못된 일정","형식과 크기를 확인하세요.","변경되었습니다. 다시 미리 보세요.","가져옴","남은 공간","선택 항목 가져오기","기간 지정 미지원","가져왔습니다. 새로 고치세요."]
+  })[lang.split("-")[0]]||["Import .ics","Choose file","Paste calendar text","Imports titles and times only. No invitations sent. Up to 128 events and 64 KiB.","Select all available events","Selected","Duplicate","Overlapping time","Skipped","Multiple days","Recurrence rule","Cancelled","Ambiguous or missing local time","Unknown time zone","Seconds","Invalid event","Check calendar format and size.","Calendar or source changed. Preview again.","Imported","Space left","Import selected","Duration not supported","Imported. Refresh the calendar."];
+  const dialog=$("ics-import"), fields=$("import-fields"), source=$("import-text"), zone=$("import-zone"),
+    category=$("import-category"), rows=$("import-rows"), all=$("import-all"), status=$("import-status"),
+    apply=$("import-apply"), preview=$("import-preview"), picker=$("import-file");
+  for(const [id,text] of Object.entries({"import-open":labels[0],"import-title":labels[0],"import-file":labels[1],
+      "import-label":labels[2],"import-help":labels[3],"import-all-label":labels[4],"import-preview":agendaLabels[2],
+      "import-cancel":t[20],"import-apply":labels[20],"import-category-label":t[19],"import-zone-label":zoneText[1]}))
+    $(id).textContent=text;
+  for(let i=0;i<4;i++)category.add(new Option(t[9+i],String(i)));
+  const reasons={multi_day:9,recurrence:10,cancelled:11,dst:12,invalid_zone:13,zone_required:13,seconds:14,duration:21};
+  let current=null;
+  function clear(){
+    current=null;
+    rows.replaceChildren();
+    $("import-review").hidden=apply.disabled=true;
+    status.textContent="";
+    status.className="";
+    preview.disabled=!source.value.trim();
+  }
+  function warn(message){
+    status.textContent=message;
+    status.className="warning";
+  }
+  const options=()=>({icalendar:source.value,category:Number(category.value),calendar_zone:zone.value.trim()});
+  const checked=()=>Array.from(rows.querySelectorAll("input:checked"),box=>Number(box.value));
+  function selection(){
+    const n=checked().length;
+    all.disabled=!current.ready;
+    all.checked=n>0&&n===current.ready;
+    all.indeterminate=n>0&&n<current.ready;
+    apply.disabled=!n||n>current.capacity;
+    status.className=n>current.capacity?"warning":"";
+    status.textContent=labels[5]+" "+n+" / "+current.rows.length+" · "+labels[8]+" "+(current.rows.length-current.ready)
+      +(current.capacity<current.ready?" · "+labels[19]+" "+current.capacity:"");
+  }
+  function show(result){
+    current=result;
+    $("import-source").open=false;
+    $("import-review").hidden=false;
+    for(const entry of result.rows){
+      const row=element("label",undefined,"all-day"), box=element("input");
+      box.type="checkbox";box.id="import-row-"+entry.index;box.value=String(entry.index);
+      box.disabled=entry.status!=="ready";
+      box.checked=!box.disabled&&!entry.overlap;
+      row.htmlFor=box.id;
+      const name=element("span",entry.title || "#"+entry.index);
+      if(entry.date)name.append(element("small",entry.date+" · "+(entry.time||t[15])+(entry.end?" – "+entry.end:"")));
+      if(box.disabled||entry.overlap){
+        const note=entry.overlap?labels[7]:entry.status==="duplicate"?labels[6]:labels[reasons[entry.reason]??15];
+        name.append(element("small",note,entry.overlap?"warning":""));
+      }
+      row.append(box,name);rows.append(row);
+    }
+    selection();
+  }
+  async function inspectSource(choose){
+    if(busy)return;
+    if(!choose&&!zone.reportValidity())return;
+    busy=fields.disabled=true;
+    try{
+      if(choose){
+        const raw=await host.postMessage("ics-open");
+        if(raw==="C")return;
+        const file=JSON.parse(raw);
+        if(typeof file.icalendar!=="string")throw Error();
+        source.value=file.icalendar;
+      }
+      clear();
+      if(!zone.value.trim())return warn(zoneExport[8]);
+      const data=JSON.parse(await host.postMessage(JSON.stringify({op:"calendar_import_preview",...options()})));
+      if(data.error==="invalid_zone")return warn(zoneExport[8]);
+      if(!Array.isArray(data.rows))throw Error();
+      show(data);
+    }catch{clear();$("import-source").open=true;warn(labels[16]);}
+    finally{busy=fields.disabled=false;}
+  }
+  source.oninput=zone.oninput=category.onchange=clear;
+  rows.onchange=selection;
+  all.onchange=()=>{
+    for(const box of rows.querySelectorAll("input:not(:disabled)"))box.checked=all.checked;
+    selection();
+  };
+  $("import-open").onclick=()=>{
+    if(busy)return;
+    zone.value=calendarZone;category.value="0";loadZoneList();
+    $("import-source").open=true;clear();dialog.showModal();
+  };
+  picker.onclick=()=>inspectSource(true);
+  preview.onclick=()=>inspectSource(false);
+  $("import-cancel").onclick=()=>dialog.close();
+  dialog.oncancel=e=>{if(busy)e.preventDefault();};
+  dialog.onclose=()=>{source.value="";clear();};
+  $("import-form").onsubmit=async e=>{
+    e.preventDefault();
+    if(busy||!current||apply.disabled)return;
+    busy=fields.disabled=true;
+    let saved=false;
+    try{
+      const result=JSON.parse(await host.postMessage(JSON.stringify({op:"calendar_import",...options(),
+          preview:current.preview,revision:current.revision,indices:checked()})));
+      if(result.error==="calendar_changed"||result.error==="source_changed"){clear();warn(labels[17]);return;}
+      if(!result.created||!result.events?.length)throw Error();
+      saved=true;
+      dialog.close();
+      await request({op:"list"});
+      selected=new Date(result.events[0].date+"T12:00:00");
+      draw();
+      $("status").textContent=labels[18]+" · "+countLabel(result.created);
+    }catch{
+      if(saved)$("status").textContent=labels[22];
+      else{clear();warn(t[25]);}
+    }finally{busy=fields.disabled=false;}
+  };
+}
+
 draw();reload();

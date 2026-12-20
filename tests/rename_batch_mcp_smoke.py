@@ -1,4 +1,4 @@
-"""以暫存檔交叉核對檔案管理員、CLI 與 MCP 的批次更名、預覽及復原。"""
+"""以暫存檔交叉核對檔案管理員、CLI 與 MCP 的批次更名、預覽、復原和重做。"""
 import json
 import os
 import pwd
@@ -93,16 +93,64 @@ with tempfile.TemporaryDirectory() as home:
     path = dict(path=str(folder))
     status = "host_rename_undo_status"
     undo = "host_rename_undo"
+    redo_status = "host_rename_redo_status"
+    redo = "host_rename_redo"
     apply = "host_rename_apply"
+    empty = dict(id=None, ready=0, occupied=0, changed=0)
+    tools = {op: True, status: True, redo_status: True, apply: False, undo: False, redo: False}
+    calls = [dict(id=1, method="initialize", params={"protocolVersion": "2025-11-25"}),
+             dict(method="notifications/initialized"), dict(id=2, method="tools/list")]
+    wire = "".join(json.dumps(dict(jsonrpc="2.0", **c)) + "\n" for c in calls)
+    listed = run("--mcp", "--allow", ",".join(tools), data=wire)
+    schemas = {t["name"]: t for t in json.loads(listed.splitlines()[-1])["result"]["tools"]}
+    assert set(schemas) == set(tools)
+    for name, read_only in tools.items():
+        assert schemas[name]["annotations"] == dict(readOnlyHint=read_only, destructiveHint=not read_only,
+                                                    openWorldHint=False)
+    assert set(schemas[redo]["inputSchema"]["required"]) == {"path", "redo_id"}
+    assert mcp(redo_status, path) == empty
+    history = Path("/tmp/.config/agenticos/file-renames.json")
+    # 新更名保留原本的紀錄格式，既有安裝的復原識別碼仍可使用。
+    legacy = json.loads(history.read_bytes())["batches"][-1]
+    assert set(legacy) == {"directory", "folder", "entries", "id"}
+    assert all(set(row) == {"before", "after", "stamp"} for row in legacy["entries"])
     prior = mcp(status, path)
     assert prior["ready"] == 2, prior
     prior_args = dict(path, undo_id=prior["id"])
     assert mcp(undo, prior_args) == dict(restored=2, remaining=0, error=None)
     assert (folder / "a.txt").read_text() == "a.txt"
+    retry = mcp(redo_status, path)
+    assert retry["ready"] == 2 and retry["id"] != prior["id"]
+    assert json.loads(run("--files", "rename-redo-status", folder, "--json")) == retry
+    assert run("--files", "--ui", "rename-redo-status", folder).strip() == f"G\t{retry['id']}\t2\t0\t0"
+    assert json.loads(run("--local-tool", redo_status, json.dumps(path))) == retry
+    redo_args = dict(path, redo_id=retry["id"])
+    mcp(undo, dict(path, undo_id=retry["id"]), ok=False)
+    mcp(redo, dict(path, redo_id=prior["id"]), ok=False)
+    mcp(redo, dict(redo_args, path="."), ok=False)
+    mcp(redo, dict(path, redo_id="bad"), ok=False)
+    assert mcp(status, path) == empty
+    (folder / "xxa.txt").write_text("外部檔案")
+    assert mcp(redo_status, path)["occupied"] == 2
+    mcp(redo, redo_args, ok=False)
+    assert (folder / "xxa.txt").read_text() == "外部檔案" and (folder / "a.txt").read_text() == "a.txt"
+    (folder / "xxa.txt").unlink()
+    assert mcp(redo, redo_args) == dict(redone=2, remaining=0, error=None)
+    assert (folder / "xxa.txt").read_text() == "xa.txt" and (folder / "xa.txt").read_text() == "a.txt"
+    assert mcp(redo_status, path) == empty
+    mcp(undo, prior_args, ok=False)
+    mcp(redo, redo_args, ok=False)
+    new_id = mcp(status, path)["id"]
+    assert new_id not in (retry["id"], prior["id"])
+    assert json.loads(run("--files", "rename-undo-json", folder, new_id))["restored"] == 2
+    mcp(redo, redo_args, ok=False)
+    retry = mcp(redo_status, path)
     numbered = dict(path, request=json.dumps(custom))
     token = mcp(op, numbered)["token"]
     mcp(apply, dict(path, request=json.dumps(dict(custom,separator="")), token=token), ok=False)
     result = mcp(apply, dict(numbered, token=token))
+    assert mcp(redo_status, path) == empty
+    mcp(redo, dict(path, redo_id=retry["id"]), ok=False)
     assert result["renamed"] == 2 and (folder / "099_a.txt").read_text() == "a.txt"
     assert (folder / "100_d.v1").is_dir()
     assert mcp(undo, dict(path,undo_id=result["undo_id"]))["restored"] == 2
@@ -170,3 +218,128 @@ with tempfile.TemporaryDirectory() as home:
     assert mcp(undo, dict(path, undo_id=result["undo_id"]))["restored"] == 1
     assert (folder / names[0]).read_text() == names[0]
     print("移除前後綴、空名稱、衝突、MCP 套用與復原通過")
+
+    # 一般檔案取個別時間，目錄、連結與已含相同日期的檔案保留原名。
+    env["TZ"] = "UTC"
+    import datetime as dt
+    instant = int(dt.datetime(2024, 2, 29, 22, 7, 8, tzinfo=dt.timezone.utc).timestamp())
+    for i, name in enumerate(["日記.v1.txt", ".date-test", "2024-03-02-已整理"]):
+        (folder / name).write_text(name)
+        os.utime(folder / name, (instant,instant+i*86400))
+    (folder / "副本").symlink_to("日記.v1.txt")
+    request = dict(mode="date",source="modified",format="iso",position="before",
+                   names=["日記.v1.txt",".date-test","d.v1","副本","2024-03-02-已整理"])
+    def date_plan(**updates):
+        req = json.dumps(dict(request,**updates))
+        return json.loads(run("--files","rename-preview-json",folder,data=req))
+    dated = date_plan()
+    assert dated["changes"] == 2 and dated["unchanged"] == 3 and dated["token"], dated
+    assert [r["new"] for r in dated["rows"]] == ["2024-02-29-日記.v1.txt","2024-03-01-.date-test",*request["names"][2:]]
+    assert date_plan(format="compact",position="after",separator="")["rows"][0]["new"]=="日記.v120240229.txt"
+    assert date_plan(format="datetime",position="after",separator="_")["rows"][0]["new"]=="日記.v1_2024-02-29_220708.txt"
+    args = dict(path=str(folder),request=json.dumps(request))
+    assert mcp(op,args)==dated
+    ui = run("--files","--ui","rename-preview",folder,"date","modified","iso","before","-",*request["names"])
+    assert ui.splitlines()[0].split("\t")[1]==dated["token"]
+    for bad in [dict(source="accessed"),dict(format="custom"),dict(position="prefix"),dict(separator="/"),dict(text="x")]:
+        run("--files","rename-preview-json",folder,data=json.dumps(dict(request,**bad)),ok=False)
+    assert date_plan(separator="a"*245)["token"] is None
+    blocked_file=folder / "2024-02-29-日記.v1.txt"
+    blocked_file.touch()
+    assert date_plan()["rows"][0]["state"]=="conflict" and date_plan()["token"] is None
+    blocked_file.unlink()
+    os.utime(folder / "日記.v1.txt",(instant,instant-86400))
+    run("--files","rename-apply-json",folder,dated["token"],data=args["request"],ok=False)
+    assert not blocked_file.exists() and (folder / ".date-test").exists()
+    os.utime(folder / "日記.v1.txt",(instant,instant))
+    applied=mcp(apply,dict(args,token=date_plan()["token"]))
+    assert applied["renamed"]==2 and applied["unchanged"]==3
+    assert blocked_file.read_text()=="日記.v1.txt"
+    assert date_plan(names=[blocked_file.name])["unchanged"]==1
+    assert mcp(undo,dict(path,undo_id=applied["undo_id"]))["restored"]==2
+    assert (folder / "日記.v1.txt").read_text()=="日記.v1.txt"
+    created = date_plan(source="created",names=["日記.v1.txt"])
+    if created["blocked"]:
+        assert created["rows"][0]["state"]=="date_unavailable" and created["token"] is None
+    else:
+        assert created["rows"][0]["new"].endswith("-日記.v1.txt")
+    print("日期三格式、閏日、隱藏檔、連結、冪等、衝突、過期預覽、桌面與 MCP、復原通過",created["rows"][0]["state"])
+
+    # 日期應按原來的結果重做，不受重做時的時區影響。新預覽則須依本地日曆。
+    env["TZ"] = "CST-8"
+    retry = mcp(redo_status, path)
+    assert json.loads(run("--files", "rename-redo-json", folder, retry["id"]))["redone"] == 2
+    assert blocked_file.read_text() == "日記.v1.txt"
+    assert mcp(undo, dict(path, undo_id=mcp(status, path)["id"]))["restored"] == 2
+    local = date_plan()
+    assert local["rows"][0]["new"] == "2024-03-01-日記.v1.txt" and mcp(op, args) == local
+    result = mcp(apply, dict(args, token=local["token"]))
+    assert (folder / "2024-03-01-日記.v1.txt").read_text() == "日記.v1.txt"
+    assert mcp(undo, dict(path, undo_id=result["undo_id"]))["restored"] == local["changes"]
+
+    # 一般更名、不同資料夾的獨立歷史、同名替換與檔案變更。
+    keep = mcp(redo_status, path)
+    other = Path(home) / "其他"
+    other.mkdir()
+    other_args = dict(path=str(other))
+    item = other / "原檔"
+    item.write_text("第一版")
+    def single():
+        run("--files", "rename", item, "新名稱")
+        uid = mcp(status, other_args)["id"]
+        assert mcp(undo, dict(other_args, undo_id=uid))["restored"] == 1
+        return mcp(redo_status, other_args)["id"]
+    rid = single()
+    mcp(redo, dict(path, redo_id=rid), ok=False)
+    assert run("--files", "--ui", "rename-redo", other, rid).strip() == "U\t1\t0\t-"
+    assert (other / "新名稱").read_text() == "第一版" and not item.exists()
+    assert mcp(undo, dict(other_args, undo_id=mcp(status, other_args)["id"]))["restored"] == 1
+    rid = mcp(redo_status, other_args)["id"]
+    item.write_text("第二版，已修改")
+    assert mcp(redo_status, other_args)["changed"] == 1
+    mcp(redo, dict(other_args, redo_id=rid), ok=False)
+    rid = single()
+    item.rename(other / "保留")
+    item.write_text("第二版，已修改")
+    assert mcp(redo_status, other_args)["changed"] == 1
+    mcp(redo, dict(other_args, redo_id=rid), ok=False)
+    assert item.exists() and not (other / "新名稱").exists()
+    assert mcp(redo_status, path) == keep
+    print("跨日預覽、跨時區重做、單項與更名鏈、識別碼輪替、資料夾隔離、衝突及外部變更通過")
+
+    # 同一 inode 有多個名稱。更名其中一個會更新所有硬連結的 ctime。
+    pair = ["硬連結一", "硬連結二"]
+    first, second = (folder / name for name in pair)
+    first.write_text("共用內容")
+    os.link(first, second)
+    plan = preview("prefix", "新-", pair)
+    run("--files", "rename-apply", folder, plan["token"], "prefix", "新-", *pair)
+    for _ in range(2):
+        assert mcp(undo, dict(path, undo_id=mcp(status, path)["id"]))["restored"] == 2
+        assert first.samefile(second) and second.read_text() == "共用內容"
+        rid = mcp(redo_status, path)["id"]
+        assert json.loads(run("--local-tool", redo, json.dumps(dict(path, redo_id=rid))))["redone"] == 2
+        assert (folder / "新-硬連結一").samefile(folder / "新-硬連結二")
+
+    # 模擬一筆已記錄成功、一筆由其他程式移到目標、另一筆尚待重做的重試紀錄。
+    three = ["甲", "乙", "丙"]
+    for name in three:
+        (folder / name).write_text(name)
+    plan = preview("prefix", "副本-", three)
+    run("--files", "rename-apply", folder, plan["token"], "prefix", "副本-", *three)
+    assert mcp(undo, dict(path, undo_id=mcp(status, path)["id"]))["restored"] == 3
+    rid = mcp(redo_status, path)["id"]
+    saved = json.loads(history.read_bytes())
+    rows = next(b["entries"] for b in saved["batches"] if b["id"] == rid)
+    moved = next(e for e in rows if bytes.fromhex(e["before"]).decode() == "甲")
+    done = (folder / "甲").rename(folder / "副本-甲")
+    moved["applied"] = True
+    moved["stamp"]["changed"] = divmod(done.stat().st_ctime_ns, 10**9)
+    history.write_text(json.dumps(saved))
+    (folder / "乙").rename(folder / "副本-乙")
+    assert mcp(redo_status, path) == dict(id=rid, ready=1, occupied=0, changed=0)
+    assert mcp(redo, dict(path, redo_id=rid)) == dict(redone=1, remaining=0, error=None)
+    assert mcp(undo, dict(path, undo_id=mcp(status, path)["id"]))["restored"] == 2
+    assert (folder / "副本-乙").read_text() == "乙" and not (folder / "乙").exists()
+    assert all((folder / name).read_text() == name for name in ("甲", "丙"))
+    print("MCP 讀寫標示、硬連結重複復原和重做、部分完成紀錄重試及外部操作隔離通過")

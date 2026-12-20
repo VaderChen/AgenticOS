@@ -1622,7 +1622,7 @@ pub(crate) fn work_with_memory(model: &mut dyn Model, p: &Plan, facts: Value, me
     history.extend(memory);
     history.push(json!({"role":"user","content":content}));
     let result = model.round(&history, &schemas, &p.language, &mut |_| Ok(()));
-    usage.record(model.take_input_usage());
+    usage.record_round(crate::prompt_usage::RoundUsage::take(model));
     let round = result?;
     let calls: Vec<_> = round
         .items

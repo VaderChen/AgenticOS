@@ -7,7 +7,7 @@ const label = {
     reset: text("New board","新棋盤","新しい盤面","새 보드"),
     level: text("Difficulty","難度","難易度","난이도"),
     mark: text("Flag mode","標記模式","旗モード","깃발 모드"),
-    first: text("First move is safe","第一格一定安全","最初のマスは安全です","첫 칸은 안전합니다"),
+    first: text("First move is safe · Right-click to flag","第一格一定安全 · 右鍵插旗或拔旗","最初は安全 · 右クリックで旗を切替","첫 칸은 안전합니다 · 우클릭으로 깃발 전환"),
     flagged: text("Flagged","已標記","旗あり","깃발 있음"),
     closed: text("Covered","未翻開","未開封","닫힘"),
     bomb: text("Mine","地雷","地雷","지뢰"),
@@ -21,7 +21,7 @@ const label = {
     conflict: text("Check the flags around the highlighted numbers.","請核對橘框數字周圍的旗子。","枠内の数字の周りの旗を確認してください。","표시된 숫자 주변의 깃발을 확인하세요."),
     none: text("No certain move found.","目前找不到能確定的下一步。","確実な手が見つかりません。","확실한 수를 찾지 못했습니다."),
     linked: text("Linked numbers","聯合判斷的數字","組み合わせた数字","함께 확인한 숫자"),
-    controls: text("F to flag · Click a matched number to open its neighbors","F 插旗 · 旗數吻合時點數字展開鄰格","F で旗 · 旗の数が合う数字を押して周囲を開く","F 깃발 · 깃발 수가 맞는 숫자를 눌러 주변 열기"),
+    controls: text("Right-click or F to flag · Click a matched number to expand","右鍵或 F 插旗 · 旗數吻合時點數字展開鄰格","右クリックか F で旗 · 旗の数が合う数字を押して周囲を開く","우클릭 또는 F 깃발 · 깃발 수가 맞는 숫자를 눌러 주변 열기"),
     remaining: text("Mines remaining","剩餘地雷","残りの地雷","남은 지뢰")
 };
 document.querySelector("h1").textContent = title;

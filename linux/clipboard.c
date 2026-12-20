@@ -5,6 +5,7 @@
 #include "../kernel/messages.h"
 #include "host-display.h"
 #include "../kernel/kernel.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <iconv.h>
 #include <linux/vboxguest.h>
@@ -234,6 +235,10 @@ void clipboard_clear_files(void) {
   for (int i = 0; i < clipboard_files.group.count; ++i)
     discard_history(clipboard_files.group.names[i]);
   free(clipboard_files.group.names);
+  if (clipboard_files.attachment) {
+    explicit_bzero(clipboard_files.attachment,clipboard_files.attachment_size);
+    free(clipboard_files.attachment);
+  }
   explicit_bzero(&clipboard_files,sizeof clipboard_files);
   clipboard_files.revision = revision;
 }
@@ -298,36 +303,66 @@ bool clipboard_single_file(char *path,size_t capacity) {
                  *name && strcmp(files->path,"/") ? "/" : "",name);
   return n>0 && (size_t)n<capacity;
 }
-static int png_digit(unsigned char ch) {
-  if (ch >= 'A' && ch <= 'Z') return ch-'A';
-  if (ch >= 'a' && ch <= 'z') return ch-'a'+26;
-  if (ch >= '0' && ch <= '9') return ch-'0'+52;
-  return ch == '+' ? 62 : ch == '/' ? 63 : -1;
-}
-uint8_t *clipboard_read_png(size_t *length) {
-  size_t bytes;
-  const char *encoded=clipboard_image(&bytes);
-  *length=0;
-  if (!encoded) return NULL;
-  if (bytes < 4 || bytes > CLIPBOARD_IMAGE_LIMIT || bytes%4) return NULL;
-  size_t padding = encoded[bytes-1] == '=' ? 1+(encoded[bytes-2] == '=') : 0;
-  *length = bytes/4*3-padding;
-  uint8_t *data = malloc(*length), *p = data;
-  if (!data) return NULL;
-  for (size_t n = 0; n < bytes; n += 4) {
-    int a = png_digit(encoded[n]), b = png_digit(encoded[n+1]);
-    bool last = n+4 == bytes;
-    int c = last && padding == 2 ? 0 : png_digit(encoded[n+2]);
-    int d = last && padding ? 0 : png_digit(encoded[n+3]);
-    if ((a|b|c|d) < 0) break;
-    *p++ = (a << 2) | (b >> 4);
-    if (!last || padding < 2) *p++ = (b << 4) | (c >> 2);
-    if (!last || !padding) *p++ = (c << 6) | d;
+/* clipboard_take_image 已驗證字母表、長度與尾端填補。每組四字元解成三個位元組。
+ * 只有末組可能不足三個位元組。同步讀取期間不輪詢其他剪貼簿來源。 */
+static void decode_png_groups(uint8_t *dst,const char *encoded,size_t length) {
+  static const uint8_t digit[256]={
+    ['A']=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,
+    ['a']=26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,
+    ['0']=52,53,54,55,56,57,58,59,60,61, ['+']=62, ['/']=63
+  };
+  const unsigned char *src=(const unsigned char *)encoded;
+  while (length>=3) {
+    unsigned bits=(digit[src[0]]<<18)|(digit[src[1]]<<12)|(digit[src[2]]<<6)|digit[src[3]];
+    dst[0]=bits>>16;
+    dst[1]=bits>>8;
+    dst[2]=bits;
+    dst+=3;
+    src+=4;
+    length-=3;
   }
-  if (p == data+*length && image_wire_png(data,*length)) return data;
-  explicit_bzero(data,*length);
-  free(data);
-  return NULL;
+  if (length) dst[0]=(digit[src[0]]<<2)|(digit[src[1]]>>4);
+  if (length==2) dst[1]=(digit[src[1]]<<4)|(digit[src[2]]>>2);
+}
+
+size_t clipboard_png_size(void) {
+  if (!image || image_bytes<60) return 0;
+  size_t padding=image[image_bytes-1]=='=' ? 1+(image[image_bytes-2]=='=') : 0;
+  size_t length=image_bytes/4*3-padding;
+  /* 先查首尾，避免把截斷的原圖存成可送出的草稿。完整解碼由圖片引擎負責。 */
+  uint8_t header[24],tail[15];
+  decode_png_groups(header,image,sizeof header);
+  if (!image_wire_png_header(header,length)) return 0;
+  decode_png_groups(tail,image+image_bytes-20,sizeof tail-padding);
+  static const uint8_t end[]={0,0,0,0,'I','E','N','D',0xae,0x42,0x60,0x82};
+  return memcmp(tail+sizeof tail-padding-sizeof end,end,sizeof end) ? 0 : length;
+}
+
+uint8_t *clipboard_read_png(size_t *length) {
+  *length=clipboard_png_size();
+  if (!*length) return NULL;
+  uint8_t *data=malloc(*length);
+  if (data) decode_png_groups(data,image,*length);
+  return data;
+}
+
+bool clipboard_write_png(int fd) {
+  size_t length=clipboard_png_size();
+  if (!length) return false;
+  uint8_t chunk[24*1024];
+  bool ok=true;
+  for (size_t pos=0;pos<length && ok;pos+=sizeof chunk) {
+    size_t n=length-pos<sizeof chunk ? length-pos : sizeof chunk;
+    decode_png_groups(chunk,image+pos/3*4,n);
+    for (size_t offset=0;offset<n;) {
+      ssize_t written=write(fd,chunk+offset,n-offset);
+      if (written<0 && errno==EINTR) continue;
+      if (written<=0) { ok=false; break; }
+      offset+=(size_t)written;
+    }
+  }
+  explicit_bzero(chunk,length<sizeof chunk ? length : sizeof chunk);
+  return ok;
 }
 bool clipboard_host_has_image(void) {
   if (!clipboard_guest_available() || !connect_guest()) return false;
@@ -424,30 +459,42 @@ const char *clipboard_formatted(enum ClipboardFormat format,uint64_t revision) {
 bool clipboard_history_restore(size_t index) {
   const char *text = clipboard_history_text(index);
   if (!text) return false;
-  clipboard_copy(text);
-  recalled = local != NULL;
+  recalled = clipboard_copy(text);
   return recalled;
 }
+static const struct { const char *id,*text; } separators[CLIP_SEPARATOR_COUNT]={
+  [CLIP_LINE]={"line","\n"}, [CLIP_PARAGRAPH]={"paragraph","\n\n"}, [CLIP_TAB]={"tab","\t"},
+  [CLIP_SPACE]={"space"," "}, [CLIP_COMMA]={"comma",", "}, [CLIP_NONE]={"none",""}
+};
+const char *clipboard_separator(enum ClipboardSeparator separator) {
+  return (unsigned)separator<CLIP_SEPARATOR_COUNT ? separators[separator].text : NULL;
+}
+const char *clipboard_separator_id(enum ClipboardSeparator separator) {
+  return (unsigned)separator<CLIP_SEPARATOR_COUNT ? separators[separator].id : NULL;
+}
 /* 先核對整批長度和版本，避免複製半筆文字或使用已重排的索引。 */
-bool clipboard_history_snapshot(const size_t *indices,size_t count,uint64_t revision,char out[CLIPBOARD_CAPACITY]) {
-  if (!out || !history_enabled) return false;
+bool clipboard_history_snapshot(const size_t *indices,size_t count,uint64_t revision,
+                                enum ClipboardSeparator separator,char out[CLIPBOARD_CAPACITY]) {
+  const char *glue=clipboard_separator(separator);
+  if (!glue || !out || !history_enabled) return false;
   if (!indices || !count || count>history_count || revision!=history_revision) return false;
-  size_t bytes=count-1;
+  size_t bytes=(count-1)*strlen(glue);
   for (size_t i=0;i<count;++i) {
     const char *text=clipboard_history_text(indices[i]);
     if (!text || (bytes+=strlen(text))>=CLIPBOARD_CAPACITY) return false;
   }
   char *end=out;
   for (size_t i=0;i<count;++i) {
-    if (i) *end++='\n';
+    if (i) end=stpcpy(end,glue);
     end=stpcpy(end,history[indices[i]]);
   }
   return true;
 }
-bool clipboard_history_join(const size_t *indices,size_t count,uint64_t revision) {
+bool clipboard_history_join(const size_t *indices,size_t count,uint64_t revision,enum ClipboardSeparator separator) {
+  if (!clipboard_separator(separator) || !history_enabled) return false;
   if (indices && count==1 && revision==history_revision) return clipboard_history_restore(indices[0]);
   char joined[CLIPBOARD_CAPACITY];
-  if (!clipboard_history_snapshot(indices,count,revision,joined)) return false;
+  if (!clipboard_history_snapshot(indices,count,revision,separator,joined)) return false;
   bool ok=clipboard_copy(joined);
   explicit_bzero(joined,strlen(joined));
   if (ok) recalled=true;

@@ -10,6 +10,7 @@ bool clipboard_view_input_hit(int x,int y,int w);
 void clipboard_view_close(void);
 enum ClipboardScope { CLIP_ALL, CLIP_PINNED, CLIP_UNPINNED, CLIP_SCOPE_COUNT };
 void clipboard_view_filter(enum ClipboardScope scope);
+bool clipboard_view_prepare(const char *scope,const char *separator);
 void clipboard_view_draw(int w,int h);
 void clipboard_view_tap(int x,int y,int w,int h);
 bool clipboard_view_key(unsigned key,bool down,bool shift,int h);

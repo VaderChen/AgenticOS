@@ -71,6 +71,57 @@ impl Skipped {
     }
 }
 
+#[path = "process_tree_memory.rs"]
+pub(super) mod memory;
+
+fn short_name(name: &str) -> (String, bool) {
+    let mut end = name.len().min(96);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    (clean(&name[..end]).into_owned(), end < name.len())
+}
+
+fn child_index(
+    directory: &File,
+    root: Link,
+    buf: &mut [u8; 1024],
+    skipped: &mut Skipped,
+) -> Result<Vec<Link>> {
+    let mut links = Vec::new();
+    let mut pids = Vec::new();
+    activity::collect_pids(directory, &mut pids)?;
+    for child in pids {
+        if child == root.pid {
+            continue;
+        }
+        match stat(directory, child, buf, |link, _| link) {
+            Ok(link) => links.push(link),
+            Err(e) => skipped.record(&e),
+        }
+    }
+    links.sort_unstable_by_key(|link| (link.ppid, link.pid));
+    Ok(links)
+}
+
+fn push_children(
+    links: &[Link],
+    link: Link,
+    depth: u32,
+    pending: &mut Vec<(Link, u32)>,
+    skipped: &mut Skipped,
+) {
+    let first = links.partition_point(|node| node.ppid < link.pid);
+    let last = links.partition_point(|node| node.ppid <= link.pid);
+    for &child in links[first..last].iter().rev() {
+        if child.start >= link.start {
+            pending.push((child, depth + 1));
+        } else {
+            skipped.changed += 1;
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Page<'a> {
     pid: u32,
@@ -108,22 +159,12 @@ fn page<'a>(procfs: &Path, pid: u32, direction: &'a str, cursor: &str) -> Result
         unresolved_parent: None,
         skipped: Skipped::default(),
     };
-    let mut links = Vec::new();
-    if direction == "descendants" {
-        let mut pids = Vec::new();
-        activity::collect_pids(&directory, &mut pids)?;
-        for child in pids {
-            if child == root.pid {
-                continue;
-            }
-            match stat(&directory, child, &mut buf, |link, _| link) {
-                Ok(link) => links.push(link),
-                Err(e) => page.skipped.record(&e),
-            }
-        }
-        // 只暫存可見程序的父子關係。每頁至多再讀 32 筆名稱。
-        links.sort_unstable_by_key(|link| (link.ppid, link.pid));
-    }
+    // 只暫存可見程序的父子關係。每頁至多再讀 32 筆名稱。
+    let links = if direction == "descendants" {
+        child_index(&directory, root, &mut buf, &mut page.skipped)?
+    } else {
+        Vec::new()
+    };
     let mut pending = vec![(root, 0)];
     let mut visited = HashSet::new();
     while let Some((link, depth)) = pending.pop() {
@@ -147,11 +188,7 @@ fn page<'a>(procfs: &Path, pid: u32, direction: &'a str, cursor: &str) -> Result
                 if now != link {
                     return None;
                 }
-                let mut end = name.len().min(96);
-                while !name.is_char_boundary(end) {
-                    end -= 1;
-                }
-                Some((clean(&name[..end]).into_owned(), end < name.len()))
+                Some(short_name(name))
             }) {
                 Ok(Some((name, truncated))) => {
                     row.name = Some(name);
@@ -181,15 +218,7 @@ fn page<'a>(procfs: &Path, pid: u32, direction: &'a str, cursor: &str) -> Result
                 }
             }
         } else {
-            let first = links.partition_point(|node| node.ppid < link.pid);
-            let last = links.partition_point(|node| node.ppid <= link.pid);
-            for &child in links[first..last].iter().rev() {
-                if child.start >= link.start {
-                    pending.push((child, depth + 1));
-                } else {
-                    page.skipped.changed += 1;
-                }
-            }
+            push_children(&links, link, depth, &mut pending, &mut page.skipped);
         }
     }
     // 多次讀取間 PID 可能被重用。先複核根身分，再交付這個根的整頁結果。

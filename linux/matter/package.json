@@ -1,0 +1,13 @@
+{
+  "name": "agenticos-matter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "@matter/main": "0.18.2",
+    "@matter/nodejs": "0.18.2"
+  }
+}

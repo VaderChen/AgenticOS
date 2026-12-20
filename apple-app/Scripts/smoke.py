@@ -26,6 +26,7 @@ def main():
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--model", required=True)
+    parser.add_argument("--stream", action="store_true", help="使用 Responses 串流，檢查預覽是否確實更新")
     options = parser.parse_args()
     app = options.app.resolve()
     smoke_id = str(uuid.uuid4()).upper()
@@ -36,6 +37,7 @@ def main():
         "AGENTICOS_SMOKE_ROOT": str(work),
         "AGENTICOS_SMOKE_API": options.base_url,
         "AGENTICOS_SMOKE_MODEL": options.model,
+        "AGENTICOS_SMOKE_STREAM": "1" if options.stream else "0",
         "AGENTICOS_SMOKE_KEY": os.environ.get("AGENTICOS_SMOKE_KEY", ""),
     }
     executable = app / "Contents" / "MacOS" / "AgenticOS"
@@ -56,6 +58,8 @@ def main():
     send = run("send")
     if not send["success"]:
         raise RuntimeError(send.get("error") or "對話失敗。")
+    if not send["cleared"] or (options.stream and not send["previews"]):
+        raise RuntimeError("未顯示串流預覽或未在回覆結束時清理暫存。")
     entries = send["entries"]
     if len(entries) < 3 or entries[0]["kind"] != "user" or entries[-1]["kind"] != "assistant":
         raise RuntimeError("沒有收到完整的對話紀錄。")

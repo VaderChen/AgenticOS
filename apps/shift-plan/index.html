@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>團隊排班表</title>
+<script defer src="/app.js"></script>
+<style>
+:root{
+ color-scheme:var(--aos-color-scheme,light);
+ --paper:var(--aos-surface,#fff);--line:var(--aos-border,#d3e0e4);--accent:var(--aos-accent,#126c65);
+ --soft:var(--aos-selection,#e1f1ee);--muted:var(--aos-secondary,#4c6170);--radius:var(--aos-radius,.5rem);
+ --danger:var(--aos-danger,#aa3330);--warn:#ce861e;background:var(--aos-canvas,#f2f6f8);color:var(--aos-text,#193342);
+ font:1rem/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums;accent-color:var(--accent)
+}
+*{box-sizing:border-box}
+body{max-inline-size:76rem;margin:auto;padding:.8rem;container-type:inline-size}
+header,.bar,.legend,.times{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+header svg{inline-size:1.65rem;color:var(--accent)}
+h1,h2,p,dl,dd{margin:0}
+h1,h2{flex:auto;font-size:1.25rem}
+h2{font-size:1rem}
+button,input,textarea{font:inherit;color:inherit;background:var(--paper);border-radius:var(--radius);padding:.33rem .55rem;min-inline-size:0;max-inline-size:100%;border:1px solid var(--aos-control-boundary,#768995);min-block-size:2.2rem}
+button{cursor:pointer;font-size:.89rem;font-weight:550}
+button:enabled:hover{color:inherit;background:var(--soft);border-color:var(--accent)}
+.primary{background:var(--accent);color:var(--aos-on-accent,white);border-color:transparent}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input:user-invalid,[aria-invalid=true]{border-color:var(--danger)}
+.panel,details{background:var(--paper);border:1px solid var(--line);border-radius:calc(var(--radius) + .25rem);padding:.7rem .8rem;margin-block-start:.65rem}
+.range{display:grid;gap:.65rem;grid-template-columns:1fr 1fr minmax(7rem,.42fr) auto;align-items:end}
+.range label,.range input{display:block;inline-size:100%}
+label,summary,p,dt,.times,.legend{font-size:.86rem}
+p,label,dt,.times,.legend{color:var(--muted)}
+summary{font-weight:600;cursor:pointer}
+textarea{resize:vertical;inline-size:100%;tab-size:12;white-space:pre;min-block-size:7rem;margin-block:.45rem;overflow:auto}
+#status{margin-block-start:.35rem;min-height:1.3rem;overflow-wrap:anywhere}
+.bad{color:var(--danger);font-weight:600}
+dl{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;margin-block-start:.8rem}
+dl div{border-inline-start:3px solid var(--line);padding-inline-start:.6rem}
+dd{font-size:1.28rem;font-weight:650}
+#timeline{display:flex;gap:1px;block-size:1.1rem;border-radius:.3rem;overflow:hidden;margin-block:.45rem .2rem}
+#timeline span{flex-basis:0;min-inline-size:0}
+.ok{background:var(--accent)}
+.low{background:var(--warn)}
+.clash{background:repeating-linear-gradient(125deg,transparent 0 4px,#ffffff59 4px 7px),var(--danger)}
+.times{justify-content:space-between}
+.legend{gap:.8rem;margin-block-start:.35rem}
+#jump{margin-inline-start:auto}
+.legend i{display:inline-block;block-size:.7rem;inline-size:.9rem;margin-inline-end:.3rem;border-radius:.15rem}
+.scroll{overflow:auto;max-block-size:min(37vh,23rem);margin-block-start:.4rem;border-radius:var(--radius);border:1px solid var(--line)}
+table{border-collapse:separate;border-spacing:0;inline-size:100%;font-size:.9rem;text-align:start}
+th,td{text-align:start;border-block-end:1px solid var(--line);padding:.32rem .55rem;overflow-wrap:anywhere;font-weight:400}
+tr:last-child>*{border-block-end:0}
+thead{position:sticky;inset-block-start:0;z-index:2;background:var(--soft)}
+thead th{font-size:.84rem;font-weight:600;white-space:nowrap}
+tbody th{position:sticky;inset-inline-start:0;z-index:1;background:var(--paper)}
+#roster td,#roster th{padding:.15rem .38rem}
+#roster input{inline-size:100%;min-inline-size:9rem;border-color:transparent}
+#roster input[type=datetime-local]{min-inline-size:14.6rem}
+#roster input:hover{border-color:var(--line)}
+#roster input:user-invalid,#roster input[aria-invalid=true]{border-color:var(--danger)}
+#roster tr:focus-within>*{background:var(--soft)}
+#segments th{white-space:nowrap;font-weight:550}
+#segments td:nth-child(2){max-inline-size:22rem}
+tr[data-issue] th{box-shadow:inset 4px 0 var(--warn)}
+tr[data-conflict] th{box-shadow:inset 4px 0 var(--danger)}
+.adjust{display:flex;flex-wrap:wrap;gap:.35rem}
+td button{min-block-size:1.9rem;padding:.17rem .55rem}
+#only{vertical-align:middle;min-block-size:0;inline-size:1rem;block-size:1rem}
+#only+label{cursor:pointer}
+#empty,.note{margin-block-start:.35rem}
+@container (width < 49rem){
+ .range,dl{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .range>div:nth-child(-n+2){grid-column:1/-1}
+ table,tbody,tr,th,td{display:block}
+ thead{display:none}
+ tbody th{inset-block-start:0;background:var(--soft)}
+ td,#roster td{display:grid;grid-template-columns:minmax(4rem,26%) minmax(0,1fr);gap:.4rem;align-items:center;padding:.32rem .4rem}
+ td:before{content:attr(data-label);font-size:.8rem;color:var(--muted)}
+ #roster input,#roster input[type=datetime-local]{min-inline-size:0;border-color:var(--line)}
+ #segments td:nth-child(2){max-inline-size:none}
+ #segments th{white-space:normal}
+ .scroll{max-block-size:22rem}
+}
+@container (width < 24rem){
+ #roster td{grid-template-columns:1fr;gap:.12rem}
+ #roster td:last-child::before{display:none}
+ header h1{flex-basis:75%}
+}
+@media(pointer:coarse){button,td button,input,summary,#only+label{min-block-size:3rem}summary,#only+label{line-height:3rem}button{font-size:1rem}}
+</style>
+</head>
+<body>
+<header>
+<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><rect x="2" y="4" width="20" height="18" rx="3"/><path d="M7 2v4m10-4v4M3 9h18M6 13h6m-2 5h8"/></svg>
+<h1 id="title">團隊排班表</h1>
+<button type="button" id="copy">複製班表</button>
+<button type="button" id="save">另存班表</button>
+</header>
+<form id="planner" action="/" method="post" aria-labelledby="title">
+<section class="panel">
+<div class="range">
+<div><label for="start" id="fromLabel"></label><input type="datetime-local" id="start" name="start" min="0001-01-01T00:00" max="9999-12-31T23:59" required></div>
+<div><label for="end" id="untilLabel"></label><input type="datetime-local" id="end" name="end" min="0001-01-01T00:00" max="9999-12-31T23:59" required></div>
+<div><label for="minimum" id="minLabel"></label><input type="number" id="minimum" name="minimum" min="1" max="128" required></div>
+<button class="primary" id="run" type="submit"></button>
+</div>
+<div id="overview" hidden>
+<dl>
+<div><dt id="workLabel"></dt><dd id="work"></dd></div>
+<div><dt id="shortLabel"></dt><dd id="short"></dd></div>
+<div><dt id="gapLabel"></dt><dd id="gap"></dd></div>
+<div><dt id="clashLabel"></dt><dd id="clashes"></dd></div>
+</dl>
+<div id="timeline" aria-hidden="true"></div>
+<div class="times"><span id="first"></span><span id="last"></span></div>
+<div class="legend"><span><i class="ok"></i><span id="okLabel"></span></span><span><i class="low"></i><span id="lowLabel"></span></span><span><i class="clash"></i><span id="dupLabel"></span></span><button id="jump" type="button" hidden></button></div>
+</div>
+<p id="status" role="status" tabindex="-1"></p>
+</section>
+<section class="panel">
+<div class="bar"><h2 id="shiftTitle"></h2><button type="button" id="add"></button></div>
+<p class="note" id="help"></p>
+<div class="scroll" tabindex="0" role="region" aria-labelledby="shiftTitle">
+<table><thead><tr id="shiftHead"></tr></thead><tbody id="roster"></tbody></table>
+</div>
+</section>
+</form>
+<details id="importer"><summary id="importTitle"></summary>
+<form id="import" method="post" action="/" aria-labelledby="importTitle">
+<label for="paste" id="format"></label>
+<textarea id="paste" name="paste" spellcheck="false" required></textarea>
+<button type="submit" id="load"></button>
+</form>
+</details>
+<section class="panel" id="report" hidden>
+<div class="bar"><h2 id="reportTitle"></h2><span><input type="checkbox" id="only" name="only"><label for="only" id="issues"></label></span>
+<button type="button" id="export"></button></div>
+<p id="empty" hidden></p>
+<div class="scroll" id="details" tabindex="0" role="region" aria-labelledby="reportTitle">
+<table><thead><tr id="resultHead"></tr></thead><tbody id="segments"></tbody></table>
+</div>
+</section>
+</body>
+</html>

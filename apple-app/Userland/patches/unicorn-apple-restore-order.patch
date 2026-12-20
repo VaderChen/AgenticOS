@@ -1,0 +1,131 @@
+--- a/uc.c
++++ b/uc.c
+@@ -4288,13 +4288,18 @@
+ 
+ static uc_err uc_restore_latest_snapshot(struct uc_struct *uc)
+ {
+-    MemoryRegion *subregion, *subregion_next, *mr, *initial_mr;
++    MemoryRegion *subregion, *subregion_next, *mr;
+     int level;
+ 
++    /* 移除根區段會重建整張位址表。先清完所有寫入時複製的子區段，
++     * 避免重建後才釋放某個子區段，讓剛建立的表指向失效的記憶體。 */
++    QTAILQ_FOREACH(subregion, &uc->system_memory->subregions, subregions_link)
++    {
++        uc->memory_filter_subregions(subregion, uc->snapshot_level);
++    }
+     QTAILQ_FOREACH_SAFE(subregion, &uc->system_memory->subregions,
+                         subregions_link, subregion_next)
+     {
+-        uc->memory_filter_subregions(subregion, uc->snapshot_level);
+         if (subregion->priority >= uc->snapshot_level ||
+             (!subregion->terminates && QTAILQ_EMPTY(&subregion->subregions))) {
+             uc->memory_unmap(uc, subregion);
+@@ -4303,27 +4308,25 @@
+ 
+     for (size_t i = uc->unmapped_regions->len; i-- > 0;) {
+         mr = g_array_index(uc->unmapped_regions, MemoryRegion *, i);
+-        // same dirty hack as in memory_moveout see qemu/softmmu/memory.c
+-        initial_mr = QTAILQ_FIRST(&mr->subregions);
+-        if (!initial_mr) {
+-            initial_mr = mr;
+-        }
+-        /* same dirty hack as in memory_moveout see qemu/softmmu/memory.c */
++        /* memory_moveout 暫以 container 記錄層級，較早的層級仍要保留。 */
+         level = (intptr_t)mr->container;
+-        mr->container = NULL;
+-
+         if (level < uc->snapshot_level) {
+             break;
+         }
+-        if (memory_overlap(uc, mr->addr, int128_get64(mr->size))) {
+-            return UC_ERR_MAP;
+-        }
+-        uc->memory_movein(uc, mr);
+-        uc->memory_filter_subregions(mr, uc->snapshot_level);
+-        if (initial_mr != mr && QTAILQ_EMPTY(&mr->subregions)) {
+-            uc->memory_unmap(uc, subregion);
+-        }
+-        mem_map(uc, initial_mr);
++        if (mr->priority >= uc->snapshot_level) {
++            /* 同一層建立又移除的區段不屬於還原內容。 */
++            mr->container = NULL;
++            mr->destructor(mr);
++            g_free(mr);
++        } else {
++            if (memory_overlap(uc, mr->addr, int128_get64(mr->size))) {
++                return UC_ERR_MAP;
++            }
++            mr->container = NULL;
++            uc->memory_filter_subregions(mr, uc->snapshot_level);
++            uc->memory_movein(uc, mr);
++            mem_map(uc, mr);
++        }
+         g_array_remove_range(uc->unmapped_regions, i, 1);
+     }
+     uc->snapshot_level--;
+--- a/qemu/softmmu/memory.c
++++ b/qemu/softmmu/memory.c
+@@ -74,7 +74,7 @@
+         return NULL;
+     }
+ 
+-    memory_region_add_subregion(uc->system_memory, begin, ram);
++    memory_region_add_subregion_overlap(uc->system_memory, begin, ram, uc->snapshot_level);
+ 
+     if (uc->cpu) {
+         tlb_flush(uc->cpu);
+@@ -91,7 +91,15 @@
+     container->destructor = memory_region_destructor_container;
+     memory_region_del_subregion(uc->system_memory, current);
+     memory_region_add_subregion_overlap(container, 0, current, current->priority);
+-    memory_region_add_subregion(uc->system_memory, addr, container);
++    /* 索引一律指向有客體絕對位址的根區段，子區段只記錄容器內偏移。 */
++    container->perms = current->perms;
++    memory_region_add_subregion_overlap(uc->system_memory, addr, container, current->priority);
++    for (size_t i = 0; i < uc->mapped_block_count; i++) {
++        if (uc->mapped_blocks[i] == current) {
++            uc->mapped_blocks[i] = container;
++            break;
++        }
++    }
+ }
+ 
+ MemoryRegion *memory_cow(struct uc_struct *uc, MemoryRegion *current, hwaddr begin, size_t size)
+@@ -189,7 +197,7 @@
+     if (write_cb)
+         mmio->perms |= UC_PROT_WRITE;
+ 
+-    memory_region_add_subregion(uc->system_memory, begin, mmio);
++    memory_region_add_subregion_overlap(uc->system_memory, begin, mmio, uc->snapshot_level);
+ 
+     if (uc->cpu)
+         tlb_flush(uc->cpu);
+@@ -246,18 +254,7 @@
+ void memory_moveout(struct uc_struct *uc, MemoryRegion *mr)
+ {
+     hwaddr addr;
+-    /* A bit dirty, but it works.
+-     * The first subregion will be the one with the smalest priority.
+-     * In case of CoW this will always be the region which is mapped initial and later be moved in the subregion of the container.
+-     * The initial subregion is the one stored in mapped_blocks
+-     * Because CoW is done after the snapshot level is increased there is only on subregion with 
+-     */
+     memory_region_transaction_begin();
+-    MemoryRegion *mr_block = QTAILQ_FIRST(&mr->subregions);
+-
+-    if (!mr_block) {
+-        mr_block = mr;
+-    }
+ 
+     if (uc->cpu) {
+         // We also need to remove all tb cache
+@@ -272,7 +269,7 @@
+ 
+     memory_region_del_subregion(uc->system_memory, mr);
+     g_array_append_val(uc->unmapped_regions, mr);
+-    memory_region_remove_mapped_block(uc, mr_block, false);
++    memory_region_remove_mapped_block(uc, mr, false);
+     uc->memory_region_update_pending = true;
+     memory_region_transaction_commit(uc->system_memory);
+     /* dirty hack to save the snapshot level */

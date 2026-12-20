@@ -27,6 +27,8 @@ cp assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt ass
 cp linux/install-desktop linux/install-toolchain linux/install-webview linux/agenticos-dev linux/60-agenticos.conf "$stage/"
 cp linux/xdg-open linux/agenticos-media linux/terminal-profile "$stage/"
 cp linux/installer/bmc.openrc linux/installer/firewall.openrc "$stage/"
+mkdir -p "$stage/matter"
+cp linux/matter/agenticos-matter.openrc linux/matter/enable linux/matter/service.mjs linux/matter/package*.json "$stage/matter/"
 cp linux/agenticos-wifi linux/agenticos-dhcp linux/agenticos-time linux/agenticos-kernel "$stage/"
 if [ "$arch" = ARM64 ]; then
     mkdir -p "$stage/TB-X705F"

@@ -122,10 +122,19 @@ pub fn write_frame(w: &mut impl Write, kind: u8, text: &str) -> io::Result<()> {
         return w.write_all(&text.as_bytes()[..end]);
     }
     let [lo, hi] = (end as u16).to_le_bytes();
-    let mut data = Vec::with_capacity(5 + end);
-    data.extend([0xa5, 0x5a, kind, lo, hi]);
-    data.extend_from_slice(&text.as_bytes()[..end]);
-    w.write_all(&data)
+    // 標頭與內容共用一次寫入，保留短寫、訊號中斷及非向量寫入的語意。
+    let header = [0xa5, 0x5a, kind, lo, hi];
+    let mut slices = [io::IoSlice::new(&header), io::IoSlice::new(&text.as_bytes()[..end])];
+    let mut pending = &mut slices[..if end == 0 { 1 } else { 2 }];
+    while !pending.is_empty() {
+        match w.write_vectored(pending) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => io::IoSlice::advance_slices(&mut pending, n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 struct BackgroundReply {
     id: String,
@@ -297,7 +306,7 @@ struct Answers {
     clears: usize,
     instructions_enabled: bool,
     questions_enabled: bool,
-    tool_activity_details: bool,
+    tool_activity_version: u8,
     live_reply_enabled: bool,
 }
 
@@ -412,9 +421,9 @@ impl Wire {
                             }
                             continue;
                         }
-                        Ok(Frame(TOOL_ACTIVITY, value)) if value == "enable" => {
+                        Ok(Frame(TOOL_ACTIVITY, value)) if matches!(value.as_str(), "enable" | "enable-v2") => {
                             reader_answers.lock().unwrap_or_else(|e| e.into_inner())
-                                .tool_activity_details = true;
+                                .tool_activity_version = if value == "enable-v2" { 2 } else { 1 };
                             continue;
                         }
                         Ok(Frame(ANSWER_CONTROL, request)) => {
@@ -506,8 +515,8 @@ impl Wire {
             .clears
             != 0
     }
-    pub(crate) fn tool_activity_details(&self) -> bool {
-        self.answers.lock().unwrap_or_else(|e| e.into_inner()).tool_activity_details
+    pub(crate) fn tool_activity_version(&self) -> u8 {
+        self.answers.lock().unwrap_or_else(|e| e.into_inner()).tool_activity_version
     }
     pub(crate) fn acknowledge_clear(&self) {
         let mut state = self.answers.lock().unwrap_or_else(|e| e.into_inner());
@@ -859,6 +868,35 @@ impl Drop for Wire {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_short_writes() -> io::Result<()> {
+        #[derive(Default)]
+        struct Short(Vec<u8>, bool);
+        impl Write for Short {
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.1 = !self.1;
+                if self.1 { return Err(io::ErrorKind::Interrupted.into()); }
+                let n = bytes.len().min(3);
+                self.0.extend_from_slice(&bytes[..n]);
+                Ok(n)
+            }
+        }
+        let mut out = Short::default();
+        for text in ["", "桌面", &"圖".repeat(6000)] {
+            write_frame(&mut out, b'S', text)?;
+        }
+        let mut input = out.0.as_slice();
+        for expected in ["", "桌面", &"圖".repeat(LIMIT / 3)] {
+            let Frame(kind, text) = read_frame(&mut input)?;
+            assert_eq!(kind, b'S');
+            assert_eq!(text, expected);
+        }
+        assert!(input.is_empty());
+        assert_eq!(write_frame(&mut &mut [][..], b'S', "").unwrap_err().kind(), io::ErrorKind::WriteZero);
+        Ok(())
+    }
 
     #[test]
     fn app_frame_length_boundaries() -> io::Result<()> {

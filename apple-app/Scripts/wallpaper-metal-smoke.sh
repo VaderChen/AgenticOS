@@ -1,5 +1,5 @@
 #!/bin/sh
-# 在 Mac 的實體 GPU 上檢查桌布輸出的像素、列方向和三個輪替緩衝區。
+# 在 Mac 的實體 GPU 上檢查桌布輸出的像素、列方向和兩個輪替緩衝區。
 set -eu
 cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-wallpaper.XXXXXXXX")
@@ -20,6 +20,18 @@ func check(_ width: Int, _ height: Int) {
     let count = width * height * 4
     let readback = device.makeBuffer(length: count, options: .storageModeShared)!
     var slots: [ObjectIdentifier] = []
+    var sizes: [ObjectIdentifier: Int] = [:]
+    var previous: (any MTLBuffer, Data)?
+    func pixels(_ buffer: any MTLBuffer) -> Data {
+        let command = queue.makeCommandBuffer()!
+        let blit = command.makeBlitCommandEncoder()!
+        blit.copy(from: buffer, sourceOffset: 0, to: readback, destinationOffset: 0, size: count)
+        blit.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        precondition(command.status == .completed)
+        return Data(bytes: readback.contents(), count: count)
+    }
     for phase in 0..<6 {
         var data = Data(count: count)
         for i in 0..<count {
@@ -29,22 +41,22 @@ func check(_ width: Int, _ height: Int) {
                             format: .BGRA8, colorSpace: color)
         let (output, changed) = renderer.render(image, bounds: bounds, colorSpace: color)!
         precondition(changed)
-        // 重複次數超過一輪，不能因此覆寫目前或前一張已交付的緩衝區。
+        if let (last, reference) = previous {
+            precondition(last !== output && pixels(last) == reference)
+        }
+        // 重複次數超過一輪，不能覆寫目前已交付的緩衝區。
         for _ in 0..<4 {
             let duplicate = renderer.render(image, bounds: bounds, colorSpace: color)!
             precondition(!duplicate.changed && duplicate.pixels === output)
         }
         slots.append(ObjectIdentifier(output))
-        let command = queue.makeCommandBuffer()!
-        let blit = command.makeBlitCommandEncoder()!
-        blit.copy(from: output, sourceOffset: 0, to: readback, destinationOffset: 0, size: count)
-        blit.endEncoding()
-        command.commit()
-        command.waitUntilCompleted()
-        precondition(command.status == .completed)
-        guard Data(bytes: readback.contents(), count: count) == data else { print("像素不符", width, height, phase); exit(1) }
+        sizes[ObjectIdentifier(output)] = output.allocatedSize
+        precondition(pixels(output) == data)
+        previous = (output, data)
     }
-    precondition(Set(slots).count == 3 && slots.prefix(3).elementsEqual(slots.suffix(3)))
+    let expected = 2
+    precondition(sizes.count == expected && slots.enumerated().allSatisfy { $1 == slots[$0 % expected] })
+    print("輸出配置", width, height, sizes.count, sizes.values.reduce(0, +))
     // 每次只改一個色彩位元，包含不滿一個 SIMD 群組的列尾和跨步邊界。
     var data = Data(repeating: 255, count: count)
     func submit() -> Bool {

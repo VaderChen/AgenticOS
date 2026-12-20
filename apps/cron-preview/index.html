@@ -16,15 +16,17 @@ h1{font-size:1.35rem}h2{font-size:1.04rem}
 .grid{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;align-items:start}
 form,section{padding:16px;border-radius:14px;border:1px solid var(--line);background:var(--paper);box-shadow:0 3px 9px #32507708}
 label{display:block;font-size:.91rem;font-weight:600;margin-bottom:5px}
+[hidden]{display:none!important}
+li small{grid-column:2/-1;margin:0;overflow-wrap:anywhere}li b{color:var(--accent)}
 .options{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 #pages:not([hidden]){display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px}
 .field+.field,.options,.actions,details{margin-top:16px}
 input,select,button,textarea{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-width:100%;min-height:40px}
 input,textarea,select{width:100%;border-color:color-mix(in srgb,var(--muted) 75%,var(--paper))}
-#expression{font:600 1.05rem/1.45 ui-monospace,monospace;letter-spacing:.02em}
+#expression,#other{font:600 1.05rem/1.45 ui-monospace,monospace;letter-spacing:.02em}
 button,summary{cursor:pointer}button{font-size:.93rem;font-weight:500}
 button:enabled:hover,select:hover{border-color:var(--accent)}button:disabled{opacity:.55;cursor:default}
-button.primary{background:var(--accent);color:white;border-color:transparent;flex:auto}
+button.primary{background:var(--accent);color:var(--aos-on-accent,white);border-color:transparent;flex:auto}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 small,p,summary{font-size:.86rem;color:var(--muted)}small{display:block;margin-top:5px}
 details{border-top:1px solid var(--line);padding-top:12px}details p{margin-top:8px;white-space:pre-line}
@@ -48,6 +50,13 @@ li:first-child strong{color:var(--accent)}li:last-child{border:0}
 <form aria-labelledby="title" action="/" novalidate>
 <div class="field"><label for="preset"></label><select name="preset" id="preset"></select></div>
 <div class="field"><label for="expression"></label><input name="expression" id="expression" required maxlength="256" spellcheck="false" autocorrect="off" autocapitalize="none" autocomplete="off" aria-describedby="hint"><small id="hint"></small></div>
+<div class="field"><label for="other"></label><input id="other" name="other" placeholder="0 9 1 * *" maxlength="256" spellcheck="false" autocorrect="off" autocapitalize="none" autocomplete="off" aria-describedby="compareHint"><small id="compareHint"></small></div>
+<div class="field" id="comparison" hidden>
+<label for="mode"></label><select id="mode"></select>
+<div id="lengths" class="options" hidden>
+<div><label for="minutes"></label><input type="number" id="minutes" min="1" max="1440" required value="30"></div>
+<div><label for="otherMinutes"></label><input type="number" id="otherMinutes" min="1" max="1440" required value="15"></div>
+</div><small id="durationHint"></small></div>
 <div class="field"><label for="after"></label><input id="after" name="after" type="datetime-local" min="0001-01-01T00:00" max="9999-12-31T23:59" required></div>
 <div class="options">
 <div><label for="direction"></label><select id="direction"></select></div>

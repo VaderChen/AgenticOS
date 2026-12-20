@@ -139,7 +139,9 @@ impl ProviderManager {
         use crate::monitor::gpu_devices;
         let result = match name {
             "provider_profile" if args.is_empty() => Self::current()?.profile(),
-            "local_image_generate" | "image_result" | "image_cancel" => image_jobs::dispatch(name, args)?,
+            "local_ai_tokens" | "tokens_result" | "tokens_cancel"
+            | "local_image_generate" | "image_result" | "image_cancel"
+            | "local_ai_benchmark" | "benchmark_result" | "benchmark_cancel" => image_jobs::dispatch(name, args)?,
             "gpu_activity" if args.len() == 1 => {
                 gpu_devices::activity(args.get("cursor").context("缺少 GPU 分頁位置")?.parse()?, None, None)?
             }
@@ -168,6 +170,7 @@ impl ProviderManager {
 
     fn profile_at(&self, root: &Path) -> Value {
         let mut profile = self.chat_profile();
+        profile["harness"] = Value::from(harness_mode(&path()));
         profile["local_chat_installed"] = Value::Bool(local_ai::installed_alias().is_some());
         profile["local_chat_enabled"] = Value::Bool(local_ai::Feature::Chat.enabled());
         profile["local_images_enabled"] = Value::Bool(local_ai::Feature::Images.enabled());
@@ -216,6 +219,17 @@ pub fn path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| "/etc/agenticos/provider.json".into())
 }
+fn harness_mode(path: &Path) -> &'static str {
+    match fs::read(path.with_extension("harness.json")) {
+        Ok(data) if matches!(serde_json::from_slice::<String>(&data).as_deref(), Ok("free-hand")) => "free-hand",
+        _ => "standard",
+    }
+}
+
+pub(crate) fn free_hand() -> bool {
+    harness_mode(&path()) == "free-hand"
+}
+
 fn valid_model(s: &str) -> bool {
     !s.is_empty() && s.len() < 256 && s.bytes().all(|b| b.is_ascii_graphic())
 }
@@ -582,7 +596,7 @@ pub fn setup(args: Vec<String>) -> Result<()> {
             || (scope == "installed"
                 && matches!(
                     action.as_str(),
-                    "activate-local" | "prepare-local" | "local-model" | "local-profile" | "remove-model"
+                    "harness" | "activate-local" | "prepare-local" | "local-model" | "local-profile" | "remove-model"
                 )),
         "供應商操作參數不符"
     );
@@ -591,6 +605,16 @@ pub fn setup(args: Vec<String>) -> Result<()> {
         "installed" => path(),
         _ => bail!("未知設定範圍"),
     };
+    if action == "harness" && scope == "installed" {
+        match options {
+            [] => println!("{}", harness_mode(&path)),
+            [mode] if matches!(mode.as_str(), "standard" | "free-hand") => {
+                save_private(&path.with_extension("harness.json"), mode)?;
+            }
+            _ => bail!("請指定 standard 或 free-hand"),
+        }
+        return Ok(());
+    }
     if action == "status" {
         if let Some(p) = Provider::load(&path)? {
             println!("{}", p.caption()?);
@@ -607,6 +631,7 @@ pub fn setup(args: Vec<String>) -> Result<()> {
         return set_cache_routing(&path, mode == "on", endpoint);
     }
     if action == "inventory" {
+        if scope == "installed" { println!("harness\t{}", harness_mode(&path)); }
         if let Some(profiles) = Profiles::load(&path)? {
             if let Some(local) = profiles.local() {
                 if let Some(model) = local_ai::catalog().iter().find(|m| m.alias == local.model) {

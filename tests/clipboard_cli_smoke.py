@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 cli, desktop = sys.argv[1:]
+formats = {"line": "\n", "paragraph": "\n\n", "tab": "\t", "space": " ", "comma": ", ", "none": ""}
 
 
 def invoke(*args, ok=True):
@@ -17,9 +18,13 @@ def invoke(*args, ok=True):
     return result.stdout
 
 
-def open_view(view, deferred=False, ok=True):
-    name = "desktop_open_clipboard_history"
+def open_view(view, deferred=False, ok=True, separator=None):
+    name = "desktop_open_clipboard_history" if separator is None else "desktop_prepare_clipboard_merge"
     params = {"name": name, "arguments": {"view": view}}
+    expected = {"opened": True, "requested_view": view}
+    if separator is not None:
+        params["arguments"]["separator"] = separator
+        expected.update(requested_separator=separator, copied=False)
     if deferred:
         params = {"name": "agenticos.call", "arguments": params}
     messages = [
@@ -33,9 +38,20 @@ def open_view(view, deferred=False, ok=True):
     assert "筆記" not in output.stdout + output.stderr
     reply = json.loads(output.stdout.splitlines()[-1])
     if ok:
-        assert reply["result"]["structuredContent"] == {"opened": True, "requested_view": view}, reply
+        assert reply["result"]["structuredContent"] == expected, reply
     else:
         assert "error" in reply or reply["result"].get("isError"), reply
+
+
+def join(separator, parts, ok=True):
+    raw = parts if isinstance(parts, bytes) else json.dumps(parts, ensure_ascii=False).encode()
+    result = subprocess.run([cli, "--clipboard-text", "join", separator], input=raw, capture_output=True, timeout=10)
+    assert (result.returncode == 0) == ok and not result.stdout, (separator, result.stderr)
+    assert "筆記".encode() not in result.stderr
+
+
+def read_text():
+    return subprocess.check_output([cli, "--clipboard-text", "get"], timeout=10).decode()
 
 
 def check(enabled, count, pinned):
@@ -63,11 +79,19 @@ with tempfile.TemporaryDirectory() as tmp:
         tool = json.loads(data)["matches"][0]["tool"]
         assert tool["name"] == "desktop_open_clipboard_history", (query, tool)
         assert sorted(tool["parameters"]["properties"]["view"]["enum"]) == ["all", "pinned", "unpinned"]
+    for query in ["合併剪貼簿記錄", "join clipboard history", "クリップボード履歴を結合", "클립보드 기록 합치기"]:
+        data = subprocess.check_output([cli, "--find-tools", query, "--limit", "1", "--json"])
+        tool = json.loads(data)["matches"][0]["tool"]
+        assert tool["name"] == "desktop_prepare_clipboard_merge", (query, tool)
+        assert set(tool["parameters"]["properties"]["separator"]["enum"]) == set(formats)
+        assert set(tool["parameters"]["required"]) == {"view", "separator"}
     for mode in ("locked", "off", "serve"):
         with subprocess.Popen([desktop, mode], stdout=subprocess.PIPE) as process:
             try:
                 assert process.stdout.readline().strip() == b"ready"
                 if mode == "locked":
+                    join("tab", ["筆記", "測試"], ok=False)
+                    open_view("all", separator="comma", ok=False)
                     open_view("pinned", ok=False)
                     open_view("unpinned", ok=False)
                     for action in ["status", "all", "pinned", "unpinned", "clear", "clear-unpinned"]:
@@ -78,6 +102,16 @@ with tempfile.TemporaryDirectory() as tmp:
                     open_view("pinned")
                     open_view("unpinned")
                     invoke("pinned")
+                    open_view("pinned", separator="comma")
+                    for fmt, glue in formats.items():
+                        join(fmt, ["筆記\r\n甲", "乙\r", "\n丙"])
+                        assert read_text() == glue.join(["筆記\n甲", "乙\n", "\n丙"])
+                    join("none", ["測" * 5461, "a"])
+                    for bad in ([], [""], [12], ["字"] * 21, ["a\0"], ["\x1b"], b"(", b" " * 65537):
+                        join("none", bad, ok=False)
+                    join("line", ["測" * 5461, "a"], ok=False)
+                    join("bad", ["筆記"], ok=False)
+                    assert read_text() == "測" * 5461 + "a"
                     check(False, 0, 0)
                     continue
                 check(True, 3, 2)
@@ -89,6 +123,22 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert process.stdout.readline().strip() == view.encode()
                 check(True, 3, 2)
                 assert b"3 / 20" in invoke("status")
+                open_view("clear", separator="tab", ok=False)
+                open_view("all", separator="bad", ok=False)
+                invoke("all\ttab", ok=False)
+                invoke("clear", "--separator", "line", ok=False)
+                invoke("status", "--separator", "line", ok=False)
+                for args, expected in [
+                    (lambda: open_view("all", separator="tab"), b"all tab"),
+                    (lambda: open_view("pinned", separator="space", deferred=True), b"pinned space"),
+                    (lambda: invoke("--separator", "comma"), b"all comma"),
+                    (lambda: invoke("unpinned", "--separator", "none"), b"unpinned none"),
+                ]:
+                    args()
+                    assert select.select([process.stdout], [], [], 3)[0], expected
+                    assert process.stdout.readline().strip() == expected
+                assert read_text() == "筆記 C"
+                check(True, 3, 2)
                 invoke("pinned")
                 invoke("all")
                 invoke("unpinned")
@@ -100,4 +150,4 @@ with tempfile.TemporaryDirectory() as tmp:
                 check(True, 0, 0)
             finally:
                 process.terminate()
-print("四語工具搜尋、記錄摘要、未啟用、清除與鎖定測試通過")
+print("四語工具搜尋、MCP 直接與延後呼叫、合併格式、文字上限、記錄摘要、未啟用、清除與鎖定測試通過")

@@ -10,6 +10,12 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 **[Download the installation ISOs](#choose-installation-media)** · [Quick installation](#quick-installation) · [Online updates](#online-updates) · [Desktop and apps](https://vaderchen.github.io/AgenticOS/en/desktop.html) · [Apple app](#apple-app) · [Technical manual (繁體中文)](TECHNICAL.md)
 
+## OTA 0.26.1220 build 0808 · Taiwanese Mahjong and Contacts
+
+Open Mahjong in Apps to choose your opponents and difficulty or play through eight story challenges. The game uses Taiwanese 16-tile rules, with flower replacements and tai scoring. Turn on hints to see which tile to discard and why.
+
+Search local contacts by name, company, phone or email. Compare fields before merging duplicates. Choosing Write Email opens a draft.
+
 ## OTA 0.26.1217 build 1747 · Web search and downloads
 
 Try “Find the official Python tutorial and include the source.” The assistant checks Google first. If no usable results come back, it searches Yahoo! JAPAN and identifies the source. Keep private information out of searches. Search uses your system language, even when you type keywords in another language.

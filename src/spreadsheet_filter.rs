@@ -1,4 +1,4 @@
-//! 篩選檢視只讀取公式重算後的顯示值，不更改 XLSX 的原始順序和隱藏列。
+//! 篩選檢視只讀取公式重算後的數值與顯示值，不更改 XLSX 的原始順序和隱藏列。
 use super::*;
 use ironcalc::base::{cell::CellValue, types::SheetState};
 use std::cmp::Ordering;
@@ -20,8 +20,25 @@ pub(super) struct FilterRange {
     offset: usize,
     choices: Option<i32>,
     frequency: Option<Frequency>,
+    rank: Option<Rank>,
     #[serde(default)]
     query: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rank {
+    column: i32,
+    mode: RankMode,
+    count: Option<usize>,
+    percent: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RankMode {
+    Top,
+    Bottom,
 }
 
 #[derive(Deserialize)]
@@ -39,12 +56,26 @@ enum FrequencyMode {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Criterion {
-    column: i32,
-    values: Vec<String>,
-    #[serde(default)]
-    exclude: bool,
+#[serde(untagged, deny_unknown_fields)]
+enum Criterion {
+    Values {
+        column: i32,
+        values: Vec<String>,
+        #[serde(default)]
+        exclude: bool,
+    },
+    Text {
+        column: i32,
+        text: String,
+        operator: TextOperator,
+        #[serde(default)]
+        exclude: bool,
+    },
+    Numeric {
+        column: i32,
+        min: Option<f64>,
+        max: Option<f64>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -53,6 +84,41 @@ struct SortColumn {
     column: i32,
     #[serde(default)]
     descending: bool,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum TextOperator {
+    Contains,
+    StartsWith,
+    EndsWith,
+}
+
+enum DisplayFilter<'a> {
+    Values(HashSet<&'a str>),
+    Text(TextOperator, String),
+}
+
+impl DisplayFilter<'_> {
+    fn accepts(&self, text: &str) -> bool {
+        match self {
+            Self::Values(values) => values.contains(text),
+            Self::Text(op, pattern) => {
+                let lower;
+                let text = if text.is_ascii() && !text.bytes().any(|b| b.is_ascii_uppercase()) {
+                    text
+                } else {
+                    lower = text.to_lowercase();
+                    &lower
+                };
+                match op {
+                    TextOperator::Contains => text.contains(pattern),
+                    TextOperator::StartsWith => text.starts_with(pattern),
+                    TextOperator::EndsWith => text.ends_with(pattern),
+                }
+            }
+        }
+    }
 }
 
 impl SortColumn {
@@ -96,6 +162,53 @@ fn sort_window<T>(values: &mut [T], offset: usize, compare: impl Fn(&T, &T) -> O
 }
 
 impl FilterRange {
+    // 只選取分界值，不排序整份資料。第二次掃描保留原列順序與所有同分列。
+    fn ranked_rows(&self, book: &Workbook, indices: &mut Vec<i32>, rank: &Rank) -> Result<()> {
+        // 查詢範圍最多十萬格。全選時只需濾掉非數值，不保留額外的數值陣列。
+        let all = rank.percent == Some(100) || rank.count.is_some_and(|n| n >= indices.len());
+        let mut numbers = Vec::with_capacity(if all { 0 } else { indices.len() });
+        let mut used = 0;
+        for i in 0..indices.len() {
+            let row = indices[i];
+            let raw = book
+                .model
+                .get_cell_value_by_index(self.sheet, row, rank.column)
+                .map_err(anyhow::Error::msg)?;
+            if let CellValue::Number(n) = raw
+                && n.is_finite()
+            {
+                indices[used] = row;
+                if !all {
+                    numbers.push(n);
+                }
+                used += 1;
+            }
+        }
+        indices.truncate(used);
+        let count = match (rank.count, rank.percent) {
+            (Some(n), None) => n,
+            (None, Some(p)) => (used * p).div_ceil(100),
+            _ => anyhow::bail!("排名須指定筆數或百分比"),
+        };
+        if count >= used {
+            return Ok(());
+        }
+        let top = matches!(rank.mode, RankMode::Top);
+        let position = if top {
+            used - count
+        } else {
+            count - 1
+        };
+        let mut keys = numbers.clone();
+        let cutoff = *keys.select_nth_unstable_by(position, f64::total_cmp).1;
+        let mut values = numbers.into_iter();
+        indices.retain(|_| {
+            let n = values.next().unwrap();
+            if top { n >= cutoff } else { n <= cutoff }
+        });
+        Ok(())
+    }
+
     fn sort_rows(&self, book: &Workbook, indices: &mut [i32]) -> Result<()> {
         // 先排次要欄，再穩定排序主要欄。每輪只保留一欄鍵值，不複製整張表。
         for (column_index, key) in self.sort.iter().enumerate().rev() {
@@ -173,6 +286,15 @@ impl FilterRange {
                 "次數篩選須指定選區內的欄，且不可同時查詢候選值"
             );
         }
+        if let Some(rank) = &self.rank {
+            ensure!(
+                columns.contains(&rank.column)
+                    && matches!((rank.count, rank.percent),
+                        (Some(1..=100_000), None) | (None, Some(1..=100)))
+                    && self.choices.is_none(),
+                "排名須指定選區內的欄，筆數（1 至 100000）與百分比（1 至 100）擇一，不可同時查詢候選值"
+            );
+        }
         let mut order = HashSet::new();
         ensure!(
             self.sort
@@ -181,20 +303,66 @@ impl FilterRange {
             "排序欄必須在範圍內且不能重複"
         );
         let mut conditions = BTreeMap::new();
+        let mut ranges = BTreeMap::new();
         for rule in &self.criteria {
+            let &col = match rule {
+                Criterion::Values { column, .. }
+                | Criterion::Text { column, .. }
+                | Criterion::Numeric { column, .. } => column,
+            };
             ensure!(
-                columns.contains(&rule.column)
-                    && !conditions.contains_key(&rule.column)
-                    && (1..=256).contains(&rule.values.len())
-                    && rule.values.iter().all(|text| text.len() <= CELL_LIMIT),
-                "每欄請指定一組 1 至 256 個篩選值"
+                columns.contains(&col)
+                    && !conditions.contains_key(&col)
+                    && !ranges.contains_key(&col),
+                "每欄只能指定一組選區內的篩選條件"
             );
-            let values = rule
-                .values
-                .iter()
-                .map(String::as_str)
-                .collect::<HashSet<_>>();
-            conditions.insert(rule.column, (values, rule.exclude));
+            match rule {
+                Criterion::Values {
+                    values, exclude, ..
+                } => {
+                    ensure!(
+                        (1..=256).contains(&values.len())
+                            && values.iter().all(|t| t.len() <= CELL_LIMIT),
+                        "每欄請指定一組 1 至 256 個篩選值"
+                    );
+                    conditions.insert(
+                        col,
+                        (
+                            DisplayFilter::Values(values.iter().map(String::as_str).collect()),
+                            *exclude,
+                        ),
+                    );
+                }
+                Criterion::Text {
+                    text,
+                    operator,
+                    exclude,
+                    ..
+                } => {
+                    ensure!(
+                        !text.is_empty() && text.len() <= CELL_LIMIT,
+                        "文字條件不可為空或超過儲存格長度上限"
+                    );
+                    conditions.insert(
+                        col,
+                        (
+                            DisplayFilter::Text(*operator, text.to_lowercase()),
+                            *exclude,
+                        ),
+                    );
+                }
+                Criterion::Numeric { min, max, .. } => {
+                    ensure!(
+                        (min.is_some() || max.is_some())
+                            && min.zip(*max).is_none_or(|(a, b)| a <= b),
+                        "請提供數值下限或上限，下限不可大於上限"
+                    );
+                    ranges.insert(
+                        col,
+                        min.unwrap_or(f64::NEG_INFINITY)..=max.unwrap_or(f64::INFINITY),
+                    );
+                }
+            }
         }
         let value = |row, col| -> Result<String> {
             let text = book
@@ -218,17 +386,35 @@ impl FilterRange {
             .or_else(|| self.frequency.as_ref().map(|rule| rule.column));
         let rows = self.row + 1..=self.bottom;
         // 未套用條件時直接取當頁列號，頁數可由選區高度算出。
-        if target.is_none() && conditions.is_empty() && self.sort.is_empty() {
+        if self.rank.is_none()
+            && target.is_none()
+            && ranges.is_empty()
+            && conditions.is_empty()
+            && self.sort.is_empty()
+        {
             matches = height as usize;
             indices.extend(rows.skip(self.offset).take(PAGE_ROWS as usize));
         } else {
-            for row in rows {
+            'rows: for row in rows {
                 let mut displayed = None;
                 let mut current = true;
+                // 先檢查實際數值，未通過的列不必配置格式化文字。
+                for (&col, range) in &ranges {
+                    let raw = book
+                        .model
+                        .get_cell_value_by_index(self.sheet, row, col)
+                        .map_err(anyhow::Error::msg)?;
+                    if !matches!(raw, CellValue::Number(n) if range.contains(&n)) {
+                        if Some(col) != self.choices {
+                            continue 'rows;
+                        }
+                        current = false;
+                    }
+                }
                 let mut other = true;
-                for (&col, (values, exclude)) in &conditions {
+                for (&col, (filter, exclude)) in &conditions {
                     let text = value(row, col)?;
-                    let accepted = values.contains(text.as_str()) != *exclude;
+                    let accepted = filter.accepts(&text) != *exclude;
                     if Some(col) == target {
                         displayed = Some(text);
                     }
@@ -288,7 +474,8 @@ impl FilterRange {
                     continue;
                 }
                 if self.choices.is_none()
-                    && (!self.sort.is_empty()
+                    && (self.rank.is_some()
+                        || !self.sort.is_empty()
                         || (matches >= self.offset && indices.len() < PAGE_ROWS as usize))
                 {
                     indices.push(row);
@@ -303,6 +490,10 @@ impl FilterRange {
             indices.retain(|_| flags.next() == Some(duplicate));
             matches = indices.len();
         }
+        if let Some(rank) = &self.rank {
+            self.ranked_rows(book, &mut indices, rank)?;
+            matches = indices.len();
+        }
         let mut result =
             json!({"revision":book.revision,"sheet":self.sheet,"total":height,"matches":matches});
         if self.choices.is_some() {
@@ -310,7 +501,7 @@ impl FilterRange {
             result["clipped"] = json!(clipped);
         } else {
             self.sort_rows(book, &mut indices)?;
-            let skip = if self.sort.is_empty() && self.frequency.is_none() {
+            let skip = if self.rank.is_none() && self.sort.is_empty() && self.frequency.is_none() {
                 0
             } else {
                 self.offset

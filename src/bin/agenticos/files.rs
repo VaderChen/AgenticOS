@@ -33,6 +33,10 @@ mod rename_undo;
 mod saved_searches;
 #[path = "files/search.rs"]
 mod search;
+
+pub(super) fn validate_selection_filter(query: &OsStr) -> io::Result<()> {
+    search::Criteria::for_selection(query).map(drop)
+}
 #[path = "files/tags.rs"]
 mod tags;
 #[path = "files/table_preview.rs"]
@@ -60,11 +64,19 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+// 建立時間只採用檔案系統回報的出生時間。以已開啟的項目查詢，避免路徑變更或跟隨連結。
+fn creation_time(file: impl std::os::fd::AsFd) -> io::Result<Option<(i64, u32)>> {
+    use rustix::fs::{AtFlags, StatxFlags, statx};
+    let stat = statx(file, c"", AtFlags::EMPTY_PATH, StatxFlags::BTIME)?;
+    Ok((stat.stx_mask & StatxFlags::BTIME.bits() != 0)
+        .then_some((stat.stx_btime.tv_sec, stat.stx_btime.tv_nsec)))
+}
+
 const PAGE: usize = 24;
 const SELECTION_LIMIT: usize = 1024;
 const PREVIEW: usize = 8192;
 const USAGE: &str = "請執行 agenticos --files --help 查看檔案與垃圾桶指令";
-const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  cmp -- 檔案一 檔案二              逐位元組比較\n  vi 檔案                          編輯文字\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n  ln -s 來源 連結名稱               指定名稱建立符號連結\n\nAgenticOS 套件資訊\n  agenticos --files app-info 套件  顯示套件版次、分類與 SHA-256\n\nAgenticOS 檔案比較\n  agenticos --files compare-json 檔案一 檔案二  輸出結構化比較結果\n\nAgenticOS 文字內容搜尋\n  agenticos --files search-content 目錄 文字  列出 UTF-8 檔案和第一個命中行\n\nAgenticOS 檔案建立、副本與連結\n  agenticos --files create-file 路徑  新增空白檔案並保留同名項目\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n  agenticos --files symlink 路徑      在同一資料夾自動命名並建立符號連結\n\nAgenticOS 批次更名\n  agenticos --files rename-preview 目錄 規則 檔名…\n  agenticos --files rename-apply 目錄 預覽識別碼 規則 檔名…\n  規則為 prefix 文字、suffix 文字、strip_prefix 文字、strip_suffix 文字、extension 副檔名、number 共同名稱 起始編號 before|after 或 replace 尋找文字 替換文字。\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼 [項目識別碼…]\n  agenticos --files restore-to 目的資料夾 項目識別碼…\n  agenticos --files trash-list-json [起始項目]\n  agenticos --files trash-search 關鍵字 [起始項目] [--json]\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
+const HELP: &str = "一般 Linux 檔案操作\n  ls 目錄                         列出內容\n  find 目錄 -iname '*關鍵字*'       搜尋檔名\n  head -c 8192 檔案                預覽檔案開頭\n  cmp -- 檔案一 檔案二              逐位元組比較\n  vi 檔案                          編輯文字\n  mkdir 目錄                       新增資料夾\n  cp -Rn 來源 目的目錄              複製並保留同名項目\n  mv -n 來源 目的路徑               移動或更名並保留同名項目\n  ln -s 來源 連結名稱               指定名稱建立符號連結\n\nAgenticOS 套件資訊\n  agenticos --files app-info 套件  顯示套件版次、分類與 SHA-256\n\nAgenticOS 檔案比較\n  agenticos --files compare-json 檔案一 檔案二  輸出結構化比較結果\n\nAgenticOS 文字內容搜尋\n  agenticos --files search-content 目錄 文字  列出 UTF-8 檔案和第一個命中行\n\nAgenticOS 檔案建立、副本與連結\n  agenticos --files create-file 路徑  新增空白檔案並保留同名項目\n  agenticos --files duplicate 路徑    在同一資料夾建立副本並輸出路徑\n  agenticos --files symlink 路徑      在同一資料夾自動命名並建立符號連結\n\nAgenticOS 批次更名\n  agenticos --files rename-preview 目錄 規則 檔名…\n  agenticos --files rename-apply 目錄 預覽識別碼 規則 檔名…\n  規則為 prefix 文字、suffix 文字、strip_prefix 文字、strip_suffix 文字、extension 副檔名、number 共同名稱 起始編號 before|after 或 replace 尋找文字 替換文字。\n\nAgenticOS 垃圾桶\n  agenticos --files trash 路徑\n  agenticos --files trash-list [起始項目]\n  agenticos --files restore 項目識別碼 [項目識別碼…]\n  agenticos --files restore-to 目的資料夾 項目識別碼…\n  agenticos --files trash-list-json [起始項目]\n  agenticos --files trash-search 關鍵字 [起始項目] [--json]\n  agenticos --files trash-search 'deleted:last7d kind:file 報表' --json\n  deleted: 依移入日期篩選，沿用 modified: 日期語法，unknown 找時間不明的項目。kind: 可填 file、folder、link、other。條件在前，text: 後的內容一律當作文字。\n  agenticos --files trash-empty --yes   永久移除垃圾桶內容\n\nAgenticOS 常用資料夾\n  agenticos --files favorites\n  agenticos --files favorite-add 目錄\n  agenticos --files favorite-remove 路徑";
 
 struct Entry {
     name: OsString,
@@ -1071,7 +1083,7 @@ fn extension_handlers(extension: &OsStr) -> &'static [FileHandler] {
         #[cfg(target_os = "linux")]
         "pdf" => &[Preview],
         "svg" => &[Preview, Text],
-        "csv" | "tsv" | "json" => &[Preview, Text, Document, Table],
+        "csv" | "tsv" | "json" | "jsonl" | "ndjson" => &[Preview, Text, Document, Table],
         "txt" | "text" | "ini" | "conf" | "log" | "properties" | "desktop" => {
             &[Preview, Text, Document]
         }
@@ -1322,6 +1334,12 @@ fn pdf_page(path: &Path, page: u32, fit: Option<(u32, u32)>, expected: Option<&s
 }
 
 fn preview(path: &Path, out: &mut impl Write, ui: bool, fit: Option<(u32, u32)>) -> io::Result<()> {
+    // 私有草稿由桌面開啟單一附件，降權後只從繼承的輸入讀取，不重開路徑。
+    if ui && fit.is_some() && path == Path::new("/dev/stdin") {
+        let mut input = io::stdin().lock();
+        let format = image_preview::format(input.fill_buf()?).ok_or(ErrorKind::InvalidData)?;
+        return image_preview::write(input, format, fit, out);
+    }
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(ErrorKind::Unsupported.into());
     }
@@ -1567,7 +1585,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 Some("search" | "search-name-json" | "search-filtered" | "search-filtered-json" | "search-content" | "search-content-json") => Sort::parse_search(value),
                 Some("list") => Sort::parse(value),
                 Some("prefix-json") if !ui => Sort::parse(value),
-                Some("reveal-entry" | "prefix-entry" | "open" | "preview-next" | "preview-previous" | "select-entries" | "select-inverse" | "select-extension" | "select-category" | "select-size" | "select-larger" | "select-smaller" | "select-newer" | "select-older" | "select-day" | "select-stem" | "select-files" | "select-folders" | "select-empty" | "select-today" | "select-yesterday" | "select-thisweek" | "select-lastweek" | "select-thismonth" | "select-lastmonth" | "select-noext" | "select-hidden" | "select-links") if ui => Sort::parse(value),
+                Some("reveal-entry" | "prefix-entry" | "open" | "preview-next" | "preview-previous" | "select-entries" | "select-inverse" | "select-extension" | "select-category" | "select-size" | "select-larger" | "select-smaller" | "select-newer" | "select-older" | "select-day" | "select-stem" | "select-files" | "select-folders" | "select-empty" | "select-today" | "select-yesterday" | "select-thisweek" | "select-lastweek" | "select-thismonth" | "select-lastmonth" | "select-noext" | "select-hidden" | "select-links" | "select-filter") if ui => Sort::parse(value),
                 _ => None,
             };
             (Some(parsed.ok_or_else(invalid)?), rest)
@@ -1592,7 +1610,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                     | "recent"
                     | "select-entries"
                     | "select-inverse"
-                    | "select-extension" | "select-category" | "select-size" | "select-larger" | "select-smaller" | "select-newer" | "select-older" | "select-day" | "select-stem" | "select-files" | "select-folders" | "select-empty" | "select-today" | "select-yesterday" | "select-thisweek" | "select-lastweek" | "select-thismonth" | "select-lastmonth" | "select-noext" | "select-hidden" | "select-links"
+                    | "select-extension" | "select-category" | "select-size" | "select-larger" | "select-smaller" | "select-newer" | "select-older" | "select-day" | "select-stem" | "select-files" | "select-folders" | "select-empty" | "select-today" | "select-yesterday" | "select-thisweek" | "select-lastweek" | "select-thismonth" | "select-lastmonth" | "select-noext" | "select-hidden" | "select-links" | "select-filter"
             )
         )
     {
@@ -1713,6 +1731,9 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 text_editor::save_copy(Path::new(path), format, length, limit, out)
             }
         }
+        [cmd, dir, query] if ui && cmd == "select-filter" => {
+            search::select(Path::new(dir), query, view, out)
+        }
         [cmd, dir] if ui && cmd == "select-entries" => {
             select_entries(Path::new(dir), None, out, view)
         }
@@ -1760,10 +1781,8 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             } else { ("", args) };
             if !selected.is_empty() { validate_file_names(selected)?; }
             let excluded: HashSet<_> = selected.iter().map(OsString::as_os_str).collect();
-            let items = trash::search(query)?;
-            let names: Vec<_> = items.iter().map(|item| OsStr::new(&item.key))
-                .filter(|key| !excluded.contains(key)).take(SELECTION_LIMIT + 1).collect();
-            write_selection(names.into_iter(), None, out)
+            let items = trash::selection(query, &excluded, None)?;
+            write_selection(items.iter().map(|item| OsStr::new(&item.key)), None, out)
         }
         [cmd, args @ ..] if ui && (cmd == "trash-select" || cmd == "trash-search-select") => {
             let (query, edges) = if cmd == "trash-search-select" {
@@ -1775,8 +1794,8 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
                 [anchor, target] => Some((anchor.as_os_str(), target.as_os_str())),
                 _ => return Err(invalid()),
             };
-            let items = trash::search(query)?;
-            write_selection(items.iter().map(|item| OsStr::new(&item.key)), range, out)
+            let items = trash::selection(query, &HashSet::new(), range)?;
+            write_selection(items.iter().map(|item| OsStr::new(&item.key)), None, out)
         }
         [cmd, keys @ ..]
             if (ui && cmd == "restore-set") || (!ui && cmd == "restore" && keys.len() > 1) =>
@@ -1842,14 +1861,23 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, dir, token] if !ui && cmd == "rename-apply-json" => {
             rename_batch::run_json(Path::new(dir), Some(token), out)
         }
-        [cmd, dir] if cmd == "rename-undo-status" => rename_undo::status(Path::new(dir), ui, false, out),
-        [cmd, dir, flag] if !ui && cmd == "rename-undo-status" && flag == "--json" => {
-            rename_undo::status(Path::new(dir), false, true, out)
+        [cmd, dir, flags @ ..] if cmd == "rename-undo-status" || cmd == "rename-redo-status" => {
+            use rename_undo::Direction;
+            let direction = if cmd == "rename-redo-status" { Direction::Redo } else { Direction::Undo };
+            let json = match flags {
+                [] => false,
+                [flag] if !ui && flag == "--json" => true,
+                _ => return Err(invalid()),
+            };
+            rename_undo::status(Path::new(dir), direction, ui, json, out)
         }
-        [cmd, dir, id] if cmd == "rename-undo" || (!ui && cmd == "rename-undo-json") => {
+        [cmd, dir, id] if cmd == "rename-undo" || cmd == "rename-redo" ||
+            (!ui && (cmd == "rename-undo-json" || cmd == "rename-redo-json")) => {
             use rename_batch::Output;
-            let format = if ui { Output::Ui } else if cmd == "rename-undo-json" { Output::Json } else { Output::Text };
-            rename_undo::undo(Path::new(dir), id, format, out)
+            use rename_undo::Direction;
+            let direction = if cmd == "rename-redo" || cmd == "rename-redo-json" { Direction::Redo } else { Direction::Undo };
+            let format = if ui { Output::Ui } else if cmd == "rename-undo-json" || cmd == "rename-redo-json" { Output::Json } else { Output::Text };
+            rename_undo::apply(Path::new(dir), id, direction, format, out)
         }
         [cmd] if cmd == "favorites" => favorites::run(None, out, ui),
         [cmd, path] if cmd == "favorite-add" => {
@@ -1944,6 +1972,10 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, path] if cmd == "archive-unpack" => archive::unpack(Path::new(path), None, ui, out),
         [cmd, path, expected] if cmd == "archive-unpack" => {
             archive::unpack(Path::new(path), Some(expected.to_str().ok_or_else(invalid)?), ui, out)
+        }
+        [cmd, mib, paths @ ..] if !ui && (cmd == "zip-volumes" || cmd == "zip-volumes-plan") => {
+            let mib = mib.to_str().and_then(|s| s.parse::<u32>().ok()).filter(|n| *n > 0).ok_or_else(invalid)?;
+            archive::pack_volumes(paths, u64::from(mib) << 20, cmd == "zip-volumes-plan", out)
         }
         [cmd, paths @ ..] if !ui && cmd == "zip" => archive::pack_cli(paths, out),
         [cmd, path] if ui && cmd == "info" => info::path(Path::new(path), out),
@@ -2329,7 +2361,10 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         }
         [cmd, start, query] if ui && cmd == "trash-search-v1" => {
             let start = start.to_str().and_then(|value| value.parse().ok()).ok_or_else(invalid)?;
-            list_trash(trash_query(query)?, start, out, true)
+            match list_trash(trash_query(query)?, start, out, true) {
+                Err(e) if e.kind() == ErrorKind::InvalidInput => writeln!(out, "E\tsearch_criteria"),
+                result => result,
+            }
         }
         [cmd, confirm] if cmd == "trash-empty" && confirm == "--yes" => {
             let result = trash::empty()?;
@@ -2527,10 +2562,12 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 檔案移動與同名項目\n  agenticos --files move 來源 目的目錄\n  agenticos --files move --keep-both 來源 目的目錄\n  agenticos --files copy --keep-both 來源 目的目錄")?;
         writeln!(out, "\nAgenticOS 將選取項目移入新資料夾\n  agenticos --files group-selection 目錄 新資料夾 檔名…")?;
         writeln!(out, "\nAgenticOS 選取摘要\n  agenticos --files selection-info [--] 路徑…\n  agenticos --files selection-info-json [--] 路徑…\n  列出項目類型，以及所選檔案的大小與配置空間。")?;
-        writeln!(out, "\nAgenticOS 批次更名預覽\n  agenticos --files rename-preview-json 目錄\n  agenticos --files rename-apply-json 目錄 預覽代碼\n  agenticos --files rename-undo-json 目錄 復原識別碼\n  預覽和套用從標準輸入讀取 JSON，指定 mode、text、names，最多 64 項。\n  extension 模式的 text 填 txt 或 .txt，留空移除最後一段副檔名。只變更一般檔案的名稱，不轉換格式。")?;
+        writeln!(out, "\nAgenticOS 批次更名預覽\n  agenticos --files rename-preview-json 目錄\n  agenticos --files rename-apply-json 目錄 預覽代碼\n  agenticos --files rename-undo-json 目錄 復原識別碼\n  預覽和套用從標準輸入讀取 JSON，指定 mode、names 與對應的規則，最多 64 項。\n  extension 模式的 text 填 txt 或 .txt，留空移除最後一段副檔名。只變更一般檔案的名稱，不轉換格式。")?;
+        writeln!(out, "\nAgenticOS 日期更名\n  agenticos --files rename-preview 目錄 date modified|created iso|compact|datetime before|after 分隔符號 檔名…\n  JSON 的 mode 填 date，指定 source、format、position，separator 預設為 -。依一般檔案的本機修改或建立時間加上日期，建立時間不明時不會套用。")?;
         writeln!(out, "\nAgenticOS 連續編號\n  agenticos --files rename-preview 目錄 number 共同名稱 起始編號 before|after 檔名…\n  agenticos --files rename-preview 目錄 number-with 共同名稱 起始編號 before|after 分隔符號 檔名…\n  依參數順序編號。共同名稱填 '' 保留各自原名，number 預設以 - 分隔，number-with 可指定分隔符號或填 '' 直接相連。起始編號可加前導零。套用時沿用相同參數及預覽識別碼。")?;
         writeln!(out, "  套用時會先移開同批會讓出名稱的項目。外部占用、重複目標及循環換名會在預覽中顯示衝突。")?;
         writeln!(out, "\nAgenticOS 復原更名\n  agenticos --files rename-undo-status 目錄 [--json]\n  agenticos --files rename-undo 目錄 紀錄識別碼")?;
+        writeln!(out, "\nAgenticOS 重做更名\n  agenticos --files rename-redo-status 目錄 [--json]\n  agenticos --files rename-redo 目錄 紀錄識別碼\n  agenticos --files rename-redo-json 目錄 紀錄識別碼\n  每個資料夾保留最近一批更名。復原或重做後請重新查詢相反方向的識別碼。")?;
         writeln!(out, "\nAgenticOS 十六進位檢視\n  agenticos --files hex 檔案 [偏移量 [位元組數]]\n  偏移量可用十進位或 0x 開頭的十六進位。預設讀取 256 位元組，上限 4096。")?;
         writeln!(out, "\nAgenticOS 表格預覽\n  agenticos --files table-preview 檔案.csv\n  支援 UTF-8 CSV、TSV，輸出 JSON 與截斷狀態。")?;
         writeln!(out, "\nAgenticOS 字型資訊\n  agenticos --files font-info 字型檔 [字型索引]\n  支援 TTF、OTF 與 OpenType 字型集合。字型索引從 0 開始，輸出 JSON。")?;
@@ -2538,7 +2575,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nPDF 工具\n  pdfinfo ./文件.pdf                       顯示頁數與文件資訊\n  pdftotext ./文件.pdf -                   將文字輸出至標準輸出\n  pdftoppm -f 1 -l 1 -singlefile -png ./文件.pdf 預覽   將第一頁匯出為 PNG")?;
         writeln!(out, "\nAgenticOS 圖片資訊與匯出\n  agenticos --files image-info 圖片\n  agenticos --files image-transform 來源 新檔案 JSON（crop 或 aspect [寬,高] 搭配可選 anchor [水平%,垂直%]、rotate、flip、fit、contrast 對比、brightness 亮度、saturation 飽和度（各為 -100 至 100 整數）、filter 可用 grayscale、sepia、invert，strength 為 0 至 100）\n  agenticos --files image-export 來源 新檔案 [最大寬x最大高]\n  以目的檔副檔名選擇 PNG、JPEG 或 WebP。省略尺寸沿用原尺寸，輸出 JSON。")?;
         writeln!(out, "\nAgenticOS ZIP 壓縮\n  agenticos --files zip 路徑 [路徑…]\n  將同一資料夾中的項目打包，輸出新 ZIP 的路徑。")?;
-        writeln!(out, "\nAgenticOS 封存檔（ZIP、TAR、TAR.GZ、TGZ、TAR.ZST、TZST、7Z、TAR.XZ、TXZ、TAR.BZ2、TBZ、TBZ2）\n  agenticos --files archive-add 封存檔 版本識別碼 檔案...\n  agenticos --files archive-remove 封存檔 版本識別碼 逗號分隔的項目索引\n  agenticos --files archive-extract-to 封存檔 版本識別碼 all或逗號分隔的項目索引（最多64筆） 目的資料夾\n  agenticos --files archive-search-json 封存檔 關鍵字 [起始位置 版本識別碼]\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-preview 封存檔 項目索引 版本識別碼\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  agenticos --files archive-unpack 封存檔 [版本識別碼]\n  agenticos --files archive-test 封存檔\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。驗證以 JSON 輸出已檢查的項目數與位元組。")?;
+        writeln!(out, "\nAgenticOS 封存檔（ZIP、TAR、TAR.GZ、TGZ、TAR.ZST、TZST、7Z、TAR.XZ、TXZ、TAR.BZ2、TBZ、TBZ2）\n  agenticos --files zip-volumes-plan 每卷上限MiB 同目錄一般檔案…（唯讀預檢）\n  agenticos --files zip-volumes 每卷上限MiB 同目錄一般檔案…（獨立 ZIP 與 SHA256SUMS）\n  agenticos --files archive-add 封存檔 版本識別碼 檔案...\n  agenticos --files archive-remove 封存檔 版本識別碼 逗號分隔的項目索引\n  agenticos --files archive-extract-to 封存檔 版本識別碼 all或逗號分隔的項目索引（最多64筆） 目的資料夾\n  agenticos --files archive-search-json 封存檔 關鍵字 [起始位置 版本識別碼]\n  agenticos --files archive-list-json 封存檔 [起始索引 [版本識別碼]]\n  agenticos --files archive-preview 封存檔 項目索引 版本識別碼\n  agenticos --files archive-extract 封存檔 項目索引 版本識別碼\n  agenticos --files archive-unpack 封存檔 [版本識別碼]\n  agenticos --files archive-test 封存檔\n  項目索引從 0 起算。版本識別碼由清單的 revision 欄位取得。驗證以 JSON 輸出已檢查的項目數與位元組。")?;
         writeln!(out, "\nAgenticOS 資料夾比較\n  diff -qr -- 目錄一 目錄二\n  agenticos --files compare-tree-json 目錄一 目錄二 [結果筆數]")?;
         writeln!(out, "\nAgenticOS SHA-256 校驗清單\n  agenticos --files create-sha256 清單 相對路徑…\n  agenticos --files sha256-manifest 目錄 相對路徑…\n  agenticos --files sha256-manifest-json 目錄 相對路徑…\n  agenticos --files verify-sha256 SHA256SUMS\n  agenticos --files verify-sha256-json SHA256SUMS [明細筆數]\n  建立和驗證以清單所在目錄為基準。指定相對資料夾可包含其中的檔案。")?;
         writeln!(out, "\nAgenticOS 文字差異\n  diff -u -- 檔案一 檔案二\n  agenticos --files text-diff-summary 檔案一 檔案二")?;
@@ -2547,7 +2584,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         writeln!(out, "\nAgenticOS 預設開啟程式\n  agenticos --files open-handlers 檔案（JSON）\n  agenticos --files default-app 檔案 [程式|system]\n  agenticos --files default-app-extension 副檔名 [--json|--choices|程式|system]\n  程式可選 preview、text-editor、document-editor、media-player、paint、spreadsheet、office、table。")?;
         writeln!(out, "\nAgenticOS 最近開啟\n  agenticos --files recent\n  agenticos --files recent-json [關鍵字]\n  agenticos --files recent-clear --yes")?;
         writeln!(out, "\nAgenticOS 彩色標籤\n  agenticos --files tags 檔案\n  agenticos --files tag-add 檔案 顏色\n  agenticos --files tag-remove 檔案 顏色\n  agenticos --files tags-batch 目錄 檔名…\n  agenticos --files tag-batch 目錄 add|remove 顏色 檔名…\n  agenticos --files search-tag 目錄 顏色\n  顏色為 red、orange、yellow、green、blue、purple、gray。批次命令、tags-json 和 search-tag-json 輸出 JSON。")?;
-        writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf ext:docx 季報'\n  glob:季報-????.pdf 比對完整檔名，* 代表零或多個字元，? 代表一個字元。可重複 glob:，-glob:\"舊 *\" 排除符合項目。\n  type:images 依副檔名分類，可重複指定任一類別。支援 images、documents、audio、video、archives、packages、disk-images、models、code、other。\n  suffix:none 找沒有副檔名的一般檔案，suffix:present 找有副檔名的一般檔案。單一開頭點或結尾點不算副檔名。\n  重複 ext: 可符合任一副檔名，-ext:bak 排除備份檔。\n  dir:src dir:\"舊 資料\" 只列出任一同名子資料夾內的項目，包含下層。\n  -dir:build -dir:\"舊 資料\" 略過同名子資料夾及其內容（不分大小寫）。\n  size:0B 找空檔案。可用 >、>=、<、<=、= 比較大小，例如 'size:>100MB'。MB 為十進位，MiB 為二進位。\n  perm:readonly 找沒有寫入位元的一般檔案，perm:executable 找有執行位元的一般檔案。並列時須同時符合。\n  allocated:100MiB.. 依一般檔案的已配置空間篩選，單位及範圍語法與 size: 相同，可同時使用。\n  storage:linked 找有多個硬連結的一般檔案，storage:compact 找配置空間小於檔案長度的一般檔案。兩者可搭配 size: 和 perm: 使用。\n  accessed: 依存取日期篩選，與 modified: 共用日期語法。存取紀錄受磁碟掛載設定影響。\n  日期可用 =、<、<=、>、>=，例如 'kind:file size:>100MB accessed:<last30d' 找最近 30 個日曆日之前存取的大檔案。\n  modified:thisweek 本週、modified:lastweek 上週、modified:thismonth 本月、modified:lastmonth 上月。每週從週一開始。\n  modified:thisquarter 本季、modified:lastquarter 上季、modified:thisyear 今年、modified:lastyear 去年。日曆季從 1、4、7、10 月開始，當期只到今天。\n  modified:today 今天、modified:yesterday 昨天、modified:last7d 近 7 個本地日曆日（含今天，1 至 36500 天）。\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
+        writeln!(out, "\nAgenticOS 條件搜尋\n  agenticos --files search-filtered 目錄 'kind:file ext:pdf ext:docx 季報'\n  glob:季報-????.pdf 比對完整檔名，* 代表零或多個字元，? 代表一個字元。可重複 glob:，-glob:\"舊 *\" 排除符合項目。\n  type:images 依副檔名分類，可重複指定任一類別。支援 images、documents、audio、video、archives、packages、disk-images、models、code、other。\n  tag:red tag:blue 任一色符合，-tag:gray 排除灰色。tag:none 未標記，-tag:none 已標記。支援 red、orange、yellow、green、blue、purple、gray，略過符號連結。\n  suffix:none 找沒有副檔名的一般檔案，suffix:present 找有副檔名的一般檔案。單一開頭點或結尾點不算副檔名。\n  重複 ext: 可符合任一副檔名，-ext:bak 排除備份檔。\n  dir:src dir:\"舊 資料\" 只列出任一同名子資料夾內的項目，包含下層。\n  -dir:build -dir:\"舊 資料\" 略過同名子資料夾及其內容（不分大小寫）。\n  size:0B 找空檔案。可用 >、>=、<、<=、= 比較大小，例如 'size:>100MB'。MB 為十進位，MiB 為二進位。\n  perm:readonly 找沒有寫入位元的一般檔案，perm:executable 找有執行位元的一般檔案。並列時須同時符合。\n  allocated:100MiB.. 依一般檔案的已配置空間篩選，單位及範圍語法與 size: 相同，可同時使用。\n  storage:linked 找有多個硬連結的一般檔案，storage:compact 找配置空間小於檔案長度的一般檔案。兩者可搭配 size: 和 perm: 使用。\n  created: 依建立日期篩選，如 created:last7d。檔案系統未提供時略過並計入 skipped，不以修改時間替代。\n  accessed: 依存取日期篩選，與 modified: 共用日期語法。存取紀錄受磁碟掛載設定影響。\n  日期可用 =、<、<=、>、>=，例如 'kind:file size:>100MB accessed:<last30d' 找最近 30 個日曆日之前存取的大檔案。\n  modified:thisweek 本週、modified:lastweek 上週、modified:thismonth 本月、modified:lastmonth 上月。每週從週一開始。\n  modified:thisquarter 本季、modified:lastquarter 上季、modified:thisyear 今年、modified:lastyear 去年。日曆季從 1、4、7、10 月開始，當期只到今天。\n  modified:today 今天、modified:yesterday 昨天、modified:last7d 近 7 個本地日曆日（含今天，1 至 36500 天）。\n  agenticos --files search-filtered-json 目錄 'size:1MiB..10MiB sort:modified:desc'")?;
         writeln!(out, "  agenticos --files --sort size:desc search 目錄 檔名\n  搜尋可依 name、natural、size、allocated（已配置空間）、modified 排序，方向為 asc 或 desc。")?;
         writeln!(out, "\nAgenticOS 內容搜尋選項\n  agenticos --files search-content 目錄 查詢 [--case-sensitive] [--regex|--whole-word] [--filter 'ext:log depth:2']\n  agenticos --files search-content-json 目錄 查詢 [--case-sensitive] [--regex|--whole-word] [--filter 條件]")?;
         writeln!(out, "\nAgenticOS 儲存的搜尋\n  agenticos --files saved-search-add 名稱 模式 目錄 查詢 visible|all\n  模式為 name、criteria、content、content-case、content-regex、content-regex-case、content-word 或 content-word-case。\n  內容搜尋可加上 --filter 條件。\n  agenticos --files saved-search-list\n  agenticos --files saved-search-run 名稱\n  agenticos --files saved-search-remove 名稱")?;
@@ -2559,7 +2596,7 @@ pub fn run(args: Vec<OsString>) -> anyhow::Result<()> {
         matches!(
             (ui, cmd.to_str()),
             (true, Some("archive-list" | "archive-page" | "archive-search-json" | "archive-list-json" | "archive-pack" | "archive-pack-set" | "archive-unpack" | "archive-extract" | "archive-preview" | "archive-test"))
-                | (false, Some("zip" | "archive-add" | "archive-remove" | "archive-extract-to" | "archive-search-json" | "archive-list-json" | "archive-unpack" | "archive-extract" | "archive-preview" | "archive-test"))
+                | (false, Some("zip" | "zip-volumes" | "zip-volumes-plan" | "archive-add" | "archive-remove" | "archive-extract-to" | "archive-search-json" | "archive-list-json" | "archive-unpack" | "archive-extract" | "archive-preview" | "archive-test"))
         )
     });
     let favorite = ui && commands.first().is_some_and(|cmd| {

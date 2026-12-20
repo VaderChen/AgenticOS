@@ -1,8 +1,10 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 enum { BROWSER_URL_LIMIT = 4095, APP_STREAMING_FRAME = 0x2e };
 #define NETFLIX_APP_ID "media.netflix"
 void browser_open(void),browser_close(void),browser_poll(void),browser_draw(int w,int h);
+unsigned browser_idle_wait(uint64_t now, unsigned wait);
 #define SPOTIFY_APP_ID "media.spotify"
 enum BrowserService { BROWSER_NORMAL, BROWSER_NETFLIX, BROWSER_SPOTIFY };
 enum BrowserService browser_service(void);
@@ -29,6 +31,9 @@ int browser_update_fd(void);
 /* 傳回 xdg-open 狀態。成功代表桌面已收下開啟要求。 */
 unsigned char browser_open_url(const char *url);
 /* 僅提供工作階段狀態，排除分頁內容及網址。 */
-enum { BROWSER_PERF_BYTES = 2 + 8 * 8 };
-bool browser_performance(unsigned char payload[BROWSER_PERF_BYTES]);
+struct BrowserBuffers { uint64_t frame,previous,scratch,hidden_canvas,reclaimed; };
+struct BrowserBuffers browser_buffers(void);
+enum { BROWSER_PERF_BYTES = 2 + 8 * 8, BROWSER_PERF_V2_BYTES = 2 + 11 * 8,
+       BROWSER_PERF_V3_BYTES = 2 + 13 * 8 };
+unsigned browser_performance(unsigned char *payload,unsigned version);
 void browser_status(unsigned char payload[9]);

@@ -1,7 +1,14 @@
 //! Session 和本機工具共用的單張本地生圖流程。
+mod draft;
+mod worker_io;
 mod placement;
 mod preserve;
+mod recolor;
+mod faces;
 mod pool;
+mod standalone;
+pub(crate) use pool::SOCKET as POOL_SOCKET;
+pub(crate) use standalone::control as standalone_control;
 pub use pool::pool_control;
 mod intent;
 pub(super) mod cleanup;
@@ -119,6 +126,10 @@ pub(crate) struct Output {
     pub seed: u32,
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_masks: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_check: Option<String>,
     #[serde(default, skip_serializing)]
     preview: String,
 }
@@ -344,12 +355,16 @@ fn parse(edit: bool, text: &str, history: &[Message]) -> Result<Job> {
     })
 }
 fn decode(path: &Path) -> Result<(image::DynamicImage, image::metadata::Orientation)> {
-    use image::ImageDecoder;
     use std::os::unix::fs::OpenOptionsExt;
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)?;
+    decode_file(file)
+}
+
+fn decode_file(file: fs::File) -> Result<(image::DynamicImage, image::metadata::Orientation)> {
+    use image::ImageDecoder;
     let meta = file.metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= 32 << 20,
@@ -379,7 +394,10 @@ fn decode(path: &Path) -> Result<(image::DynamicImage, image::metadata::Orientat
 
 fn prepare_source(path: &Path, size: ImageSize) -> Result<image::DynamicImage> {
     use image::metadata::Orientation::*;
-    let (mut image, orientation) = decode(path)?;
+    let (mut image, orientation) = match worker_io::inherited(draft::INPUT)? {
+        Some(file) => decode_file(file)?,
+        None => decode(path)?,
+    };
     // 先在原圖座標裁切，縮小後才旋轉，避免再配置全尺寸旋轉圖。
     let rotated = matches!(
         orientation,
@@ -451,6 +469,7 @@ fn generate_with(
     free_cuda: impl Fn() -> Option<u64>,
 ) -> Result<serde_json::Value> {
     use std::os::unix::fs::DirBuilderExt;
+    let permit = worker_io::permit()?;
     ensure!(
         !job.prompt.trim().is_empty() && job.prompt.len() <= 8192 && !job.prompt.contains('\0'),
         "請輸入 1 到 8192 位元組的圖片描述"
@@ -500,7 +519,13 @@ fn generate_with(
     let (source, width, height) = if let Some(file) = job.source {
         ensure!(file.is_absolute(), "請使用原圖的絕對路徑");
         let input = work.path().join("source.png");
-        let prepared = prepare_source(&file, job.size).context("無法讀取原圖")?;
+        let prepared = prepare_source(&file, job.size).map_err(|error| {
+            let code = match error.downcast_ref::<std::io::Error>() {
+                Some(e) if e.kind() != std::io::ErrorKind::UnexpectedEof => "chat_source_access",
+                _ => "chat_source_invalid",
+            };
+            error.context(crate::Fault(code)).context("無法讀取原圖")
+        })?;
         prepared.save(&input)?;
         (Some(input), prepared.width(), prepared.height())
     } else {
@@ -512,6 +537,13 @@ fn generate_with(
     } else {
         None
     };
+    if let Some(permit) = permit
+        && pooled.is_none() && cfg.backend.as_deref() == Some("cuda")
+        && cfg.args.first().is_some_and(|arg| arg == "--backend")
+        && cfg.args.get(1).is_some_and(|arg| arg == "cuda0")
+    {
+        worker_io::cuda_ready(permit)?;
+    }
     let mut preferred = placement::preferred_rocm(&cfg, family.trim());
     let mut devices = None;
     let mut previous = None;
@@ -594,18 +626,36 @@ fn generate_with(
         if success {
             break (result, backend.to_owned());
         }
-        ensure!(
-            oom && mode != Placement::Cpu,
-            "生圖引擎執行失敗，請確認模型及 GPU 資源"
-        );
+        ensure!(oom, "生圖引擎執行失敗，請確認模型及 GPU 資源");
+        ensure!(mode != Placement::Cpu, memory_error("生圖引擎記憶體不足"));
         // 選配後端僅嘗試一次。顯存不足時，從原設定重新評估 GPU 與主機記憶體。
         if !matches!(mode, Placement::Rocm { .. }) {
             previous = Some(mode);
         }
     };
     let mut image = exact_output(&result, width, height)?;
-    if let Some(area) = job.face_box {
-        image = preserve::restore(image, source.as_deref().context("缺少原圖")?, area)?;
+    let mut face_masks = None;
+    if job.keep_face {
+        let input = source.as_deref().context("缺少原圖")?;
+        let (masked, count) = if let Some(area) = job.face_box {
+            (preserve::restore(image, input, area)?, 1)
+        } else {
+            preserve::restore_faces(image, input)?
+        };
+        image = masked;
+        face_masks = Some(count);
+    }
+    // 遮罩已還原的像素不再著色。所有前端都從同一張最終圖產生預覽與檢查結果。
+    let mut edit_check = None;
+    if let (Some(path), Some(tint)) = (source.as_deref(), recolor::requested(&job.prompt)) {
+        let original = image::open(path)?.into_rgba8();
+        let mut candidate = image.into_rgba8();
+        ensure!(original.dimensions() == candidate.dimensions(), "改色範圍與原圖尺寸不符");
+        let changed = tint.apply(original.as_raw(), candidate.as_mut(), width as usize);
+        image = image::DynamicImage::ImageRgba8(candidate);
+        edit_check = Some(if changed { "localized" } else { "color_unconfirmed" });
+    }
+    if face_masks.unwrap_or(0) > 0 || edit_check == Some("localized") {
         image.save_with_format(&result, image::ImageFormat::Png)?;
     }
     let thumbnail = image.thumbnail(SIDE, SIDE).to_rgb8();
@@ -628,8 +678,13 @@ fn generate_with(
     fs::hard_link(&result, &path)?;
     use base64::Engine as _;
     Ok(
-        serde_json::json!({"path":path,"model":model,"backend":backend,"seed":seed,"width":width,"height":height,"preview":base64::engine::general_purpose::STANDARD.encode(preview.as_raw())}),
+        serde_json::json!({"path":path,"model":model,"backend":backend,"seed":seed,"width":width,"height":height,"face_masks":face_masks,"edit_check":edit_check,"preview":base64::engine::general_purpose::STANDARD.encode(preview.as_raw())}),
     )
+}
+
+// 桌面沿用已翻譯的資源錯誤，CLI 與工具保留具體的裝置或主機限制。
+fn memory_error(detail: &'static str) -> anyhow::Error {
+    crate::fault("out_of_memory").context(detail)
 }
 
 pub fn worker() -> Result<()> {
@@ -637,77 +692,123 @@ pub fn worker() -> Result<()> {
     let job = serde_json::from_reader(std::io::stdin().take(65537))?;
     let home = PathBuf::from(std::env::var_os("HOME").context("缺少個人資料夾")?);
     let reply = generate(job, Path::new(CONFIG), &home)
-        .unwrap_or_else(|e| serde_json::json!({"error":e.to_string()}));
+        .unwrap_or_else(|e| serde_json::json!({"error":e.to_string(), "code":crate::status_code(&e)}));
     serde_json::to_writer(std::io::stdout(), &reply)?;
     Ok(())
 }
 
 pub(crate) fn run(job: Job, stop: Option<&AtomicBool>, until: Option<Instant>) -> Result<Output> {
+    run_with_input(job, stop, until, None).map_err(|e| {
+        match tool_failure(crate::status_code(&e)) {
+            Some(failure) => failure.into_error(),
+            None => e,
+        }
+    })
+}
+
+// 對話、桌面背景工作與直接呼叫共用 Fault 代碼。對外只提供固定訊息，避免夾帶原圖路徑。
+pub(crate) struct ToolFailure {
+    code: &'static str,
+    message: &'static str,
+    hint: &'static str,
+}
+
+impl ToolFailure {
+    pub(crate) fn details(&self) -> serde_json::Value {
+        serde_json::json!({"code":self.code, "error":self.message, "hint":self.hint})
+    }
+
+    pub(crate) fn into_error(self) -> anyhow::Error {
+        crate::fault(self.code).context(format!("{}{}", self.message, self.hint))
+    }
+}
+
+pub(crate) fn tool_failure(code: &str) -> Option<ToolFailure> {
+    let (code, message, hint) = match code {
+        "chat_source_access" => (
+            "chat_source_access", "無法存取原圖。",
+            "請確認檔案仍存在且桌面帳號可讀取，或重新貼上原圖。",
+        ),
+        "chat_source_invalid" => (
+            "chat_source_invalid", "無法解碼原圖。",
+            "請使用完整的 PNG、JPEG 或 WebP，大小上限 32 MiB，長寬各不超過 8192 像素。",
+        ),
+        "out_of_memory" => (
+            "out_of_memory", "生圖所需的記憶體不足。",
+            "可用 gpu_status 和 memory_status 查詢顯存與主機記憶體。若 local_ai_pool_status 顯示可用且閒置，可依 release_targets 用 local_ai_pool_release 釋放不用的模型。也可參考 idle_unload_seconds 等待閒置卸載，或查 provider_profile，在 local_image_generate 的 request 切換較小的已安裝 model 或降低 size。",
+        ),
+        _ => return None,
+    };
+    Some(ToolFailure { code, message, hint })
+}
+
+fn run_with_input(job: Job, stop: Option<&AtomicBool>, until: Option<Instant>, input: Option<fs::File>) -> Result<Output> {
     if !crate::local_ai::Feature::Images.enabled() {
         anyhow::bail!("本地圖片生成已關閉，請在 AI 供應商中開啟");
-    }
-    #[cfg(target_os = "linux")]
-    if unsafe { libc::geteuid() } == 0 && !Path::new(pool::SOCKET).exists()
-        && !stop.is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed))
-        && until.is_none_or(|t| t > Instant::now() + Duration::from_secs(10))
-    {
-        let config = Path::new(CONFIG);
-        let (_, selected) = image_config(&job, config)?;
-        if let Ok(file) = fs::File::open(selected.as_deref().unwrap_or(config))
-            && let Ok(cfg) = serde_json::from_reader::<_, Engine>(file)
-            && cfg.backend.as_deref() == Some("cuda")
-            && cfg.args.starts_with(&["--backend".into(), "cuda0".into()])
-        {
-            placement::release_idle_cuda()?;
-        }
     }
     let mut cmd = crate::desktop_account::image_command()?;
     #[cfg(test)]
     if let Some(path) = std::env::var_os("AOS_TEST_IMAGE_BINARY") {
         cmd = crate::desktop_account::command_for(Path::new(&path))?.0;
+        if let Some(home) = std::env::var_os("AOS_TEST_IMAGE_HOME") {
+            cmd.env("HOME", home);
+        }
+    }
+    if let Some(file) = input {
+        worker_io::pass(&mut cmd, draft::INPUT, file);
     }
     cmd.arg("--session-image-worker");
     let timeout = Instant::now() + Duration::from_secs(1800);
-    let (status, out) = process::bounded_output(
-        &mut cmd,
-        &serde_json::to_vec(&job)?,
-        stop,
-        128 << 10,
-        Some(until.unwrap_or(timeout).min(timeout)),
-    )?;
+    let deadline = until.unwrap_or(timeout).min(timeout);
+    let input = serde_json::to_vec(&job)?;
+    let (status, out) = if unsafe { libc::geteuid() } == 0 && !Path::new(pool::SOCKET).exists() {
+        worker_io::run(&mut cmd, &input, stop, deadline, placement::release_idle_cuda)?
+    } else {
+        process::bounded_output(&mut cmd, &input, stop, 128 << 10, Some(deadline))?
+    };
     ensure!(status.success(), "生圖程序未能完成");
     let value: serde_json::Value = serde_json::from_slice(&out)?;
     if let Some(error) = value["error"].as_str() {
-        anyhow::bail!("{error}")
+        match value["code"].as_str() {
+            Some("out_of_memory") => return Err(crate::fault("out_of_memory").context(error.to_owned())),
+            Some("chat_source_access") => return Err(crate::fault("chat_source_access").context(error.to_owned())),
+            Some("chat_source_invalid") => return Err(crate::fault("chat_source_invalid").context(error.to_owned())),
+            _ => anyhow::bail!("{error}"),
+        }
     }
     Ok(serde_json::from_value(value)?)
 }
 
 pub(super) fn answer(
     text: &str,
-    history: &[Message],
+    thread: &crate::store::Thread,
     dir: &Path,
     stop: &std::sync::Arc<AtomicBool>,
     model: Option<&dyn crate::responses::Model>,
 ) -> Option<Result<String>> {
     let (edit, prompt) = command(text)?;
     let reply = || -> Result<String> {
+        let history = &thread.messages;
         let mut job = parse(edit, prompt, history)?;
         if text.trim_start().starts_with("/generate") {
             job = intent::resolve(job, history, model, stop)?;
         }
-        let output = run(job, Some(stop), None)?;
+        let input = draft::open(dir, &thread.id, job.source.as_deref())
+            .context(crate::Fault("chat_source_access"))?;
+        let output = run_with_input(job, Some(stop), None, input)?;
         let id = image_id(&output.path).context("圖片檔名無效")?;
         let pixels = output.pixels()?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         tmp.write_all(&pixels)?;
         tmp.persist_noclobber(dir.join(format!("preview-{id}.rgb")))?;
         Ok(format!(
-            "{} · {} · {} × {} · PNG · --seed {}\n\n`{}`",
+            "{} · {} · {} × {}{}{} · PNG · --seed {}\n\n`{}`",
             output.model,
             output.backend,
             output.width,
             output.height,
+            output.edit_check.map(|s| format!(" · edit-check={s}")).unwrap_or_default(),
+            output.face_masks.map(|n| format!(" · face-mask={n}")).unwrap_or_default(),
             output.seed,
             output.path.display()
         ))
@@ -729,24 +830,30 @@ pub(super) fn preview(
     let Some(id) = image_id(path) else {
         return Ok(());
     };
-    let Ok(pixels) = fs::read(dir.join(format!("preview-{id}.rgb"))) else {
-        return Ok(());
-    };
-    if pixels.len() != (SIDE * SIDE * 3) as usize {
+    use base64::Engine as _;
+    use std::{fmt::Write as _, os::unix::fs::OpenOptionsExt};
+    // 所有預覽均為固定尺寸。拒絕連結、管線與異常檔案，讀完才開始更新桌面。
+    const BYTES: usize = (SIDE * SIDE * 3) as usize;
+    const PART: usize = 20 * SIDE as usize * 3;
+    let Ok(mut file) = fs::File::options().read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir.join(format!("preview-{id}.rgb"))) else { return Ok(()) };
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() == BYTES as u64) {
         return Ok(());
     }
-    use base64::Engine as _;
-    for (part, rows) in pixels.chunks_exact(20 * SIDE as usize * 3).enumerate() {
-        let mut data = if part == 0 {
-            format!("{}\t", path.display())
-        } else {
-            String::new()
-        };
+    let mut pixels = vec![0; BYTES];
+    if file.read_exact(&mut pixels).is_err() {
+        return Ok(());
+    }
+    let mut data = String::with_capacity(PART / 3 * 4 + path.as_os_str().len() + 128);
+    for (part, rows) in pixels.chunks_exact(PART).enumerate() {
+        data.clear();
+        write!(data, "image-page\t{thread}\t{revision}\t{index}\t{part}\t")?;
+        if part == 0 {
+            write!(data, "{}\t", path.display())?;
+        }
         base64::engine::general_purpose::STANDARD.encode_string(rows, &mut data);
-        wire.send(
-            CONVERSATION_EDIT,
-            &format!("image-page\t{thread}\t{revision}\t{index}\t{part}\t{data}"),
-        )?;
+        wire.send(CONVERSATION_EDIT, &data)?;
     }
     Ok(())
 }
@@ -754,6 +861,29 @@ pub(super) fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_rejects_invalid_storage() -> Result<()> {
+        use std::os::unix::{fs::symlink, net::UnixStream};
+        let dir = tempfile::tempdir()?;
+        let id = uuid::Uuid::new_v4();
+        let msg = Message { role: "assistant".into(), content: format!("`/tmp/agenticos-{id}.png`") };
+        let file = dir.path().join(format!("preview-{id}.rgb"));
+        let (host, mut peer) = UnixStream::pair()?;
+        let mut wire = Wire::new(host)?;
+        for n in [0, 76799, 76801, 128 << 20] {
+            fs::File::create(&file)?.set_len(n)?;
+            preview(&mut wire, dir.path(), "test", 1, 2, &msg)?;
+        }
+        fs::remove_file(&file)?;
+        let other = dir.path().join("other.rgb");
+        fs::File::create(&other)?.set_len(76800)?;
+        symlink(other, &file)?;
+        preview(&mut wire, dir.path(), "test", 1, 2, &msg)?;
+        wire.send(b'!', "done")?;
+        assert_eq!(crate::wire::read_frame(&mut peer)?.0, b'!');
+        Ok(())
+    }
+
     #[test]
     fn commands_only_match_explicit_image_requests() -> Result<()> {
         assert_eq!(command("文生圖：一棵樹"), Some((false, "一棵樹")));
@@ -1159,10 +1289,22 @@ exit 1
         );
         fs::write(&calls, "")?;
         let error = render(3).unwrap_err();
+        assert_eq!(crate::status_code(&error), "out_of_memory");
         assert!(error.to_string().contains("主機記憶體"));
         assert_eq!(fs::read_to_string(calls)?, "cuda0 no 4\ncuda0 yes 2\n");
         assert_eq!(image::image_dimensions(source)?, (16, 16));
         Ok(())
+    }
+
+    #[test]
+    fn memory_hint_offers_idle_release_and_per_request_switching() {
+        let details = tool_failure("out_of_memory").unwrap().details();
+        let hint = details["hint"].as_str().unwrap();
+        for term in ["gpu_status", "local_ai_pool_status", "閒置", "local_ai_pool_release", "release_targets", "idle_unload_seconds",
+                     "provider_profile", "local_image_generate", "model", "size"] {
+            assert!(hint.contains(term), "{term}");
+        }
+        assert!(!tool_failure("chat_source_invalid").unwrap().hint.contains("local_ai_pool_release"));
     }
 
     #[test]

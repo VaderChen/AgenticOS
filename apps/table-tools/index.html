@@ -15,7 +15,7 @@ small{white-space:nowrap}
 #hint{font-size:.88em;opacity:.8;margin:0}
 button:disabled{opacity:.55;cursor:default}
 button:enabled:hover,:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-#convert,#applyQuery{background:var(--accent);color:white;border-color:transparent}
+#convert,#applyQuery{background:var(--accent);color:var(--aos-on-accent,white);border-color:transparent}
 main{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9em;min-height:12em}
 article{background:var(--paper);border:1px solid var(--line);border-radius:.7em;display:flex;flex-direction:column;min-height:0;min-width:0}
 section{padding:.65em .9em;border-bottom:1px solid var(--line)}
@@ -24,6 +24,7 @@ small,#copy{margin-inline-start:auto}
 small{opacity:.76;font-variant-numeric:tabular-nums}
 textarea{flex:1;min-height:0;width:100%;border:0;padding:.9em;background:transparent;color:inherit;resize:none;font:1em/1.55 ui-monospace,monospace;tab-size:2;border-radius:0 0 .65em .65em}
 #status{overflow-wrap:anywhere;flex:1;min-width:10em}
+textarea[aria-invalid="true"]{box-shadow:inset 0 0 0 2px var(--aos-danger,#b33c31)}
 #status.invalid{color:var(--aos-danger,#b33c31)}
 @media(max-width:600px){main{grid-template-columns:1fr;grid-template-rows:1fr 1fr;min-height:20em}body{padding:.7em}h1{width:100%}}
 #grid{overflow:auto;min-height:0;flex:1}
@@ -38,14 +39,19 @@ select#action{max-width:100%}
 #options:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:.6em 1em;padding:.7em .85em;background:var(--paper);border:1px solid var(--line);border-radius:.7em;font-size:.92em}
 #options label,#options div{display:flex;gap:.4em;align-items:center;flex-wrap:wrap;min-width:0}
 #options label{font-weight:500}
+#options #pivotOption[hidden]{display:none}
+#pivotOption{color:var(--accent)}
 #options input{accent-color:var(--accent);font:inherit;color:inherit}
 #options input:not([type=checkbox]){padding:.28em .5em;border:1px solid var(--line);border-radius:.4em;background:var(--paper);width:9em}
 #options input[type=number]{width:5em}
 #options input:disabled{opacity:.5}
 #options div{flex:1 1 auto}
-#options #metrics{display:grid;flex-basis:100%;grid-template-columns:repeat(auto-fit,minmax(min(100%,10em),1fr));gap:.65em}
-#options #metrics label{flex-direction:column;align-items:stretch;gap:.2em}
-#options #metrics input{width:100%;min-width:0}
+#options :is(#metrics,#detailStats>div){display:grid;flex-basis:100%;grid-template-columns:repeat(auto-fit,minmax(min(100%,10em),1fr));gap:.65em}
+#options :is(#metrics,#detailStats>div) label{flex-direction:column;align-items:stretch;gap:.2em}
+#options :is(#metrics,#detailStats>div) input{width:100%;min-width:0}
+#detailStats{flex:1 1 100%;min-width:0;border-block:1px solid var(--line);padding:.45em 0}
+#detailStats summary{color:var(--accent);cursor:pointer;font-weight:600;padding:.25em}
+#detailStats[open] summary{margin-bottom:.55em}
 #options{flex:none;max-height:max(14em,43vh);overflow:auto}
 #options .term{flex:1;min-width:6em}
 #options .rules{display:grid;gap:.45em;flex:1 1 28em}
@@ -78,10 +84,11 @@ main.joining article:last-child{grid-column:1/-1}
 @media(max-width:600px){main.joining{grid-template-rows:repeat(3,1fr);min-height:35em}}
 </style></head>
 <body>
-<div hidden id="labels">{"numericLabels":{"zh":["數值遞增","數值遞減"],"en":["Number ↑","Number ↓"],"ja":["数値昇順","数値降順"],"ko":["숫자 오름차순","숫자 내림차순"]},"blanks":{"zh":["空白","非空白"],"ja":["空白","空白以外"],"ko":["빈 셀","비어 있지 않음"],"en":["Blank","Not blank"]},"paging":{"zh":["略過列數","最多列數","全部","列數須為 0 至 32768 的整數，標題列不計。"],"ja":["スキップ行数","最大行数","すべて","見出しを除き、0～32768 の整数を指定してください。"],"ko":["건너뛸 행","최대 행","전체","머리글을 제외하고 0~32768 사이의 정수를 입력하세요."],"en":["Skip rows","Max rows","All","Enter 0–32768 whole rows, excluding the header."]},"main":{"zh":["表格工具","清除","交換","執行","輸入","輸出","複製","預覽","轉換格式","行列轉置","移除重複列","貼上表格資料","首列也會處理。JSON 請使用二維字串陣列。Ctrl 或 ⌘ 加 Enter 執行。","格式錯誤，請檢查引號和欄數。","最多 256 KiB、32,768 格。","列","欄","已複製","已選取，請按 Ctrl 或 ⌘ 加 C。","僅預覽前 100 列、20 欄","操作","輸出超過 256 KiB，可複製結果。"],"en":["Table Tools","Clear","Swap","Run","Input","Output","Copy","Preview","Convert","Transpose","Unique rows","Paste table data","Includes the first row. Use arrays of strings for JSON. Run with Ctrl or ⌘ + Enter.","Check quotes, field counts and input format.","Limit of 256 KiB and 32,768 cells.","rows","columns","Copied","Selected. Press Ctrl or ⌘ + C.","Preview limited to 100 rows and 20 columns","Action","Output exceeds 256 KiB. Copy it to continue."],"ja":["表ツール","クリア","入れ替え","実行","入力","出力","コピー","プレビュー","変換","行列を転置","重複行を削除","表を貼り付け","先頭行も処理します。JSON は文字列の二次元配列です。Ctrl または ⌘ + Enter で実行。","引用符、列数と形式を確認してください。","上限は 256 KiB、32,768 セルです。","行","列","コピーしました","Ctrl または ⌘ + C でコピー。","先頭 100 行、20 列まで表示","操作","出力が 256 KiB を超えました。コピーできます。"],"ko":["표 도구","지우기","바꾸기","실행","입력","출력","복사","미리보기","변환","행과 열 전환","중복 행 제거","표 붙여넣기","첫 행도 처리합니다. JSON은 문자열의 2차원 배열입니다. Ctrl 또는 ⌘ + Enter로 실행하세요.","따옴표와 열 수 및 형식을 확인하세요.","최대 256 KiB, 32,768셀입니다.","행","열","복사됨","Ctrl 또는 ⌘ + C로 복사하세요.","처음 100행과 20열만 표시","작업","출력이 256 KiB를 초과했습니다. 복사할 수 있습니다."]},"join":{"zh":["跨表查找","主表","對照表","主表欄號","對照欄號","保留主表全部列","只留配對列","只留未配對列","首列為欄名。欄號從 1 起算，多欄以逗號分隔。空鍵不配對。","請確認配對欄號及欄數","對照表配對鍵重複，列號","請為每個輸出欄位設定不重複的欄名","對照資料展開超過 1 MiB"],"ja":["表の結合","元の表","参照表","元の列番号","参照列番号","すべての行","一致した行","一致しない行","先頭行は列名。列番号は 1 から開始し、複数列はカンマ区切り。空欄は対象外。","列番号と列数を確認してください","参照キーが重複しています。行","空欄や重複のない列名が必要です","追加データが 1 MiB を超えています"],"ko":["표 병합","기본 표","참조 표","기본 열 번호","참조 열 번호","모든 기본 행","일치하는 행","일치하지 않는 행","첫 행은 열 이름입니다. 열 번호는 1부터 시작하며 쉼표로 구분합니다. 빈 키는 제외됩니다.","열 번호와 개수를 확인하세요","참조 키 중복 행","열 이름은 비어 있거나 중복될 수 없습니다","추가 데이터가 1 MiB를 초과합니다"],"en":["Join tables","Main table","Lookup","Main columns","Lookup columns","All main rows","Matching rows","Unmatched rows","First row contains headers. Use column numbers starting at 1, separated by commas. Blank keys never match.","Check column numbers and key counts","Duplicate lookup key at row","Use unique, nonempty column names","Added data exceeds 1 MiB"]},"group":{"zh":["分組計數欄","依指定欄分組，最後一欄為筆數 count。排序與輸出使用分組後的欄號。"],"en":["Group by & count","Groups use the listed columns followed by count. Sort and select by the new column numbers."],"ja":["集計する列","指定列の後に件数 count が付きます。並べ替えと出力には集計後の列番号を使います。"],"ko":["그룹별 개수","지정한 열 뒤에 개수 count가 추가됩니다. 정렬 및 출력에는 그룹화 후 열 번호를 사용하세요."]},"pivot":{"zh":["樞紐欄號","勾選首列欄名，填入分組欄和一個樞紐欄。預設計數，可指定一個統計欄。","樞紐結果欄名不可空白或重複。"],"en":["Pivot column","Use headers, group columns and one separate pivot column. Leave metrics empty for counts or select one metric.","Pivot headers must be unique and nonblank."],"ja":["ピボット列","見出しとグループ列、別のピボット列を指定します。集計列は件数なら空欄、他は1つまで。","ピボットの見出しは空白や重複にできません。"],"ko":["피벗 열","머리글과 그룹 열, 별도의 피벗 열을 지정하세요. 개수는 통계 열을 비우고 다른 통계는 하나만 선택하세요.","피벗 머리글은 비어 있거나 중복될 수 없습니다."]}}</div>
+<div hidden id="labels">{"numericLabels":{"zh":["數值遞增","數值遞減"],"en":["Number ↑","Number ↓"],"ja":["数値昇順","数値降順"],"ko":["숫자 오름차순","숫자 내림차순"]},"blanks":{"zh":["空白","非空白"],"ja":["空白","空白以外"],"ko":["빈 셀","비어 있지 않음"],"en":["Blank","Not blank"]},"paging":{"zh":["略過列數","最多列數","全部","列數須為 0 至 32768 的整數，標題列不計。"],"ja":["スキップ行数","最大行数","すべて","見出しを除き、0～32768 の整数を指定してください。"],"ko":["건너뛸 행","최대 행","전체","머리글을 제외하고 0~32768 사이의 정수를 입력하세요."],"en":["Skip rows","Max rows","All","Enter 0–32768 whole rows, excluding the header."]},"main":{"zh":["表格工具","清除","交換","執行","輸入","輸出","複製","預覽","轉換格式","行列轉置","移除重複列","貼上表格資料","首列也會處理。JSON 請使用二維字串陣列。Ctrl 或 ⌘ 加 Enter 執行。","格式錯誤，請檢查引號和欄數。","最多 256 KiB、32,768 格。","列","欄","已複製","已選取，請按 Ctrl 或 ⌘ 加 C。","僅預覽前 100 列、20 欄","操作","輸出超過 256 KiB，可複製結果。"],"en":["Table Tools","Clear","Swap","Run","Input","Output","Copy","Preview","Convert","Transpose","Unique rows","Paste table data","Includes the first row. Use arrays of strings for JSON. Run with Ctrl or ⌘ + Enter.","Check quotes, field counts and input format.","Limit of 256 KiB and 32,768 cells.","rows","columns","Copied","Selected. Press Ctrl or ⌘ + C.","Preview limited to 100 rows and 20 columns","Action","Output exceeds 256 KiB. Copy it to continue."],"ja":["表ツール","クリア","入れ替え","実行","入力","出力","コピー","プレビュー","変換","行列を転置","重複行を削除","表を貼り付け","先頭行も処理します。JSON は文字列の二次元配列です。Ctrl または ⌘ + Enter で実行。","引用符、列数と形式を確認してください。","上限は 256 KiB、32,768 セルです。","行","列","コピーしました","Ctrl または ⌘ + C でコピー。","先頭 100 行、20 列まで表示","操作","出力が 256 KiB を超えました。コピーできます。"],"ko":["표 도구","지우기","바꾸기","실행","입력","출력","복사","미리보기","변환","행과 열 전환","중복 행 제거","표 붙여넣기","첫 행도 처리합니다. JSON은 문자열의 2차원 배열입니다. Ctrl 또는 ⌘ + Enter로 실행하세요.","따옴표와 열 수 및 형식을 확인하세요.","최대 256 KiB, 32,768셀입니다.","행","열","복사됨","Ctrl 또는 ⌘ + C로 복사하세요.","처음 100행과 20열만 표시","작업","출력이 256 KiB를 초과했습니다. 복사할 수 있습니다."]},"join":{"zh":["跨表查找","主表","對照表","主表欄號","對照欄號","保留主表全部列","只留配對列","只留未配對列","首列為欄名。欄號從 1 起算，多欄以逗號分隔。空鍵不配對。","請確認配對欄號及欄數","對照表配對鍵重複，列號","請為每個輸出欄位設定不重複的欄名","對照資料展開超過 1 MiB"],"ja":["表の結合","元の表","参照表","元の列番号","参照列番号","すべての行","一致した行","一致しない行","先頭行は列名。列番号は 1 から開始し、複数列はカンマ区切り。空欄は対象外。","列番号と列数を確認してください","参照キーが重複しています。行","空欄や重複のない列名が必要です","追加データが 1 MiB を超えています"],"ko":["표 병합","기본 표","참조 표","기본 열 번호","참조 열 번호","모든 기본 행","일치하는 행","일치하지 않는 행","첫 행은 열 이름입니다. 열 번호는 1부터 시작하며 쉼표로 구분합니다. 빈 키는 제외됩니다.","열 번호와 개수를 확인하세요","참조 키 중복 행","열 이름은 비어 있거나 중복될 수 없습니다","추가 데이터가 1 MiB를 초과합니다"],"en":["Join tables","Main table","Lookup","Main columns","Lookup columns","All main rows","Matching rows","Unmatched rows","First row contains headers. Use column numbers starting at 1, separated by commas. Blank keys never match.","Check column numbers and key counts","Duplicate lookup key at row","Use unique, nonempty column names","Added data exceeds 1 MiB"]},"group":{"zh":["分組計數欄","依指定欄分組，最後一欄為筆數 count。排序與輸出使用分組後的欄號。"],"en":["Group by & count","Groups use the listed columns followed by count. Sort and select by the new column numbers."],"ja":["集計する列","指定列の後に件数 count が付きます。並べ替えと出力には集計後の列番号を使います。"],"ko":["그룹별 개수","지정한 열 뒤에 개수 count가 추가됩니다. 정렬 및 출력에는 그룹화 후 열 번호를 사용하세요."]},"pivot":{"zh":["樞紐欄號","勾選首列欄名，填入分組欄和一個樞紐欄。預設計數，可同時選多項統計，每個類別並排列出。","樞紐結果欄名不可空白或重複。"],"en":["Pivot column","Use headers, group columns and one separate pivot column. Leave metrics empty for counts or select multiple metrics per category.","Pivot headers must be unique and nonblank."],"ja":["ピボット列","見出しとグループ列、別のピボット列を指定します。集計列は件数なら空欄、複数の集計も選択できます。","ピボットの見出しは空白や重複にできません。"],"ko":["피벗 열","머리글과 그룹 열, 별도의 피벗 열을 지정하세요. 개수는 통계 열을 비우고 여러 통계를 함께 선택할 수 있습니다.","피벗 머리글은 비어 있거나 중복될 수 없습니다."]}}</div>
 <header><h1 id="title"></h1><button id="open" hidden></button><select id="action"></select><button id="editQuery" hidden></button><button id="clear"></button><button id="swap"></button><button id="convert" class="aos-primary"></button></header>
 <div id="options" hidden>
 <label><input id="heading" type="checkbox"><span id="headingLabel"></span></label>
+<label id="pivotOption" hidden><input id="pivotTotals" type="checkbox"><span id="pivotTotalsLabel"></span></label>
 <select id="filterMode" hidden></select>
 <div class="rules" id="filters"><div class="rule"><div class="fields"><label><span id="filterLabel"></span><input id="field" class="field" type="number" min="1" value="1"></label>
 <select id="match" class="match"></select><input id="term" class="term" autocomplete="off"><input id="upper" class="upper" autocomplete="off" hidden></div><button id="addFilter" type="button">+</button></div></div>
@@ -126,5 +133,5 @@ main.joining article:last-child{grid-column:1/-1}
 <div id="grid" tabindex="0" hidden><table></table></div></article>
 </main>
 <p id="hint"></p>
-<footer><span id="status" role="status"></span><button id="copy" disabled></button><button id="export" hidden disabled></button></footer>
+<footer><span id="status" role="status"></span><button id="locate" hidden></button><button id="copy" disabled></button><button id="export" hidden disabled></button></footer>
 </body></html>

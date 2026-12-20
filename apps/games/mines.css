@@ -1,0 +1,29 @@
+/* 深礦坑的金屬盤，翻開後保留數字和顏色兩種線索。 */
+main>header h1::before {
+  background:linear-gradient(120deg,#fff5a9 16%,#ffcf5d 17% 46%,#ee8c2f 47% 76%,#ffe59c 77%);
+  clip-path:polygon(28% 4%,72% 4%,100% 40%,50% 100%,0 40%);
+}
+#board.minefield {
+  --seam:clamp(1px,.44vw,3px);
+  border:2px solid #b88646; padding:6px; gap:var(--seam); background:#102c30;
+  box-shadow:inset 0 1px 3px #000c,0 3px 0 #493419,0 9px 18px #0006;
+}
+.minefield [role=row] { gap:var(--seam); }
+.minefield .point {
+  border-radius:14%; font:800 clamp(.8rem,calc(56cqi / var(--cols)),1.6rem)/1 system-ui;
+  color:#07344a; background:linear-gradient(145deg,#699b9a,#376965);
+  box-shadow:inset 0 2px #cbfcf667,inset 0 -3px #143d3e99;
+}
+.minefield .point[data-open="false"][data-flag="false"]:hover { background:#77bbae; }
+.minefield .point[data-open="false"]:active { box-shadow:inset 0 2px #17362f88; }
+.minefield .point[data-open="true"] { background:#dce6da; box-shadow:inset 0 1px 2px #42665a55; }
+.minefield .point[data-state="0"] { background:#bed0c7; }
+.minefield .point[data-state="1"] { color:#205aa5; }
+.minefield .point[data-state="2"] { color:#166149; }
+.minefield .point[data-state="3"] { color:#a33227; }
+.minefield .point[data-state="4"] { color:#533280; }
+.minefield .point:is([data-state="5"],[data-state="6"]) { color:#843650; }
+.minefield .point[data-flag="true"] { background:#703e2a; color:#ffda70; text-shadow:0 1px 2px #381815; }
+.minefield .point[data-hit="true"] { background:#a42a25; color:#fff; }
+.minefield .point:focus-visible { outline:3px solid #ffda71; outline-offset:-3px; }
+body[data-game=mines] #detail { color:var(--trim); letter-spacing:.04em; border:1px solid var(--rule); }

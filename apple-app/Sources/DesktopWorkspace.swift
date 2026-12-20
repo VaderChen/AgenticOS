@@ -1202,6 +1202,8 @@ final class DesktopWorkspaceState {
     private(set) var conversation: Conversation?
     @ObservationIgnored private var publishedHistory: [TranscriptEntry]?
     @ObservationIgnored private var historyPreview: String?
+    @ObservationIgnored private var toolActivityVersion = 0
+    @ObservationIgnored private var toolsVisible = false
     @ObservationIgnored private var otaTask: Task<Void, Never>?
     @ObservationIgnored private var otaOffer: DesktopOTA.Release?
     @ObservationIgnored private var otaArchive: URL?
@@ -1362,6 +1364,8 @@ final class DesktopWorkspaceState {
         returningToSelection = false
         consoleOutput = nil
         conversation = nil
+        toolActivityVersion = 0
+        toolsVisible = false
         publishedHistory = nil
         historyPreview = nil
         notice = status == 0 ? nil : "ARM64 Linux 桌面程序已結束（\(status)）。啟動紀錄存於這套安裝的 desktop.log。"
@@ -1549,6 +1553,30 @@ final class DesktopWorkspaceState {
         return textFrames(first: 95, continuation: 41, text) // _
     }
 
+    func showToolActivity(_ activity: ToolActivity) {
+        // 舊桌面只認得單行狀態。新版另顯示每項工作的來源與本批經過時間。
+        let safe = activity.names.prefix(4).map { name in
+            (1...64).contains(name.utf8.count) && name.utf8.allSatisfy {
+                (97...122).contains($0) || (48...57).contains($0) || [45, 46, 95].contains($0)
+            } ? name : "tool"
+        }
+        let text: String
+        if let batch = activity.batch, toolActivityVersion > 0 {
+            let event = toolsVisible ? "update" : "start"
+            let header: String
+            if toolActivityVersion == 2 {
+                let queued = batch.total - batch.completed - safe.count
+                header = "v2\t\(event)\t\(batch.completed)\t\(queued)\n"
+            } else {
+                header = "v1\t\(event)\n"
+            }
+            text = header + safe.map { "apple\t\($0)\n" }.joined()
+        } else {
+            text = safe.joined(separator: " · ")
+        }
+        if post(0x1c, text) { toolsVisible = activity.batch != nil }
+    }
+
     func previewHistory(prompt: String, reply: String) {
         var frames: [Frame]
         if let previous = historyPreview {
@@ -1633,6 +1661,9 @@ final class DesktopWorkspaceState {
             return
         #endif
         case 94: ready = true
+        case 0x1c where text == "enable" || text == "enable-v2":
+            toolActivityVersion = text == "enable-v2" ? 2 : 1
+            return
         case 99: consoleOutput = text
         default: break
         }
@@ -2067,26 +2098,601 @@ private struct DesktopVolumePicker: View {
     }
 }
 
-private struct DesktopFrameCounter: View {
-    let desktop: LinuxDesktopProcess
+// 關閉即時提醒不會移除核對紀錄。
+struct DesktopToolReview: View {
+    let attempt: ToolAttempt
+    var recordedAt: Date? = nil
+    var reviewed: Binding<Bool>? = nil
+    var dismiss: (() -> Void)? = nil
+
+    private var title: LocalizedStringKey {
+        switch attempt.status {
+        case .interrupted: "上次派送未完整結束"
+        case .cancelled: "已停止回覆"
+        case .failed: "回覆未完成"
+        default: "修改結果待確認"
+        }
+    }
+
+    private func metric(_ label: LocalizedStringKey, _ count: Int) -> some View {
+        HStack(spacing: 4) {
+            Text(label).foregroundStyle(.secondary)
+            Text(verbatim: String(count)).monospacedDigit().fontWeight(.semibold)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var summary: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                metric("工具已回覆", attempt.replied)
+                metric("其中回報錯誤", attempt.failed)
+                metric("結果未確認", attempt.unconfirmed)
+                metric("未派送", attempt.unsent)
+            }.fixedSize()
+            Grid(alignment: .leading, horizontalSpacing: 14) {
+                GridRow { metric("工具已回覆", attempt.replied); metric("其中回報錯誤", attempt.failed) }
+                GridRow { metric("結果未確認", attempt.unconfirmed); metric("未派送", attempt.unsent) }
+            }
+        }
+        .font(.callout)
+    }
 
     var body: some View {
-        if desktop.frameCounter.visible {
-            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                let s = aos_metal_frame_stats(desktop.video.queue)
-                let p95 = s.p95_ms < 0 ? ">100" : s.p95_ms == 0 ? "—" : String(format: "%.1f", s.p95_ms)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: "FB  \(s.published_1s) → \(s.presented_1s) FPS")
-                    Text(verbatim: "P95 \(p95) ms  ·  MAX \(String(format: "%.1f", s.longest_ms)) ms")
-                    Text(verbatim: "Σ   \(s.published) → \(s.presented)")
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: attempt.writes > 0 ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                .foregroundStyle(attempt.writes > 0 ? Color.orange : Color.accentColor)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(title).font(.headline)
+                    if let reviewed {
+                        Spacer(minLength: 8)
+                        Button {
+                            reviewed.wrappedValue.toggle()
+                        } label: {
+                            Label(LocalizedStringKey(reviewed.wrappedValue ? "已核對" : "標為已核對"),
+                                  systemImage: reviewed.wrappedValue ? "checkmark.circle.fill" : "circle")
+                                .font(.callout).fixedSize()
+                                .padding(.vertical, 4).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(reviewed.wrappedValue ? Color.secondary : Color.accentColor)
+                        .accessibilityLabel(LocalizedStringKey(reviewed.wrappedValue ? "改回待核對" : "標為已核對"))
+                        .help(LocalizedStringKey(reviewed.wrappedValue ? "改回待核對" : "標為已核對"))
+                    }
                 }
-                .font(.system(.caption, design: .monospaced).weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(9)
-                .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 9))
-                .padding(12)
+                if let recordedAt {
+                    Text(recordedAt, format: .dateTime.year().month().day().hour().minute().second())
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 14) {
+                        metric("已派送修改", attempt.writes)
+                        metric("修改未確認", attempt.unconfirmedWrites)
+                    }.font(.callout)
+                }
+                summary
+                if attempt.status == .interrupted {
+                    Text("僅顯示最後一次修改的派送或回覆進度。請先核對實際狀態。")
+                } else if attempt.unconfirmedWrites > 0 {
+                    Text("有修改操作尚未收到結果。請先核對桌面或顯示設定，避免重複執行。")
+                } else if attempt.writes > 0 {
+                    Text("已派送的修改操作不會自動撤銷。重試前請先核對結果。")
+                }
             }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let dismiss {
+                Button(action: dismiss) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("關閉")
+                    .help("關閉")
+                    .accessibilityIdentifier("desktop-tool-review-close")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .overlay(alignment: .top) { Divider() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("desktop-tool-review")
+    }
+}
+
+// 桌面提示和歷史沿用同一組計數與警語。歷史項目不提供重送操作。
+struct DesktopReviewList: View {
+    let log: ToolReviewLog
+    var writesOnly = false
+    var pendingOnly = false
+    let edit: (ToolReviewLog.Edit) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !log.saved {
+                Label("無法讀寫核對紀錄。新紀錄可能只保留到本次桌面結束。", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.secondary).padding()
+            }
+            let visible = log.visibleIndices(writesOnly: writesOnly, pendingOnly: pendingOnly)
+            if visible.isEmpty {
+                Text("沒有符合條件的工具紀錄。").foregroundStyle(.secondary).padding()
+            }
+            ForEach(visible, id: \.self) { index in
+                let entry = log.records[index]
+                DesktopToolReview(attempt: entry.attempt, recordedAt: entry.date, reviewed: Binding(
+                    get: { entry.isReviewed },
+                    set: { edit(.setReviewed(index: index, value: $0)) }
+                ))
+                .disabled(!log.saved)
+                .accessibilityIdentifier("desktop-review-\(index)")
+            }
+        }
+    }
+}
+
+struct DesktopTurnList: View {
+    let page: ConversationTurns.Page
+    @Binding var expanded: Int?
+
+    private func metric(_ label: LocalizedStringKey, _ value: String) -> some View {
+        HStack(spacing: 5) {
+            Text(label).foregroundStyle(.secondary)
+            Text(verbatim: value).fontWeight(.medium).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func tokens(_ counts: ConversationUsage.Counts?) -> String {
+        guard let counts, counts.reported > 0 else { return "—" }
+        return String(counts.tokens)
+    }
+
+    private func portion(_ counts: ConversationUsage.Counts) -> String {
+        counts.detailReported > 0 ? "\(counts.detailTokens) / \(counts.detailBase)" : "—"
+    }
+
+    private func summary(_ row: ConversationTurns.Row) -> some View {
+        let tools = row.tools
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 10) {
+                Text(verbatim: "#\(row.id)").font(.headline).monospacedDigit()
+                if row.usage?.incomplete ?? true {
+                    Text("用量不完整").foregroundStyle(.secondary).font(.caption)
+                }
+                Spacer(minLength: 0)
+                if tools.failed > 0 {
+                    Label(String(tools.failed), systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange).accessibilityLabel(Text("工具失敗") + Text(verbatim: " \(tools.failed)"))
+                }
+                if tools.reused > 0 {
+                    Label(String(tools.reused), systemImage: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(.tint).accessibilityLabel(Text("重用結果") + Text(verbatim: " \(tools.reused)"))
+                }
+                Image(systemName: expanded == row.id ? "chevron.up" : "chevron.down")
+                    .foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 20) {
+                    metric("輸入", tokens(row.usage?.input))
+                    metric("輸出", tokens(row.usage?.output))
+                    metric("工具呼叫", String(row.toolCalls))
+                }.fixedSize()
+                VStack(alignment: .leading, spacing: 5) {
+                    metric("輸入", tokens(row.usage?.input))
+                    metric("輸出", tokens(row.usage?.output))
+                    metric("工具呼叫", String(row.toolCalls))
+                }
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func detail(_ row: ConversationTurns.Row) -> some View {
+        let tools = row.tools
+        return VStack(alignment: .leading, spacing: 10) {
+            if let usage = row.usage {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), alignment: .leading)], alignment: .leading, spacing: 8) {
+                    metric("輸入回報", "\(usage.input.reported) / \(usage.rounds)")
+                    metric("輸出回報", "\(usage.output.reported) / \(usage.rounds)")
+                    metric("快取輸入", portion(usage.input))
+                    metric("推理輸出", portion(usage.output))
+                }
+                Text("回報顯示幾輪有資料。快取和推理的分母只計入有回報該細項的輪次。")
+                    .foregroundStyle(.secondary).font(.caption).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("這筆回覆沒有模型用量紀錄。").foregroundStyle(.secondary)
+            }
+            if tools.untracked > 0 && tools.untracked == row.toolCalls {
+                Divider()
+                Text("舊版只記錄工具呼叫次數，無法判斷執行結果與耗時。")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if row.toolCalls > 0 {
+                Divider()
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), alignment: .leading)], alignment: .leading, spacing: 8) {
+                    metric("實際執行", String(tools.executions))
+                    metric("工具失敗", String(tools.failed))
+                    metric("重用結果", String(tools.reused))
+                    metric("未記錄狀態", String(tools.untracked))
+                    metric("耗時合計", tools.executions > 0 ? "\(tools.milliseconds) ms" : "—")
+                    metric("最久單次", tools.executions > 0 ? "\(tools.longest) ms" : "—")
+                }
+                Text("各工具耗時分別加總，並行執行時可能超過實際等待時間。")
+                    .foregroundStyle(.secondary).font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if page.items.isEmpty {
+                Text("沒有符合條件的回覆。").foregroundStyle(.secondary).padding()
+            }
+            ForEach(page.items) { row in
+                Button { expanded = expanded == row.id ? nil : row.id } label: {
+                    summary(row).padding(.vertical, 12).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(expanded == row.id ? Text("已展開") : Text("已收合"))
+                .accessibilityIdentifier("desktop-turn-\(row.id)")
+                if expanded == row.id { detail(row).padding(.bottom, 12) }
+                Divider()
+            }
+        }
+        .font(.callout).padding(.horizontal)
+    }
+}
+
+private struct DesktopTurnHistory: View {
+    let conversation: Conversation
+    @Environment(\.dismiss) private var dismiss
+    @State private var filter = ConversationTurns.Filter.all
+    @State private var cursors = [String]()
+    @State private var expanded: Int?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack {
+                    Picker("篩選", selection: $filter) {
+                        Text("全部").tag(ConversationTurns.Filter.all)
+                        Text("有工具呼叫").tag(ConversationTurns.Filter.tools)
+                        Text("工具失敗").tag(ConversationTurns.Filter.failed)
+                        Text("重用結果").tag(ConversationTurns.Filter.reused)
+                        Text("用量不完整").tag(ConversationTurns.Filter.incomplete)
+                    }
+                    .pickerStyle(.menu).labelsHidden().fixedSize()
+                    .accessibilityIdentifier("desktop-turn-filter")
+                    .onChange(of: filter) { _, _ in cursors.removeAll(); expanded = nil }
+                    Spacer()
+                    Text("已保存回覆").foregroundStyle(.secondary)
+                    Text(verbatim: String(conversation.usage.replies)).monospacedDigit().fontWeight(.semibold)
+                }.padding()
+                Divider()
+                let page = conversation.turnPage(filter: filter, cursor: cursors.last, limit: 8)
+                ScrollView {
+                    if let page {
+                        DesktopTurnList(page: page, expanded: $expanded)
+                    }
+                }.id(cursors.last ?? filter.rawValue)
+                Divider()
+                HStack {
+                    Button("較新回覆") { _ = cursors.popLast(); expanded = nil }.disabled(cursors.isEmpty)
+                    Spacer()
+                    Text("用量單位為 token，— 表示未回報。").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("較舊回覆") {
+                        if let next = page?.next { cursors.append(next); expanded = nil }
+                    }.disabled(page?.next == nil)
+                }.padding()
+            }
+            .navigationTitle("逐輪用量")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        #if os(macOS)
+        .frame(minWidth: 440, idealWidth: 640, minHeight: 420, idealHeight: 620)
+        #endif
+    }
+}
+
+private struct DesktopReviewHistory: View {
+    let conversation: Conversation
+    @Environment(\.dismiss) private var dismiss
+    @State private var clearing = false
+    @State private var clearAll = false
+    @State private var snapshot = [ToolReviewLog.Record]()
+    @State private var failed = false
+    @State private var writesOnly = false
+    @State private var pendingOnly = false
+
+    private func askToClear(_ records: [ToolReviewLog.Record], all: Bool) {
+        snapshot = records
+        clearAll = all
+        clearing = true
+    }
+
+    var body: some View {
+        let log = conversation.usage.reviews
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack {
+                    Picker("工具核對紀錄", selection: $pendingOnly) {
+                        Text("全部").tag(false)
+                        Text("只看待核對").tag(true)
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 235)
+                    .accessibilityIdentifier("desktop-tool-reviews-filter")
+                    Spacer()
+                    Text("待核對").foregroundStyle(.secondary)
+                    Text(verbatim: String(log.pendingCount)).monospacedDigit().fontWeight(.semibold)
+                }.padding(.horizontal).padding(.top, 10)
+                Toggle("只看有修改操作的紀錄", isOn: $writesOnly)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal).padding(.vertical, 10)
+                ScrollView {
+                    DesktopReviewList(log: log, writesOnly: writesOnly, pendingOnly: pendingOnly) { edit in
+                        do { try conversation.editReviews(edit, matching: log.records) } catch { failed = true }
+                    }
+                    .disabled(conversation.sending)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Divider()
+                HStack {
+                    Text("最多保留 8 筆，優先保留待核對紀錄。").foregroundStyle(.secondary).font(.callout)
+                    Spacer()
+                    Menu("清除紀錄") {
+                        Button("清除已核對", role: .destructive) { askToClear(log.records, all: false) }
+                            .disabled(!log.saved || log.pendingCount == log.records.count)
+                        Button("清除全部紀錄", role: .destructive) { askToClear(log.records, all: true) }
+                    }
+                    .fixedSize()
+                    .disabled(conversation.sending || (log.records.isEmpty && log.saved))
+                    .accessibilityIdentifier("desktop-tool-reviews-clear")
+                }.padding()
+            }
+            .navigationTitle("工具核對紀錄")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .confirmationDialog(LocalizedStringKey(clearAll ? "清除這個環境的全部工具核對紀錄？" : "清除已核對的紀錄？"),
+                                isPresented: $clearing, titleVisibility: .visible) {
+                Button(LocalizedStringKey(clearAll ? "清除全部紀錄" : "清除已核對"), role: .destructive) {
+                    do {
+                        if clearAll { try conversation.clearReviews(matching: snapshot) }
+                        else { try conversation.editReviews(.removeReviewed, matching: snapshot) }
+                    } catch { failed = true }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("包含篩選後隱藏的紀錄。對話及本次派送統計會保留，已送出的操作不會撤銷。")
+            }
+            .alert("無法更新核對紀錄，請確認清單及儲存狀態。", isPresented: $failed) { Button("完成") {} }
+        }
+        #if os(macOS)
+        .frame(minWidth: 440, idealWidth: 580, minHeight: 330, idealHeight: 470)
+        #endif
+    }
+}
+
+// 統計只保留數值，避免解析度切換後持有舊的 Metal 緩衝區。
+struct DesktopFramePoint {
+    let time: TimeInterval
+    let sample: DesktopFrameSample
+}
+
+struct DesktopFramePanel: View {
+    let points: [DesktopFramePoint]
+    private let mint = Color(red: 0.32, green: 0.93, blue: 0.79)
+    private let blue = Color(red: 0.42, green: 0.72, blue: 1.0)
+
+    private func rate(_ title: LocalizedStringKey, _ value: UInt64, _ color: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(color)
+            Text(verbatim: String(value)).font(.system(size: 20, weight: .semibold, design: .rounded))
+            Text(verbatim: "FPS").font(.caption2).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func chart(now: TimeInterval) -> some View {
+        Canvas { context, size in
+            let ceiling = points.reduce(UInt64(30)) { max($0, $1.sample.presented_1s, $1.sample.published_1s) }
+            let top = CGFloat((ceiling + 29) / 30 * 30)
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 3, dy: 4)
+            var grid = Path()
+            for y in [rect.minY, rect.midY, rect.maxY] {
+                grid.move(to: CGPoint(x: rect.minX, y: y))
+                grid.addLine(to: CGPoint(x: rect.maxX, y: y))
+            }
+            context.stroke(grid, with: .color(.white.opacity(0.16)), style: StrokeStyle(lineWidth: 0.6, dash: [2, 3]))
+            func plot(_ key: KeyPath<DesktopFrameSample, UInt64>, color: Color, filled: Bool) {
+                var line = Path()
+                var start: CGPoint?
+                for point in points {
+                    let x = rect.maxX - CGFloat((now - point.time) / 30) * rect.width
+                    let y = rect.maxY - CGFloat(point.sample[keyPath: key]) / top * rect.height
+                    let p = CGPoint(x: x, y: y)
+                    if start == nil { line.move(to: p); start = p } else { line.addLine(to: p) }
+                }
+                guard let start, let end = line.currentPoint else { return }
+                if filled {
+                    var area = line
+                    area.addLine(to: CGPoint(x: end.x, y: rect.maxY))
+                    area.addLine(to: CGPoint(x: start.x, y: rect.maxY))
+                    area.closeSubpath()
+                    context.fill(area, with: .linearGradient(Gradient(colors: [color.opacity(0.24), color.opacity(0.02)]),
+                                                            startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+                }
+                context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: filled ? 1.8 : 1.4,
+                                                                             lineJoin: .round, dash: filled ? [] : [4, 3]))
+                context.fill(Path(ellipseIn: CGRect(x: end.x-2.5, y: end.y-2.5, width: 5, height: 5)), with: .color(color))
+            }
+            plot(\.published_1s, color: blue, filled: false)
+            plot(\.presented_1s, color: mint, filled: true)
+        }
+        .frame(height: 45)
+        .accessibilityHidden(true)
+    }
+
+    private func metric(_ title: LocalizedStringKey, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).foregroundStyle(.secondary)
+            Text(verbatim: value).fontWeight(.medium)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func memory(_ title: LocalizedStringKey, bytes: UInt64?) -> some View {
+        metric(title, value: bytes.map { String(format: "%.1f MiB", Double($0) / 1048576) } ?? "—")
+    }
+
+    @ViewBuilder
+    private func gpuRow(_ title: LocalizedStringKey, samples: UInt32?, high: UInt32?, peak: UInt32?) -> some View {
+        if let samples, let high, let peak {
+            GridRow {
+                Text(title)
+                Spacer(minLength: 0)
+                Text(verbatim: samples == 0 ? "—" : "\(high) µs")
+                Text(verbatim: samples == 0 ? "—" : "\(peak) µs")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func failureRow(_ title: LocalizedStringKey, count: UInt64?) -> some View {
+        if let count, count > 0 {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(verbatim: "\(count)")
+            }
+            .foregroundStyle(.orange)
+        }
+    }
+
+    var body: some View {
+        if let point = points.last {
+            let s = point.sample
+            let p95 = s.p95_ms < 0 ? ">100" : s.p95_ms == 0 ? "—" : String(format: "%.1f", s.p95_ms)
+            let peak = s.p95_ms == 0 ? "—" : String(format: "%.1f", s.longest_ms)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Label("桌面效能", systemImage: "waveform.path.ecg").fontWeight(.semibold)
+                    Text(verbatim: "30 s").font(.caption2).foregroundStyle(.secondary)
+                    Spacer()
+                    Text(verbatim: "\(s.width) × \(s.height)").foregroundStyle(.secondary)
+                }
+                HStack {
+                    rate("上屏", s.presented_1s, mint)
+                    Spacer()
+                    rate("發布", s.published_1s, blue)
+                }
+                chart(now: point.time)
+                Grid(alignment: .trailing, horizontalSpacing: 6, verticalSpacing: 3) {
+                    GridRow {
+                        Text("近 1 秒").gridColumnAlignment(.leading)
+                        Spacer(minLength: 0)
+                        Text(verbatim: "P95").frame(minWidth: 63, alignment: .trailing)
+                        Text(verbatim: "MAX").frame(minWidth: 63, alignment: .trailing)
+                    }
+                    .foregroundStyle(.secondary)
+                    GridRow {
+                        Text("上屏間隔")
+                        Spacer(minLength: 0)
+                        Text(verbatim: p95 == "—" ? p95 : "\(p95) ms")
+                        Text(verbatim: peak == "—" ? peak : "\(peak) ms")
+                    }
+                    gpuRow("桌面 GPU", samples: s.gpu_samples_1s, high: s.gpu_p95_us, peak: s.gpu_max_us)
+                    gpuRow("WebView GPU", samples: s.webview_gpu_samples_1s, high: s.webview_gpu_p95_us, peak: s.webview_gpu_max_us)
+                }
+                failureRow("桌面 GPU 累計失敗", count: s.gpu_failures)
+                failureRow("WebView GPU 累計失敗", count: s.webview_gpu_failures)
+                Rectangle().fill(.white.opacity(0.14)).frame(height: 1)
+                Grid(alignment: .leading, verticalSpacing: 7) {
+                    GridRow {
+                        memory("App 記憶體", bytes: s.app_footprint_bytes)
+                        Spacer()
+                        memory("Metal 配置", bytes: UInt64(s.metal_allocated_bytes))
+                    }
+                    if let width = s.drawable_width, let height = s.drawable_height, let trims = s.drawable_trims {
+                        GridRow {
+                            metric("Metal 輸出", value: "\(width) × \(height)")
+                            Spacer()
+                            metric("閒置縮減次數", value: String(trims))
+                        }
+                    }
+                    if let gpu = s.metal_snapshots, let cpu = s.cpu_snapshots {
+                        GridRow {
+                            memory("顯示緩衝區", bytes: UInt64(s.framebuffer_bytes))
+                            Spacer()
+                            metric("快照 GPU／CPU", value: "\(gpu) / \(cpu)")
+                        }
+                    }
+                    if let bytes = s.webview_buffer_bytes, let metal = s.webview_metal_bytes {
+                        GridRow {
+                            memory("WebView 快照", bytes: UInt64(bytes))
+                            Spacer()
+                            memory("快照中的 Metal", bytes: UInt64(metal))
+                        }
+                    }
+                    if let sent = s.webview_payload_bytes, let full = s.webview_full_bytes, full > 0 {
+                        GridRow {
+                            memory("WebView 已傳送", bytes: sent)
+                            Spacer()
+                            let saved = Double(full - min(full, sent)) / Double(full)
+                            metric("較全幅節省", value: saved.formatted(.percent.precision(.fractionLength(1))))
+                        }
+                    }
+                }
+                HStack {
+                    Text("累計發布／上屏")
+                    Spacer()
+                    Text(verbatim: "\(s.published) / \(s.presented)")
+                }
+                .foregroundStyle(.secondary)
+            }
+            .font(.caption)
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .foregroundStyle(.white)
+            .padding(13)
+            .frame(width: 270)
+            .background(Color(red: 0.045, green: 0.087, blue: 0.145).opacity(0.95),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.18)))
+            .environment(\.colorScheme, .dark)
+        }
+    }
+}
+
+private struct DesktopFrameCounter: View {
+    let desktop: LinuxDesktopProcess
+    var body: some View {
+        let counter = desktop.frameCounter
+        if counter.visible && counter.displayVisible {
+            ZStack {
+                Color.clear.frame(width: 1, height: 1)
+                DesktopFramePanel(points: counter.points)
+            }
+            .padding(12)
             .allowsHitTesting(false)
+            .task(id: ObjectIdentifier(desktop)) {
+                var previous: ObjectIdentifier?
+                while !Task.isCancelled {
+                    let current = ObjectIdentifier(desktop.video)
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if current != previous || now - (counter.points.last?.time ?? now) > 2 {
+                        counter.points.removeAll(keepingCapacity: true)
+                    }
+                    previous = current
+                    counter.points.removeAll { now - $0.time > 30 }
+                    counter.points.append(DesktopFramePoint(time: now, sample: desktop.frameSample()))
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            }
+            .onDisappear { counter.points.removeAll() }
         }
     }
 }
@@ -2110,6 +2716,7 @@ struct DesktopWorkspace: View {
 
     @AppStorage("responsesBaseURL") private var providerURL = "https://api.openai.com/v1"
     @AppStorage("responsesModel") private var providerModel = ""
+    @AppStorage("responsesStream") private var providerStream = false
     @AppStorage("localModelID") private var localModelID = ""
     @AppStorage("appLanguage") private var appLanguage: AppLanguage = .automatic
     @AppStorage("appPalette") private var appPalette: AppPalette = .bright
@@ -2124,6 +2731,8 @@ struct DesktopWorkspace: View {
     @AppStorage("appResolution") private var appResolution: AppResolution = .automatic
     @State private var localModels = LocalModels()
     @State private var apiKey = ""
+    @State private var showReviews = false
+    @State private var showTurns = false
     @State private var showSettings = false
     @State private var audio = DesktopAudio()
     @State private var replyTask: Task<Void, Never>?
@@ -2172,6 +2781,7 @@ struct DesktopWorkspace: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var displayPoints = CGSize.zero
     #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
     @State private var toolbarHeight: CGFloat = 0
     @State private var selectingISO = false
     @State private var desktopWindowNumber: Int?
@@ -2191,7 +2801,7 @@ struct DesktopWorkspace: View {
     #endif
 
     private var connection: ProviderSettings {
-        ProviderSettings(baseURL: providerURL, model: providerModel, apiKey: apiKey)
+        ProviderSettings(baseURL: providerURL, model: providerModel, apiKey: apiKey, stream: providerStream)
     }
     private var localModel: LocalModel? {
         localModels.catalog.first { $0.id == localModelID && localModels.installed.contains($0.id) }
@@ -2272,6 +2882,11 @@ struct DesktopWorkspace: View {
                         .ignoresSafeArea(edges: showDesktopControls ? [] : .all)
                 }
                 #endif
+                if let conversation = state.conversation, conversation.showToolReview,
+                   let attempt = conversation.reviewAttempt {
+                    DesktopToolReview(attempt: attempt) { conversation.showToolReview = false }
+                        .background(appPalette.surface)
+                }
                 if let notice = state.notice {
                     Label(LocalizedStringKey(notice), systemImage: "exclamationmark.circle")
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2281,6 +2896,14 @@ struct DesktopWorkspace: View {
                 WorkspaceWebView(page: .init(state: state, language: appLanguage, palette: appPalette,
                                              resolution: appResolution),
                                  onAction: handleLauncher)
+            }
+        }
+        .sheet(isPresented: $showReviews) {
+            if let conversation = state.conversation { DesktopReviewHistory(conversation: conversation) }
+        }
+        .sheet(isPresented: $showTurns) {
+            if let conversation = state.conversation {
+                DesktopTurnHistory(conversation: conversation).id(ObjectIdentifier(conversation))
             }
         }
         .sheet(isPresented: $managingVolumes) {
@@ -2427,6 +3050,7 @@ struct DesktopWorkspace: View {
                 localModelID = ""
                 providerURL = settings.baseURL
                 providerModel = settings.model
+                providerStream = settings.stream
                 apiKey = settings.apiKey
                 publishModel()
                 showSettings = false
@@ -2493,6 +3117,8 @@ struct DesktopWorkspace: View {
         .onChange(of: state.started) { _, started in
             if !started {
                 managingVolumes = false
+                showReviews = false
+                showTurns = false
                 replyTask?.cancel()
                 homeExpiry = nil
                 pendingVoicePrompt = nil
@@ -2562,7 +3188,14 @@ struct DesktopWorkspace: View {
                 Text(manifest.displayDescription(locale: appLanguage.locale)).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            #if os(iOS)
+            #if os(macOS)
+            Button("本機工具", systemImage: "wrench.and.screwdriver") {
+                openWindow(id: LocalToolsWindow.windowID)
+            }
+            .labelStyle(.iconOnly)
+            .help("本機工具")
+            .accessibilityIdentifier("desktop-local-tools")
+            #elseif os(iOS)
             Button("主控台", systemImage: "terminal") { sendKey(67) }
                 .disabled(!state.ready)
                 .accessibilityIdentifier("desktop-console")
@@ -2580,6 +3213,26 @@ struct DesktopWorkspace: View {
                     }
                     .pickerStyle(.inline)
                     Divider()
+                    if let desktop = state.linuxDesktop {
+                        Toggle("顯示效能浮窗", isOn: Binding(get: { desktop.frameCounter.visible },
+                                                        set: { desktop.frameCounter.visible = $0 }))
+                            .accessibilityIdentifier("desktop-frame-counter")
+                        Button("複製效能報告", systemImage: "doc.on.doc") {
+                            let report = AppleDisplayTools(defaults: .standard).invoke(
+                                AppleDisplayTools.read, arguments: [:], writable: false,
+                                frameStatistics: { desktop.frameSample().fields })
+                            let text = AppleDisplayTools.encode(report)
+                            #if os(macOS)
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                            #else
+                            UIPasteboard.general.string = text
+                            #endif
+                        }
+                        .disabled(!state.ready)
+                        .accessibilityIdentifier("desktop-copy-frame-report")
+                        Divider()
+                    }
                     Toggle("允許對話 Agent 調整顯示", isOn: $agentDisplayControl)
                     Toggle("允許對話 Agent 查詢桌面與背景啟動程式", isOn: $agentBackgroundDesktop)
                 } label: {
@@ -2652,18 +3305,41 @@ struct DesktopWorkspace: View {
             .disabled(!state.ready || capturingScreenshot || exportingScreenshot)
             .disabled(guestShare != nil)
             .accessibilityIdentifier("desktop-share")
-            Button(LocalizedStringKey(voiceRequest == nil ? "語音對話" : "停止錄音"), systemImage: "mic") {
-                toggleVoice(language: voiceLanguage, send: true, onHome: homeMode == .conversation)
+            if let replyTask {
+                Button("停止回覆", systemImage: "stop.fill") { replyTask.cancel() }
+                    .accessibilityIdentifier("desktop-stop-reply")
+            } else {
+                Button(LocalizedStringKey(voiceRequest == nil ? "語音對話" : "停止錄音"), systemImage: "mic") {
+                    toggleVoice(language: voiceLanguage, send: true, onHome: homeMode == .conversation)
+                }
+                .disabled(!state.ready || homeMode == .desktop || state.conversation?.sending == true ||
+                          (voiceRequest != nil && !audio.recording))
+                .accessibilityIdentifier("desktop-dictation")
             }
-            .disabled(!state.ready || homeMode == .desktop || state.conversation?.sending == true ||
-                      (voiceRequest != nil && !audio.recording))
-            .accessibilityIdentifier("desktop-dictation")
             Button(LocalizedStringKey(speaking ? "停止朗讀" : "朗讀回覆"),
                    systemImage: speaking ? "stop.circle" : "speaker.wave.2") {
                 playReply(stop: speaking)
             }
             .disabled(state.conversation?.entries.contains { $0.kind == .assistant } != true || voiceRequest != nil)
             .accessibilityIdentifier("desktop-read-reply")
+            Button("逐輪用量", systemImage: "chart.bar.xaxis") { showTurns = true }
+                .labelStyle(.iconOnly).help("逐輪用量")
+                .disabled(!state.ready || state.conversation?.storageAvailable != true)
+                .accessibilityIdentifier("desktop-conversation-turns")
+            Button("工具核對紀錄", systemImage: "clock.arrow.circlepath") { showReviews = true }
+                .labelStyle(.iconOnly)
+                .overlay(alignment: .topTrailing) {
+                    if let count = state.conversation?.usage.reviews.pendingCount, count > 0 {
+                        Text(verbatim: String(count)).font(.caption2.bold()).monospacedDigit()
+                            .foregroundStyle(.white).frame(width: 15, height: 15)
+                            .background(Color.accentColor, in: Circle()).offset(x: 5, y: -5)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .accessibilityValue(Text(verbatim: String(state.conversation?.usage.reviews.pendingCount ?? 0)))
+                .help("工具核對紀錄")
+                .disabled(!state.ready || state.conversation == nil)
+                .accessibilityIdentifier("desktop-tool-reviews")
             Button("模型設定", systemImage: "slider.horizontal.3") { showSettings = true }
                 .disabled(!state.ready || state.conversation?.sending == true)
                 .accessibilityIdentifier("desktop-model-settings")
@@ -2783,6 +3459,12 @@ struct DesktopWorkspace: View {
                 state.post(59)
             case 72 where text == "provider-settings":
                 showSettings = true
+            case 103: // g，使用量視窗只需要統計
+                if let conversation = state.conversation, conversation.storageAvailable {
+                    state.postFrames(conversation.usage.frames(for: text))
+                } else {
+                    state.post(103, "0\t0\t0")
+                }
             case 81: // Q
                 answer(text)
             case 79: // O
@@ -2989,7 +3671,7 @@ struct DesktopWorkspace: View {
             defer { replyTask = nil }
             var homePreview: String?
             let success: Bool
-            @MainActor func preview(_ reply: String) {
+            let preview: @MainActor @Sendable (String) -> Void = { reply in
                 guard state.conversation === conversation else { return }
                 if onHome {
                     guard let expiry, homeExpiry == expiry, ContinuousClock.now < expiry else { return }
@@ -3003,16 +3685,12 @@ struct DesktopWorkspace: View {
             if let local {
                 success = await conversation.send(prompt, model: local, file: localModels.file(for: local), onPreview: preview)
             } else {
-                let label = switch appLanguage.locale.language.languageCode?.identifier {
-                case "en": "Using tool"
-                case "ja": "ツールを使用中"
-                case "ko": "도구 사용 중"
-                default: "正在使用工具"
-                }
-                success = await conversation.send(prompt, settings: settings,
-                                                  linuxTool: environment.installation.linuxTool, guest: guest) { name in
-                    preview("\(label) · \(name)")
-                }
+                success = await conversation.send(prompt, settings: settings, onPreview: preview,
+                                                  linuxTool: environment.installation.linuxTool, guest: guest,
+                                                  onActivity: { activity in
+                    guard state.conversation === conversation else { return }
+                    state.showToolActivity(activity)
+                })
             }
             guard state.conversation === conversation else { return }
             let homeVisible = onHome && expiry.map { homeExpiry == $0 && ContinuousClock.now < $0 } == true
@@ -3026,7 +3704,7 @@ struct DesktopWorkspace: View {
                     speak = homeMode == .conversation
                 }
             } else {
-                state.notice = conversation.error ?? "這次對話未能送出，請重試。"
+                if !Task.isCancelled { state.notice = conversation.error ?? "這次對話未能送出，請重試。" }
                 if homeVisible, let homePreview, !homePreview.isEmpty {
                     closing += DesktopWorkspaceState.homeReplyFrames("", after: homePreview)
                 }
@@ -3036,7 +3714,7 @@ struct DesktopWorkspace: View {
                 state.finishHistoryReply(saved: success)
                 closing.removeAll()
             }
-            if onHome { closing.append((83, success ? "ready" : "voice_error")) }
+            if onHome { closing.append((83, success || Task.isCancelled ? "ready" : "voice_error")) }
             closing.append((80, "0"))
             state.postFrames(closing)
             if speak { playReply(stop: false) }

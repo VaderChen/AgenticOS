@@ -19,6 +19,7 @@ struct InferenceBudgetSmoke {
         if CommandLine.arguments.contains("--dispatch-only") {
             try await checkCPUDispatch()
             try await checkToolBatch()
+            try await checkToolDelivery()
             try await checkMixedDispatch()
             return
         }
@@ -30,8 +31,12 @@ struct InferenceBudgetSmoke {
         if CommandLine.arguments.contains("--display-only") { return }
         try await checkCPUDispatch()
         try await checkWorkspaceTools()
+        try checkConversationUsage()
+        try checkConversationTurns()
+        try checkReviewHistory()
         try await checkToolRounds()
         try await checkToolBatch()
+        try await checkToolDelivery()
         try await checkMixedDispatch()
         func budget(_ state: ProcessInfo.ThermalState, _ low: Bool = false) -> InferenceBudget {
             InferenceBudget(cores: 8, maximum: 512, thermal: state, lowPower: low)
@@ -118,7 +123,16 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
         let names = (data["tools"] as! [[String: Any]]).compactMap { $0["name"] as? String }
         let input = data["input"] as! [[String: Any]]
         let reply: String
-        if let model = data["model"] as? String, model.hasPrefix("mixed-") {
+        if data["model"] as? String == "delivery" {
+            if input.count == 1 {
+                let call = ["type":"function_call", "name":"desktop_open_background", "call_id":"w",
+                            "arguments": #"{"id":"calculator","target":"new"}"#]
+                reply = AppleDisplayTools.encode(["output":[call]])
+            } else {
+                precondition(input.count == 3)
+                reply = #"{"output":[{"type":"message","content":[{"type":"output_text","text":"完成"}]}]}"#
+            }
+        } else if let model = data["model"] as? String, model.hasPrefix("mixed-") {
             let read = "desktop_workspaces", write = "desktop_open_background"
             let order: [String], expected: [String]
             switch model {
@@ -224,6 +238,235 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
     }
 }
 
+private func checkConversationTurns() throws {
+    var index = ConversationTurns()
+    var usage = ConversationUsage()
+    var entries = [TranscriptEntry]()
+    let full = ModelRound(input: 10, prefix: 2, output: 5)
+    let inputOnly = ModelRound(usage: ["input_tokens": 20])
+    let missing = ModelRound(usage: nil)
+    for i in 1...513 {
+        entries.append(TranscriptEntry(kind: .user, text: "私密文字"))
+        if i.isMultiple(of: 3) {
+            entries.append(TranscriptEntry(kind: .tool, text: "私密輸出", tool: "私密工具",
+                                           run: .executed(milliseconds: UInt32(i), failed: i.isMultiple(of: 5))))
+        }
+        if i.isMultiple(of: 4) { entries.append(TranscriptEntry(kind: .tool, text: "", run: .reused)) }
+        let rounds = i == 1 ? nil : i.isMultiple(of: 7) ? [full, inputOnly, missing] : [full]
+        entries.append(TranscriptEntry(kind: .assistant, text: "私密回覆", usage: rounds))
+    }
+    index.append(entries, updating: &usage)
+    let stored = entries
+    let report = index.page(in: entries, filter: .all, cursor: nil, limit: 20)!
+    precondition(report.items.map(\.id) == Array((494...513).reversed()))
+    let json = AppleDisplayTools.encode(report.fields)
+    precondition(!json.contains("私密") && json.utf8.count <= 32768)
+    let cursor = report.next!
+    let newest = [TranscriptEntry(kind: .user, text: ""), TranscriptEntry(kind: .assistant, text: "", usage: [full])]
+    index.append(newest, updating: &usage)
+    entries += newest
+    let next = index.page(in: entries, filter: nil, cursor: cursor, limit: 3)!
+    precondition(next.items.map(\.id) == [493,492,491])
+    precondition(index.page(in: entries, filter: .failed, cursor: cursor, limit: 3) == nil)
+    precondition(index.page(in: entries, filter: nil, cursor: cursor + "x", limit: 3) == nil)
+    precondition(index.page(in: entries, filter: nil, cursor: nil, limit: 21) == nil)
+    var other = ConversationTurns(), otherUsage = ConversationUsage()
+    other.append(stored, updating: &otherUsage)
+    precondition(other.page(in: stored, filter: nil, cursor: cursor, limit: 12) == nil)
+    for filter in ConversationTurns.Filter.allCases {
+        let expected = (1...514).reversed().filter { i in
+            switch filter {
+            case .all: true
+            case .tools: i.isMultiple(of: 3) || i.isMultiple(of: 4)
+            case .failed: i.isMultiple(of: 15)
+            case .reused: i.isMultiple(of: 4)
+            case .incomplete: i == 1 || i.isMultiple(of: 7)
+            }
+        }
+        var found = [Int]()
+        var position: String?
+        repeat {
+            let page = index.page(in: entries, filter: position == nil ? filter : nil, cursor: position, limit: 7)!
+            precondition(page.filter == filter && page.items.count <= 7 && !page.items.isEmpty)
+            for row in page.items {
+                found.append(row.id)
+                precondition(row.toolCalls == (row.id.isMultiple(of: 3) ? 1 : 0) + (row.id.isMultiple(of: 4) ? 1 : 0))
+                if row.id == 1 { precondition(row.usage == nil) }
+                if row.id.isMultiple(of: 7) {
+                    precondition(row.usage?.rounds == 3 && row.usage?.input.reported == 2)
+                    precondition(row.usage?.input.tokens == 30 && row.usage?.output.reported == 1)
+                }
+            }
+            position = page.next
+        } while position != nil && found.count <= 514
+        precondition(found == expected)
+    }
+    for bad: [String: Any] in [["limit": true], ["limit": 0], ["limit": 21], ["limit": "2"],
+                                ["limit": 1.5], ["filter": "other"], ["cursor": ""], ["text": true]] {
+        precondition(ConversationTurns.Query(arguments: bad) == nil)
+    }
+    precondition(usage.replies == 514 && usage.tools == 299)
+    print("514 輪用量索引、五種篩選、續頁、交錯新增、過期游標、部分回報與隱私檢查通過。")
+}
+
+private func checkConversationUsage() throws {
+    func decode(_ text: String) throws -> ModelRound {
+        ModelRound(usage: try JSONSerialization.jsonObject(with: Data(text.utf8)))
+    }
+    let missing = ModelRound(usage: nil)
+    for value in ["true", "null", "-1", "3.5", "1.0", "4294967296", #""123""#] {
+        let invalid = try decode(#"{"input_tokens":\#(value),"completion_tokens":23,"prompt_tokens":12,"cached_input_tokens":1}"#)
+        precondition(invalid == missing)
+    }
+    let partial = try decode(#"{"prompt_tokens":20,"cached_input_tokens":0}"#)
+    let full = try decode(#"{"input_tokens":5,"output_tokens":7,"input_tokens_details":{"cached_tokens":6},"reasoning_output_tokens":2}"#)
+    let onlyOutput = try decode(#"{"output_tokens":3,"reasoning_output_tokens":4}"#)
+    precondition(full.cached == nil && partial.cached == 0 && onlyOutput.reasoning == nil)
+    var summary = ConversationUsage()
+    summary.append([TranscriptEntry(kind: .assistant, text: "舊回覆"),
+                    TranscriptEntry(kind: .user, text: "提問"), TranscriptEntry(kind: .tool, text: "機密"),
+                    TranscriptEntry(kind: .assistant, text: "第一次", usage: [partial, full, missing])])
+    summary.append([TranscriptEntry(kind: .assistant, text: "第二次", usage: [onlyOutput])])
+    precondition(summary.replies == 3 && summary.trackedReplies == 2 && summary.tools == 1)
+    let frames = summary.frames(for: "v1\t42\t不要回傳的草稿")
+    precondition(frames.map(\.0) == [103,11,11,11,11])
+    precondition(frames.map(\.1) == [
+        "1\t3\t1", "v1\t42\t1\t0\t0\t0\t0\t0", "output-v1\t42\t1\t1\t3\t0\t0\t0",
+        "total-v1\t42\t4\t2\t25\t1\t20\t0", "total-output-v1\t42\t4\t2\t10\t1\t7\t2"
+    ])
+    for bad in ["", "v1\t0\t", "v1\t42", "v2\t42\t", "v1\t4294967296\t"] {
+        precondition(summary.frames(for: bad).count == 1)
+    }
+    let first = summary.fields
+    let latest = first["latest"] as! [String: Any]
+    precondition(latest["input_tokens"] is NSNull && latest["reasoning_output_tokens"] is NSNull)
+    let restored = try JSONDecoder().decode(ConversationUsage.self, from: JSONEncoder().encode(summary))
+    precondition(AppleDisplayTools.encode(restored.fields) == AppleDisplayTools.encode(first))
+    summary.append([TranscriptEntry(kind: .assistant, text: "舊回覆")])
+    precondition(summary.fields["latest"] is NSNull && summary.frames(for: "v1\t1\t").count == 3)
+    print("對話用量、舊紀錄、未回報、部分回報、快取分母、工具回合與桌面封包通過。")
+}
+
+@MainActor private func checkReviewHistory() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let file = root.appending(path: "tool-reviews.json")
+    defer { try? FileManager.default.removeItem(at: root) }
+    func sample(_ state: String, count: Int, replied: Int = 0, writes: Int = 1) throws -> ToolAttempt {
+        let fields: [String: Any] = ["status": state, "planned": count, "sent": 1, "coalesced": 0,
+            "writes": writes, "writesReplied": writes == 0 ? 0 : replied, "replied": replied, "failed": 0]
+        return try JSONDecoder().decode(ToolAttempt.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+    func openLog() -> ToolReviewLog {
+        var log = ToolReviewLog()
+        log.restore(from: file)
+        return log
+    }
+    var log = openLog()
+    precondition(log.saved && log.records.isEmpty)
+    for number in 1...12 {
+        log.store(try sample("cancelled", count: number), at: file)
+    }
+    let recent = Array((5...12).reversed())
+    precondition(log.records.map { $0.attempt.planned } == recent)
+    precondition(log.saved && openLog().records == log.records)
+    // 尚在執行時不擠掉前一筆。若這次完整結束，磁碟上也要恢復八筆。
+    log.store(try sample("running", count: 13), at: file)
+    precondition(log.records.count == 8 && log.records.first?.attempt.planned == 12)
+    let stopped = Conversation(directory: root)
+    precondition(stopped.storageAvailable && stopped.entries.isEmpty && stopped.showToolReview)
+    precondition(stopped.usage.attempt == nil && stopped.reviewAttempt?.status == .interrupted)
+    precondition(stopped.reviewAttempt?.unconfirmedWrites == 1)
+    precondition(stopped.usage.reviews.records.map { $0.attempt.planned } == Array((6...13).reversed()))
+    let before = stopped.usage.reviews.records
+    precondition(stopped.usage.reviews.pendingCount == 8)
+    try stopped.editReviews(.setReviewed(index: 0, value: true), matching: before)
+    let marked = stopped.usage.reviews.records
+    precondition(marked[0].isReviewed && marked[0].attempt == before[0].attempt && !stopped.showToolReview)
+    precondition(stopped.usage.fields["tool_reviews_pending"] as? Int == 7)
+    let reopened = Conversation(directory: root)
+    precondition(reopened.usage.reviews.records == marked && !reopened.showToolReview)
+    precondition(reopened.usage.reviews.visibleIndices(writesOnly: true, pendingOnly: true) == Array(1...7))
+    do {
+        try reopened.clearReviews(matching: before)
+        preconditionFailure("不應清除已變更的紀錄")
+    } catch { precondition(openLog().records == marked) }
+    try reopened.editReviews(.setReviewed(index: 0, value: false), matching: marked)
+    precondition(openLog().records == before && Conversation(directory: root).showToolReview)
+    do {
+        try stopped.editReviews(.removeReviewed, matching: marked)
+        preconditionFailure("不應覆蓋另一份清單的修改")
+    } catch { precondition(stopped.usage.reviews.records == marked && openLog().records == before) }
+    // 模擬同一份原始會話繼續執行，寫入完成後舊有八筆仍須完整。
+    log.store(try sample("running", count: 13, replied: 1), at: file)
+    precondition(openLog().records.first?.attempt.unconfirmedWrites == 0)
+    log.store(try sample("completed", count: 13, replied: 1), at: file)
+    precondition(openLog().records.map { $0.attempt.planned } == recent)
+    log.store(try sample("completed", count: 14), at: file)
+    log.store(try sample("failed", count: 15, writes: 0), at: file)
+    let closed = Conversation(directory: root)
+    precondition(!closed.showToolReview && closed.usage.reviews.records.first?.attempt.writes == 0)
+    precondition(closed.usage.reviews.records[1].attempt.status == .completed)
+    let encoded = try JSONEncoder().encode(closed.usage)
+    precondition(encoded.count <= 8192)
+    let decoded = try JSONDecoder().decode(ConversationUsage.self, from: encoded)
+    precondition(decoded.reviews.records == closed.usage.reviews.records)
+    precondition(Conversation(directory: root.appending(path: "other")).usage.reviews.records.isEmpty)
+    let snapshot = closed.usage.reviews.records
+    try closed.editReviews(.setReviewed(index: 1, value: true), matching: snapshot)
+    do {
+        try closed.editReviews(.setReviewed(index: 0, value: true), matching: snapshot)
+        preconditionFailure("過時的列索引不得套用到新清單")
+    } catch { precondition(closed.usage.reviews.records == openLog().records) }
+    let edited = closed.usage.reviews
+    precondition(edited.visibleIndices(writesOnly: false, pendingOnly: true) == [0, 2, 3, 4, 5, 6, 7])
+    precondition(edited.visibleIndices(writesOnly: true, pendingOnly: false) == Array(1...7))
+    precondition(edited.visibleIndices(writesOnly: true, pendingOnly: true) == Array(2...7))
+    var full = openLog()
+    try full.apply(.setReviewed(index: 4, value: true), matching: full.records, at: file)
+    full.store(try sample("cancelled", count: 16), at: file)
+    precondition(full.pendingCount == 7 && full.records[2].isReviewed)
+    precondition(full.records.map { $0.attempt.planned } == [16, 15, 14, 12, 11, 9, 8, 7])
+    try full.apply(.removeReviewed, matching: full.records, at: file)
+    precondition(openLog().records == full.records && full.records.count == 7 && full.pendingCount == 7)
+    // 舊版沒有核對欄位，時間和統計完全相同的兩筆也要能分開標記。
+    let same = ToolReviewLog.Record(milliseconds: 42, attempt: try sample("cancelled", count: 2))
+    let legacy = try JSONEncoder().encode(["records": [same, same]])
+    precondition(!String(decoding: legacy, as: UTF8.self).contains("reviewed"))
+    try legacy.write(to: file)
+    var duplicate = openLog()
+    try duplicate.apply(.setReviewed(index: 1, value: true), matching: duplicate.records, at: file)
+    precondition(openLog().records.map(\.isReviewed) == [false, true])
+    try duplicate.apply(.setReviewed(index: 0, value: true), matching: duplicate.records, at: file)
+    try duplicate.apply(.removeReviewed, matching: duplicate.records, at: file)
+    precondition(openLog().saved && openLog().records.isEmpty && duplicate.pendingCount == 0)
+    let invalid = try sample("failed", count: -1)
+    let corrupt = try JSONEncoder().encode(["records": [ToolReviewLog.Record(milliseconds: 1, attempt: invalid)]])
+    for bytes in [corrupt, Data("{".utf8), Data(repeating: 0, count: 8193)] {
+        try bytes.write(to: file)
+        var damaged = openLog()
+        precondition(!damaged.saved && damaged.records.isEmpty)
+        damaged.store(try sample("cancelled", count: 16), at: file)
+        do {
+            try damaged.apply(.setReviewed(index: 0, value: true), matching: damaged.records, at: file)
+            preconditionFailure("不應以新標記覆蓋損毀檔案")
+        } catch { precondition(damaged.pendingCount == 1) }
+        let original = try Data(contentsOf: file)
+        precondition(damaged.records.count == 1 && original == bytes && !damaged.saved)
+        try damaged.clear(at: file)
+        precondition(damaged.saved && damaged.records.isEmpty)
+    }
+    try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+    let child = file.appending(path: "keep")
+    try Data().write(to: child)
+    var directory = openLog()
+    precondition(!directory.saved)
+    do {
+        try directory.clear(at: file)
+        preconditionFailure("誤刪同名目錄")
+    } catch { precondition(FileManager.default.fileExists(atPath: child.path)) }
+    print("派送紀錄上限、待核對優先、合併篩選、標記與還原、同時刻舊紀錄、過時清單、修改檢查點、正常結束、環境隔離、損毀與同名目錄保護通過。")
+}
+
 @MainActor private func checkToolRounds() async throws {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ModelFixture.self]
@@ -250,9 +493,8 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
         ProviderSettings(baseURL: "http://localhost/v1", model: name, apiKey: "")
     }
     var progress: [String] = []
-    let entries = try await client.answer(prompt: "計算", history: [], settings: settings("fixture"), guest: bridge) {
-        progress.append($0)
-    }
+    let entries = try await client.answer(prompt: "計算", history: [], settings: settings("fixture"), guest: bridge,
+                                          onTool: { progress.append($0) })
     precondition(progress == ["calculate"])
     let history = Array(repeating: entries, count: 20).flatMap { $0 }
     for limit in [0, 8, 24, 100] {
@@ -417,26 +659,53 @@ private final class TestCapacity: @unchecked Sendable {
         return true
     }
     defer { bridge.close(); bridge = nil }
+    var attempt = ToolAttempt()
+    let observe: ToolObserver = { attempt.record($0) }
     do {
-        _ = try await client.answer(prompt: "無效", history: [], settings: settings("batch-invalid"), guest: bridge)
+        _ = try await client.answer(prompt: "無效", history: [], settings: settings("batch-invalid"), guest: bridge, observe: observe)
         preconditionFailure()
-    } catch ProviderError.invalidResponse { precondition(sent == 0) }
-    let entries = try await client.answer(prompt: "批次", history: [], settings: settings("batch"), guest: bridge) {
-        progress.append($0)
-    }
+    } catch ProviderError.invalidResponse { precondition(sent == 0 && attempt == ToolAttempt()) }
+    var activity = [ToolActivity]()
+    let entries = try await client.answer(prompt: "批次", history: [], settings: settings("batch"), guest: bridge,
+                                          onActivity: { activity.append($0) }, onTool: { progress.append($0) }, observe: observe)
+    precondition(attempt.planned == 3 && attempt.coalesced == 1 && attempt.sent == 3)
+    precondition(attempt.replied == 3 && attempt.writes == 0 && attempt.failed == 0)
+    let decoded = try JSONDecoder().decode(ToolAttempt.self, from: JSONEncoder().encode(attempt))
+    precondition(decoded == attempt)
+    attempt = ToolAttempt()
+    precondition(activity.map(\.names.count) == [1, 0, 1, 2, 1, 0])
+    precondition(activity.flatMap { $0.names }.allSatisfy { $0 == "text_stats" })
+    precondition(activity.compactMap { $0.batch?.completed } == [0,1,1,1,2])
+    precondition(activity.compactMap { $0.batch?.fields(running: $0.names.count)["queued"] } == [2,2,1,0,0])
+    precondition(activity.dropLast().allSatisfy { $0.batch?.total == 3 && $0.batch?.coalesced == 1 })
+    precondition(activity.last?.batch == nil)
+    let tools = entries.filter { $0.kind == .tool }
+    precondition(tools[2].run == .reused)
+    var summary = ConversationUsage()
+    summary.append(try JSONDecoder().decode([TranscriptEntry].self, from: JSONEncoder().encode(entries)))
+    precondition(summary.toolTotal.executions == 3 && summary.toolTotal.reused == 1)
+    precondition(summary.toolTotal.failed == 0 && summary.toolTotal.untracked == 0)
+    precondition(summary.latestTools?.executions == 3)
+    summary.append([TranscriptEntry(kind: .assistant, text: "沒有工具")])
+    precondition(summary.latestTools?.executions == 0 && summary.toolTotal.executions == 3)
+    activity.removeAll()
     precondition(sent == 3 && progress.count == 3 && pending.count == 2)
     precondition(entries.filter { $0.kind == .tool }.map(\.text) == ["2","3","2","5"])
     hold = true
     capacity.set(1)
     let task = Task { [bridge] in
-        try await client.answer(prompt: "取消", history: [], settings: settings("batch"), guest: bridge)
+        try await client.answer(prompt: "取消", history: [], settings: settings("batch"), guest: bridge,
+                                onActivity: { activity.append($0) }, observe: observe)
     }
     let end = ContinuousClock.now.advanced(by: .seconds(2))
     while sent < 4 && ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(2)) }
     task.cancel()
     do { _ = try await task.value; preconditionFailure() }
     catch is CancellationError { precondition(sent == 4) }
-    print("同輪工具去重、Unicode 位元組區分、動態補位、反序回覆、整批檢查與取消通過。")
+    precondition(attempt.planned == 3 && attempt.coalesced == 1 && attempt.unsent == 2)
+    precondition(attempt.sent == 1 && attempt.unconfirmed == 1 && attempt.unconfirmedWrites == 0)
+    precondition(activity.map(\.names) == [["text_stats"], []] && activity.last?.batch == nil)
+    print("執行狀態、統計還原、同輪工具去重、Unicode 位元組區分、動態補位、反序回覆、整批檢查與取消通過。")
 }
 
 @MainActor private func checkDisplayTools() async throws {
@@ -461,9 +730,13 @@ private final class TestCapacity: @unchecked Sendable {
     defaults.set(true, forKey: AppleDisplayTools.permissionKey)
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ModelFixture.self]
+    var attempt = ToolAttempt()
     let entries = try await ResponsesClient(configuration: configuration).answer(
         prompt: "調整更新率", history: [],
-        settings: ProviderSettings(baseURL: "http://localhost/v1", model: "display", apiKey: ""), guest: guest)
+        settings: ProviderSettings(baseURL: "http://localhost/v1", model: "display", apiKey: ""), guest: guest,
+        observe: { attempt.record($0) })
+    precondition(attempt.sent == 3 && attempt.writes == 1 && attempt.unconfirmedWrites == 0)
+    precondition(attempt.replied == 3 && attempt.failed == 0 && attempt.unsent == 0)
     precondition(entries.last?.text == "完成")
     defaults.set(false, forKey: AppleDisplayTools.permissionKey)
     let refused = await guest.call(AppleDisplayTools.write, arguments: #"{"refresh":"display","scaling":"keep"}"#)
@@ -511,8 +784,12 @@ private final class TestCapacity: @unchecked Sendable {
     defaults.set(true, forKey: GuestAgentTools.workspacePermission)
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [ModelFixture.self]
+    var attempt = ToolAttempt()
     _ = try await ResponsesClient(configuration: config).answer(prompt: "背景開啟計算機", history: [],
-        settings: ProviderSettings(baseURL: "http://localhost/v1", model: "workspace", apiKey: ""), guest: guest)
+        settings: ProviderSettings(baseURL: "http://localhost/v1", model: "workspace", apiKey: ""), guest: guest,
+        observe: { attempt.record($0) })
+    precondition(attempt.sent == 3 && attempt.writes == 1 && attempt.unconfirmedWrites == 0)
+    precondition(attempt.replied == 3 && attempt.failed == 0 && attempt.unsent == 0)
     let expected = group ? ["list-v2","desktop_workspaces","desktop_open_group","desktop_workspaces"]
                          : ["list-v2","list","desktop_workspaces","desktop_open_background","desktop_workspaces"]
     precondition(sent == expected)
@@ -523,6 +800,46 @@ private final class TestCapacity: @unchecked Sendable {
     print("背景桌面工具的預設權限、查詢與啟動順序、撤銷權限通過。")
 }
 
+
+// 送出失敗、送出後失聯，以及真的收到錯誤，三者的重試風險不同。
+@MainActor private func checkToolDelivery() async throws {
+    let suite = "agenticos.test.delivery." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: GuestAgentTools.workspacePermission)
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [ModelFixture.self]
+    let client = ResponsesClient(configuration: config)
+    for result in ["declined", "lost", #"{"isError":true}"#, #"{"isError":1,"error":null}"#] {
+        var guest: GuestAgentTools!
+        guest = GuestAgentTools(display: AppleDisplayTools(defaults: defaults)) { message in
+            let parts = message.components(separatedBy: "\t")
+            guard parts[1] == "workspace" else { return false }
+            if parts[2] == "list-v2" {
+                guest.receive(parts[0] + "\t" + #"{"tools":[{"type":"function","name":"desktop_workspaces"},{"type":"function","name":"desktop_open_background"},{"type":"function","name":"desktop_open_group"}]}"#)
+                return true
+            }
+            precondition(parts[2] == "desktop_open_background")
+            switch result {
+            case "declined": return false
+            case "lost": guest.close()
+            default: guest.receive(parts[0] + "\t" + result)
+            }
+            return true
+        }
+        defer { guest.close(); guest = nil }
+        var attempt = ToolAttempt()
+        _ = try await client.answer(prompt: "開啟計算機", history: [],
+            settings: ProviderSettings(baseURL: "http://localhost/v1", model: "delivery", apiKey: ""),
+            guest: guest, observe: { attempt.record($0) })
+        precondition(attempt.planned == 1 && attempt.sent == attempt.writes)
+        precondition(attempt.unsent == (result == "declined" ? 1 : 0))
+        precondition(attempt.unconfirmedWrites == (result == "lost" ? 1 : 0))
+        precondition(attempt.replied == (result.hasPrefix("{") ? 1 : 0))
+        precondition(attempt.failed == (result == #"{"isError":true}"# ? 1 : 0))
+    }
+    print("拒絕派送、送出後失聯、錯誤回覆與數值型旗標的區分通過。")
+}
 
 @MainActor private func checkMixedDispatch() async throws {
     let suite = "agenticos.test.mixed." + UUID().uuidString
@@ -550,10 +867,13 @@ private final class TestCapacity: @unchecked Sendable {
         return true
     }
     defer { bridge.close(); bridge = nil }
+    var active = [String]()
+    var batch: ToolBatch?
     func start(_ model: String) -> Task<[TranscriptEntry], Error> {
         Task { [bridge] in
             try await client.answer(prompt: "背景工作", history: [],
-                settings: ProviderSettings(baseURL: "http://localhost/v1", model: model, apiKey: ""), guest: bridge)
+                settings: ProviderSettings(baseURL: "http://localhost/v1", model: model, apiKey: ""), guest: bridge,
+                onActivity: { active = $0.names; batch = $0.batch })
         }
     }
     func expect(_ names: [String]) async throws {
@@ -569,13 +889,15 @@ private final class TestCapacity: @unchecked Sendable {
     }
     let mixed = start("mixed-reads")
     try await expect([read])
+    precondition(batch == ToolBatch(total: 4, coalesced: 0))
     capacity.set(2)
     try await expect([read, "text_stats"])
     finish("text_stats", "3")
     try await Task.sleep(for: .milliseconds(40))
-    precondition(pending.map(\.name) == [read])
+    precondition(pending.map(\.name) == [read] && active == [read])
     finish(read, "0")
     try await expect([write])
+    precondition(batch?.completed == 2 && batch?.total == 4)
     finish(write, "1")
     try await expect([read])
     finish(read, "1")
@@ -584,11 +906,14 @@ private final class TestCapacity: @unchecked Sendable {
     let repeated = start("mixed-repeat")
     for result in ["1","2"] {
         try await expect([write])
+        precondition(batch?.total == 3 && batch?.coalesced == 1)
         finish(write, result)
     }
     try await expect([read])
     finish(read, "2")
-    _ = try await repeated.value
+    let writes = try await repeated.value.filter { $0.kind == .tool }
+    precondition(writes.count == 4 && writes.map(\.run).filter { $0 == .reused }.count == 1)
+    precondition(writes.last?.run == .reused && active.isEmpty)
     let after = start("mixed-after")
     try await expect([read])
     finish(read, "0")
@@ -599,17 +924,20 @@ private final class TestCapacity: @unchecked Sendable {
     finish(read, "1")
     _ = try await after.value
     // 進度通知切到主執行緒時，使用者仍可能取消尚未送出的寫入。
+    var stopped = ToolAttempt()
     let beforeWrite = Task { [bridge] in
         try await client.answer(prompt: "取消啟動", history: [],
             settings: ProviderSettings(baseURL: "http://localhost/v1", model: "mixed-repeat", apiKey: ""),
-            guest: bridge) { _ in withUnsafeCurrentTask { $0?.cancel() } }
+            guest: bridge, onTool: { _ in withUnsafeCurrentTask { $0?.cancel() } }, observe: { stopped.record($0) })
     }
     do { _ = try await beforeWrite.value; preconditionFailure() }
     catch is CancellationError { precondition(pending.isEmpty) }
+    precondition(stopped.unsent == 3 && stopped.coalesced == 1 && stopped.sent == 0 && stopped.writes == 0)
     let cancelled = start("mixed-reads")
     try await expect([read,"text_stats"])
     cancelled.cancel()
     do { _ = try await cancelled.value; preconditionFailure() }
     catch is CancellationError { precondition(!pending.contains { $0.name == write }) }
+    precondition(active.isEmpty)
     print("混合調度的動態補位、反序回覆、寫入順序、分段去重與取消通過。")
 }

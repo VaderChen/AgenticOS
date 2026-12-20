@@ -139,6 +139,15 @@ for before, after in [(0,2),(2,0),(3,5),(7,4),(20,0),(0,20)]:
     out = run("--regex","!","--lines","keep","--before-context",str(before),
               "--context","1","--after-context",str(after),"--offset","40",data=source)
     assert out["preview"] == want and out["matches"][0]["line"] == 361
+    numbered = run("--regex","!","--lines","keep","--before-context",str(before),
+                   "--after-context",str(after),"--line-numbers","--offset","40",data=source)
+    expected = "".join(str(i+1)+(":" if "!" in row else "-")+row for i,row in enumerate(rows)
+                       if any(hit-before <= i <= hit+after for hit in range(0,len(rows),9)))
+    assert numbered == dict(out,preview=expected)
+run("--regex","x","--line-numbers",data=log,ok=False)
+run("--regex","x","--lines","keep","--line-numbers","--line-numbers",data=log,ok=False)
+run("--regex","^$","--lines","keep","--line-numbers",data="\n"*32768,ok=False)
+assert run("--regex","^error","--flags","i","--lines","exclude","--line-numbers",data=log)["preview"]=="1:😀\r\n3:near\n5:\n6:other\n7:end"
 for bad in (["--lines","keep","--after-context","21"], ["--lines","keep","--before-context","-1"],
             ["--lines","exclude","--after-context","1"], ["--before-context","1"]):
     run("--regex","!",*bad,data=source,ok=False)
@@ -165,6 +174,17 @@ answers = {m["id"]:m["result"] for m in map(json.loads,out.splitlines())}
 assert answers[2]["structuredContent"] == filtered
 assert answers[4]["structuredContent"]["text"] == filtered["preview"]
 assert json.loads(answers[3]["structuredContent"]["text"]) == [{"code":"a"},{"code":"b"}]
+query.update(line_numbers=True,before_context=1)
+numbered = run("--regex","^error","--flags","i","--lines","keep","--context","1","--line-numbers",data=log)
+assert numbered["preview"]=="1-😀\r\n2:ERROR a\r3-near\n4:error b\n5-\n"
+assert run("--regex-ui",data=json.dumps(query))==numbered
+calls[2]["params"]["arguments"]["request"]=json.dumps(query)
+calls[4]["params"]["arguments"]["steps"]=json.dumps([dict(steps[0],line_numbers=True,before_context=1)])
+wire = "".join(json.dumps(dict(jsonrpc="2.0",**m))+"\n" for m in calls)
+out = subprocess.check_output([binary,"--mcp","--allow","regex_test,data_pipeline"],text=True,input=wire,timeout=12)
+answers = {m["id"]:m["result"] for m in map(json.loads,out.splitlines())}
+assert answers[2]["structuredContent"]==numbered
+assert answers[4]["structuredContent"]["text"]==numbered["preview"]
 print("MCP 直接篩行及資料管線擷取通過")
 
 plain = dict(pattern="C++",flags="il",replacement="$1 $$",text="😀C++|c++|C")

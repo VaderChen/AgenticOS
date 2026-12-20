@@ -2,6 +2,8 @@
 #include "../kernel/boot-splash.h"
 #include "../kernel/system.h"
 #include "font.h"
+#include "desktop-wire.h"
+#include "../kernel/ui.h"
 #include "display-size.h"
 #include "display-info.h"
 #include "display-gpu.h"
@@ -63,6 +65,7 @@
 #include "hardware-status.h"
 #include "hardware-view.h"
 #include "webview/client.h"
+#include "chat-web/view.h"
 #include "app-document.h"
 #include "terminal.h"
 #include "vault-view.h"
@@ -138,6 +141,9 @@ enum InputKeyState {
 };
 struct DesktopInput {
   int fd, slot, x, y, wheel;
+  int wheel_fraction;
+  int64_t wheel_high;
+  bool has_high_wheel;
   int64_t dx, dy;
   struct MouseMotion motion;
   struct Touchpad *touchpad;
@@ -169,6 +175,13 @@ static void update_inputs(void);
 static bool screen_awake=true,force_present,has_power_key,power_held;
 static enum DisplayFrame last_display_frame;
 static unsigned last_display_flags;
+static struct DisplaySubmissions submissions;
+static void sample_submit(uint64_t us) {
+  if (us == UINT64_MAX) return;
+  submissions.us[submissions.next] = us;
+  submissions.next = (submissions.next+1) % DISPLAY_SUBMIT_CAPACITY;
+  if (submissions.count < DISPLAY_SUBMIT_CAPACITY) ++submissions.count;
+}
 static uint64_t last_display_submit_us = UINT64_MAX;
 static struct DisplayFrameWork last_display_work;
 static unsigned display_refresh_millihertz;
@@ -180,8 +193,9 @@ struct HostVblank {
 };
 #define HOST_VBLANK_INFO _IOR('F',0xe5,struct HostVblank)
 static uint64_t refresh_check_at;
-static uint8_t received[16384], outgoing[20000];
-static size_t available, pos, pending;
+static uint8_t received[16384];
+static size_t available, pos;
+static struct DesktopWire outgoing;
 static BlockDevice disk;
 
 static bool profile_frames;
@@ -387,6 +401,8 @@ static void update_display_refresh(const struct fb_var_screeninfo *mode,uint64_t
   if (previous_lead != host_vblank_lead)
     fprintf(stderr,"display_guest_vblank rate=%u lead_ms=%u\n",refresh,host_vblank_lead);
   if (display_refresh_millihertz == refresh) return;
+  /* 不混合不同更新週期的樣本。 */
+  submissions.count = submissions.next = 0;
   display_refresh_millihertz = refresh;
   desktop_invalidate();
 }
@@ -421,7 +437,7 @@ struct DisplayInfo linux_display_info(void) {
     .bits=var.bits_per_pixel, .rotation=(unsigned)angle, .state=graphics_state(),
     .kind=graphics_device_kind(), .last_frame=last_display_frame, .frame_flags=last_display_flags,
     .refresh_millihertz=display_refresh_millihertz, .last_submit_us=last_display_submit_us,
-    .last_work=last_display_work,.scanout=kms_stats,
+    .submissions=&submissions, .last_work=last_display_work,.scanout=kms_stats,
     .awake=screen_awake,
     .device=graphics_device(),
   };
@@ -503,6 +519,7 @@ static void record_display_frame(enum DisplayFrame frame,unsigned flags,uint64_t
   uint64_t submitted_us = monotonic_us();
   last_display_submit_us = submitted_us != UINT64_MAX && started_us <= submitted_us ?
     submitted_us - started_us : UINT64_MAX;
+  sample_submit(last_display_submit_us);
   last_display_work = work;
   if (last_display_frame == frame && last_display_flags == flags) return;
   last_display_frame = frame;
@@ -516,26 +533,14 @@ static void trace(const char *s) {
 }
 static void iface(void) {}
 static void sync_wire(void) {
-  size_t sent = 0;
-  while (sent < pending) {
-    ssize_t n = write(STDOUT_FILENO, outgoing + sent, pending - sent);
-    if (n < 0 && errno == EINTR)
-      continue;
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-      struct pollfd p = {STDOUT_FILENO, POLLOUT, 0};
-      if (poll(&p, 1, 2000) > 0)
-        continue;
-    }
-    if (n <= 0)
-      exit(1);
-    sent += (size_t)n;
-  }
-  pending = 0;
+  if (!wire_flush(&outgoing,STDOUT_FILENO)) die("agent socket");
 }
-static void put(uint8_t b) {
-  if (pending == sizeof outgoing)
-    sync_wire();
-  outgoing[pending++] = b;
+static void queue_frame(const uint8_t *header,unsigned h,const char *body,unsigned n) {
+  if (!wire_enqueue(&outgoing,header,h,body,n)) {
+    int error = errno;
+    perror("桌面訊息未送出");
+    set_status(error == ENOBUFS ? "busy" : "out_of_memory");
+  }
 }
 static int get(void) {
   if (pos == available) {
@@ -556,7 +561,6 @@ static int get(void) {
 }
 static void idle(void) {
   if (stop_requested) exit(0);
-  sync_wire();
   /* 傳輸工作每輪有讀取上限。已進入使用者空間的後續資料不會再次觸發 POLLIN。 */
   bool desktop_active = screen_awake && !power_waiting();
   if (!desktop_active) close_kms();
@@ -585,7 +589,7 @@ static void idle(void) {
          READER_FD = FILE_BACKGROUND + 1, WALLPAPER = READER_FD + 2, AUDIO_DEVICES = WALLPAPER + 1,
          AUDIO_HOTPLUG = AUDIO_DEVICES + 1, PANEL_MODE = AUDIO_HOTPLUG + 1,
          DESKTOP_FOLDER = PANEL_MODE + 1, THEME = DESKTOP_FOLDER + DESKTOP_FOLDER_WAITERS,
-         WALLPAPER_VIDEO = THEME + 1, KMS_FLIP = WALLPAPER_VIDEO + 1, SVN = KMS_FLIP + 1, EXTRA_CONTENT = SVN + 1, BASE_WAITERS = EXTRA_CONTENT + 2*(CONTENT_LIMIT-1) };
+         WALLPAPER_VIDEO = THEME + 1, KMS_FLIP = WALLPAPER_VIDEO + 1, SVN = KMS_FLIP + 1, EXTRA_CONTENT = SVN + 1, WIRE_OUTPUT = EXTRA_CONTENT + 2*(CONTENT_LIMIT-1), CHAT_WEB_FD = WIRE_OUTPUT + 1, CHAT_PREVIEW = CHAT_WEB_FD + 1, BASE_WAITERS = CHAT_PREVIEW + 1 };
   struct pollfd waiters[BASE_WAITERS + TERMINAL_POLL_FDS + sizeof inputs / sizeof inputs[0]] = {
       {STDIN_FILENO, POLLIN, 0}, {webview_fd, webview_events(), 0},
       {input_watch, POLLIN, 0},
@@ -607,6 +611,8 @@ static void idle(void) {
     waiters[index]=(struct pollfd){desktop_active ? webview_descriptor() : -1,webview_events(),0};
     waiters[index+1]=(struct pollfd){app_document_fd(),app_document_events(),0};
   }
+  webview_bind(CONTENT_LIMIT);
+  waiters[CHAT_WEB_FD]=(struct pollfd){desktop_active ? webview_descriptor() : -1,webview_events(),0};
   app_view_bind(saved_content);
   waiters[SVN]=(struct pollfd){svn_fd(),POLLIN,0};
   desktop_open_waiters(waiters+OPENER);
@@ -621,6 +627,7 @@ static void idle(void) {
   waiters[BATTERY_ESTIMATE]=(struct pollfd){linux_battery_estimate_fd(),POLLIN,0};
   waiters[HARDWARE_EVENTS]=(struct pollfd){hardware_event_fd(clock_visible && window_content_visible(WIN_HARDWARE),current),POLLIN,0};
   waiters[HARDWARE_QUERY]=(struct pollfd){desktop_active ? hardware_query_fd() : -1,POLLIN,0};
+  waiters[CHAT_PREVIEW]=(struct pollfd){desktop_chat_preview_fd(),POLLIN,0};
   waiters[FILE_THUMBNAILS]=(struct pollfd){clock_visible ? files_thumbnail_fd() : -1,POLLIN,0};
   waiters[POWER_PROFILE]=(struct pollfd){power_profile_fd(),POLLIN,0};
   for (int i=0;i<2;++i) waiters[READER_FD+i]=(struct pollfd){desktop_active ? files_reader_fd(i) : -1,POLLIN,0};
@@ -649,14 +656,17 @@ static void idle(void) {
                        file_picker_reap_pending() || text_editor_pending() || monitor_service_action_pending() ||
                        monitor_health_reap_pending() || svn_reaping() || git_view_reaping() || print_view_reaping() ||
                        remote_viewer_reaping(android) || remote_viewer_reaping(vnc) || remote_viewer_reaping(yourdesk) ||
-                       yourdesk_host_reaping() || files_layout_pending() || files_thumbnail_pending() || clock_world_pending() ||
+                       yourdesk_host_reaping() || files_layout_pending() || files_thumbnail_pending() || desktop_chat_preview_pending() || clock_world_pending() ||
                        linux_battery_estimate_pending() || power_profile_pending() || files_need_poll ||
                        wallpaper_reap_pending() || audio_devices_reap_pending())) wait_ms = 80;
   wait_ms = power_idle_wait(wait_ms);
+  wait_ms = browser_idle_wait(current,wait_ms);
   for (unsigned i=0;i<CONTENT_LIMIT;++i) {
     app_view_bind(content_window(i));
     wait_ms=webview_idle_wait(current,wait_ms);
   }
+  webview_bind(CONTENT_LIMIT);
+  wait_ms=webview_idle_wait(current,wait_ms);
   app_view_bind(saved_content);
   wait_ms = media_view_idle_wait(current, wait_ms);
   wait_ms = wallpaper_video_wait(current,wait_ms);
@@ -677,13 +687,16 @@ static void idle(void) {
   if (splash_ms == UINT_MAX) wait_ms = desktop_animation_wait(current,wait_ms);
   else if (splash_ms < wait_ms) wait_ms = splash_ms;
   int timeout = pos < available ? 0 : (int)wait_ms;
+  waiters[WIRE_OUTPUT] = wire_waiter(&outgoing,STDOUT_FILENO);
   int ready = poll(waiters, first_input+input_count, timeout);
+  if (ready > 0 && waiters[WIRE_OUTPUT].revents) sync_wire();
   if ((ready > 0 && waiters[WALLPAPER].revents) || wallpaper_reap_pending()) wallpaper_poll();
   uint64_t awakened = now();
   poll_kms(ready > 0 ? waiters[KMS_FLIP].revents : 0,awakened);
   bool input_ready = false;
   for (unsigned i=0; ready > 0 && i<input_count; ++i)
     input_ready |= (waiters[first_input+i].revents & POLLIN) != 0;
+  if (input_ready) screen_saver_input(awakened);
   wallpaper_video_poll(ready > 0 ? waiters[WALLPAPER_VIDEO].revents : 0,awakened,input_ready);
   desktop_folder_poll(ready > 0 ? waiters+DESKTOP_FOLDER : NULL,awakened);
   theme_poll(ready > 0 ? waiters[THEME].revents : 0,awakened);
@@ -1116,6 +1129,8 @@ static void dispatch_touchpad(struct DesktopInput *device,const struct input_eve
 static void reset_pointer_report(struct DesktopInput *device, bool refresh) {
   device->down = device->updated = device->valid_x = device->valid_y = false;
   device->dx = device->dy = device->wheel = 0;
+  device->wheel_fraction = device->wheel_high = 0;
+  device->has_high_wheel = false;
   device->context_pending = device->middle_pending = false;
   if (refresh && device->absolute && device->show_cursor && !device->multitouch) {
     struct input_absinfo x, y;
@@ -1127,6 +1142,24 @@ static void reset_pointer_report(struct DesktopInput *device, bool refresh) {
   }
 }
 
+/* 每格 120 單位。同一份報告若也有舊式刻度，只採用精細值，保留每個裝置自己的餘數。 */
+static int take_wheel(struct DesktopInput *device) {
+  int steps = device->wheel;
+  if (device->has_high_wheel) {
+    int64_t units = device->wheel_high + device->wheel_fraction;
+    device->wheel_fraction = (int)(units % 120);
+    int64_t ticks = units / 120;
+    steps = ticks > LINUX_WHEEL_STEPS_MAX ? LINUX_WHEEL_STEPS_MAX :
+            ticks < -LINUX_WHEEL_STEPS_MAX ? -LINUX_WHEEL_STEPS_MAX : (int)ticks;
+  } else if (steps) {
+    device->wheel_fraction = 0;
+  }
+  device->wheel = device->wheel_high = 0;
+  device->has_high_wheel = false;
+  return steps;
+}
+
+enum { INPUT_BATCH_LIMIT = 4 };
 static void poll_inputs(void) {
   update_inputs();
   sticky_watch_context();
@@ -1134,8 +1167,11 @@ static void poll_inputs(void) {
   for (unsigned i = 0; i < input_count; i++) {
     if (!inputs[i].readable) continue;
     inputs[i].readable = false;
-    ssize_t bytes;
-    while ((bytes = read(inputs[i].fd, batch, sizeof batch)) > 0)
+    /* 高頻滑鼠不可佔住整輪。保留跨批報告，下一輪 poll 仍能看見尚未讀完的事件。 */
+    uint64_t until = now() + 2;
+    ssize_t bytes = 0;
+    for (unsigned round = 0; round < INPUT_BATCH_LIMIT && (!round || now() < until) &&
+         (bytes = read(inputs[i].fd, batch, sizeof batch)) > 0; ++round)
       for (unsigned j = 0; j < (size_t)bytes / sizeof *batch; j++) {
         struct input_event e = batch[j];
         struct DesktopInput *device = &inputs[i];
@@ -1193,7 +1229,7 @@ static void poll_inputs(void) {
         if(!screen_awake){
           /* 自動熄屏可由滑鼠移動或觸控喚醒。喚醒事件不送進原先的視窗。 */
           bool auto_wake = screen_idle_was_automatic() &&
-            ((e.type == EV_REL && e.value && (e.code == REL_X || e.code == REL_Y || e.code == REL_WHEEL)) ||
+            ((e.type == EV_REL && e.value && (e.code == REL_X || e.code == REL_Y || e.code == REL_WHEEL || e.code == REL_WHEEL_HI_RES)) ||
              (e.type == EV_ABS && ((e.code == ABS_MT_TRACKING_ID && e.value >= 0) ||
               (inputs[i].show_cursor && (e.code == ABS_X || e.code == ABS_Y)))));
           if (((e.type == EV_KEY && e.value == 1) || auto_wake) && linux_set_screen(true))
@@ -1247,6 +1283,10 @@ static void poll_inputs(void) {
             inputs[i].dx += e.value;
           if (e.code == REL_Y)
             inputs[i].dy += e.value;
+          if (e.code == REL_WHEEL_HI_RES) {
+            device->wheel_high += e.value;
+            device->has_high_wheel = true;
+          }
           if (e.code == REL_WHEEL) {
             int64_t wheel = (int64_t)inputs[i].wheel+e.value;
             inputs[i].wheel = wheel > LINUX_WHEEL_STEPS_MAX ? LINUX_WHEEL_STEPS_MAX
@@ -1259,7 +1299,8 @@ static void poll_inputs(void) {
             if (!device->valid_x || !device->valid_y) {
               /* 座標未齊全時不可在共用游標的舊位置點擊或捲動。 */
               device->context_pending = device->middle_pending = device->updated = false;
-              device->wheel = 0;
+              take_wheel(device);
+              device->wheel_fraction = 0;
               continue;
             }
             touch(i);
@@ -1278,11 +1319,12 @@ static void poll_inputs(void) {
             inputs[i].context_pending = false;
           }
           /* 同一份報告內的捲動使用更新後的絕對或相對指標位置。 */
-          if (inputs[i].wheel) {
+          int steps = take_wheel(device);
+          if (steps) {
             sticky_promote_modifiers();
-            linux_pointer_wheel(mouse_wheel_direction(inputs[i].wheel)*LINUX_WHEEL_LINES);
+            linux_pointer_wheel(mouse_wheel_direction(steps)*LINUX_WHEEL_LINES);
           }
-          inputs[i].dx = inputs[i].dy = inputs[i].wheel = 0;
+          inputs[i].dx = inputs[i].dy = 0;
           inputs[i].updated = false;
         }
       }
@@ -1481,7 +1523,7 @@ const Hardware hal = {.arch = NATIVE_ARCH,
                       .init = iface,
                       .poll_input = poll_inputs,
                       .read_byte = get,
-                      .write_byte = put,
+                      .write_frame = queue_frame,
                       .idle = idle,
                       .trace = trace,
                       .cpu_info = cpu,
@@ -2320,18 +2362,13 @@ static struct DamageRegions scanout_redraw_tiles(const struct FrameSpec *frame,
   else
     for (unsigned i=0; i<kms_previous_damage.count; ++i)
       graphics_add_region(&tiles,kms_previous_damage.areas[i]);
-  if (tiles.count > 1) {
-    struct Region bounds = tiles.areas[0];
-    uint64_t pixels = 0;
-    for (unsigned i=0; i<tiles.count; ++i) {
-      struct Region tile = tiles.areas[i];
-      pixels += (uint64_t)tile.w*tile.h;
-      bounds = graphics_bounds(bounds,tile);
-    }
-    /* 大面積且相鄰的更新共用一次 Vulkan 送件。分散的小區域保留原本裁切。 */
-    if (pixels >= (uint64_t)frame->dw*frame->dh/4 &&
-        (uint64_t)bounds.w*bounds.h <= pixels+pixels/4)
-      tiles = (struct DamageRegions){.count=1,.areas={bounds}};
+  /* 四區上限會讓合併結果受順序影響。對大型更新也試反向合併，
+     保留兩幀的聯集且不增加傳輸量。 */
+  if (kms_frames >= GFX_SCANOUT_SLOTS && updates->count + kms_previous_damage.count > GFX_DAMAGE_MAX_REGIONS &&
+      scanout_pixels(&tiles) >= 128*1024) {
+    struct DamageRegions reverse = kms_previous_damage;
+    for (unsigned i=0; i<updates->count; ++i) graphics_add_region(&reverse,updates->areas[i]);
+    if (scanout_pixels(&reverse) < scanout_pixels(&tiles)) tiles = reverse;
   }
   return tiles;
 }
@@ -2357,6 +2394,9 @@ static bool present_kms(struct FrameSpec frame,const struct DamageRegions *updat
     painted = &tiles;
     bool batched = tiles.count > 1 && graphics_scanout_batch(kms_next_slot,&frame,tiles.areas,tiles.count,
                                                              screen.pixels,layer,rows,collect_gpu_edges);
+    /* 批次本來就只送件一次。僅在舊服務或批次失敗時才以額外像素換取較少送件。 */
+    if (!batched && tiles.count>1 && scanout_pixels(&tiles)>=(uint64_t)frame.dw*frame.dh/4)
+      graphics_merge_dense_tiles(&tiles,0);
     for (unsigned i=0; !batched && i<tiles.count; ++i) {
       struct Region tile = tiles.areas[i];
       frame.x=tile.x; frame.y=tile.y; frame.w=tile.w; frame.h=tile.h;
@@ -2433,6 +2473,7 @@ static void finish_desktop_frame(enum DisplayFrame renderer,bool *first) {
   fprintf(stderr,"boot_splash_frames=%u\n",splash_frames);
   fprintf(stderr,"desktop_first_present_ms=%llu\n",(unsigned long long)now());
   *first = false;
+  desktop_chat_install(&chat_web_driver);
   webview_desktop_ready();
 }
 
@@ -2443,7 +2484,7 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
     force_present = true;
   }
   static bool first = true, last_gpu_frame;
-  static uint64_t last_video_frame;
+  static uint64_t last_video_frame, last_web_frame;
   static uint32_t last_colors;
   static struct OrbMask mask;
   static bool mask_ready;
@@ -2507,16 +2548,18 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
     graphics_frame_regions(&previous, &frame, screen.pixels, layer, &updates, source,
                            layer_revision, layer_update, &layer_coverage);
   }
-  uint64_t video_frame = dma_count && wallpaper_video_owns_dma() ? wallpaper_video_frame() : 0;
-  if (video_frame && video_frame != last_video_frame) {
-    const struct DamageRegions video_areas = linux_dma_frame_regions();
-    /* 影片更新的是 GPU 內容。CPU 畫布中的索引在相鄰畫格之間通常相同。 */
-    for (unsigned i=0; i<video_areas.count; ++i) {
-      struct Region r = video_areas.areas[i];
+  if (updates.count && (!updates.areas[0].w || !updates.areas[0].h)) updates.count = 0;
+  bool video_dma = dma_count && wallpaper_video_owns_dma();
+  uint64_t video_frame = video_dma ? wallpaper_video_frame() : 0;
+  uint64_t web_frame = dma_count && !video_dma ? graphics_dma_generation() : 0;
+  if ((video_frame && video_frame != last_video_frame) || (web_frame && web_frame != last_web_frame)) {
+    /* 同位置的 DMA 畫格只更換 GPU 內容，CPU 索引逐位元相同，須獨立投影可見區域。 */
+    const struct DamageRegions dma_areas = linux_dma_frame_regions();
+    for (unsigned i=0; i<dma_areas.count; ++i) {
+      struct Region r = dma_areas.areas[i];
       graphics_add_region(&updates,graphics_project(&frame,r.x,r.y,r.x+r.w,r.y+r.h));
     }
   }
-  if (updates.count && (!updates.areas[0].w || !updates.areas[0].h)) updates.count = 0;
   if (glow.w) graphics_add_region(&updates,glow);
   if (pending_edges.count) {
     for (unsigned i=0;i<pending_edges.count;i++) {
@@ -2568,6 +2611,7 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
   if (use_kms && (kms || (now() >= kms_retry_at && open_kms(&job)))) {
     if (present_kms(job,&updates,layer,rows,started_us)) {
       last_video_frame = video_frame;
+      last_web_frame = web_frame;
       last_gpu_frame = true;
       last_colors = colors;
       if (first || waking) light_panel();
@@ -2678,6 +2722,7 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
   last_colors = colors;
   uint64_t pan_ms = profile_frames ? now() : 0;
   last_video_frame = video_frame;
+  last_web_frame = web_frame;
   bool async_pan = commit_panel(gpu && !first && !waking);
   enum DisplayFrame presented = (updates.count ? gpu : lens_gpu) ? DISPLAY_VULKAN_FRAME : DISPLAY_SOFTWARE_FRAME;
   struct GraphicsTransfer current = graphics_transfer_totals();
@@ -2927,8 +2972,8 @@ int main(int argc, char **argv) {
   fprintf(stderr, "系統 TrueType 字型 %d 套\n",
           linux_font_load("/usr/share/fonts/agenticos"));
   update_inputs();
-  if (fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK) <
-      0)
+  if (fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK) < 0 ||
+      fcntl(STDOUT_FILENO, F_SETFL, fcntl(STDOUT_FILENO, F_GETFL) | O_NONBLOCK) < 0)
     die("socket");
   fprintf(stderr, "Linux 桌面 %u x %u；面板 %u x %u；旋轉 %d\n", screen.width,
           screen.height, panel_w, panel_h, angle);

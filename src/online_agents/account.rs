@@ -252,6 +252,7 @@ impl Client {
     }
     pub fn model(self) -> Box<dyn Model> {
         Box::new(AccountModel {
+            free_hand: false,
             client: self,
             stop: None,
             until: None,
@@ -260,11 +261,13 @@ impl Client {
 }
 
 struct AccountModel {
+    free_hand: bool,
     client: Client,
     stop: Option<Arc<AtomicBool>>,
     until: Option<Instant>,
 }
 impl Model for AccountModel {
+    fn set_free_hand(&mut self, enabled: bool) { self.free_hand = enabled; }
     fn supports_effort(&self, _: &str) -> bool {
         false
     }
@@ -296,12 +299,14 @@ impl Model for AccountModel {
             groups,
             |name, t| json!({"name":name,"description":t["description"],"parameters":t["parameters"]}),
         )?;
-        let mut rules = responses::instructions(language);
+        let mut rules = responses::harness_prompt(language, self.free_hand);
         let messages = responses::local_history(history, &mut rules)?;
         let request = json!({"instructions":rules,"messages":messages,"available_tools":tools});
-        let prompt = format!(
+        let prompt = if self.free_hand {
+            format!("Optional tool call format: a JSON object with agenticos_tool (available_tools name) and arguments (object of string values). Text replies are plain text.\n{request}")
+        } else { format!(
             "Respond to the last user turn in this AgenticOS session. Use the supplied OS tools only. For a tool call return only a JSON object with agenticos_tool set to an exact available_tools name and arguments set to an object of string values. Otherwise reply with plain text. Do not execute commands yourself.\n{request}"
-        );
+        ) };
         let input = match self.client {
             Client::Codex => {
                 command.args([

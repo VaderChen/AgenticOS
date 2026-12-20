@@ -9,6 +9,7 @@ ln -s /etc/init.d/agenticos-local-ai-api /etc/runlevels/default/agenticos-local-
 mkdir "$data" /run/agenticos-local-ai
 adduser -D runner
 chown runner /run/agenticos-local-ai
+echo qwen3-0.6b >"$data/model-id"
 umask 077
 printf '%064d\n' 0 | tr 0 a >"$data/external-api-key"
 printf '%064d\n' 0 | tr 0 b >"$data/api-key"

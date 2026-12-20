@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>日誌檢視器</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.5 system-ui,sans-serif;--accent:var(--aos-accent,#1765bd);--line:var(--aos-border,#cfdeea);--paper:var(--aos-surface,#fff);--muted:var(--aos-secondary,#53697c);color:var(--aos-text,#172c40);background:var(--aos-canvas,#f3f7fc)}
+[hidden]{display:none!important}*{box-sizing:border-box;min-width:0}body,h1,p{margin:0}main{max-width:1280px;padding:16px;margin:auto}
+header,.row,footer{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+h1{font-size:1.32rem;margin-right:auto}button,input,textarea,select,section{font:inherit;color:inherit;border:1px solid var(--line);border-radius:9px;background:var(--paper)}
+button,input,select{padding:6px 11px}button,select{cursor:pointer}button:disabled{opacity:.5;cursor:default}
+button:enabled:hover,button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+small,footer,p,label{color:var(--muted);font-size:.9rem}
+p{padding:5px 0 8px}textarea{width:100%;height:98px;padding:10px;display:block;resize:vertical;white-space:pre}
+textarea,td{font:13px/1.55 ui-monospace,monospace}
+nav{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:12px 0}
+nav button{display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
+nav button:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--tone,var(--accent))}
+nav strong{margin-left:auto;font-size:1.1rem}nav [aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--accent)}
+.error{--tone:#c94243}.warn{--tone:#c08015}.info{--tone:#14836f}.debug{--tone:#7660b7}.other{--tone:#708294}
+section{overflow:hidden}.row,footer{padding:10px}input[type=search]{flex:1 1 155px;min-width:0}#newest{vertical-align:middle;accent-color:var(--accent)}footer output{margin-right:auto}
+#copy{background:var(--accent);color:var(--aos-on-accent,white);border-color:transparent}
+.scroll{max-height:clamp(210px,calc(100vh - 370px),620px);overflow:auto;border-block:1px solid var(--line)}
+table{width:100%;border-collapse:collapse;table-layout:fixed}td,th{padding:7px 9px;text-align:left;vertical-align:top}
+th{position:sticky;top:0;background:var(--aos-panel,#e9f2fb);font-size:.88rem;color:var(--aos-text,#274763)}
+th:first-child{width:65px}th:nth-child(2){width:92px}td:first-child{text-align:right;color:var(--muted)}
+td:last-child{overflow-wrap:anywhere;white-space:pre-wrap}td b{font:600 12px system-ui;border-left:3px solid var(--tone);padding-left:7px}
+tr+tr{border-top:1px solid var(--line)}tr.gap{border-top:2px dashed var(--line)}
+.context{color:var(--muted);background:var(--aos-canvas,#f5f8fc)}mark{background:#ffdf86;color:#523800;border-radius:3px}
+#empty{padding:24px;text-align:center}#message{overflow-wrap:anywhere}
+@media(max-width:760px){main{padding:9px}nav{grid-template-columns:repeat(3,1fr);gap:5px}nav button{padding:5px 7px;font-size:.85rem}h1{font-size:1.15rem}th:first-child{width:46px}th:nth-child(2){width:70px}td,th{padding:6px 4px}.row,footer{padding:7px}}
+#live{padding:8px 0 0}#origin{font-size:.9rem;overflow-wrap:anywhere}#stamp{margin-right:auto}#live input{vertical-align:middle}
+#live button{padding:4px 9px}#live:not([hidden])~#text{height:68px}
+#field-bar{padding:0 10px 10px}
+#field-rules{max-height:clamp(170px,34vh,320px);overflow:auto;padding:3px}
+.field-rule,.field-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.field-rule+.field-rule{margin-top:8px}
+.field-actions{margin-top:6px}
+#field-reset{margin-left:auto}
+#field-add{color:var(--accent)}
+.field-rule input:first-child{font-family:ui-monospace,monospace}
+.field-rule select{max-width:100%}
+@media(max-width:540px){.field-rule input:first-child{flex-basis:100%!important}.field-rule+.field-rule{border-top:1px solid var(--line);padding-top:8px}}
+#field-bar input{flex:1 1 155px}button[aria-expanded=true]{background:var(--aos-panel,#e9f2fb);color:var(--accent);border-color:var(--accent)}
+#hours-toggle svg{vertical-align:-2px;margin-right:6px}
+#hours-panel{padding:0 12px 10px;font-variant-numeric:tabular-nums}
+#hours-panel .row{padding:0;gap:7px}
+#hours-panel input{padding:4px 7px}
+#hours-panel label{display:flex;align-items:center;gap:6px}
+#hours-panel .time-path{flex:1 1 165px}
+#hours-panel input[type=text]{width:5.2em;text-align:center}
+#time-label{flex-shrink:0}
+#hours-panel input[type=search]{width:90px;flex:1 1 90px}
+#hours-panel .zones{margin-top:7px}
+#hours-panel #unix-unit{padding:4px 7px;max-width:100%}
+#hours-panel .unix{flex-wrap:wrap}
+#unix-tip{overflow-wrap:anywhere}
+#hours-panel .zones input[type=text]{width:6em;font-variant-numeric:tabular-nums}
+#hours-panel .zones #zone-target{width:13em;max-width:100%;text-align:start}
+#zone-fields label{flex-wrap:wrap}
+#hours-info{overflow-wrap:anywhere}
+#hours-panel .zones input[type=checkbox]{accent-color:var(--accent);margin:0}
+#zone-fields{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#hours-clear{padding:4px 10px;color:var(--accent)}
+#hours-note{margin:6px 0 4px;justify-content:space-between}
+#hours-detail{font-size:.88rem;color:var(--aos-text,#274763);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+@media(min-width:840px){#hours-note{flex-wrap:nowrap}#hours-info{flex-shrink:0}}
+@media(max-width:839px){#hours-detail{flex-basis:100%}#hours-panel #hours-note{gap:2px}}
+#hours-chart{display:grid;grid-template-columns:repeat(24,1fr);background:linear-gradient(transparent 49%,var(--line) 49%,var(--line) 50%,transparent 50%) 0 0/100% 58px no-repeat}
+#hours-chart button{background:transparent;padding:0 8%;border:0;border-radius:4px;opacity:1;font-size:.79rem;color:var(--muted);line-height:20px}
+#hours-chart button:enabled:hover,#hours-chart button[aria-pressed=true]{color:var(--accent);background:var(--aos-panel,#e9f2fb)}
+#hours-chart button[aria-pressed=true]{box-shadow:inset 0 -2px var(--accent);font-weight:600}
+#hours-chart i{display:flex;flex-direction:column-reverse;height:58px;border-bottom:1px solid var(--line)}
+#hours-chart span{background:var(--tone);min-height:2px}
+#hours-chart span:last-child{border-radius:3px 3px 0 0}
+#hours-chart button[data-dim] span{opacity:.36}
+#hours-chart button:hover span,#hours-chart button:focus span{opacity:1}
+@media(max-width:740px){#hours-chart button:not(:nth-child(3n+1)) b{visibility:hidden}#hours-chart b{display:block;font-weight:500;text-align:left}}
+#field-bar:not([hidden])~.scroll{max-height:clamp(180px,calc(100vh - 430px),560px)}
+#measure{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 3px 0;border-top:1px solid var(--line);padding-top:9px}
+#measure label{display:flex;align-items:center;gap:8px;flex:1 1 185px}
+#measure input{width:110px}
+#stats-result{display:flex;flex:3 1 410px;gap:6px;flex-wrap:wrap;font-variant-numeric:tabular-nums}
+#stats-result span{flex:1 0 auto;max-width:100%;overflow-wrap:anywhere;background:var(--aos-panel,#e9f2fb);padding:4px 9px;border-radius:7px;color:var(--muted);font-size:.82rem}
+#stats-result b{display:block;color:var(--aos-text,#274763);font-size:.96rem}
+#stats-result span:nth-child(5) b{color:var(--accent)}
+#groups{max-height:220px;overflow:auto;margin:8px 3px 0}
+.group-grid{display:grid;grid-template-columns:minmax(110px,1fr) auto;align-items:center;gap:4px 12px;text-align:right;font-size:.86rem;font-variant-numeric:tabular-nums}
+.group-grid.measured{grid-template-columns:minmax(110px,1fr) repeat(4,max-content)}
+.group-grid code,.group-grid small:first-child{text-align:left}
+.group-grid code{font:inherit;padding:2px 6px;border-radius:4px;overflow-wrap:anywhere;white-space:pre-wrap;background:linear-gradient(to right,var(--aos-panel,#e9f2fb) var(--share),transparent var(--share))}
+.measured span:nth-child(5n){color:var(--accent);font-weight:600}
+</style></head><body><main>
+<header><h1 id="title"></h1><button id="open" hidden></button><button id="system" hidden></button><button id="demo"></button><button id="clear"></button></header>
+<div class="row" id="live" hidden><strong id="origin"></strong><small id="stamp"></small><button id="refresh"></button><label><input id="follow" type="checkbox"> <span id="auto"></span></label></div>
+<p id="hint"></p><textarea id="text" spellcheck="false" aria-labelledby="hint" maxlength="49152"></textarea>
+<nav id="levels" aria-label="Level"></nav>
+<section><div class="row"><input id="query" type="search" maxlength="512">
+<input id="exclude" type="search" maxlength="512">
+<label><input type="checkbox" id="newest"> <span id="latest"></span></label>
+<label><span id="around"></span> <select id="context"><option>0</option><option>1</option><option>2</option></select></label>
+<button id="hours-toggle" aria-controls="hours-panel" aria-expanded="false"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 13h12M3 10V7m5 3V2m5 8V5"/></svg><span id="hours-label"></span></button>
+<button id="field-toggle" aria-controls="field-bar" aria-expanded="false"></button>
+<button id="copy"></button></div>
+<div id="hours-panel" hidden>
+<div class="row">
+<label><span id="from-label"></span><input type="text" id="hours-from" placeholder="00:00" maxlength="5" spellcheck="false"></label>
+<label><span id="until-label"></span><input type="text" id="hours-until" placeholder="24:00" maxlength="5" spellcheck="false"></label>
+<label class="time-path"><span id="time-label"></span><input type="search" id="time-path" maxlength="256" placeholder="/timestamp" spellcheck="false"></label>
+<button id="hours-clear"></button>
+</div>
+<div class="row zones">
+<label class="unix" for="unix-unit"><span id="unix-label"></span><select id="unix-unit" aria-describedby="unix-tip"></select></label>
+<small id="unix-tip" hidden></small>
+<label><input type="checkbox" id="zone-enable" aria-controls="zone-fields"><span id="zone-label"></span></label>
+<div id="zone-fields" hidden>
+<label><span id="target-label"></span><input type="text" id="zone-target" value="+00:00" maxlength="64" list="zones-list" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Asia/Taipei"></label>
+<datalist id="zones-list"><option value="+00:00"><option value="+08:00"><option value="Asia/Taipei"><option value="Asia/Tokyo"><option value="Asia/Seoul"><option value="America/New_York"><option value="America/Los_Angeles"><option value="Europe/London"><option value="Europe/Berlin"><option value="Australia/Sydney"></datalist>
+<label><span id="assume-label"></span><input type="text" id="zone-assume" maxlength="6" spellcheck="false" placeholder="—"></label>
+<small id="zone-tip"></small>
+</div></div>
+<div id="hours-plot" hidden>
+<div class="row" id="hours-note"><small id="hours-info"></small><output id="hours-detail"></output></div>
+<div id="hours-chart" role="group" aria-labelledby="hours-label"></div>
+</div></div>
+<div id="field-bar" hidden>
+<div id="field-rules"><div class="field-rule">
+<input id="field-path" type="search" maxlength="256" spellcheck="false" placeholder="/http/status">
+<select id="field-mode"></select>
+<input id="field-value" type="search" maxlength="512" hidden>
+<input id="field-upper" type="search" maxlength="512" hidden>
+</div></div>
+<div class="field-actions"><select id="field-join" hidden></select>
+<button id="field-add"></button><button id="field-reset"></button></div>
+<div id="measure"><label><span id="stats-label"></span><input id="stats" type="search" maxlength="256" placeholder="/ms" spellcheck="false"></label>
+<label><span id="group-label"></span><input id="group" type="search" maxlength="256" placeholder="/service" spellcheck="false"></label>
+<button id="summary-copy" disabled></button>
+<output id="stats-result" hidden></output></div>
+<div id="groups" hidden></div>
+</div>
+<div class="scroll" tabindex="0"><table><thead><tr><th id="line"></th><th id="level"></th><th id="content"></th></tr></thead><tbody id="rows"></tbody></table>
+<p id="empty" hidden></p></div>
+<footer><output id="count"></output><button id="prev"></button><button id="next"></button></footer></section>
+<p id="message" role="status"></p><textarea id="out" hidden readonly aria-label="JSON"></textarea>
+</main></body></html>

@@ -21,7 +21,7 @@ static PFN_vkCmdBindPipeline native_bind;
 static PFN_vkDestroyDevice native_destroy;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t signal_build = PTHREAD_COND_INITIALIZER;
-enum Scenario { READY, REJECT_BOTH, CLOSE_EARLY, LIMIT_INVOCATIONS, LIMIT_HEIGHT, REJECT_LARGE, RECONFIGURE };
+enum Scenario { READY, REJECT_BOTH, CLOSE_EARLY, LIMIT_INVOCATIONS, LIMIT_HEIGHT, LIMIT_DRIVER, REJECT_LARGE, RECONFIGURE };
 static enum Scenario scenario;
 static bool building, release_build;
 static unsigned attempted_height[12], attempts;
@@ -124,6 +124,7 @@ static PFN_vkVoidFunction VKAPI_CALL instance_function(VkInstance i, const char 
 }
 int driver_open(struct Driver *d) {
   if (!native_driver_open(d)) return 0;
+  if (scenario == LIMIT_DRIVER) d->double_group_limit = 128;
   native_instance = d->resolve;
   d->resolve = instance_function;
   return 1;
@@ -291,7 +292,7 @@ int main(void) {
       render(g);
       gpu_close(g);
     }
-    assert(attempted_height[0] == (supports_large ? 24u : 16u));
+    assert(attempted_height[0] == (supports_large && scenario != LIMIT_DRIVER ? 24u : 16u));
     if (supports_large && (scenario == REJECT_LARGE || scenario == REJECT_BOTH))
       assert(attempts == 2 && attempted_height[1] == 16);
     else

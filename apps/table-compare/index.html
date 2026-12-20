@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>表格比對</title><script src="/app.js" defer></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.5 system-ui,sans-serif;--accent:var(--aos-accent,#1765bd);--line:var(--aos-border,#cddbea);--paper:var(--aos-surface,#fff);--muted:var(--aos-secondary,#506379);--bg:var(--aos-canvas,#f2f6fb);color:var(--aos-text,#172c40);background:var(--bg)}
+*{box-sizing:border-box;min-width:0}body,h1,p{margin:0}main{max-width:1120px;margin:auto;padding:16px}
+header,.row,footer,fieldset{display:flex;align-items:center;flex-wrap:wrap;gap:8px}h1{font-size:1.35rem}h1,.push{margin-right:auto}
+button,select,textarea,section{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:9px}
+button,select{padding:6px 12px;cursor:pointer}button:hover:enabled,select:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}
+button.primary{color:var(--aos-on-accent,#fff);background:var(--accent);border-color:transparent}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+p,footer,.muted{font-size:.91rem;color:var(--muted)}p{margin:6px 0 12px}
+.inputs{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.inputs label{font-weight:600}textarea{display:block;width:100%;padding:10px;margin-top:5px;height:126px;resize:vertical;white-space:pre;font:14px/1.55 ui-monospace,monospace;tab-size:6}
+fieldset{border:0;padding:0;margin:12px 0;gap:8px 14px}legend{float:left;padding:0;color:var(--muted)}fieldset label{overflow-wrap:anywhere}input{accent-color:var(--accent);vertical-align:middle}
+section{overflow:hidden}.row,footer{padding:10px}footer{border-top:1px solid var(--line)}
+.row button[data-filter]{font-size:.94rem;border-color:transparent;padding:5px 8px}
+[data-filter][aria-pressed=true]{background:color-mix(in srgb,var(--accent) 11%,var(--paper));color:var(--accent);font-weight:650}
+.scroll{overflow:auto;max-height:45vh}
+table{border-collapse:separate;border-spacing:0;width:100%;table-layout:fixed;font-size:.94rem}
+td,th{text-align:left;vertical-align:top;overflow-wrap:anywhere;padding:9px 12px;border-top:1px solid var(--line);white-space:pre-wrap}
+td+td,th+th{border-left:1px solid var(--line)}th{position:sticky;top:0;background:var(--bg);font-weight:600;color:var(--muted)}
+th:first-child{width:17%}th:nth-child(2){width:21%}
+.tag{display:inline-block;padding:2px 8px;border-radius:6px;background:#fff0d3;color:#83510a;font-size:.9em;font-weight:600}
+.added{background:#daf5e7;color:#106448}.removed{background:#ffe7e4;color:#953832}
+td span+span{margin-left:5px}#notice{margin-top:10px;overflow-wrap:anywhere}#notice.bad{color:var(--aos-danger-text,#aa3224)}
+[hidden]{display:none!important}@media(max-width:630px){main{padding:10px}h1{width:100%}.inputs{grid-template-columns:1fr;gap:7px}textarea{height:86px}.row,footer{gap:3px;padding:6px}button,select{padding:5px 8px}}
+#scope{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px}
+#scope label{cursor:pointer;overflow-wrap:anywhere}
+#fields label{border:1px solid var(--line);border-radius:7px;padding:3px 9px;background:var(--paper)}
+#fields label:has(:checked){border-color:var(--accent);color:var(--accent)}
+#fields{padding:0;max-height:130px;overflow:auto}
+#scope label:has(:disabled){cursor:default;color:var(--muted)}
+#byField{display:flex;align-items:center;gap:12px;padding:0 12px 10px}
+#fieldTitle{flex:none;font-size:.88rem}
+#breakdown{display:flex;gap:7px;overflow:auto;padding:3px}
+#breakdown button{position:relative;display:flex;align-items:center;gap:12px;flex:none;
+ padding:4px 10px 6px;font-size:.9rem;max-width:100%;overflow:hidden;border-radius:7px}
+#breakdown span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#breakdown b{font-variant-numeric:tabular-nums;color:var(--accent)}
+#breakdown button::after{content:"";position:absolute;inset: auto auto 0 0;height:3px;width:var(--share);background:var(--accent)}
+#breakdown [aria-pressed=true],.highlight{color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--paper));font-weight:650}
+#breakdown [aria-pressed=true]{border-color:var(--accent)}
+@media(max-width:480px){#byField{display:block;padding:0 7px 6px}}
+#limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:8px;margin:0 0 12px}
+#limits label{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:var(--paper);border:1px solid var(--line);border-radius:9px;overflow-wrap:anywhere}
+#limits input{font:inherit;font-variant-numeric:tabular-nums;width:8em;flex:none;text-align:right;background:var(--bg);color:inherit;padding:4px 7px;border:1px solid var(--line);border-radius:6px}
+#limitHelp{grid-column:1/-1}
+@media(max-width:630px){
+ table,thead,tbody{display:block}
+ thead{position:sticky;top:0;z-index:1;background:var(--bg)}
+ tr{display:grid;grid-template-columns:26% 37% 37%}
+ td,th{padding:7px 8px}
+ th:first-child,th:nth-child(2){display:none}
+ tr.entry td:nth-child(-n+2){display:flex;align-items:center;background:var(--bg);border-left:0}
+ tr.entry td:nth-child(2){grid-column:2/-1;display:block;font-weight:600}
+ tr.entry td:nth-child(2)::before{content:attr(data-label) " · ";font-weight:400;color:var(--muted)}
+ tr.entry td:nth-child(3){border-left:0}
+ .scroll{max-height:52vh}
+}
+</style></head><body><main>
+<header><h1 id="title"></h1><select id="format" aria-label="CSV / TSV"><option value="csv">CSV</option><option value="tsv">TSV</option></select>
+<button id="sample"></button><button id="swap"></button><button id="clear"></button><button id="run" class="primary"></button></header>
+<p id="help"></p>
+<div class="inputs"><label><span id="old"></span><textarea id="before" maxlength="65536" spellcheck="false"></textarea></label><label><span id="new"></span><textarea id="after" maxlength="65536" spellcheck="false"></textarea></label></div>
+<fieldset><legend id="keys"></legend><div id="choices" class="row" style="padding:0"></div></fieldset>
+<div id="scope"><label><input type="checkbox" id="custom"> <span id="customLabel"></span></label>
+<label><input type="checkbox" id="numeric"> <span id="numericLabel"></span></label>
+<div class="row" role="group" aria-labelledby="customLabel" id="fields" hidden></div>
+<span class="muted" id="scopeHint" hidden></span></div>
+<div id="limits" role="group" aria-labelledby="numericLabel" hidden><span class="muted" id="limitHelp"></span></div>
+<section id="results" hidden>
+<div class="row"><button data-filter="all"></button><button data-filter="added"></button><button data-filter="removed"></button><button data-filter="changed"></button><span class="push muted" id="same"></span><button id="copy"></button></div>
+<div id="byField" hidden><span id="fieldTitle" class="muted"></span><div id="breakdown" role="group" aria-labelledby="fieldTitle"></div></div>
+<div class="scroll" tabindex="0"><table><thead><tr id="head"></tr></thead><tbody id="body"></tbody></table></div>
+<footer><span id="count" class="push" role="status"></span><button id="prev"></button><button id="next"></button></footer></section>
+<p id="notice" role="status"></p><textarea id="out" readonly hidden aria-label="JSON"></textarea>
+</main></body></html>

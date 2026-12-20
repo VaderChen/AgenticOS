@@ -44,6 +44,18 @@ fn listed(record: &Observation, thread: &str) -> bool {
     record.thread == thread && !record.is_result_lookup()
 }
 
+// 只交付目前對話已存檔的摘要，排除查閱結果的操作，不提供任意歷史查詢介面。
+pub(super) fn profile_snapshot(desktop: &Desktop) -> Option<String> {
+    let thread = &desktop.active().ok()?.id;
+    let mut records = desktop.observations.iter().filter(|entry| listed(entry, thread)).peekable();
+    records.peek()?;
+    let mut profile = crate::tool_profile::Profile::default();
+    for entry in records {
+        profile.add(entry, ToolOutcome::of(entry).status());
+    }
+    Some(profile.ranked(crate::tool_profile::Rank::Duration, true).to_string().replace('<', "\\u003c"))
+}
+
 fn reference(index: usize, record: &Observation) -> String {
     // 附加新結果不會改變索引，刪除或改排紀錄時仍須核對原本的呼叫。
     format!("{index}:{}", record.identity_digest())

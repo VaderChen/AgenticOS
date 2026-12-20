@@ -48,7 +48,15 @@ def verify(provider=None, group=None):
 with tempfile.TemporaryDirectory() as temp:
     path = Path(temp, "provider.json")
     env = dict(os.environ, AGENTICOS_PROVIDER_FILE=str(path))
+    harness = ("--provider-setup", "harness", "installed")
+    assert read(*harness).strip() == "standard"
+    read(*harness, "free-hand")
+    assert read(*harness).strip() == "free-hand"
+    assert "harness\tfree-hand" in read("--provider-setup", "inventory", "installed").splitlines()
+    assert json.loads(read("--provider-manager", "profile", "--json"))["harness"] == "free-hand"
     verify()
+    read(*harness, "standard")
+    assert read(*harness).strip() == "standard" and not path.exists()
     path.touch(mode=0o600)
     for provider, model, client in (("codex", "OpenAI Codex", "codex"),
                                     ("claudecode", "Claude Code", "claude"),

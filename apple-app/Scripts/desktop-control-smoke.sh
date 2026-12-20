@@ -4,7 +4,9 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-control.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 {
-    printf 'import Darwin\nimport Foundation\n@MainActor\n'
+    printf 'import Darwin\nimport Foundation\nenum LinuxDesktopProcess {\n'
+    sed -n '/^    nonisolated static let packageLimit = /p' Sources/LinuxDesktopProcess.swift
+    printf '}\n@MainActor\n'
     sed -n '/^final class DesktopControlPipe {/,/^}/p' Sources/LinuxDesktopProcess.swift
     cat <<'SWIFT'
 @main struct Smoke {

@@ -1,4 +1,7 @@
 """Apple 客體的單帳號使用者命名空間。所有層皆以相同的非特權宿主身分執行。"""
+
+from __future__ import annotations
+
 import errno
 import os
 import re

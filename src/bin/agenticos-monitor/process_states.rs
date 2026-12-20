@@ -312,20 +312,7 @@ fn search<'a>(
     collect_pids(&directory, &mut pids)?;
     pids.sort_unstable();
     // 同一輪共用開機時鐘，先扣除起始刻度再換算完整秒數。
-    let boot_ticks = if limits.age.active() {
-        #[cfg(target_os = "linux")]
-        {
-            let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) } != 0 {
-                return Err(io::Error::last_os_error()).context("無法取得開機時間");
-            }
-            Some(now.tv_sec as u64 * hz + now.tv_nsec as u64 * hz / 1_000_000_000)
-        }
-        #[cfg(not(target_os = "linux"))]
-        anyhow::bail!("程序啟動時間篩選需要 Linux")
-    } else {
-        None::<u64>
-    };
+    let boot_ticks = limits.age.active().then(|| super::boot_ticks(hz)).transpose()?;
     let mut result = Report {
         filter,
         uid_filter,

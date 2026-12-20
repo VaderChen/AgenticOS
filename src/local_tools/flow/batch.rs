@@ -1,0 +1,277 @@
+//! 先核對整批的欄位、識別碼與呼叫上限，再依輸入順序執行同一範本。
+use super::{Budget, Execution, MAX_BYTES, MAX_CHECKS, Row, valid_name, valid_pointer};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+// 只容許資料相依的錯誤。未知狀態、預檢、權限、取消、時間與容量限制一律停止整批。
+fn recoverable(reason: &Value) -> bool {
+    matches!(
+        reason["error"].as_str(),
+        Some(
+            "invalid_input"
+                | "invalid_step_input"
+                | "invalid_tool_arguments"
+                | "expectation_failed"
+                | "missing_reference"
+                | "reference_type"
+                | "embedded_json_type"
+                | "invalid_embedded_json"
+                | "missing_output"
+                | "metadata_mismatch"
+                | "output_schema_mismatch"
+        )
+    )
+}
+
+pub(super) fn execute(
+    params: &Value,
+    input: Option<&Value>,
+    steps: usize,
+    planning: bool,
+    keep_going: bool,
+    run: Execution<'_>,
+    mut row: impl FnMut(Row<'_>, bool, Execution<'_>) -> Result<Value>,
+) -> Result<Value> {
+    let spec = &params["batch"];
+    let config = spec.as_object().context("batch 須為物件")?;
+    ensure!(
+        config
+            .keys()
+            .all(|k| matches!(k.as_str(), "pointer" | "id")),
+        "batch 只接受 pointer 和 id"
+    );
+    let pointer = |v: &Value| {
+        v.as_str()
+            .is_some_and(|s| !s.is_empty() && valid_pointer(s))
+    };
+    ensure!(
+        pointer(&spec["pointer"]) && config.get("id").is_none_or(pointer),
+        "batch.pointer 和選填的 batch.id 須為非空白 JSON Pointer"
+    );
+    let rows = input
+        .and_then(|v| v.pointer(spec["pointer"].as_str().unwrap()))
+        .and_then(Value::as_array)
+        .context("batch.pointer 須指向 inputs 內的陣列")?;
+    ensure!(
+        (1..=MAX_CHECKS).contains(&rows.len()),
+        "批次限 1 至 {MAX_CHECKS} 筆"
+    );
+    // 選取是這次請求的範圍，不接受先前的結果或授權。原始索引與本次執行順序分開記錄。
+    let selection = params.get("row_indices");
+    let indices = if let Some(value) = selection {
+        let list = value.as_array().context("row_indices 須為陣列")?;
+        ensure!(
+            !list.is_empty() && list.len() <= rows.len(),
+            "row_indices 筆數不符"
+        );
+        let mut chosen = BTreeSet::new();
+        for item in list {
+            let index = item
+                .as_u64()
+                .filter(|&i| i < rows.len() as u64)
+                .context("row_indices 須為範圍內從零起算的整數")?;
+            ensure!(chosen.insert(index as usize), "row_indices 不得重複");
+        }
+        chosen.into_iter().collect::<Vec<_>>()
+    } else {
+        (0..rows.len()).collect()
+    };
+    let count = indices.len();
+    let summary = |completed: usize| {
+        let mut batch = json!({"rows":count,"completed":completed});
+        if selection.is_some() {
+            batch["total_rows"] = json!(rows.len());
+            batch["row_indices"] = json!(indices);
+        }
+        batch
+    };
+    let stop = |mut reason: Value, index: usize, check: bool, completed: usize| {
+        // 不回傳識別碼、輸入、前幾列的結果或計時。
+        reason["ok"] = json!(false);
+        reason["dispatched"] = json!(false);
+        reason["failed_row"] = json!(index);
+        reason["batch"] = summary(completed);
+        reason["batch"]["phase"] = json!(if check { "preflight" } else { "execute" });
+        if planning {
+            reason["plan_only"] = json!(true);
+        } else {
+            reason.as_object_mut().unwrap().remove("plan_only");
+        }
+        reason
+    };
+    // 所有識別碼在原陣列內仍須唯一，避免修正後與未選取列混淆。
+    let id_path = spec["id"].as_str();
+    let id_of = |index: usize| {
+        id_path
+            .and_then(|path| rows[index].pointer(path))
+            .and_then(Value::as_str)
+    };
+    let mut ids = BTreeSet::new();
+    for (index, data) in rows.iter().enumerate() {
+        let invalid = |error: &str| stop(json!({"error":error}), index, true, 0);
+        if !data.is_object() {
+            return Ok(invalid("invalid_row"));
+        }
+        if id_path.is_some() {
+            let Some(key) = id_of(index).filter(|key| valid_name(key)) else {
+                return Ok(invalid("invalid_row_id"));
+            };
+            if !ids.insert(key) {
+                return Ok(invalid("duplicate_row_id"));
+            }
+        }
+    }
+    let mut budget = Budget::new();
+    let units = count * steps;
+    let total = if planning { units } else { 2 * units };
+    let progress = Execution {
+        steps: total - 1,
+        ..run
+    };
+    let mut results = Vec::with_capacity(count);
+    let mut failed = 0usize;
+    let mut sizes = vec![0_u64; steps];
+    let mut times = vec![(0_u64, 0_u64); steps];
+    let mut profile = false;
+    let mut deferred = [0_u64; MAX_CHECKS];
+    let mut room = MAX_BYTES - 2; // 最終結果陣列的中括號
+    for check in [true, false] {
+        for (position, &index) in indices.iter().enumerate() {
+            let stop = |reason| {
+                stop(
+                    reason,
+                    index,
+                    check,
+                    if check { 0 } else { position - failed },
+                )
+            };
+            // 進度以整批累計，單步的續頁進度仍保留小數。最後一筆在輸出大小核對後才完成。
+            let offset = if check { 0 } else { units } + position * steps;
+            let notify = |at: f64, n: usize, message: &str| {
+                if at < n as f64 {
+                    progress.report(
+                        offset as f64 + at,
+                        &format!("第 {} / {count} 筆，{message}", position + 1),
+                    )?;
+                }
+                Ok(())
+            };
+            let exec = Execution {
+                notify: Some(&notify),
+                ..run
+            };
+            let mut report = row(
+                Row {
+                    external: Some(&rows[index]),
+                    count,
+                    budget: &mut budget,
+                },
+                check,
+                exec,
+            )?;
+            let succeeded = report["ok"] == true;
+            if !succeeded && (check || !keep_going || !recoverable(&report)) {
+                return Ok(stop(report));
+            }
+            if check {
+                // 條件可能隨每筆輸入不同。共用一份相依圖，逐步保留待驗參數上限。
+                if planning {
+                    for (i, step) in report["plan"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .enumerate()
+                    {
+                        deferred[i] = deferred[i].max(step["deferred"].as_u64().unwrap());
+                        if position + 1 == count {
+                            step["deferred"] = json!(deferred[i]);
+                        }
+                    }
+                }
+                if planning && position + 1 == count {
+                    report["planned"] = json!(units);
+                    report["max_calls"] =
+                        json!(report["max_calls"].as_u64().unwrap() * count as u64);
+                    report["batch"] = summary(0);
+                    if keep_going {
+                        report["batch"]["continue_on_error"] = json!(true);
+                    }
+                    progress.report(total as f64, "整批預檢完成")?;
+                    return Ok(report);
+                }
+                continue;
+            }
+            let mut item = json!({"index":index});
+            if succeeded {
+                if let Some(key) = id_of(index) {
+                    item["id"] = json!(key);
+                }
+                item["result"] = report["result"].take();
+                if let Some(indices) = report.get_mut("skipped") {
+                    item["skipped"] = indices.take();
+                }
+            } else {
+                // 錯誤列不帶識別碼、參數、診斷、計時或部分輸出。索引可對回原始資料。
+                item["error"] = report["error"].take();
+                item["failed_index"] = report["failed_index"].take();
+                if let Some(position) = report.get_mut("stopped") {
+                    item["stopped"] = position.take();
+                }
+            }
+            let Some(bytes) = crate::tool_result::bounded_json_size(&item, room) else {
+                return Ok(stop(json!({"error":"batch_output_too_large"})));
+            };
+            room -= bytes;
+            if position + 1 < count {
+                if room == 0 {
+                    return Ok(stop(json!({"error":"batch_output_too_large"})));
+                }
+                room -= 1;
+            }
+            results.push(item);
+            if !succeeded {
+                failed += 1;
+                continue;
+            }
+            for i in 0..steps {
+                sizes[i] += report["result_bytes"][i].as_u64().unwrap();
+                if let Some(stats) = report.get("profile") {
+                    profile = true;
+                    times[i].0 = times[i]
+                        .0
+                        .saturating_add(stats[i]["elapsed_us"].as_u64().unwrap());
+                    times[i].1 += stats[i]["calls"].as_u64().unwrap();
+                }
+            }
+        }
+    }
+    let completed = count - failed;
+    progress.report(
+        total as f64,
+        if failed == 0 {
+            "整批本機計算完成"
+        } else {
+            "逐筆計算結束，有資料未通過"
+        },
+    )?;
+    let mut report = json!({"ok":failed==0,"dispatched":false,"completed":completed*steps,
+        "batch":summary(completed),"result_bytes":sizes});
+    if keep_going {
+        report["batch"]["continue_on_error"] = json!(true);
+        report["batch"]["failed"] = json!(failed);
+    }
+    if failed > 0 {
+        report["error"] = json!("batch_rows_failed");
+    }
+    report["result"] = Value::Array(results);
+    if profile {
+        report["profile"] = Value::Array(
+            times
+                .into_iter()
+                .map(|(elapsed_us, calls)| json!({"elapsed_us":elapsed_us,"calls":calls}))
+                .collect(),
+        );
+    }
+    Ok(report)
+}

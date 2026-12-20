@@ -48,7 +48,7 @@ static int send_packet(int fd, unsigned type, unsigned x, unsigned y,
          (!p.bytes || transfer(fd, (void *)body, p.bytes, 1));
 }
 
-static int negotiate(int fd, uint64_t start, int clipboard, int motion) {
+static int negotiate(int fd, uint64_t start, int clipboard, int motion, int cycle) {
   struct WebPacket p;
   if (!transfer(fd, &p, sizeof p, 0) || p.type != WEB_READY || p.bytes)
     return 0;
@@ -59,6 +59,10 @@ static int negotiate(int fd, uint64_t start, int clipboard, int motion) {
   }
   printf("WebKit 已就緒，耗時 %llu ms\n", (unsigned long long)(monotonic_ms() - start));
   unsigned features = p.x & (WEB_RLE_SUPPORT | WEB_DIRECT_LOAD);
+  if (cycle) {
+    if (!(p.x & WEB_RLE_SUPPORT) || !(p.x & WEB_RAW_DELTA_SUPPORT)) return 0;
+    features |= WEB_RAW_DELTA_SUPPORT;
+  }
   return !features || send_packet(fd, WEB_FEATURES, features, 0, NULL);
 }
 
@@ -81,6 +85,65 @@ static int read_document(const char *path, char *document, size_t limit) {
   if (!ok)
     fprintf(stderr, "無法讀取測試文件 %s，須提供 1 至 %u 位元組的文字。\n", path, (unsigned)limit);
   return ok;
+}
+
+/* 實際 WebKit Canvas 從高色差切換至單點更新、剛好減半的色段與純色。
+ * 只協商完整色段及連續原始差分，避免依賴其他差分格式的選擇順序。 */
+static int verify_frame_cycle(int fd) {
+  enum { W = 800, H = 480, N = W * H };
+  static uint32_t pixels[N], body[N];
+  const char *html = "<!doctype html><style>body{margin:0}canvas{display:block}</style>"
+      "<canvas width=800 height=480></canvas><script src='/app.js'></script>";
+  const char *script =
+      "const c=document.querySelector('canvas'),ctx=c.getContext('2d'),n=c.width*c.height;"
+      "let step=0;function paint(){const im=ctx.createImageData(c.width,c.height),p=im.data;"
+      "for(let i=0;i<n;i++){const j=step===3?Math.min(i,n/4-1):step===5?0:i;"
+      "p[i*4]=32+(step===2?1:step);p[i*4+1]=j>>8&255;"
+      "p[i*4+2]=(j&255)^(step===2&&i===n/2?1:0);p[i*4+3]=255;}"
+      "ctx.putImageData(im,0,0);}c.onclick=()=>{step++;paint()};paint();";
+  if (!send_packet(fd, WEB_SCRIPT, 0, 0, script) || !send_packet(fd, WEB_LOAD, W, H, html))
+    return 0;
+  int have_base = 0;
+  unsigned step = 0;
+  for (unsigned frame = 0; frame < 64; ++frame) {
+    struct WebPacket p;
+    if (!transfer(fd, &p, sizeof p, 0) || !web_valid_frame(&p) ||
+        p.x != W || p.y != H || p.bytes > sizeof body ||
+        !transfer(fd, body, p.bytes, 0)) return 0;
+    unsigned flags = p.type & ~(WEB_FRAME | WEB_FRAME_DMA);
+    if (flags == WEB_RAW_DELTA_FLAG) {
+      unsigned length = p.bytes / 4 - 1;
+      if (!have_base || body[0] > N - length) return 0;
+      memcpy(pixels + body[0], body + 1, length * 4);
+    } else if (flags == WEB_RLE_FLAG) {
+      if (!web_unpack_runs(pixels, N, body, p.bytes / 4)) return 0;
+      have_base = 0;
+    } else {
+      if (flags || p.bytes != sizeof pixels) return 0;
+      memcpy(pixels, body, sizeof pixels);
+      have_base = 1;
+    }
+    if (!send_packet(fd, WEB_ACK, 0, 0, NULL)) return 0;
+    /* 頁面載入和點擊之間可能收到尚未更新的合成畫格。 */
+    unsigned red = 32 + (step == 2 ? 1 : step);
+    if (((pixels[0] >> 16) & 255) != red ||
+        (step == 2 && !(pixels[N / 2] & 1))) continue;
+    for (unsigned i = 0; i < N; ++i) {
+      unsigned j = step == 5 ? 0 : step == 3 && i >= N / 4 ? N / 4 - 1 : i;
+      unsigned expected = (red << 16) | ((j & 65535) ^ (step == 2 && i == N / 2));
+      if ((pixels[i] & 0xffffff) != expected) {
+        fprintf(stderr, "階段 %u 像素 %u 預期 %06x，收到 %08x。\n", step, i, expected, pixels[i]);
+        return 0;
+      }
+    }
+    printf("畫格 %u 逐像素核對通過，格式 %u，%u 位元組。\n", step, flags, p.bytes);
+    const unsigned sizes[] = {N * 4, N * 4, 8, N * 2, N * 4, 8};
+    unsigned format = step == 2 ? WEB_RAW_DELTA_FLAG : step == 3 || step == 5 ? WEB_RLE_FLAG : 0;
+    if (flags != format || p.bytes != sizes[step]) return 0;
+    if (++step == sizeof sizes / sizeof sizes[0]) return 1;
+    if (!send_packet(fd, WEB_TAP, W / 2, H / 2, NULL)) return 0;
+  }
+  return 0;
 }
 
 static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
@@ -113,13 +176,16 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
       "const expected=getComputedStyle(swatch).color;swatch.remove();"
       "const ok=CSS.supports('color',accent)&&cardOK&&s.animationName==='aos-wait'&&s.width==='20px'&&"
       "button.borderRadius==='8px'&&button.backgroundColor===expected;"
+      "p.hidden=true;const hidden=s.display==='none'&&s.animationName==='none'&&!p.getClientRects().length&&"
+      "getComputedStyle(card.querySelector('footer')).display==='none';"
+      "p.hidden=false;const resumed=s.animationName==='aos-wait'&&p.getClientRects().length;"
       "p.value=.5;const complete=getComputedStyle(p).animationName!=='aos-wait';"
       "b.onclick=()=>{b.style.background='#174ca2'};"
-      "b.style.background=ok&&complete?'#339966':'#ff0000';";
+      "b.style.background=ok&&hidden&&resumed&&complete?'#339966':'#ff0000';";
   const char *theme_page = "<!doctype html><meta charset=utf-8><style>"
       "body{margin:0}button{width:100vw;height:100vh}progress{position:absolute}"
       "</style><progress aria-label='載入中'></progress><button class=aos-primary></button>"
-      "<article class=aos-card><h2>網路</h2><details><summary>詳細內容</summary>IPv6</details></article>"
+      "<article class=aos-card><h2>網路</h2><details><summary>詳細內容</summary>IPv6</details><footer hidden>操作</footer></article>"
       "<script src='/app.js'></script>";
   const char *page = theme ? theme_page :
       "<!doctype html><meta charset=utf-8><style>html,body,button{width:100%;height:"
@@ -157,10 +223,11 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
              "const preference=matchMedia('(prefers-reduced-motion: reduce)');"
              "const initial=preference.matches;let changes=0;"
              "function publish(){const reduced=preference.matches;"
-             "const duration=parseFloat(getComputedStyle(progress).animationDuration);"
+             "const spinner=getComputedStyle(progress);"
              "const css=getComputedStyle(body).getPropertyValue('--motion').trim();"
              "const valid=css===(reduced?'reduced':'normal')&&"
-             "(reduced?duration===6:duration>0&&duration<6)&&"
+             "spinner.animationName===(reduced?'none':'aos-wait')&&"
+             "(reduced||parseFloat(spinner.animationDuration)===0.96)&&"
              "reduced===(changes===1?!initial:initial)&&changes<=2;"
              "const color=changes===2?'#6c3483':reduced?'#136946':'#15419c';"
              "body.style.backgroundColor=valid?color:'#ff0000';}"
@@ -238,7 +305,7 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
       continue;
     if (motion) {
       if (color == 0xff0000) {
-        fputs("動態效果偏好、媒體查詢或等待環速率不一致。\n",stderr);
+        fputs("動態效果偏好、媒體查詢或等待環動畫狀態不一致。\n",stderr);
         return 0;
       }
       if (clicked == 0 && color == ready_color) {
@@ -248,7 +315,7 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
         clicked = 2;
         if (!send_packet(fd, WEB_REDUCED_MOTION, (unsigned)initial_reduce, 0, NULL)) return 0;
       } else if (clicked == 2 && color == clicked_color) {
-        printf("WebKit 以減少動態效果%s啟動，靜止頁面連續兩次切換與等待環速率通過。\n",
+        printf("WebKit 以減少動態效果%s啟動，靜止頁面連續兩次切換與等待環動畫狀態通過。\n",
                initial_reduce ? "開啟" : "關閉");
         return 1;
       }
@@ -289,6 +356,8 @@ static int verify(int fd, enum Scene scene, uint64_t start, int wide) {
 int main(int argc, char **argv) {
   int sockets[2];
   const char *output = NULL;
+  int cycle = argc > 2 && !strcmp(argv[1], "--frame-cycle");
+  if (cycle) { argc--; argv++; }
   int clipboard = argc > 2 && !strcmp(argv[1],"--clipboard");
   if (clipboard) { argc--; argv++; }
   int motion = argc > 2 && !strcmp(argv[1],"--motion");
@@ -335,8 +404,8 @@ int main(int argc, char **argv) {
   uint64_t start = monotonic_ms();
   enum Scene first = output ? TRAIN_CARD : graphics ? GRAPHICS : theme ? SYSTEM_THEME
                            : motion ? MOTION : motion_normal ? MOTION_NORMAL : clipboard ? CLIPBOARD : SIMPLE;
-  int ok = negotiate(sockets[0],start,clipboard,motion || motion_normal) &&
-           verify(sockets[0],first,start,desktop_theme);
+  int ok = negotiate(sockets[0],start,clipboard,motion || motion_normal,cycle) &&
+           (cycle ? verify_frame_cycle(sockets[0]) : verify(sockets[0],first,start,desktop_theme));
   if (output) {
     /* 同一個 Mesa 寫入快取依序累積各場景；已存在的卡片著色器會直接命中。 */
     if (ok) ok = verify(sockets[0], TRAIN_CONTROLS, monotonic_ms(), 0);

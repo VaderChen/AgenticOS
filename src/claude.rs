@@ -1,10 +1,11 @@
 //! 將共用對話與工具紀錄轉成 Claude Messages API 格式。
 use crate::{
     auth::json_body,
+    prompt_usage::{OutputUsage, RoundUsage},
     fault,
     http::{Http, JsonEvents},
     responses::{
-        InputUsage, Model, Round, bad_model_request, context_exceeded, incomplete_tool_batch, instructions,
+        InputUsage, Model, Round, bad_model_request, context_exceeded, incomplete_tool_batch,
         flat_tool_prefix, model_body_error, model_request, provider_tool_name, stream_interrupted, stream_read_error,
         truncated_output,
     },
@@ -24,7 +25,8 @@ pub(crate) struct Claude {
     base: String,
     key: String,
     model: String,
-    input_usage: Option<InputUsage>,
+    usage: RoundUsage,
+    free_hand: bool,
     cache_scope: CacheScope,
 }
 impl Claude {
@@ -34,7 +36,8 @@ impl Claude {
             base,
             key,
             model,
-            input_usage: None,
+            usage: RoundUsage::default(),
+            free_hand: false,
             cache_scope: CacheScope::None,
         }
     }
@@ -109,8 +112,8 @@ fn messages(history: &[Value], cache_answer: Option<usize>) -> Result<Vec<Value>
     Ok(out)
 }
 
-fn system_prompt(history: &[Value], language: &str, scope: CacheScope) -> (Value, bool) {
-    let mut system = instructions(language);
+fn system_prompt(history: &[Value], language: &str, scope: CacheScope, free_hand: bool) -> (Value, bool) {
+    let mut system = crate::responses::harness_prompt(language, free_hand);
     let mut stable_end = system.len();
     for (index, item) in history.iter().enumerate() {
         if matches!(item["role"].as_str(), Some("developer" | "system"))
@@ -139,6 +142,7 @@ fn system_prompt(history: &[Value], language: &str, scope: CacheScope) -> (Value
 }
 
 impl Model for Claude {
+    fn set_free_hand(&mut self, enabled: bool) { self.free_hand = enabled; }
     fn set_deadline(&mut self, d: Option<Instant>) {
         self.client.deadline = d;
     }
@@ -155,7 +159,10 @@ impl Model for Claude {
         self.cache_scope = CacheScope::Plan;
     }
     fn take_input_usage(&mut self) -> Option<InputUsage> {
-        self.input_usage.take()
+        self.usage.input.take()
+    }
+    fn take_output_usage(&mut self) -> Option<OutputUsage> {
+        self.usage.output.take()
     }
     fn background(&self) -> Option<Box<dyn Model>> {
         let mut model = self.clone();
@@ -169,14 +176,14 @@ impl Model for Claude {
         language: &str,
         delta: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Round> {
-        self.input_usage = None;
+        self.usage = RoundUsage::default();
         let (mut tools, fixed) = flat_tool_prefix(groups, |name, tool| {
             json!({"name":name, "description":tool["description"], "input_schema":tool["parameters"]})
         })?;
         if self.cache_scope == CacheScope::Chat && fixed > 0 {
             tools[fixed - 1]["cache_control"] = json!({"type":"ephemeral"});
         }
-        let (system, cache_dialogue) = system_prompt(history, language, self.cache_scope);
+        let (system, cache_dialogue) = system_prompt(history, language, self.cache_scope, self.free_hand);
         let cache_answer = if cache_dialogue {
             completed_chat_answer(history)
         } else {
@@ -208,7 +215,7 @@ impl Model for Claude {
                 200 if r.is_event_stream() => read_stream_report(r, delta),
                 200 => {
                     let message: FinishedMessage = json_body(r, MAX_REPLY_BYTES).map_err(model_body_error)?;
-                    let mut usage = ClaudeInput::default();
+                    let mut usage = ClaudeUsage::default();
                     usage.update(&message.usage);
                     let round = finished_round(message)?;
                     if !round.text.is_empty() {
@@ -221,7 +228,7 @@ impl Model for Claude {
                 _ => Err(fault("api_error")),
             },
         )?;
-        self.input_usage = usage;
+        self.usage = usage;
         Ok(round)
     }
 }
@@ -254,16 +261,18 @@ struct FinishedMessage {
 }
 
 #[derive(Default)]
-struct ClaudeInput {
+struct ClaudeUsage {
     ordinary: Option<u64>,
+    output: Option<u64>,
     read: Option<u64>,
     written: Option<u64>,
 }
 
-impl ClaudeInput {
+impl ClaudeUsage {
     fn update(&mut self, usage: &Value) {
         for (key, slot) in [
             ("input_tokens", &mut self.ordinary),
+            ("output_tokens", &mut self.output),
             ("cache_read_input_tokens", &mut self.read),
             ("cache_creation_input_tokens", &mut self.written),
         ] {
@@ -273,7 +282,14 @@ impl ClaudeInput {
         }
     }
 
-    fn report(&self) -> Option<InputUsage> {
+    fn report(&self) -> RoundUsage {
+        RoundUsage {
+            input: self.input(),
+            output: self.output.map(|output_tokens| OutputUsage { output_tokens, reasoning_tokens: None }),
+        }
+    }
+
+    fn input(&self) -> Option<InputUsage> {
         let input_tokens = self.ordinary?
             .checked_add(self.read.unwrap_or(0))?
             .checked_add(self.written.unwrap_or(0))?;
@@ -404,12 +420,12 @@ fn read_stream(body: impl Read, emit: &mut dyn FnMut(&str) -> Result<()>) -> Res
 fn read_stream_report(
     body: impl Read,
     emit: &mut dyn FnMut(&str) -> Result<()>,
-) -> Result<(Round, Option<InputUsage>)> {
+) -> Result<(Round, RoundUsage)> {
     let mut events = JsonEvents::new(body.take(MAX_REPLY_BYTES));
     let mut blocks: Vec<StreamBlock> = Vec::new();
     let mut started = false;
     let mut reason: Option<String> = None;
-    let mut usage = ClaudeInput::default();
+    let mut usage = ClaudeUsage::default();
     while let Some(event) = events
         .next_event_as::<StreamEvent>()
         .map_err(|error| stream_read_error(error, !blocks.is_empty()))?
@@ -571,10 +587,11 @@ mod tests {
         ]);
         let (round, usage) = read_stream_report(stream.as_bytes(), &mut |_| Ok(()))?;
         assert_eq!(round.text,"完成");
-        assert_eq!(usage, Some(InputUsage { input_tokens: 170, cached_tokens: Some(40) }));
-        let mut unknown = ClaudeInput::default();
+        assert_eq!(usage.output.unwrap().output_tokens, 8);
+        assert_eq!(usage.input, Some(InputUsage { input_tokens: 170, cached_tokens: Some(40) }));
+        let mut unknown = ClaudeUsage::default();
         unknown.update(&json!({"input_tokens":70,"cache_creation_input_tokens":60}));
-        assert_eq!(unknown.report(), Some(InputUsage { input_tokens: 130, cached_tokens: None }));
+        assert_eq!(unknown.report().input, Some(InputUsage { input_tokens: 130, cached_tokens: None }));
         Ok(())
     }
 
@@ -850,7 +867,7 @@ mod tests {
                 let tools = body["tools"].as_array().unwrap();
                 assert_eq!(tools[0]["name"], "desktop__system_info");
                 if index >= 3 {
-                    assert_eq!(body["system"][0]["text"], format!("{}\n產生計畫", instructions("zh-TW")));
+                    assert_eq!(body["system"][0]["text"], format!("{}\n產生計畫", crate::responses::instructions("zh-TW")));
                     assert_eq!(body["system"][0]["cache_control"], json!({"type":"ephemeral"}));
                     assert_eq!(body["system"][1]["text"], "\n本輪限定");
                     assert!(body["system"][1].get("cache_control").is_none());
@@ -858,10 +875,10 @@ mod tests {
                     assert_eq!(last["content"][0]["text"], format!("更新進度 {index}"));
                     assert!(last["content"][0].get("cache_control").is_none());
                 } else if index == 2 {
-                    assert_eq!(body["system"], format!("{}\n產生計畫", instructions("zh-TW")));
+                    assert_eq!(body["system"], format!("{}\n產生計畫", crate::responses::instructions("zh-TW")));
                     assert!(tools[0].get("cache_control").is_none());
                 } else {
-                    assert_eq!(body["system"][0]["text"], instructions("zh-TW"));
+                    assert_eq!(body["system"][0]["text"], crate::responses::instructions("zh-TW"));
                     assert_eq!(body["system"][0]["cache_control"], json!({"type":"ephemeral"}));
                     assert_eq!(body["system"][1]["text"], "\n產生計畫");
                     assert!(body["system"][1].get("cache_control").is_none());

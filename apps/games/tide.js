@@ -76,22 +76,39 @@
     while(fits({...piece,y:y+1}))y++;
     return y;
   }
+  // 兩種尺寸共用一張小型材質圖。只有移動中的落點提示需要另外描邊。
+  const gems=document.createElement("canvas");
+  gems.width=50*(colors.length-1);gems.height=50;
+  const art=gems.getContext("2d");
+  function facet(tint,...coords){
+    art.fillStyle=tint;
+    art.beginPath();
+    art.moveTo(coords[0],coords[1]);
+    for(let i=2;i<coords.length;i+=2)art.lineTo(coords[i],coords[i+1]);
+    art.closePath();
+    art.fill();
+  }
+  for(const color of colors.slice(1)){
+    art.fillStyle=color;
+    art.beginPath();art.roundRect(2,2,46,46,8);art.fill();
+    facet("#fff9",5,5,10,2,40,2,45,5,36,13,14,13);
+    facet("#fffa",4,7,14,14,14,34,2,40,2,10);
+    facet("#20255d48",46,6,48,10,48,40,36,34,36,14);
+    facet("#0d1d5770",3,41,14,35,36,35,47,41,40,48,10,48);
+    facet("#11568030",14,13,36,13,14,35);
+    facet("#fff9",22,22,25,15,28,22,35,25,28,28,25,35,22,28,15,25);
+    art.translate(50,0);
+  }
   function gem(c,x,y,s,id,ghost=false){
-    c.fillStyle=colors[id];
     if(ghost){
-      c.strokeStyle=c.fillStyle;c.lineWidth=2;c.strokeRect(x+5,y+5,s-10,s-10);return;
+      c.strokeStyle=colors[id];c.lineWidth=2;c.strokeRect(x+5,y+5,s-10,s-10);return;
     }
-    c.fillRect(x+2,y+2,s-4,s-4);
-    c.fillStyle="#ffffff80";c.fillRect(x+4,y+4,s-8,4);
-    c.fillStyle="#09224342";c.fillRect(x+2,y+s-9,s-4,7);
-    c.save();c.translate(x+s/2,y+s/2);c.rotate(Math.PI/4);
-    c.fillStyle="#ffffff55";c.fillRect(-s*.16,-s*.16,s*.32,s*.32);c.restore();
+    c.drawImage(gems,(id-1)*50,0,50,50,x,y,s,s);
   }
   function paint(){
     sea.clearRect(0,0,450,750);
     board.forEach((row,y)=>row.forEach((v,x)=>{
       if(v)gem(sea,x*50,y*50,50,v);
-      else{sea.fillStyle="#ffffff18";sea.fillRect(x*50+23,y*50+23,4,4)}
     }));
     if(piece&&state==="run"){
       const target=landing();

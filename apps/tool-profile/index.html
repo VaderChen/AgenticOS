@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工具效能</title>
+<script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.45 system-ui,sans-serif;
+ --ink:var(--aos-text,#192c40);--muted:var(--aos-muted,#53677d);--paper:var(--aos-surface,#fff);
+ --canvas:var(--aos-canvas,#f4f7fb);--line:var(--aos-border,#d1dde8);--accent:var(--aos-accent,#1467bf);--warn:var(--aos-danger,#ab3839)}
+*{box-sizing:border-box}
+body,h1,h2,p,dl,dd{margin:0}
+body{background:var(--canvas);color:var(--ink)}
+main{max-width:1120px;padding:1.1rem;margin:auto;font-variant-numeric:tabular-nums;container-type:inline-size}
+.line,header,footer,.buttons{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
+h1{font-size:1.36rem;letter-spacing:.01em}
+h2{font-size:1.04rem}
+h1,h2,footer p,summary{margin-inline-end:auto}
+button,textarea,select{font:inherit;background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:.48rem}
+button{padding:.35rem .8rem;cursor:pointer;font-weight:500;min-height:2.3rem}
+button:enabled:hover{border-color:var(--accent);color:var(--accent)}
+summary{cursor:pointer}
+#hint{font-weight:400;color:var(--muted);margin-inline-start:.75rem;font-size:.9rem}
+button:disabled{opacity:.52;cursor:default}
+#copy{background:var(--accent);color:var(--aos-on-accent,#fff);border-color:transparent}
+#copy:enabled:hover{filter:brightness(.92)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+details,section,.card{background:var(--paper);border:1px solid var(--line);border-radius:.72rem;box-shadow:0 2px 4px #17325506;min-width:0}
+details,section,dl,footer{margin-top:.85rem}
+details,section,.card{padding:.85rem 1rem}
+.line,dt,p,small,footer,#coverage{font-size:.9rem;color:var(--muted)}
+summary,h2{font-weight:650;color:var(--ink)}
+#data[aria-invalid=true]{border-color:var(--warn)}
+.streamExamples{margin-top:.6rem}
+.streamExamples button{color:var(--accent);padding:.32rem .63rem}
+#privacy{margin-inline-start:auto}
+textarea{padding:.55rem .7rem;display:block;margin-top:.5rem;resize:vertical;inline-size:100%;min-height:4.4em;height:5em;font:.89rem/1.5 ui-monospace,monospace;overflow-wrap:anywhere;white-space:pre-wrap}
+dl{display:grid;grid-template-columns:repeat(3,1fr);gap:.8rem}
+dd{font-weight:670;font-size:1.55rem;letter-spacing:-.02em;margin:.1rem 0;overflow-wrap:anywhere}
+#duration{color:var(--accent)}
+#failed[data-alert],#status[data-alert],.warn{color:var(--warn)}
+#note{margin-top:.38rem}
+.scroll{margin-top:.7rem;max-height:min(49vh,32rem);overflow:auto;container-type:inline-size;scroll-padding-top:3rem}
+table{font-size:.9rem;width:100%;text-align:right;border-spacing:0;white-space:nowrap}
+th,td{padding:.62rem .55rem;border-bottom:1px solid var(--line)}
+th{text-align:start}
+thead{position:sticky;inset-block-start:0;z-index:2;background:var(--canvas);color:var(--muted)}
+thead th:not(:first-child){text-align:right}
+tbody th{position:sticky;inset-inline-start:0;background:var(--paper);font-weight:600;z-index:1;white-space:normal;overflow-wrap:anywhere}
+tbody tr:last-child>*{border-bottom:0}
+tbody td:last-child{width:22%;min-width:8rem;font-weight:600}
+tbody th small{display:block;font-weight:400}
+.track{display:block;background:var(--line);border-radius:1em;height:.37rem;margin-top:.32rem;overflow:hidden}
+.track span{display:block;background:var(--accent);height:100%;border-radius:1em}
+#empty{text-align:center;padding:1.6em .4em}
+#status{overflow-wrap:anywhere}
+.visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@container (width < 41rem){
+ table,tbody,tr,tbody th{display:block}
+ thead{display:none}
+ tr{padding:.38rem 0;border-top:1px solid var(--line)}
+ th,td{padding:.28rem 0;border:0}
+ tbody th{inset-block-start:0}
+ td{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+ td::before{content:attr(data-label);color:var(--muted);font-weight:400}
+ tbody td:last-child{width:auto;display:grid;grid-template-columns:1fr auto;gap:.2rem}
+ td:last-child::before{text-align:start}
+ .track{grid-column:1/-1;margin:0}
+ dd{font-size:1.25rem}
+ .card{padding:.7rem}
+}
+@container (width < 30rem){
+ dl{grid-template-columns:1fr;gap:.5rem}
+ .card{display:grid;grid-template-columns:1fr auto;align-items:center;gap:0 .5rem}
+ .card small{grid-column:1/-1}
+ section{padding:.7rem}
+}
+select{max-width:100%;padding:.3rem .48rem;cursor:pointer}
+select:disabled{cursor:default}
+thead [aria-sort]{color:var(--accent)}
+thead [aria-sort]::after{content:" ↓"}
+td[data-ranked]{font-weight:650}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<header><h1 id="title"></h1><div class="buttons"><button id="current" hidden></button><button id="demo"></button><button id="reset"></button><button id="copy" class="aos-primary" disabled></button></div></header>
+<template id="snapshot"><!--profile--></template>
+<details open id="editor">
+<summary><span id="source"></span><span id="hint"></span></summary>
+<label class="visually-hidden" for="data" id="inputLabel"></label>
+<textarea id="data" aria-describedby="hint privacy" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+<div class="line streamExamples"><span id="examples"></span>
+<button id="codexDemo">Codex JSONL</button><button id="localDemo">LocalAI SSE</button>
+<small id="privacy"></small></div>
+</details>
+<dl>
+<div class="card"><dt id="timeLabel"></dt><dd id="duration"></dd><small id="coverage"></small></div>
+<div class="card"><dt id="tailLabel"></dt><dd id="p95"></dd><small id="p50"></small></div>
+<div class="card"><dt id="failLabel"></dt><dd id="failed"></dd><small id="pending"></small></div>
+</dl>
+<section>
+<div class="line"><h2 id="heading"></h2><span id="count"></span><select id="rank"></select></div>
+<p id="note" hidden></p>
+<div class="scroll" role="region" tabindex="0" aria-labelledby="heading" hidden>
+<table><caption class="visually-hidden" id="caption"></caption><thead><tr id="headers"></tr></thead><tbody id="rows"></tbody></table>
+</div>
+<p id="empty"></p>
+</section>
+<footer><p id="status" role="status"></p></footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>環境設定比對</title>
+<script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);--paper:var(--aos-surface,#fff);--line:var(--aos-border,#ccd9e3);--accent:var(--aos-accent,#1764ac);--soft:var(--aos-selection,#e5f1fb);--dim:var(--aos-secondary,#4c6478);--radius:var(--aos-radius,.55rem);--danger:var(--aos-danger,#ae3242);--mono:ui-monospace,monospace;color:var(--aos-text,#152f43);background:var(--aos-canvas,#eff4f8);font:1rem/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}
+body{margin:auto;max-width:84rem;padding:.85rem;container-type:inline-size}
+h1,h2,p{margin:0}
+h1{font-size:1.24rem}h2{font-size:1rem}
+header,.bar,footer{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
+h1,h2,.bar label,#range{flex:1 1 auto}
+svg{color:var(--accent);width:1.55rem}
+button,textarea{border:1px solid var(--aos-control-boundary,#859bae);background:var(--paper);color:inherit;border-radius:var(--radius);font:inherit}
+button{font-size:.9rem;cursor:pointer;min-height:2.28rem;min-width:2rem;padding:.32rem .68rem;font-weight:550;overflow-wrap:anywhere}
+button:disabled{opacity:.55;cursor:default}
+button[aria-pressed=true],button:hover:enabled{background:var(--soft);border-color:var(--accent)}
+#run{background:var(--accent);color:var(--aos-on-accent,#fff);border-color:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+main{display:grid;grid-template-columns:minmax(17rem,2fr) minmax(0,3fr);gap:.8rem;margin-block:.8rem}
+section{min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);padding:.85rem;display:flex;flex-direction:column;gap:.6rem}
+label{font-size:.92rem;font-weight:650}
+textarea{width:100%;padding:.55rem .7rem;resize:vertical;min-height:7rem;flex:1;font:.9rem/1.55 var(--mono);white-space:pre;tab-size:2}
+#swap{min-height:2rem;padding:.18rem .55rem}
+p,#range,thead{color:var(--dim);font-size:.84rem}
+#metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.4rem}
+#metrics button{padding:.32rem;border-color:var(--line);font-size:.82rem}
+#metrics strong{display:block;font-size:1.12rem}
+#metrics button[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
+#metrics button[data-filter=missing]:not([aria-pressed=true]) strong:not(.zero),tr[data-state=missing] td:first-of-type,.error{color:var(--danger)}
+.wrap{overflow:auto;max-block-size:min(46vh,30rem);container-type:inline-size;flex:1 1 auto;min-height:7rem}
+table{border-spacing:0;width:100%;font-size:.86rem}
+th,td{text-align:start;padding:.4rem .45rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+thead{position:sticky;inset-block-start:0;z-index:1;background:var(--paper)}
+tbody th{position:sticky;inset-inline-start:0;background:var(--paper);font-family:var(--mono);max-width:16rem}
+td:nth-last-child(-n+2){font-family:var(--mono);min-width:4em}
+td button{padding:.1rem .28rem;min-height:1.8rem;font-size:.85rem;border-color:transparent;color:var(--accent)}
+td small{display:block;font-size:.79rem;color:var(--dim)}
+caption{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+#empty{text-align:center;padding:1.8rem .4rem}
+@container (width < 47rem){
+ main{grid-template-columns:1fr}
+ .inputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center}
+ #hint{grid-column:1/-1;grid-row:3}
+ #targetLabel{grid-column:2;grid-row:1}
+ textarea{height:8rem}
+}
+@container (width < 30rem){
+ h1{flex-basis:calc(100% - 3rem)}
+ header{justify-content:flex-end}
+ .inputs{display:flex;align-items:stretch}
+ #metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (width < 25rem){
+ table,tbody,tr,th,td{display:block}
+ thead{display:none}
+ tbody th{max-width:none;background:var(--soft);inset-block-start:0;z-index:1}
+ td{border:0;padding:.2rem .5rem}
+ td::before{content:attr(data-label) "　";color:var(--dim);font: .82rem system-ui}
+ td small{display:inline;margin-inline-start:.35rem}
+ tr{margin-block-end:.6rem}
+}
+@media(pointer:coarse){button,td button,#swap{min-height:2.75rem;min-width:2.75rem}}
+</style>
+</head>
+<body>
+<header>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5H4v14h4M16 5h4v14h-4M9 9h6m-6 6h6"/></svg>
+<h1 id="title">環境設定比對</h1>
+<button id="demo">載入範例</button><button id="clear">清除</button><button id="run">比對</button>
+</header>
+<main>
+<section class="inputs">
+<div class="bar"><label for="base" id="baseLabel">基準 .env</label><button id="swap">⇅ 對調</button></div>
+<textarea id="base" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-describedby="hint"></textarea>
+<label for="target" id="targetLabel">目標 .env</label>
+<textarea id="target" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-describedby="hint"></textarea>
+<p id="hint"></p>
+</section>
+<section>
+<div class="bar"><h2 id="results">比對結果</h2><button id="copy">複製本頁報表</button></div>
+<div id="metrics"></div>
+<div class="wrap" role="region" aria-labelledby="results" tabindex="0">
+<table><caption id="caption">環境變數差異明細</caption>
+<thead><tr><th scope="col"></th><th scope="col"></th><th scope="col"></th><th scope="col"></th></tr></thead>
+<tbody></tbody></table><p id="empty"></p>
+</div>
+<div class="bar"><span id="range"></span><button id="prev">上一頁</button><button id="next">下一頁</button></div>
+</section>
+</main>
+<footer><p id="status" role="status"></p></footer>
+</body>
+</html>

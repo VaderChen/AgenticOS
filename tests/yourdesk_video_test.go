@@ -235,3 +235,17 @@ func TestVideoReferenceRefresh(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotReadsDesktopAfterIdle(t *testing.T) {
+	for _, backend := range []byte{1, 2, 4, 6, 7} {
+		s := hostStream{lastEncoder: backend, nextSnapshot: time.Now().Add(-time.Second)}
+		if backend != 1 {
+			s.encoder.gop = 10
+		}
+		var out bytes.Buffer
+		_, err := s.capture(desktopHost{input: bytes.NewReader(nil), output: &out}, nil, false)
+		if err == nil || out.Len() != 8 || out.Bytes()[2] != 1 || (backend != 1 && !s.encoder.force) || s.nextSnapshot.After(time.Now()) {
+			t.Fatalf("編碼器 %d 未重新擷取或讀取失敗後延遲重試", backend)
+		}
+	}
+}

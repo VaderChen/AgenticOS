@@ -28,6 +28,8 @@ pub(super) struct Bounds {
 #[derive(Serialize)]
 pub(super) struct Item<'a> {
     pub(super) index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timestamp_ms: Option<u64>,
     #[serde(flatten)]
     pub(super) message: &'a Message,
 }
@@ -36,6 +38,7 @@ pub(super) fn page(messages: &[Message], position: Position, limit: usize) -> Ve
     fn visible((i, message): (usize, &Message)) -> Option<Item<'_>> {
         message.visible().then_some(Item {
             index: i + 1,
+            timestamp_ms: None,
             message,
         })
     }
@@ -133,7 +136,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             "找不到這則訊息，請從目前的對話紀錄取得索引"
         );
     }
-    let page = page(
+    let mut page = page(
         &thread.messages,
         position.unwrap_or(Position::Latest),
         limit.unwrap_or(PAGE_SIZE),
@@ -143,6 +146,7 @@ pub fn cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     let after = bounds.filter(|b| b.newer).map(|b| b.last);
     let mut out = io::stdout().lock();
     if json {
+        for item in &mut page { item.timestamp_ms = thread.message_time_ms(item.index); }
         #[derive(Serialize)]
         struct Report<'a> {
             thread_id: &'a str,

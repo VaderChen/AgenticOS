@@ -16,17 +16,32 @@ button,input,textarea{font:inherit;color:inherit;background:var(--paper);border:
 input,textarea{width:100%;font-size:16px}
 input[inputmode]{text-align:right}
 button,summary{cursor:pointer}
-button.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+button.primary{background:var(--blue);border-color:var(--blue);color:var(--aos-on-accent,#fff);font-weight:600}
 button:disabled{opacity:.48;cursor:default}
 button:enabled:hover{border-color:var(--blue);box-shadow:0 1px 3px #19354a1c}
 :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
-section,details[open]{margin-top:14px;border:1px solid var(--line);border-radius:13px;background:var(--paper);padding:15px}
-.summary{display:grid;grid-template-columns:1fr 1.5fr 1.65fr;gap:16px}
-.summary>div+div{border-left:1px solid var(--line);padding-left:16px}
+section:not(.summary),.metric,details[open]{margin-top:14px;border:1px solid var(--line);border-radius:13px;background:var(--paper);padding:15px}
+.summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:12px}
+.metric{margin:0;display:grid;grid-template-rows:auto auto 1fr auto;align-content:start}
+.metric h2{margin:0 0 12px;font-size:1rem}
+.metric>:is(label,span){grid-row:2}
+.metric strong,.metric input{grid-row:3;align-self:start}
+.metric small,.metric #required{grid-row:4;align-self:start}
+.metric>div{grid-row:4;align-self:start}
+.metric:has(.track){grid-template-rows:auto auto 1fr auto auto}
+.metric:has(.track) small{grid-row:5}
+.metric:not(:first-child)::before{content:"";height:1.45em;margin-bottom:12px}
+.metric small,.metric #required{font-size:.87rem;line-height:1.35}
+.metric #required{margin:0;color:var(--sub)}
+.metric strong{font-size:clamp(1.1rem,3.25cqi,1.75rem);overflow-wrap:anywhere;white-space:nowrap}
+.metric #target{font:700 clamp(1.1rem,3.25cqi,1.75rem)/1.35 system-ui,sans-serif;
+ text-align:left;padding:0;margin:3px 0;width:100%;background:transparent;border:1px solid transparent;border-radius:4px}
+.metric #target:is(:hover,:focus-visible){border-color:var(--line);background:var(--paper)}
+.metric #target[aria-invalid=true]{border-color:var(--danger)}
+.metric .track{margin:0 0 8px}
 strong{display:block;font-size:1.53rem;line-height:1.35;margin:4px 0}
-#average,#required,summary{color:var(--blue)}
+#average,summary{color:var(--blue)}
 small,label,.muted{color:var(--sub);font-size:.9rem}
-#target{width:80px;padding:4px 6px;min-height:30px}
 #required{font-size:1.17rem;overflow-wrap:anywhere}
 .track{background:var(--line);overflow:hidden;border-radius:6px;height:7px;margin:10px 0 6px}
 #progress{height:100%;background:var(--blue);border-radius:6px}
@@ -44,8 +59,8 @@ p:not(:empty){margin-top:7px}
 details{margin:12px 0}summary{width:fit-content}
 textarea{margin:8px 0;resize:vertical}
 @container(max-width:610px){
-.summary{grid-template-columns:1fr 1.5fr;gap:10px}
-.summary>div:last-child{grid-column:1/-1;border:0;border-top:1px solid var(--line);padding:9px 0 0}
+.summary{gap:9px}.metric{padding:10px}
+.metric strong{font-size:1.08rem;white-space:normal}
 .row{grid-template-columns:1fr 1fr 1fr 38px;gap:6px}
 .row>div:first-child{grid-column:1/4}
 .row .remove{grid-row:1;grid-column:4}
@@ -54,6 +69,14 @@ textarea{margin:8px 0;resize:vertical}
 .row input{padding:6px}.points{padding:0;grid-column:3/5}
 section{padding:11px}strong{font-size:1.18rem}
 }
+@container(max-width:525px){
+.summary{grid-template-columns:1fr 1.35fr}
+.metric:last-child{grid-column:1/-1;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.metric:last-child::before{display:none}
+.metric #target{width:75px;border-color:var(--line);padding-inline:6px}
+.metric h2,.metric:not(:first-child)::before{margin-bottom:6px}
+}
+@container(max-width:335px){.summary{grid-template-columns:1fr}.metric:not(:first-child)::before{display:none}}
 #projections{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px}
 #projections div{margin-top:10px;padding:9px;border:1px solid var(--line);border-radius:9px}
 #projections b{display:block;color:var(--blue);font-size:1.2rem}
@@ -63,9 +86,9 @@ section{padding:11px}strong{font-size:1.18rem}
 <main>
 <header><h1 data-t="0"></h1><div class="actions"><button id="example" data-t="1"></button><button id="reset" data-t="2"></button></div></header>
 <section class="summary">
-<div><span class="muted" data-t="3"></span><strong id="average"></strong><small id="count"></small></div>
-<div><span class="muted" data-t="4"></span><strong id="range"></strong><div class="track"><div id="progress"></div></div><small id="completed"></small></div>
-<div><div class="spread"><label for="target" data-t="5"></label><input id="target" inputmode="decimal" placeholder="0–100" maxlength="6"></div><p id="required" role="status"></p></div>
+<div class="metric"><h2 id="overview"></h2><span class="muted" data-t="3"></span><strong id="average"></strong><small id="count"></small></div>
+<div class="metric"><span class="muted" data-t="4"></span><strong id="range"></strong><div class="track"><div id="progress"></div></div><small id="completed"></small></div>
+<div class="metric"><label for="target" data-t="5"></label><input id="target" inputmode="decimal" placeholder="0–100" maxlength="6"><p id="required" role="status"></p></div>
 </section>
 <section>
 <div class="spread"><h2 data-t="6"></h2><small id="total"></small></div>

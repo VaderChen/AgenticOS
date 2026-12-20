@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "git-view.h"
+#include "input-text.h"
 #include "clipboard.h"
 #include "collection.h"
 #include "control-text.h"
@@ -62,7 +63,11 @@ struct CommitChanges {
   size_t count;
   struct GitRow rows[MAX_ROWS];
 };
+struct HistoryTerms { char text[2][DESKTOP_EDIT_BYTES]; };
 static struct GitView {
+  struct HistoryTerms terms, draft;
+  bool search_open, git_unavailable;
+  int editing; /* 0 表示未編輯，1 為訊息，2 為作者。 */
   struct GitView *previous;
   char history_file[PATH_MAX], query[PATH_MAX], *wire, *history_wire, *list_wire;
   struct GitSnapshot *snapshot;
@@ -189,6 +194,12 @@ static void launch(void) {
       args[n++]="--file";
       args[n++]=git.history_file;
     }
+    if (git.page==HISTORY) {
+      for (int i=0;i<2;++i) if (*git.terms.text[i]) {
+        args[n++]=i ? "--author" : "--message";
+        args[n++]=git.terms.text[i];
+      }
+    }
     char *anchor=git.page==HISTORY ? git.history_anchor : git.status_anchor;
     if (*anchor) {
       snprintf(number,sizeof number,"%zu",git.page==HISTORY ? git.history_start : git.status_start);
@@ -227,6 +238,7 @@ static void launch(void) {
     args[n]=NULL;
   }
   git.queued = false;
+  git.git_unavailable = false;
   git.worker = desktop_start_helper("/opt/agenticos/agenticos",args,&channel,false);
   if (git.worker > 0) {
     shutdown(channel,SHUT_WR);
@@ -311,12 +323,68 @@ static void open_origin(void) {
   strcpy(git.query,saved->query);
   refresh();
 }
+static bool supports_search(enum HistoryFilter kind) {
+  return kind<=HISTORY_ROOTS || kind==COMMITS_AHEAD || kind==COMMITS_BEHIND;
+}
+static bool has_terms(void) {
+  return *git.terms.text[0] || *git.terms.text[1];
+}
+char *git_view_editor(void) {
+  return git.page==HISTORY && git.editing ? git.draft.text[git.editing-1] : NULL;
+}
+static void end_edit(void) {
+  if (git.editing && window_focus()==WIN_GIT_STATUS) desktop_discard_input();
+  git.editing=0;
+  git.draft=git.terms;
+}
+static void reset_search(void) {
+  git.terms=(struct HistoryTerms){0};
+  git.search_open=false;
+  end_edit();
+}
+static void close_search(void) {
+  bool applied=has_terms();
+  reset_search();
+  if (applied) refresh();
+  else desktop_invalidate();
+}
+static void focus_term(int index) {
+  if (git.editing) desktop_commit_input();
+  git.editing=index+1;
+  git.search_open=true;
+  input_caret_reset();
+  desktop_invalidate();
+}
+void git_view_find(void) {
+  if (git.page==COMMIT || git.page==DIFF || !*git.query) return;
+  if (git.page!=HISTORY || *git.history_file || !supports_search(git.history_filter)) {
+    git.page=HISTORY;
+    git.history_file[0]=0;
+    git.history_filter=ALL_COMMITS;
+    refresh();
+  }
+  focus_term(0);
+}
+void git_view_submit(void) {
+  if (!git.search_open || git.page!=HISTORY) return;
+  if (git.editing && desktop_commit_input()) return;
+  for (int i=0;i<2;++i) {
+    char *text=git.draft.text[i];
+    if (!text[strspn(text," ")]) text[0]=0;
+  }
+  bool changed=strcmp(git.draft.text[0],git.terms.text[0]) || strcmp(git.draft.text[1],git.terms.text[1]);
+  git.terms=git.draft;
+  end_edit();
+  if (changed || git.state==ERROR) refresh();
+  else desktop_invalidate();
+}
 void git_view_open(const char *path) {
   if (path[0] != '/' || strlen(path) >= sizeof git.query) return;
   bool same = window_get(WIN_GIT_STATUS)->open && !strcmp(path,git.query);
   window_open(WIN_GIT_STATUS);
   if (same && git.state == LOADING && git.page==WORKTREE) return;
   while (git.previous) restore_diff();
+  reset_search();
   git.page = WORKTREE;
   git.history_file[0]=0;
   git.history_filter=ALL_COMMITS;
@@ -327,6 +395,7 @@ void git_view_open(const char *path) {
 void git_view_close(void) {
   git.queued = false;
   while (git.previous) restore_diff();
+  reset_search();
   git.state = IDLE;
   git.page = WORKTREE;
   git.query[0] = 0;
@@ -389,7 +458,7 @@ static bool parse_status(char *lines) {
 
 static bool parse_history(char *lines) {
   char *header=strsep(&lines,"\n");
-  if (*git.history_file || git.history_filter!=ALL_COMMITS) {
+  if (*git.history_file || git.history_filter!=ALL_COMMITS || has_terms()) {
     if (strncmp(header,"g2\t",3) || !header[3] || header[4]!='\t') return false;
     char *id=header+5;
     size_t n=strlen(id);
@@ -596,6 +665,7 @@ void git_view_poll(void) {
     if (ended > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && git.complete && take_snapshot())
       git.state = READY;
     else {
+      git.git_unavailable=ended>0 && WIFEXITED(status) && WEXITSTATUS(status)==127;
       if (git.page==DIFF) release_diff();
       else release_response();
       if (git.page==HISTORY) release_history();
@@ -617,11 +687,37 @@ static struct ControlRect back_button(void) { return (struct ControlRect){20,14,
 static int first_filter_count(int w) {
   return w<1040 ? LOCAL_BRANCHES : HISTORY_FILTERS;
 }
+static int history_top(int w) {
+  return HISTORY_Y+(!*git.history_file && first_filter_count(w)<HISTORY_FILTERS ? 32 : 0);
+}
+static struct ControlRect find_button(int w) { return toolbar_action(w,5); }
+static struct ControlRect term_field(int w,int index) {
+  int width=(w-100)/2;
+  return (struct ControlRect){24+index*(width+8),history_top(w)-8,width,34};
+}
+static struct ControlRect submit_button(int w) {
+  return (struct ControlRect){w-60,history_top(w)-8,36,34};
+}
+static void draw_search(int w) {
+  if (*git.history_file || !supports_search(git.history_filter)) return;
+  control_icon_action(find_button(w),git.search_open ? IC_CLOSE : IC_SEARCH,
+                      git.search_open ? T_git_search_close : T_git_search,git.search_open);
+  if (!git.search_open) return;
+  for (int i=0;i<2;++i) {
+    struct ControlRect box=term_field(w,i);
+    bool focus=git.editing==i+1 && window_focus()==WIN_GIT_STATUS;
+    control_field(box.x,box.y,box.w,box.h,focus);
+    const char *value=git.draft.text[i];
+    int end=control_search_end(box,*value,T_hint_clear_search);
+    linux_icon(i ? IC_ACCOUNT : IC_CHAT,box.x+9,box.y+9,16,focus ? ACCENT : DIM,0);
+    input_draw_line(box.x+32,box.y+9,end,value,tr(i ? T_git_search_author : T_git_search_message),focus);
+  }
+  control_icon_action(submit_button(w),IC_SEARCH,T_git_search,false);
+}
 static struct ListView rows(int w,int h) {
   if (git.page==DIFF) return list_view((struct ControlRect){12,DIFF_Y,w-44,h-DIFF_Y-40},DIFF_ROW);
   if (git.page!=WORKTREE) {
-    int top=HISTORY_Y;
-    if (git.page==HISTORY && !*git.history_file && first_filter_count(w)<HISTORY_FILTERS) top+=32;
+    int top=git.page==HISTORY ? history_top(w)+(git.search_open ? 42 : 0) : HISTORY_Y;
     return list_view((struct ControlRect){12,top,w-44,h-top-36},ROW);
   }
   const struct GitSnapshot *s = git.snapshot;
@@ -707,6 +803,7 @@ static struct ControlRect history_filter_button(int w,int index) {
 }
 static void filter_history(enum HistoryFilter filter) {
   if (git.page!=HISTORY || *git.history_file || git.history_filter==filter) return;
+  if (!supports_search(filter)) reset_search();
   git.history_filter=filter;
   refresh();
 }
@@ -717,7 +814,7 @@ static void draw_history(int w,int h) {
     control_icon_action(copy_button(w),IC_COPY,T_git_copy_commit,false);
     control_icon_action(commit_button(w),IC_FORWARD,T_git_commit_changes,false);
   }
-  control_ellipsis((struct ControlRect){24,15,w-255,26},tr(*git.history_file ? T_git_file_history : T_git_history),INK,16);
+  control_ellipsis((struct ControlRect){24,15,w-296,26},tr(*git.history_file ? T_git_file_history : T_git_history),INK,16);
   int label_width=*git.history_file ? w-48 : history_filters(w).x-34;
   if (label_width>32)
     control_ellipsis((struct ControlRect){24,49,label_width,30},history->label,DIM,15);
@@ -752,6 +849,7 @@ static void draw_history(int w,int h) {
     empty=T_git_no_tags; range=T_git_tag_range;
     previous=T_git_tag_previous; next=T_git_tag_next;
   }
+  if (has_terms() && *git.history_anchor) empty=T_git_search_empty;
   if (!history->count) row_label(20,list.area.y,w-40,36,tr(empty),DIM,1,false);
   else {
     char message[128];
@@ -1054,7 +1152,9 @@ static void draw_commit(int w,int h) {
 void git_view_draw(int w,int h) {
   if (git.state == IDLE) return;
   struct GitSnapshot *s = git.snapshot;
-  control_card(12,10,w-24,git.page==DIFF || git.page==COMMIT ? 64 : 78);
+  int card_height=git.page==DIFF || git.page==COMMIT ? 64 : 78;
+  if (git.page==HISTORY) card_height=history_top(w)-22+(git.search_open ? 42 : 0);
+  control_card(12,10,w-24,card_height);
   if (git.state != LOADING && *git.query)
     control_icon_action(refresh_button(w),IC_RELOAD,T_hardware_refresh,false);
   if (git.page==DIFF) { draw_diff(w,h); return; }
@@ -1063,6 +1163,7 @@ void git_view_draw(int w,int h) {
     control_icon_action(history_button(w),git.page==HISTORY ? IC_BRANCH : IC_TIME,
                         git.page==HISTORY ? T_git_status : T_git_history,git.page==HISTORY);
   if (git.page==HISTORY && !*git.history_file) {
+    draw_search(w);
     static const unsigned labels[]={T_git_all_commits,T_git_first_parent,T_git_merges,T_git_non_merges,T_git_roots,T_git_branches,T_git_remotes,T_git_tags,T_git_stashes,T_git_ahead,T_git_behind};
     int first=first_filter_count(w);
     control_segments(history_filter_row(w,0),labels,first,git.history_filter);
@@ -1075,7 +1176,10 @@ void git_view_draw(int w,int h) {
     if (loading) linux_activity(24,19,ACCENT);
     unsigned message=git.page==HISTORY ? (loading ? T_git_history_loading : T_git_history_failed) :
                                        (loading ? T_git_loading : T_git_failed);
-    control_ellipsis((struct ControlRect){loading ? 54 : 24,16,w-210,30},tr(message),INK,15);
+    bool searchable=git.page==HISTORY && !*git.history_file && supports_search(git.history_filter);
+    if (!loading && git.git_unavailable) message=T_git_unavailable;
+    int left=loading ? 54 : 24, right=searchable ? find_button(w).x : history_button(w).x;
+    control_ellipsis((struct ControlRect){left,16,right-left-8,30},tr(message),INK,15);
     if (!loading && git.page==WORKTREE && *git.status_anchor)
       control_ellipsis((struct ControlRect){24,48,w-48,24},tr(T_git_status_retry),DIM,14);
     return;
@@ -1235,6 +1339,7 @@ static void toggle_history(void) {
   if (git.page==COMMIT) { back_to_history(); return; }
   git.history_file[0]=0;
   git.history_filter=ALL_COMMITS;
+  reset_search();
   git.page=git.page==HISTORY ? WORKTREE : HISTORY;
   refresh();
 }
@@ -1271,6 +1376,26 @@ bool git_view_copy(void) {
   return true;
 }
 void git_view_tap(int x,int y,int w,int h,bool extend) {
+  if (git.page==HISTORY && !*git.history_file && supports_search(git.history_filter)) {
+    if (control_contains(find_button(w),x,y)) {
+      if (git.search_open) close_search(); else git_view_find();
+      return;
+    }
+    if (git.search_open) {
+      for (int i=0;i<2;++i) {
+        struct ControlRect box=term_field(w,i);
+        if (!control_contains(box,x,y)) continue;
+        if (*git.draft.text[i] && control_contains(control_search_clear_box(box),x,y)) {
+          desktop_discard_input();
+          git.draft.text[i][0]=0;
+          git_view_submit();
+        } else focus_term(i);
+        return;
+      }
+      if (control_contains(submit_button(w),x,y)) { git_view_submit(); return; }
+      if (git.editing) end_edit();
+    }
+  }
   if (git.page==WORKTREE && git.snapshot) {
     for (unsigned i=0;i<COUNTS;++i) {
       if (control_contains(filter_card(w,i),x,y)) {
@@ -1365,6 +1490,15 @@ static void scroll(int lines,int w,int h) {
 bool git_view_key(unsigned key,bool down,bool extend) {
   const struct Window *p = window_get(WIN_GIT_STATUS);
   int w = p->w-4, h = p->h-40, page = rows(w,h).rows;
+  if (git_view_editor()) {
+    if (key!=KEY_ESCAPE && key!=KEY_TAB && key!=KEY_ENTER && key!=KEY_KP_ENTER) return false;
+    if (down) {
+      if (key==KEY_ESCAPE) { end_edit(); if (!has_terms()) close_search(); else desktop_invalidate(); }
+      else if (key==KEY_TAB) focus_term(2-git.editing);
+      else git_view_submit();
+    }
+    return true;
+  }
   int lines;
   switch (key) {
   case KEY_UP: lines = -1; break;
@@ -1377,6 +1511,7 @@ bool git_view_key(unsigned key,bool down,bool extend) {
     if (down) {
       if (git.page==DIFF) back_from_diff();
       else if (git.page==COMMIT) back_to_history();
+      else if (git.page==HISTORY && git.search_open) close_search();
       else if (git.page==HISTORY && *git.history_file) toggle_history();
       else if (git.page==WORKTREE && git.status_filter!=COUNTS) select_filter(COUNTS);
       else window_close(WIN_GIT_STATUS);

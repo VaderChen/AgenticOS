@@ -69,6 +69,57 @@ static void check_layer_copy(void) {
   puts("單列裁切、圖層索引邊界、RGB 與 RGBA、狀態列及光球標記通過。");
 }
 
+/* 視窗被遮住時，混合列仍可能包含多段連續圖層。依原始索引分別驗證兩種色序。 */
+static void check_layer_runs(void) {
+  enum { WIDTH=769, HEIGHT=11, N=WIDTH*HEIGHT };
+  uint32_t input[N], colors[N], output[N+2];
+  for (unsigned i=0;i<N;++i) {
+    unsigned x=i%WIDTH,y=i/WIDTH;
+    colors[i]=0x532701bu*(i+9);
+    input[i]=GFX_LAYER_TAG+i;
+    if (y==1 && x>=192 && x<431) input[i]=i;
+    if (y==2 && x==319) input[i]=GFX_ORB_PIXEL;
+    if (y==3 && x%64==35) input[i]=GFX_LAYER_TAG+(i^3);
+    if (y==4 && x>=300) input[i]=GFX_LAYER_TAG+i-279;
+    if (y==5 && x%5==0) input[i]=GFX_LAYER_TAG+N;
+    /* 混合列外側留白、兩端失效、裁切後純桌面，以及裁掉遮擋後只剩連續引用。 */
+    if (y==6 && (x<150 || x>=610 || x==330)) input[i]=i;
+    if (y==7 && (x<32 || x>=WIDTH-32)) input[i]=i;
+    if (y==7 && (x==32 || x==WIDTH-33)) input[i]=GFX_LAYER_TAG+N;
+    if (y==8 && x>20 && x<WIDTH-21) input[i]=GFX_ORB_PIXEL;
+    if (y==9 && x==33) input[i]=i;
+  }
+  for (unsigned rgba=0;rgba<2;++rgba) {
+    struct FrameSpec f={.sw=WIDTH,.sh=HEIGHT,.dw=WIDTH,.dh=HEIGHT,.bar_height=1,
+                        .layer_pixels=N-41,.layer_rgba=rgba};
+    struct DamageHistory history={0};
+    graphics_damage(&history,&f,input,colors);
+    const struct LayerRow *rows=graphics_layer_rows(&history,&f);
+    assert(rows);
+    for (unsigned crop=0;crop<=66;++crop) {
+      struct Region tile={crop,0,WIDTH-2*crop,HEIGHT};
+      unsigned n=tile.w*tile.h;
+      for (unsigned known=0;known<2;++known) {
+        output[0]=output[n+1]=0xbad01234;
+        copy_layer_tile(&f,&tile,input,colors,known?rows:NULL,output+1);
+        assert(output[0]==0xbad01234 && output[n+1]==0xbad01234);
+        for (unsigned i=0;i<n;++i) {
+          unsigned y=i/tile.w;
+          uint32_t pixel=input[y*WIDTH+crop+i%tile.w],index=pixel-GFX_LAYER_TAG;
+          if (y && index<f.layer_pixels) {
+            uint32_t c=colors[index];
+            pixel=rgba ? (c&255)<<16 | (c&0xff00) | (c>>16&255) : c&0xffffff;
+          }
+          assert(output[i+1]==pixel);
+        }
+      }
+    }
+    free(history.screen);
+    free(history.layer);
+  }
+  puts("視窗遮擋、單點圖層例外、跳接與越界索引，268 組裁切及色序逐像素通過。");
+}
+
 /* 以逐像素結果比對整列、跨狀態列與左右裁切的混合來源。 */
 static void check_mixed_tiles(void) {
   enum { WIDTH = 257, HEIGHT = 13, COLORS = 71 };
@@ -568,6 +619,119 @@ static unsigned probe_empty_edges(const struct FrameSpec *f, struct GraphicsEdge
   ++edge_probes;
   memset(patches,0x5a,sizeof *patches);
   return 0;
+}
+
+/* 以與正式合成器相同的共享區偏移檢查整幅 Chrome / WebView 上傳。 */
+static void check_full_layer_upload(void) {
+  int sockets[2];
+  assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,sockets));
+  connection=sockets[0];
+  capacity=3*sizeof source;
+  shared=mmap(NULL,capacity,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+  assert(shared!=MAP_FAILED);
+  struct GraphicsReply reply={.abi=GRAPHICS_ABI,.device="layer"};
+  assert(accept_worker(&reply));
+  struct DamageHistory history={0};
+  uint32_t status=GFX_OK;
+  for (unsigned mode=0;mode<6;mode++) {
+    struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H,.w=W,.h=H,.bar_height=28,
+                        .format={264,136,8,392},.layer_pixels=mode==4?W*H/4:W*H,.layer_rgba=mode&1};
+    fill();
+    if (mode!=3) for(unsigned i=28*W;i<W*H;i++) source[i]=GFX_LAYER_TAG+i%f.layer_pixels;
+    source[29*W+6]=GFX_ORB_PIXEL;
+    source[43*W+10]=0xfeffffffu;
+    source[3]=GFX_LAYER_TAG+1;
+    graphics_damage(&history,&f,source,layer);
+    const struct LayerRow *rows=mode==2?NULL:graphics_layer_rows(&history,&f);
+    bool compact=mode<2 || mode==5;
+    assert(compact_layer_upload(&f,rows)==compact);
+    assert(send(sockets[1],&status,sizeof status,0)==sizeof status);
+    struct GraphicsTransfer before=graphics_transfer_totals();
+    const uint32_t *out=graphics_frame(&f,source,layer,rows,false);
+    size_t bytes=sizeof source+(compact?0:f.layer_pixels*sizeof *layer);
+    assert((const void*)out==shared+bytes && graphics_transfer_totals().input_bytes-before.input_bytes==bytes);
+    struct GraphicsRequest sent;
+    assert(recv(sockets[1],&sent,sizeof sent,0)==sizeof sent && sent.op==GFX_COMPOSE);
+    assert(sent.frame.layer_pixels==(compact?0:f.layer_pixels));
+    if (!compact) {
+      assert(!memcmp(shared,source,sizeof source));
+      assert(!memcmp(shared+sizeof source,layer,bytes-sizeof source));
+    } else for (unsigned i=0;i<W*H;i++) {
+      unsigned index=source[i]-GFX_LAYER_TAG;
+      uint32_t expected=source[i];
+      if (i>=28*W && index<f.layer_pixels)
+        expected=(mode&1) ? __builtin_bswap32(layer[index])>>8 : layer[index]&0xffffffu;
+      assert(((const uint32_t*)shared)[i]==expected);
+    }
+  }
+  free(history.screen);
+  free(history.layer);
+  close(sockets[1]);
+  graphics_stop();
+  puts("整幅圖層的輸入位元組、色序、遮擋、狀態列與非連續索引回退通過。");
+}
+
+/* 分區同時涵蓋桌面和部分視窗。以共享區位置核對實際上傳量。 */
+static void check_partial_layer_upload(void) {
+  int sockets[2];
+  assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,sockets));
+  connection=sockets[0];
+  capacity=3*sizeof source;
+  shared=mmap(NULL,capacity,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+  assert(shared!=MAP_FAILED);
+  struct GraphicsReply reply={.abi=GRAPHICS_ABI,.device="partial"};
+  assert(accept_worker(&reply));
+  uint32_t status=GFX_OK;
+  for (unsigned mode=0;mode<6;++mode) {
+    unsigned width=mode==4?240:448, start=GFX_LAYER_BLOCK_PIXELS;
+    struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H,.x=30,.y=10,.w=900,.h=540,.bar_height=28,
+                        .format={264,136,8,392},.layer_pixels=start+width*480,.layer_rgba=mode&1};
+    supports_exact_source=mode!=2;
+    supports_layer_range=mode!=3;
+    fill();
+    for (unsigned i=0;i<W*H;++i) {
+      unsigned x=i%W, y=i/W;
+      source[i]&=0xffffffu;
+      if (y>=40 && y<520 && x>=100 && x<100+width)
+        source[i]=GFX_LAYER_TAG+start+(y-40)*width+(mode==5?(x-100)*73%width:x-100);
+    }
+    source[15*W+42]=GFX_LAYER_TAG+start;
+    source[103*W+150]=GFX_ORB_PIXEL;
+    source[104*W+160]=GFX_LAYER_TAG+f.layer_pixels;
+    struct DamageHistory history={0};
+    graphics_damage(&history,&f,source,layer);
+    const struct LayerRow *rows=graphics_layer_rows(&history,&f);
+    assert(rows);
+    struct FrameSpec sampling=f;
+    if (supports_exact_source) sampling.layer_rgba|=GFX_EXACT_SOURCE;
+    struct Region tile=graphics_source_tile(&sampling);
+    assert(!prefer_large_layer_tile(&f,&tile,source));
+    assert(compact_layer_region(&f,rows,tile,supports_layer_range?start:0)==(mode<4));
+    assert(send(sockets[1],&status,sizeof status,0)==sizeof status);
+    struct GraphicsTransfer before=graphics_transfer_totals();
+    const uint32_t *out=graphics_frame(&f,source,layer,rows,false);
+    struct GraphicsRequest sent;
+    assert(out && recv(sockets[1],&sent,sizeof sent,0)==sizeof sent);
+    size_t bytes=graphics_transfer_totals().input_bytes-before.input_bytes;
+    assert((const void *)out==shared+bytes);
+    if (mode<4) {
+      assert(sent.op==GFX_UI_TILE && !sent.frame.layer_pixels && !graphics_layer_start(sent.frame.layer_rgba));
+      assert(bytes==(size_t)tile.w*tile.h*4);
+      for (unsigned y=0;y<tile.h;++y) for (unsigned x=0;x<tile.w;++x) {
+        uint32_t pixel=source[(tile.y+y)*W+tile.x+x], index=pixel-GFX_LAYER_TAG;
+        if (tile.y+y>=f.bar_height && index<f.layer_pixels)
+          pixel=(mode&1)?__builtin_bswap32(layer[index])>>8:layer[index]&0xffffffu;
+        assert(((uint32_t *)shared)[y*tile.w+x]==pixel);
+      }
+      printf("局部圖層模式 %u，輸入 %zu 位元組。\n",mode,bytes);
+    } else {
+      assert(sent.frame.layer_pixels && bytes>(size_t)tile.w*tile.h*4);
+    }
+    free(history.screen);
+    free(history.layer);
+  }
+  close(sockets[1]);
+  graphics_stop();
 }
 
 static void check_scanout_packet(void) {
@@ -1102,6 +1266,9 @@ int main(int argc, char **argv) {
   check_batch_selection();
   check_layer_copy();
   check_mixed_tiles();
+  check_layer_runs();
+  check_full_layer_upload();
+  check_partial_layer_upload();
   check_scanout_packet();
   check_large_batch_declined();
   if (argc == 2 && !strcmp(argv[1],"--protocol-only")) return 0;

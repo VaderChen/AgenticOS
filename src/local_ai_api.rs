@@ -1,5 +1,6 @@
 //! 以獨立憑證提供本機推論服務的相容 API。
 pub(crate) mod load;
+pub mod tokens;
 use crate::{firewall, process::bounded_output, provider::LOCAL_BASE};
 use anyhow::{Context, Result, bail, ensure};
 use bytes::Bytes;
@@ -284,6 +285,7 @@ struct Gateway {
     engine_key: &'static str,
     client: reqwest::Client,
     generation: Arc<load::Meter>,
+    tokenizer: Semaphore,
 }
 
 fn error(status: StatusCode, message: &str, kind: &str) -> Response<Body> {
@@ -385,6 +387,8 @@ async fn proxy(request: Request<Incoming>, gateway: Arc<Gateway>, peer: SocketAd
         return json_response(StatusCode::OK, json!(gateway.generation.snapshot()));
     }
     let (path, generate) = match (request.method(), request.uri().path()) {
+        (&Method::POST, "/v1/tokenize") => return tokens::handle(request, &gateway, "/tokenize").await,
+        (&Method::POST, "/v1/detokenize") => return tokens::handle(request, &gateway, "/detokenize").await,
         (&Method::GET, "/v1/models") => ("/models", false),
         (&Method::POST, "/v1/chat/completions") => ("/chat/completions", true),
         (&Method::POST, "/v1/responses") => ("/responses", true),
@@ -574,6 +578,7 @@ fn serve() -> Result<()> {
                     engine_key: ENGINE_KEY,
                     client,
                     generation: load::Meter::new(),
+                    tokenizer: Semaphore::new(1),
                 }),
             )
             .await

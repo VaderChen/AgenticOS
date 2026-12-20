@@ -65,6 +65,7 @@ fi
 echo "$triple" > "$stage/out/architecture"
 (cd "$stage/out" && if command -v sha256sum >/dev/null; then hash=sha256sum; else hash='shasum -a 256'; fi
 find . -type f ! -name SHA256SUMS -exec $hash {} + | LC_ALL=C sort > SHA256SUMS)
-COPYFILE_DISABLE=1 tar -cf "$stage/payload.tar" -C "$stage/out" .
+# BusyBox tar 不支援 bsdtar 對稀疏檔案產生的 GNU 擴充路徑。
+COPYFILE_DISABLE=1 tar --format=ustar -cf "$stage/payload.tar" -C "$stage/out" .
 gzip -1c "$stage/payload.tar" > "$archive.new"
 mv -f "$archive.new" "$archive"

@@ -1,0 +1,39 @@
+diff --git a/uc.c b/uc.c
+--- a/uc.c
++++ b/uc.c
+@@ -2971,6 +2971,7 @@
+     uint64_t pc;
+     uint64_t count, len;
+     bool remove_exec = false;
++    bool flushed_read = false;
+ 
+     UC_INIT(uc);
+ 
+@@ -3026,6 +3027,12 @@
+             }
+ 
+             mr = uc->memory_mapping(uc, addr);
++            /* 僅撤銷讀取時，readonly 可能不變，原有的快取仍指向 RAM。
++             * 每次權限變更最多主動清除一次，包含備用表與同一實體頁的別名。 */
++            if (!flushed_read && (mr->perms & UC_PROT_READ) && !(perms & UC_PROT_READ)) {
++                uc->tcg_flush_tlb(uc);
++                flushed_read = true;
++            }
+             // will this remove EXEC permission?
+             if (((mr->perms & UC_PROT_EXEC) != 0) &&
+                 ((perms & UC_PROT_EXEC) == 0)) {
+diff --git a/qemu/accel/tcg/cputlb.c b/qemu/accel/tcg/cputlb.c
+--- a/qemu/accel/tcg/cputlb.c
++++ b/qemu/accel/tcg/cputlb.c
+@@ -1174,6 +1174,11 @@
+     tn.paddr = paddr_page;
+     if (prot & PAGE_READ) {
+         tn.addr_read = address;
++        /* 寫入、取指或前一次讀取失敗後也可能填入這個頁面。
++         * 不可讀的 RAM 必須逐次交由 Unicorn 檢查權限與回呼。 */
++        if (is_ram && !(section->mr->perms & UC_PROT_READ)) {
++            tn.addr_read |= TLB_INVALID_MASK;
++        }
+         if (wp_flags & BP_MEM_READ) {
+             tn.addr_read |= TLB_WATCHPOINT;
+         }

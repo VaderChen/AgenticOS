@@ -280,16 +280,31 @@ uint glass_color(uvec3 rgb) {
 uvec3 glass_mix(uvec3 a,uvec3 b,uint weight) {
     return (a*(255u-weight)+b*weight+127u)/255u;
 }
+// 紅藍各佔 16 位元，加權和加 128 後至多 65153，補入高位元組也不會跨色頻進位。
+uint glassMixRgb(uint a,uint b,uint weight) {
+    const uint rbMask=0x00ff00ffu;
+    uint rb=(a&rbMask)*(255u-weight)+(b&rbMask)*weight+0x00800080u;
+    rb += (rb>>8u)&rbMask;
+    uint g=((a>>8u)&255u)*(255u-weight)+((b>>8u)&255u)*weight+128u;
+    return ((rb>>8u)&rbMask)|((g+(g>>8u))&0xff00u);
+}
 void composeGlass() {
     ivec2 size = ivec2(f.w,f.h);
     ivec2 base = ivec2(gl_WorkGroupID.xy)*8;
-    ivec2 last = min(base+7,size-1);
-    ivec2 firstGrid = ivec2(glass_coord(base.x,size.x),glass_coord(base.y,size.y))/8;
-    ivec2 gridShape = ivec2(glass_coord(last.x,size.x),glass_coord(last.y,size.y))/8-firstGrid+2;
+    // 折射只在面板外緣改變取樣位置。內部工作組固定對應四個格點。
+    bool edge = f.orb_tick != 0u && (any(lessThan(base,ivec2(10))) ||
+                                   any(greaterThanEqual(base+7,size-10)));
+    ivec2 firstGrid = ivec2(gl_WorkGroupID.xy), gridShape = ivec2(2);
+    if (edge) {
+        ivec2 last = min(base+7,size-1);
+        firstGrid = ivec2(glass_coord(base.x,size.x),glass_coord(base.y,size.y))/8;
+        gridShape = ivec2(glass_coord(last.x,size.x),glass_coord(last.y,size.y))/8-firstGrid+2;
+    }
     int lane = int(gl_LocalInvocationIndex);
     // 同一工作組共用 3×3 濾波後的格點。折射跨格時最多取三列與三欄。
     if (lane < gridShape.x*gridShape.y) {
-        uvec2 q = uvec2(firstGrid+ivec2(lane%gridShape.x,lane/gridShape.x));
+        uvec2 q = edge ? uvec2(firstGrid+ivec2(lane%gridShape.x,lane/gridShape.x))
+                       : gl_WorkGroupID.xy + uvec2(lane&1,lane>>1);
         uvec3 sum = uvec3(0u);
         for (uint dy=0u; dy<3u; ++dy)
             for (uint dx=0u; dx<3u; ++dx)
@@ -299,20 +314,24 @@ void composeGlass() {
     barrier();
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p,size))) return;
-    ivec2 samplePoint = ivec2(glass_coord(p.x,size.x),glass_coord(p.y,size.y));
-    ivec2 grid = samplePoint/8-firstGrid;
-    uvec2 weight = uvec2(samplePoint%8)*32u;
-    int index = grid.y*gridShape.x+grid.x;
-    uvec3 top = glass_mix(channels(glassSamples[index]),channels(glassSamples[index+1]),weight.x);
+    uvec2 weight = gl_LocalInvocationID.xy*32u;
+    int index = 0;
+    if (edge) {
+        ivec2 point = ivec2(glass_coord(p.x,size.x),glass_coord(p.y,size.y));
+        ivec2 grid = point/8-firstGrid;
+        index = grid.y*gridShape.x+grid.x;
+        weight = uvec2(point%8)*32u;
+    }
+    uint top = glassMixRgb(glassSamples[index],glassSamples[index+1],weight.x);
     index += gridShape.x;
-    uvec3 bottom = glass_mix(channels(glassSamples[index]),channels(glassSamples[index+1]),weight.x);
-    uvec3 rgb = glass_mix(top,bottom,weight.y);
+    uint bottom = glassMixRgb(glassSamples[index],glassSamples[index+1],weight.x);
+    uint rgb = glassMixRgb(top,bottom,weight.y);
     if (f.orb_tick != 0u) {
         uint seed = (uint(p.x)+f.orb_cx)*0x85ebca6bu ^ (uint(p.y)+f.orb_cy)*0xc2b2ae35u;
         uint grain = (seed^(seed>>16u))&3u;
-        if (grain != 1u) rgb = glass_mix(rgb,uvec3(grain == 0u ? 0u : 255u),3u);
+        if (grain != 1u) rgb = glassMixRgb(rgb,grain == 0u ? 0u : 0xffffffu,3u);
     }
-    output_pixels[f.grid.w+uint(p.y)*f.w+uint(p.x)] = glass_color(rgb);
+    output_pixels[f.grid.w+uint(p.y)*f.w+uint(p.x)] = rgb;
 }
 void main() {
     if ((f.layer_rgba & 144u) == 144u) {
@@ -398,6 +417,27 @@ void main() {
             }
         }
         output_pixels[index]=packPanel(animatedColor(vec2(panel),footprint));
+        return;
+    }
+    // 主機只在原尺寸 RGB 直寫時縮減工作組。相鄰執行緒仍連續讀寫，尾端逐點裁切。
+    uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    if (stride < f.w) {
+        if (tile.y >= f.h) return;
+        uint alpha = f.alpha != 0u ? 0xff000000u : 0u;
+        // 已合併圖層的區域只需解出一次列起點，保留狀態列的特殊取色。
+        uint row = tile.y + f.y;
+        if (f.layer_pixels == 0u && row >= f.bar_height) {
+            uint src = f.core.z == 0u ? row*f.sw+f.x : (row-f.core.y)*f.core.z+(f.x-f.core.x);
+            uint dst = f.grid.w+tile.y*f.w;
+            for (uint x=tile.x; x<f.w; x+=stride)
+                output_pixels[dst+x] = (input_pixels[f.grid.x+src+x] & 0xffffffu) | alpha;
+            return;
+        }
+        for (uint x=tile.x; x<f.w; x+=stride) {
+            uvec2 at = uvec2(x,tile.y)+uvec2(f.x,f.y);
+            uint c = uiRgb(at);
+            output_pixels[f.grid.w+tile.y*f.w+x] = c|alpha;
+        }
         return;
     }
     bool nearest=all(greaterThanEqual(footprint,vec2(0.999)));

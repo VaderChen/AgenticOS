@@ -90,7 +90,8 @@ Agent 生成的原圖|Original Agent image|Agent が生成した元画像|Agent�
 你|You|あなた|나
 想一起完成什麼？|What shall we work on?|何をお手伝いしましょうか？|무엇을 도와드릴까요?
 和設備上的 Agent 對談、生成圖片或修改原圖。|Chat with the device’s Agent, create images or edit them.|デバイスの Agent と会話し、画像を生成・編集できます。|기기의 Agent와 대화하고 이미지를 생성하거나 수정하세요.
-圖片已經修改好了，點選縮圖就能查看原圖。|I’ve edited the image. Select the thumbnail to see it full size.|画像を編集しました。サムネイルから原寸で確認できます。|이미지를 수정했어요. 미리보기를 누르면 원본이 열려요.
+已產生改圖預覽，請點選縮圖確認效果。|Image preview ready. Select the thumbnail to check the edit.|編集プレビューです。サムネイルを選択して結果を確認してください。|편집 미리 보기입니다. 썸네일을 선택해 결과를 확인하세요.
+未偵測到明顯改色。請指定要改色的部位，並試用指令編輯模型。|No clear color change detected. Specify the area and try an instruction editing model.|明確な色の変化を検出できませんでした。変更する部分を指定し、指示編集モデルをお試しください。|뚜렷한 색상 변화가 감지되지 않았습니다. 바꿀 부분을 지정하고 지시 기반 편집 모델을 사용해 보세요.
 圖片已經生成好了，點選縮圖就能查看原圖。|Your image is ready. Select the thumbnail to see it full size.|画像ができました。サムネイルから原寸で確認できます。|이미지를 생성했어요. 미리보기를 누르면 원본이 열려요.
 載入圖片…|Loading image…|画像を読み込み中…|이미지 로딩 중…
 查看原圖|View full image|原寸で表示|원본 보기

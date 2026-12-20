@@ -8,6 +8,7 @@
 #include "../file-picker.h"
 #include "../files-view.h"
 #include "../graphics/damage.h"
+#include "../graphics/idle-canvas.h"
 #include "../graphics/pixels.h"
 #include "../controls.h"
 #include "../keyboard.h"
@@ -27,6 +28,7 @@
 #include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,6 +83,8 @@ static struct BrowserCounters {
   uint64_t session, batches, rectangles, pixels, redraws;
 } counters;
 static bool refresh_visible, refresh_inflight, refresh_incremental;
+static bool receiving_frame;
+static struct IdleCanvas idle_frame;
 enum { RFB_FRAME_MAX_W = 1920, RFB_FRAME_MAX_H = 1200 };
 enum { RFB_SET_DESKTOP_SIZE = 251, RFB_EXTENDED_DESKTOP_SIZE = -308 };
 static struct {
@@ -93,7 +97,7 @@ struct BrowserPoint { unsigned x,y; };
 /* 保留最新的移動位置。按下、放開及捲輪仍在原佇列中依序傳送。 */
 static struct {
   struct BrowserPoint at;
-  bool positioned, left, pending, queued;
+  bool positioned, left, pending, queued, needs_sync;
 } pointer;
 /* 接收執行緒只傳送已授權的資料，桌面執行緒負責讀寫系統剪貼簿。 */
 static struct {
@@ -107,7 +111,8 @@ enum { RFB_CLIPBOARD_TIMEOUT_MS = 3000 };
 static unsigned width, height;
 static uint32_t *pixels;
 static struct DamageRegions frame_damage;
-static uint8_t incoming[16384];
+/* 原始畫素與封包共用預讀空間，不把未對齊的位元組當成畫素。 */
+static union { uint8_t bytes[16384]; uint32_t words[4096]; } input_buffer;
 static size_t input_start, input_end;
 /* 只由 RFB 接收執行緒持有，記錄已整塊提交、尚未通知桌面的變更。 */
 static bool preview_pending;
@@ -131,6 +136,27 @@ static uint64_t monotonic_ms(void) {
 }
 enum { RFB_RETAIN_PIXELS = 64 * 1024 / sizeof(uint32_t), RFB_SCRATCH_IDLE_MS = 2000 };
 
+unsigned browser_idle_wait(uint64_t now, unsigned wait) {
+  if (linkfd < 0 || pthread_mutex_trylock(&lock)) return wait;
+  if (first_content && !refresh_visible && !receiving_frame && !closing && !failed)
+    wait = idle_canvas_wait(&idle_frame, pixels, width, height, now, wait, linux_image_detach);
+  pthread_mutex_unlock(&lock);
+  return wait;
+}
+
+/* 小區塊持續更新時，避免替先前的全螢幕暫存反覆延長保留時間。 */
+static bool renew_scratch(size_t count, size_t capacity) {
+  return count > RFB_RETAIN_PIXELS && count * 4 >= capacity;
+}
+
+#include <stdatomic.h>
+static _Atomic size_t scratch_bytes;
+static void release_scratch(uint32_t **rectangle, size_t *capacity) {
+  free(*rectangle);
+  atomic_store(&scratch_bytes,0);
+  *rectangle = NULL;
+  *capacity = 0;
+}
 /* 只在兩個伺服器封包之間回收。已開始接收的矩形可以任意分段。 */
 static void trim_scratch(uint32_t **rectangle, size_t *capacity, uint64_t deadline) {
   if (*capacity <= RFB_RETAIN_PIXELS)
@@ -148,9 +174,7 @@ static void trim_scratch(uint32_t **rectangle, size_t *capacity, uint64_t deadli
     }
     now = monotonic_ms();
   }
-  free(*rectangle);
-  *rectangle = NULL;
-  *capacity = 0;
+  release_scratch(rectangle,capacity);
 }
 static ssize_t receive_pixels(void *dst, size_t size) {
   if (preview_pending) {
@@ -173,15 +197,9 @@ static ssize_t receive_pixels(void *dst, size_t size) {
   }
   return recv(linkfd, dst, size, 0);
 }
-/* 保留尚未消耗的片段，補齊目前要檢查的短標頭。 */
-static bool refill_input(size_t minimum) {
-  size_t left = input_end - input_start;
-  if (left)
-    memmove(incoming, incoming + input_start, left);
-  input_start = 0;
-  input_end = left;
+static bool fill_input_to(size_t minimum) {
   while (input_end < minimum) {
-    ssize_t n = receive_pixels(incoming + input_end, sizeof incoming - input_end);
+    ssize_t n = receive_pixels(input_buffer.bytes + input_end, sizeof input_buffer.bytes - input_end);
     if (n < 0 && errno == EINTR)
       continue;
     if (n <= 0)
@@ -190,10 +208,19 @@ static bool refill_input(size_t minimum) {
   }
   return true;
 }
+/* 保留尚未消耗的片段，補齊目前要檢查的短標頭。 */
+static bool refill_input(size_t minimum) {
+  size_t left = input_end - input_start;
+  if (left)
+    memmove(input_buffer.bytes, input_buffer.bytes + input_start, left);
+  input_start = 0;
+  input_end = left;
+  return fill_input_to(minimum);
+}
 static bool readall(void *ptr, size_t n) {
   /* Hextile 的格旗標和數量各佔一個位元組，大多已由 socket 預讀。 */
   if (n == 1 && input_start < input_end) {
-    *(uint8_t *)ptr = incoming[input_start++];
+    *(uint8_t *)ptr = input_buffer.bytes[input_start++];
     return true;
   }
   char *s = ptr;
@@ -201,7 +228,7 @@ static bool readall(void *ptr, size_t n) {
     if (input_start == input_end && !refill_input(1))
       return false;
     size_t take = input_end - input_start < n ? input_end - input_start : n;
-    memcpy(s, incoming + input_start, take);
+    memcpy(s, input_buffer.bytes + input_start, take);
     s += take;
     n -= take;
     input_start += take;
@@ -210,10 +237,10 @@ static bool readall(void *ptr, size_t n) {
 }
 /* 原始矩形可直接收進目標。先消耗讀取封包標頭時已經預讀的畫素。 */
 static bool read_raw_pixels(void *ptr, size_t n) {
-  if (n < sizeof incoming)
+  if (n < sizeof input_buffer.bytes)
     return readall(ptr, n);
   size_t buffered = input_end - input_start;
-  memcpy(ptr, incoming + input_start, buffered);
+  memcpy(ptr, input_buffer.bytes + input_start, buffered);
   input_start = input_end;
   char *next = (char *)ptr + buffered;
   n -= buffered;
@@ -229,10 +256,10 @@ static bool read_raw_pixels(void *ptr, size_t n) {
   return true;
 }
 static bool refill_hextile(RfbInput *input, size_t minimum) {
-  input_start = (size_t)(input->next - incoming);
-  if (minimum > sizeof incoming || !refill_input(minimum))
+  input_start = (size_t)(input->next - input_buffer.bytes);
+  if (minimum > sizeof input_buffer.bytes || !refill_input(minimum))
     return false;
-  input->next = incoming + input_start;
+  input->next = input_buffer.bytes + input_start;
   input->available = input_end - input_start;
   return true;
 }
@@ -242,11 +269,11 @@ static bool decode_rectangle(uint32_t encoding, uint32_t *pixels, unsigned w,
   if (encoding != 5)
     return rfb_rectangle_into(encoding, pixels, w, h, stride,
                               encoding == 0 ? read_raw_pixels : readall);
-  RfbInput input = {.next = incoming + input_start, .available = input_end - input_start,
+  RfbInput input = {.next = input_buffer.bytes + input_start, .available = input_end - input_start,
                     .refill = refill_hextile};
   if (!rfb_hextile(pixels, w, h, stride, &input))
     return false;
-  input_start = (size_t)(input.next - incoming);
+  input_start = (size_t)(input.next - input_buffer.bytes);
   return true;
 }
 
@@ -330,8 +357,19 @@ static void queue_pointer_motion(void) {
 }
 /* 呼叫端持有 lock。隱藏可讓已送出的請求收尾，還原時才續取。 */
 static bool request_frame(void) {
+  if (refresh_visible && idle_frame.deadline) idle_canvas_restore(&idle_frame);
   if (!refresh_visible || refresh_inflight || !width || failed)
     return true;
+  /* 首次顯示前同步虛擬指標。否則伺服器會把預設指標烙進畫面中央，
+   * 與桌面自行合成的指標重複。已有實際滑鼠輸入時保留其位置。 */
+  if (pointer.needs_sync && !pointer.positioned) {
+    uint8_t initial[RFB_POINTER_BYTES];
+    pointer_message(initial,(struct BrowserPoint){0,0},0);
+    if (!send_message(initial,sizeof initial)) return false;
+    pointer.positioned = true;
+    pointer.at = (struct BrowserPoint){0,0};
+  }
+  pointer.needs_sync = false;
   const unsigned char update[] = {3, refresh_incremental, 0, 0, 0, 0,
                                    width >> 8, width, height >> 8, height};
   if (!send_message(update, sizeof update))
@@ -610,16 +648,172 @@ static void mark_frame_damage(unsigned x, unsigned y, unsigned w, unsigned h) {
 }
 
 /* 固定寬度比較讓編譯器向量化整段，避免每列重複判斷長度與兩端像素。 */
-enum { RFB_TRIM_COLS = 8, RFB_TRIM_MIN_PIXELS = 64 };
+enum { RFB_TRIM_COLS = 8, RFB_TRIM_MIN_PIXELS = 64, RFB_FINE_MIN_PIXELS = 16384 };
 static inline bool edge_unchanged(const uint32_t *a, unsigned stride,
                                   const uint32_t *b, unsigned next_stride,
-                                  unsigned rows) {
+                                  unsigned rows, unsigned cols) {
   /* 已知首尾兩列有異動，先比對這兩列，避免為了末列的差異掃過整段。 */
-  if (!same_pixels(a, b, RFB_TRIM_COLS)) return false;
+  if (!same_pixels(a, b, cols)) return false;
   for (unsigned y = rows - 1; y > 0; --y)
-    if (!same_pixels(a + y * stride, b + y * next_stride, RFB_TRIM_COLS))
+    if (!same_pixels(a + y * stride, b + y * next_stride, cols))
       return false;
   return true;
+}
+
+/* 更新通常已貼齊至少一側，先看兩端連續的像素，避免為了尾端變更掃過整列。 */
+static inline bool row_differs(const uint32_t *a, const uint32_t *b, unsigned width) {
+  if (width < 32) return span_differs(a,b,width);
+  if (!same_pixels(a,b,32)) return true;
+  if (width == 32) return false;
+  if (!same_pixels(a+width-32,b+width-32,32)) return true;
+  return width > 64 && span_differs(a+32,b+32,width-64);
+}
+
+/* 每一欄累積各列的差異。以八欄為一組，最後一組只保留真正變動的邊界。
+ * next_stride 為零時所有列都與同一列背景比較。 */
+static inline unsigned edge_padding(const uint32_t *a,unsigned stride,
+                                    const uint32_t *b,unsigned next_stride,
+                                    unsigned rows,unsigned width,bool reverse) {
+  unsigned edge=reverse ? width-1 : 0;
+  if (a[edge]!=b[edge] || a[(rows-1)*stride+edge]!=b[(rows-1)*next_stride+edge]) return 0;
+  unsigned pad=0;
+  while (width-pad>=32) {
+    unsigned x=reverse ? width-pad-32 : pad;
+    if (!edge_unchanged(a+x,stride,b+x,next_stride,rows,32)) break;
+    pad+=32;
+  }
+  /* 尾端不足八欄時，回到列內最後一組。重疊部分已確認相同。 */
+  while (width>=RFB_TRIM_COLS && pad<width) {
+    if (width-pad<RFB_TRIM_COLS) pad=width-RFB_TRIM_COLS;
+    unsigned x=reverse ? width-pad-RFB_TRIM_COLS : pad;
+    uint32_t different[RFB_TRIM_COLS]={0};
+    for (unsigned y=0;y<rows;y++) {
+      const uint32_t *old=a+(size_t)y*stride+x, *next=b+(size_t)y*next_stride+x;
+      for (unsigned i=0;i<RFB_TRIM_COLS;i++) different[i]|=old[i]^next[i];
+    }
+    for (unsigned i=0;i<RFB_TRIM_COLS;i++)
+      if (different[reverse ? RFB_TRIM_COLS-1-i : i]) return pad+i;
+    pad+=RFB_TRIM_COLS;
+  }
+  while (pad<width) {
+    unsigned x=reverse ? width-1-pad : pad;
+    if (!edge_unchanged(a+x,stride,b+x,next_stride,rows,1)) break;
+    ++pad;
+  }
+  return pad;
+}
+/* 大片內容捲動時固定側欄可能很寬。先由第一列取得左右上限，
+ * 後續逐列只驗證仍可略過的區間，避免以欄為主反覆跨越整張畫面。 */
+static unsigned margin_width(const uint32_t *a,const uint32_t *b,unsigned width,bool reverse) {
+  if (!width || a[reverse ? width-1 : 0]!=b[reverse ? width-1 : 0]) return 0;
+  if (same_pixels(a,b,width)) return width;
+  return edge_padding(a,0,b,0,1,width,reverse);
+}
+
+#if defined(__x86_64__)
+/* 靜態 musl 不提供 __cpu_model。除處理器旗標外也要確認系統保存 YMM。 */
+static bool browser_has_avx2(void) {
+  static atomic_int cached;
+  int result=atomic_load_explicit(&cached,memory_order_relaxed);
+  if (!result) {
+    unsigned a,b,c,d;
+    result=-1;
+    if (__get_cpuid(1,&a,&b,&c,&d) && (c & bit_OSXSAVE) && (c & bit_AVX)) {
+      __asm__ volatile("xgetbv" : "=a"(a),"=d"(d) : "c"(0));
+      if ((a&6)==6 && __get_cpuid_count(7,0,&a,&b,&c,&d) && (b & bit_AVX2)) result=1;
+    }
+    atomic_store_explicit(&cached,result,memory_order_relaxed);
+  }
+  return result>0;
+}
+/* 同時處理不同列距、反向掃描及單色背景。每列獨立累積像素差異，
+ * 第一列不同即停止，避免對長條的空白區逐小格檢查。 */
+static __attribute__((target("avx2"))) unsigned matching_rows(
+    const uint32_t *a,ptrdiff_t pitch_a,const uint32_t *b,ptrdiff_t pitch_b,
+    unsigned width,unsigned rows) {
+  for (unsigned i=0;i<rows;i++) {
+    const uint32_t *p=a+i*pitch_a, *q=b+i*pitch_b;
+    uint32_t diff=0;
+    for (unsigned x=0;x<width;x++) diff|=p[x]^q[x];
+    if (diff) return i;
+  }
+  return rows;
+}
+#endif
+
+static struct Region trim_rectangle(const uint32_t *old,unsigned stride,
+                                    const uint32_t *next,unsigned next_stride,struct Region box) {
+  unsigned top = 0, bottom = box.h, left = 0, right = box.w;
+#if defined(__x86_64__)
+  if (box.w>=64 && box.h>=8 && browser_has_avx2()) {
+    if (old[0]==next[0])
+      top=matching_rows(old,stride,next,next_stride,box.w,box.h);
+    if (top==bottom) return (struct Region){0};
+    const uint32_t *a=old+(size_t)(bottom-1)*stride, *b=next+(size_t)(bottom-1)*next_stride;
+    if (a[box.w-1]==b[box.w-1])
+      bottom-=matching_rows(a,-(ptrdiff_t)stride,b,-(ptrdiff_t)next_stride,box.w,bottom-top-1);
+  } else
+#endif
+  {
+    while (top < bottom && !row_differs(old + top * stride, next + top * next_stride, box.w))
+      ++top;
+    if (top == bottom) return (struct Region){0};
+    while (bottom > top + 1 && !row_differs(old + (bottom - 1) * stride,
+                                             next + (bottom - 1) * next_stride, box.w))
+      --bottom;
+  }
+  old += top * stride;
+  next += top * next_stride;
+  unsigned rows = bottom-top;
+  if (rows==1 && box.w<=64) {
+    /* 單列已確認有差異，游標附近不必再做跨列比對。 */
+    while (old[left]==next[left]) ++left;
+    while (old[right-1]==next[right-1]) --right;
+  } else if (rows>=32 && box.w>=128 && rows*box.w>=RFB_FINE_MIN_PIXELS) {
+    left=edge_padding(old,0,next,0,1,box.w,false);
+    right-=edge_padding(old,0,next,0,1,box.w,true);
+    unsigned start=1;
+#if defined(__x86_64__)
+    if (stride==box.w && next_stride==stride && box.w-right+left>=64 && browser_has_avx2()) {
+      /* 第一列的左緣已知。先核對最後一列右緣，其餘每列的右緣與下一列
+       * 左緣可連續比對。遇到不同時，從尚未證實右緣的那一列重新裁切。 */
+      size_t last=(size_t)(rows-1)*stride+right;
+      right=box.w-margin_width(old+last,next+last,box.w-right,true);
+      unsigned matched=matching_rows(old+right,stride,next+right,stride,box.w-right+left,rows-1);
+      if (matched==rows-1) return (struct Region){box.x+left,box.y+top,right-left,rows};
+      if (matched) start=matched;
+    }
+#endif
+    for (unsigned i=rows-1;i>=start && (left || right<box.w);--i) {
+      const uint32_t *a=old+(size_t)i*stride,*b=next+(size_t)i*next_stride;
+      left=margin_width(a,b,left,false);
+      right=box.w-margin_width(a+right,b+right,box.w-right,true);
+    }
+  } else {
+    left=edge_padding(old,stride,next,next_stride,rows,box.w,false);
+    right-=edge_padding(old,stride,next,next_stride,rows,box.w,true);
+  }
+  return (struct Region){box.x+left,box.y+top,right-left,rows};
+}
+
+enum { RFB_DAMAGE_COLS = 32, RFB_DAMAGE_ROWS = 8 };
+_Static_assert(RFB_FRAME_MAX_W <= 63 * RFB_DAMAGE_COLS, "分區遮罩最上位須保留為零");
+
+/* 逐列連續讀取，直接記下這組列內變動的區段，避免先找異動再逐格重掃。
+ * 最後一段只讀到列尾，單色背景的 next_stride 可以為零。 */
+static uint64_t band_changes(const uint32_t *old, unsigned stride,
+                             const uint32_t *next, unsigned next_stride,
+                             unsigned width, unsigned rows) {
+  uint64_t mask=0;
+  const unsigned aligned=width/RFB_DAMAGE_COLS*RFB_DAMAGE_COLS;
+  for (unsigned y=0;y<rows;y++) {
+    const uint32_t *a=old+y*stride, *b=next+y*next_stride;
+    for (unsigned x=0;x<aligned;x+=RFB_DAMAGE_COLS)
+      if (!same_pixels(a+x,b+x,RFB_DAMAGE_COLS)) mask|=UINT64_C(1)<<(x/RFB_DAMAGE_COLS);
+    if (aligned<width && span_differs(a+aligned,b+aligned,width-aligned))
+      mask|=UINT64_C(1)<<(aligned/RFB_DAMAGE_COLS);
+  }
+  return mask;
 }
 
 /* 大矩形可能只更新幾處。先略過相同的整列，再將變更合併成有限的面板更新區。 */
@@ -628,29 +822,39 @@ static struct DamageRegions rectangle_damage(const uint32_t *old, unsigned strid
                                               struct Region box,
                                               unsigned frame_pixels) {
   struct DamageRegions whole = {.count=1,.areas={box}}, updates = {0};
-  enum { RFB_FINE_MIN_PIXELS = 16384, RFB_DAMAGE_COLS = 32, RFB_DAMAGE_ROWS = 8 };
   unsigned area = box.w * box.h;
   if (area < RFB_FINE_MIN_PIXELS || area * 6 < frame_pixels) {
     if (area < RFB_TRIM_MIN_PIXELS)
       return rectangle_differs(old,stride,next,next_stride,box.w,box.h) ? whole : updates;
-    /* 沿四邊略過未變的列與欄，仍只送一個矩形。 */
-    unsigned top = 0, bottom = box.h, left = 0, right = box.w;
-    while (top < bottom && !span_differs(old + top * stride, next + top * next_stride, box.w))
-      ++top;
-    if (top == bottom) return updates;
-    while (bottom > top + 1 && !span_differs(old + (bottom - 1) * stride,
-                                             next + (bottom - 1) * next_stride, box.w))
-      --bottom;
-    old += top * stride;
-    next += top * next_stride;
-    while (right - left > RFB_TRIM_COLS &&
-           edge_unchanged(old + left, stride, next + left, next_stride, bottom - top))
-      left += RFB_TRIM_COLS;
-    while (right - left > RFB_TRIM_COLS &&
-           edge_unchanged(old + right - RFB_TRIM_COLS, stride,
-                          next + right - RFB_TRIM_COLS, next_stride, bottom - top))
-      right -= RFB_TRIM_COLS;
-    whole.areas[0] = (struct Region){box.x + left, box.y + top, right - left, bottom - top};
+    struct Region trimmed=trim_rectangle(old,stride,next,next_stride,box);
+    if (!trimmed.w) return updates;
+    /* 先裁掉共同邊界。長條只沿長軸分割，其他中型區域若中央留白，
+     * 最多分成四塊再各自裁切。取樣只決定是否值得細分，不排除任何變更。 */
+    if (trimmed.w*trimmed.h>=RFB_FINE_MIN_PIXELS) {
+      unsigned cols=trimmed.h>=4*trimmed.w ? 1 : 2;
+      unsigned rows=trimmed.w>=4*trimmed.h ? 1 : 2;
+      if (cols==2 && rows==2) {
+        unsigned x=trimmed.x-box.x+trimmed.w/2-8;
+        unsigned y=trimmed.y-box.y+trimmed.h/2;
+        if (!same_pixels(old+(size_t)y*stride+x,next+(size_t)y*next_stride+x,16)) {
+          whole.areas[0]=trimmed;
+          return whole;
+        }
+      }
+      for (unsigned j=0;j<rows;++j) {
+        unsigned top=j*trimmed.h/rows, bottom=(j+1)*trimmed.h/rows;
+        for (unsigned i=0;i<cols;++i) {
+          unsigned left=i*trimmed.w/cols, right=(i+1)*trimmed.w/cols;
+          struct Region part={trimmed.x+left,trimmed.y+top,right-left,bottom-top};
+          unsigned x=part.x-box.x, y=part.y-box.y;
+          struct Region r=trim_rectangle(old+(size_t)y*stride+x,stride,
+                                         next+(size_t)y*next_stride+x,next_stride,part);
+          if (r.w) graphics_add_region(&updates,r);
+        }
+      }
+      return updates;
+    }
+    whole.areas[0]=trimmed;
     return whole;
   }
   /* 大片捲動時，若分散的取樣位置都有變更，直接沿用原矩形。 */
@@ -663,35 +867,78 @@ static struct DamageRegions rectangle_damage(const uint32_t *old, unsigned strid
         break;
       }
     }
-    if (dense) return whole;
-  }
-  unsigned touched = 0, budget = area / 4;
-  for (unsigned y = 0; y < box.h; y += RFB_DAMAGE_ROWS) {
-    unsigned h = box.h - y < RFB_DAMAGE_ROWS ? box.h - y : RFB_DAMAGE_ROWS;
-    const uint32_t *before = old + (size_t)y * stride, *after = next + (size_t)y * next_stride;
-    if (!rectangle_differs(before,stride,after,next_stride,box.w,h))
-      continue;
-    unsigned start = 0, run = 0;
-    for (unsigned x = 0; x < box.w;) {
-      unsigned w = box.w - x < RFB_DAMAGE_COLS ? box.w - x : RFB_DAMAGE_COLS;
-      if (rectangle_differs(before + x,stride,after + x,next_stride,w,h)) {
-        touched += w * h;
-        if (touched > budget) return whole;
-        if (!run) start = x;
-        run += w;
-      } else if (run) {
-        graphics_add_region(&updates,(struct Region){box.x + start,box.y + y,run,h});
-        run = 0;
+    if (dense) goto dense_update;
+    /* 中央文件的兩側常有固定面板。沿四列檢查中央四分之一的
+     * 左、中、右位置，確定值得直接找外框時略過逐小格統計。 */
+    if (box.w>=128 && box.h>=32) {
+      dense=true;
+      for (unsigned i=0;i<4;i++) {
+        unsigned y=(2*i+1)*box.h/8;
+        const uint32_t *a=old+(size_t)y*stride, *b=next+(size_t)y*next_stride;
+        if (a[box.w/2]==b[box.w/2] || a[3*box.w/8]==b[3*box.w/8] ||
+            a[5*box.w/8]==b[5*box.w/8]) {
+          dense=false;
+          break;
+        }
       }
-      x += w;
+      if (dense) goto dense_update;
     }
-    if (run)
-      graphics_add_region(&updates,(struct Region){box.x + start,box.y + y,run,h});
+  }
+  /* 先延長相同的直條，再交給桌面合併。若每八列就合併左右兩側，
+   * 小矩形的合併容差可能讓沒變動的中央內容也被整片重畫。 */
+  unsigned touched=0, budget=area/4, top=0, row_cost=0;
+  uint64_t previous=0;
+  for (unsigned y=0;;) {
+    unsigned h=box.h-y<RFB_DAMAGE_ROWS ? box.h-y : RFB_DAMAGE_ROWS;
+    uint64_t mask=0;
+    if (h) {
+      const uint32_t *before=old+(size_t)y*stride, *after=next+(size_t)y*next_stride;
+      /* 連續且上一帶無變化時，整帶一次比對。連續更新時直接建立遮罩。 */
+      if (previous || stride!=box.w || next_stride!=box.w || span_differs(before,after,h*box.w))
+        mask=band_changes(before,stride,after,next_stride,box.w,h);
+    }
+    if (mask!=previous) {
+      while (previous) {
+        unsigned start=__builtin_ctzll(previous);
+        unsigned length=__builtin_ctzll(~(previous>>start));
+        unsigned x=start*RFB_DAMAGE_COLS, end=(start+length)*RFB_DAMAGE_COLS;
+        if (end>box.w) end=box.w;
+        graphics_add_region(&updates,(struct Region){box.x+x,box.y+top,end-x,y-top});
+        previous&=UINT64_MAX<<(start+length);
+      }
+      previous=mask;
+      top=y;
+      row_cost=__builtin_popcountll(mask)*RFB_DAMAGE_COLS;
+      unsigned tail=box.w%RFB_DAMAGE_COLS;
+      if (tail && (mask>>(box.w/RFB_DAMAGE_COLS))) row_cost-=RFB_DAMAGE_COLS-tail;
+    }
+    if (!h) break;
+    touched+=row_cost*h;
+    if (touched>budget) goto dense_update;
+    y+=h;
   }
   unsigned total = 0;
   for (unsigned i = 0; i < updates.count; i++)
     total += updates.areas[i].w * updates.areas[i].h;
-  return total > budget ? whole : updates;
+  if (total > budget) goto dense_update;
+  /* 先合併再裁切，避免每個 32 × 8 區塊都重新掃描。密集更新不進入這裡。 */
+  unsigned kept=0;
+  for (unsigned i=0;i<updates.count;i++) {
+    struct Region part=updates.areas[i];
+    unsigned x=part.x-box.x, y=part.y-box.y;
+    part=trim_rectangle(old+(size_t)y*stride+x,stride,next+(size_t)y*next_stride+x,next_stride,part);
+    if (part.w) updates.areas[kept++]=part;
+  }
+  updates.count=kept;
+  return updates;
+
+dense_update:
+  /* 取樣只能判斷是否值得細分，不能證明頁首、頁尾和側欄都改變。
+   * 兩個對角都已變動時，外接矩形必然涵蓋整區。 */
+  if (old[0]==next[0] ||
+      old[(size_t)(box.h-1)*stride+box.w-1]==next[(size_t)(box.h-1)*next_stride+box.w-1])
+    whole.areas[0]=trim_rectangle(old,stride,next,next_stride,box);
+  return whole;
 }
 
 /* 來源為獨立解碼緩衝區。每列一次複製 16 像素，
@@ -724,20 +971,20 @@ static inline void copy_browser_rows(uint32_t *dest, unsigned stride,
     } else {
       out[0] = in[0];
       if (width == 3) out[1] = in[1];
-      out[width - 1] = in[width - 1];
+      if (width>1) out[width - 1] = in[width - 1];
     }
   }
 }
 
-static uint32_t *commit_rectangle(uint32_t *display, uint32_t **scratch,
+static uint32_t *commit_rectangle(uint32_t *display, const uint32_t *next, uint32_t **scratch,
                                   unsigned stride, unsigned height, struct Region box) {
   /* 接收執行緒是畫素的唯一寫入者，關閉連線時也會等它退出才回收。 */
-  const uint32_t *next = *scratch;
+  /* 只有獨立配置的解碼暫存可與整張畫布交換。 */
   struct DamageRegions updates = rectangle_damage(display + (size_t)box.y * stride + box.x,
                                                    stride,next,box.w,box,stride * height);
   if (!updates.count) return display;
   pthread_mutex_lock(&lock);
-  if (box.w == stride && box.h == height) {
+  if (scratch && box.w == stride && box.h == height) {
     pixels = *scratch;
     *scratch = display;
     display = pixels;
@@ -762,6 +1009,60 @@ static uint32_t *commit_rectangle(uint32_t *display, uint32_t **scratch,
   return display;
 }
 
+/* 最多四個變更矩形。以矩形上下邊切成橫帶，每帶只合併相交或相鄰的區間。
+ * 同列向右搬時從右往左，同欄向下搬時從下往上，確保來源尚未被覆蓋。 */
+static void copy_sparse_rows(uint32_t *dest, const uint32_t *src, unsigned stride,
+                             struct Region box, const struct DamageRegions *updates,
+                             bool down, bool right) {
+  struct Region sorted[GFX_DAMAGE_MAX_REGIONS];
+  unsigned first = box.h, end = 0;
+  for (unsigned i = 0; i < updates->count; ++i) {
+    struct Region part = updates->areas[i];
+    part.x -= box.x;
+    part.y -= box.y;
+    if (down) part.y = box.h - part.y - part.h;
+    if (part.y < first) first = part.y;
+    if (part.y + part.h > end) end = part.y + part.h;
+    unsigned j = i;
+    while (j && sorted[j-1].x > part.x) {
+      sorted[j] = sorted[j-1];
+      --j;
+    }
+    sorted[j] = part;
+  }
+  while (first < end) {
+    struct { unsigned left, limit; } spans[GFX_DAMAGE_MAX_REGIONS];
+    unsigned n = 0, next = end;
+    for (unsigned i = 0; i < updates->count; ++i) {
+      struct Region part = sorted[i];
+      unsigned bottom = part.y + part.h;
+      if (bottom <= first) continue;
+      if (part.y > first) {
+        if (part.y < next) next = part.y;
+        continue;
+      }
+      if (bottom < next) next = bottom;
+      if (!n || part.x > spans[n-1].limit) {
+        spans[n].left = part.x;
+        spans[n++].limit = part.x + part.w;
+      } else if (part.x + part.w > spans[n-1].limit) {
+        spans[n-1].limit = part.x + part.w;
+      }
+    }
+    if (n) {
+      for (unsigned j = first; j < next; ++j) {
+        size_t row = (size_t)(down ? box.h - 1 - j : j) * stride;
+        for (unsigned i = 0; i < n; ++i) {
+          unsigned k = right ? n - 1 - i : i;
+          size_t start = row + spans[k].left;
+          memmove(dest + start, src + start, (spans[k].limit - spans[k].left) * sizeof *dest);
+        }
+      }
+    }
+    first = next;
+  }
+}
+
 /* 捲動或搬移視窗時，伺服器可引用桌面已有的像素。重疊的列依搬移方向複製。 */
 static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
                            unsigned x, unsigned y, unsigned rw, unsigned rh) {
@@ -781,25 +1082,21 @@ static bool copy_rectangle(uint32_t *display, unsigned w, unsigned h,
     updates = rectangle_damage(dest,w,src,w,box,w*h);
   if (!updates.count) return true;
   pthread_mutex_lock(&lock);
-  if (updates.count == 1 && updates.areas[0].w == w) {
+  if (updates.count == 1) {
     struct Region part = updates.areas[0];
-    size_t offset = (size_t)(part.y-y)*w;
-    memmove(dest+offset,src+offset,(size_t)part.h*w*sizeof *display);
-  } else {
-    /* 依垂直方向走訪，同一列只搬一次，避免重疊區域蓋掉尚未使用的來源。 */
-    for (unsigned j = 0; j < rh; j++) {
-      unsigned row = y > sy ? rh - 1 - j : j;
-      unsigned left = x+rw, right = x;
-      for (unsigned i=0; i<updates.count; i++) {
-        struct Region part = updates.areas[i];
-        if (y+row < part.y || y+row >= part.y+part.h) continue;
-        if (part.x < left) left = part.x;
-        if (part.x+part.w > right) right = part.x+part.w;
+    size_t offset = (size_t)(part.y-y)*w + part.x-x;
+    if (part.w == w) {
+      memmove(dest+offset,src+offset,(size_t)part.h*w*sizeof *display);
+    } else {
+      /* 單區捲動只走訪實際變更的列，橫向重疊由 memmove 處理。 */
+      for (unsigned j=0; j<part.h; ++j) {
+        unsigned row = y > sy ? part.h-1-j : j;
+        size_t start = offset + (size_t)row*w;
+        memmove(dest+start,src+start,part.w*sizeof *display);
       }
-      if (left >= right) continue;
-      size_t offset = (size_t)row*w + (left-x);
-      memmove(dest+offset,src+offset,(right-left)*sizeof *display);
     }
+  } else {
+    copy_sparse_rows(dest, src, w, box, &updates, y > sy, x > sx);
   }
   preview_pending = first_content;
   if (first_content) {
@@ -865,25 +1162,171 @@ static bool read_layout(unsigned reason,unsigned status,unsigned w,unsigned h,
   return true;
 }
 /* 接收執行緒是唯一寫入者。鎖外比對單色區塊的上下邊界，避免長時間阻塞輸入。 */
-static bool solid_row(const uint32_t *row, unsigned w, uint32_t color) {
-  if (row[0] != color || row[w-1] != color) return false;
+static inline bool solid_span(const uint32_t *row, unsigned w, uint32_t color) {
   uint32_t different = 0;
   for (unsigned x = 0; x < w; ++x) different |= row[x] ^ color;
   return different == 0;
 }
-static void commit_solid(uint32_t *display,unsigned stride,struct Region box,uint32_t color) {
+
+static bool solid_row(const uint32_t *row, unsigned w, uint32_t color) {
+  /* 窄色帶用固定寬度比對首尾，可向量化且讀取不跨列。 */
+  if (w < 4) return row[0] == color && row[w-1] == color && (w != 3 || row[1] == color);
+  if (w < 8) return solid_span(row,4,color) && solid_span(row+w-4,4,color);
+  if (w < 16) return solid_span(row,8,color) && solid_span(row+w-8,8,color);
+  if (row[0] != color || row[w-1] != color) return false;
+  return solid_span(row,w,color);
+}
+static struct DamageRegions solid_damage(uint32_t *display,unsigned stride,struct Region box,uint32_t color) {
   uint32_t *dst = display + (size_t)box.y * stride + box.x;
   unsigned first = 0, end = box.h;
   while (first < end && solid_row(dst + (size_t)first * stride,box.w,color)) ++first;
-  if (first == end) return;
+  if (first == end) return (struct DamageRegions){0};
   while (end > first+1 && solid_row(dst + (size_t)(end-1) * stride,box.w,color)) --end;
+  struct Region dirty = {box.x,box.y+first,box.w,end-first};
+  struct DamageRegions updates = {.count=1,.areas={dirty}};
+  const uint32_t *top = dst + (size_t)first*stride;
+  if (dirty.h == 1) {
+    /* 文字游標與水平細線，首尾位置已知不會同時越過整列。 */
+    unsigned left=0, right=dirty.w;
+    while (top[left] == color) ++left;
+    while (top[right-1] == color) --right;
+    updates.areas[0].x += left;
+    updates.areas[0].w = right-left;
+  } else if (dirty.w >= RFB_TRIM_COLS*2 &&
+             (top[0] == color || top[dirty.w-1] == color ||
+              dirty.w*dirty.h >= RFB_FINE_MIN_PIXELS)) {
+    /* 重複使用一列背景色，列距零代表每列都比對同一段。
+     * 沿用原始畫面和捲動的區域合併策略，無須配置整張單色圖。 */
+    uint32_t background[RFB_FRAME_MAX_W];
+    for (unsigned x=0; x<dirty.w; ++x) background[x]=color;
+    updates = rectangle_damage(top,stride,background,0,dirty,stride*height);
+  }
+  return updates;
+}
+
+static void apply_solid_locked(uint32_t *display,unsigned stride,struct DamageRegions updates,uint32_t color) {
+  for (unsigned i=0; i<updates.count; ++i) {
+    struct Region part = updates.areas[i];
+    for (unsigned y=0; y<part.h; ++y) {
+      uint32_t *row = display + (size_t)(part.y+y)*stride + part.x;
+      for (unsigned x=0; x<part.w; ++x) row[x]=color;
+    }
+    mark_frame_damage(part.x,part.y,part.w,part.h);
+  }
+  preview_pending = true;
+}
+
+static void commit_solid(uint32_t *display,unsigned stride,struct Region box,uint32_t color) {
+  struct DamageRegions updates=solid_damage(display,stride,box,color);
+  if (!updates.count) return;
   pthread_mutex_lock(&lock);
-  for (unsigned row = first; row < end; ++row)
-    for (unsigned col = 0; col < box.w; ++col)
-      dst[(size_t)row * stride + col] = color;
-  mark_frame_damage(box.x,box.y+first,box.w,end-first);
+  apply_solid_locked(display,stride,updates,color);
+  pthread_mutex_unlock(&lock);
+}
+
+/* Hextile 第一格指定背景色，後續各格只有沿用背景的零旗標。
+ * 只檢查完整的預讀資料，遇到其他編碼或分段封包時不移動游標。 */
+static bool buffered_solid_tile(unsigned w, unsigned h, uint32_t *color) {
+  size_t size = (size_t)((w+15)/16)*((h+15)/16) + sizeof *color;
+  const uint8_t *p = input_buffer.bytes + input_start;
+  if (input_end-input_start < size || p[0] != 2) return false;
+  for (size_t i=5; i<size; ++i)
+    if (p[i]) return false;
+  __builtin_memcpy(color,p+1,sizeof *color);
+  input_start += size;
+  return true;
+}
+
+/* 規劃會暫存細節格的來源指標。補讀只能追加，若尾端不足就等規劃退出
+ * 再把整個矩形移到緩衝區開頭，最多重試一次。一般解碼仍可由原點接手。 */
+struct PlanInput {
+  RfbInput stream;
+  size_t compact;
+};
+
+static bool append_plan_input(RfbInput *input, size_t minimum) {
+  size_t offset = (size_t)(input->next - input_buffer.bytes);
+  if (minimum > sizeof input_buffer.bytes - offset) {
+    struct PlanInput *plan = (struct PlanInput *)input;
+    plan->compact = offset - input_start + minimum;
+    return false;
+  }
+  if (!fill_input_to(offset + minimum)) return false;
+  input->available = input_end - offset;
+  return true;
+}
+
+static size_t receive_tile_plan(struct RfbTilePlan *plan, unsigned w, unsigned h) {
+  for (;;) {
+    struct PlanInput in = {.stream = {.next = input_buffer.bytes + input_start,
+      .available = input_end - input_start, .refill = append_plan_input}};
+    size_t used = rfb_hextile_plan_input(plan, w, h, &in.stream);
+    if (!in.compact || in.compact > sizeof input_buffer.bytes) return used;
+    if (!refill_input(in.compact)) return 0;
+  }
+}
+
+/* 記錄純色區間和少量帶文字、線條或原始像素的格子。資料不足或超過容量時，
+ * 保留接收游標，讓一般解碼器從原處接手。所有比對完成後才一次提交。 */
+enum PlanSource { BUFFERED_RRE, BUFFERED_TILES, STREAM_TILES };
+static bool commit_plan(uint32_t *display, unsigned stride, struct Region box, enum PlanSource source) {
+  bool stream = source == STREAM_TILES;
+  if (!stream && input_start == input_end) return false;
+  if (source == BUFFERED_TILES && box.w * box.h < RFB_FINE_MIN_PIXELS) {
+    uint8_t first = input_buffer.bytes[input_start];
+    /* 狹長的分隔線首格就可能帶有前景，跨過細節格數上限時仍值得合併。 */
+    bool strip = ((box.h <= 16 && box.w > 16 * RFB_DETAILS) ||
+                  (box.w <= 16 && box.h > 16 * RFB_DETAILS)) && (first & (1 | 2 | 8)) == (2 | 8);
+    if (first != 2 && !strip) return false;
+  }
+  struct RfbTilePlan plan;
+  const uint8_t *data = input_buffer.bytes + input_start;
+  size_t available = input_end - input_start;
+  size_t bytes;
+  if (stream) bytes = receive_tile_plan(&plan, box.w, box.h);
+  else if (source == BUFFERED_RRE) bytes = rfb_rre_plan(&plan, box.w, box.h, data, available);
+  else bytes = rfb_hextile_plan(&plan, box.w, box.h, data, available);
+  if (!bytes) return false;
+  input_start += bytes;
+  struct DamageRegions changes[RFB_BANDS];
+  struct Region details[RFB_DETAILS];
+  bool dirty = false;
+  for (unsigned i = 0; i < plan.bands; ++i) {
+    const struct RfbBand *b = &plan.solid[i];
+    struct Region part = {box.x + b->x, box.y + b->y, b->w, b->h};
+    changes[i] = solid_damage(display, stride, part, b->color);
+    dirty |= changes[i].count != 0;
+  }
+  for (unsigned i = 0; i < plan.details; ++i) {
+    const struct RfbDetail *t = &plan.tile[i];
+    struct Region part = {box.x + t->x, box.y + t->y, t->w, t->h};
+    const uint32_t *old = display + (size_t)part.y * stride + part.x;
+    details[i] = trim_rectangle(old, stride, t->pixels, 16, part);
+    dirty |= details[i].w != 0;
+  }
+  if (!dirty) return true;
+  pthread_mutex_lock(&lock);
+  for (unsigned i = 0; i < plan.bands; ++i)
+    if (changes[i].count) apply_solid_locked(display, stride, changes[i], plan.solid[i].color);
+  for (unsigned i = 0; i < plan.details; ++i) {
+    struct Region part = details[i];
+    if (!part.w) continue;
+    const struct RfbDetail *t = &plan.tile[i];
+    const uint32_t *src = t->pixels + (part.y - box.y - t->y) * 16 + (part.x - box.x - t->x);
+    copy_browser_rows(display + (size_t)part.y * stride + part.x, stride, src, 16, part.w, part.h);
+    mark_frame_damage(part.x, part.y, part.w, part.h);
+  }
   preview_pending = true;
   pthread_mutex_unlock(&lock);
+  return true;
+}
+
+static bool try_buffered_plan(uint32_t *display, unsigned stride, struct Region box, bool rre) {
+  return commit_plan(display, stride, box, rre ? BUFFERED_RRE : BUFFERED_TILES);
+}
+
+static bool commit_buffered_bands(uint32_t *display, unsigned stride, struct Region box) {
+  return try_buffered_plan(display, stride, box, false);
 }
 
 static bool session(void) {
@@ -925,6 +1368,7 @@ static bool session(void) {
   uint64_t scratch_deadline = 0;
   pthread_mutex_lock(&lock);
   pixels = display;
+  pointer.needs_sync = true;
   width = w;
   height = h;
   notify_display();
@@ -948,6 +1392,12 @@ static bool session(void) {
     unsigned rects = be16(b + 1);
     if (rects > 8192)
       break;
+    /* 請求可能在隱藏前已送出。從第一個矩形到整批結束，包含鎖外
+       比對、CopyRect 及換尺寸，桌面都不能移動畫布內的像素。 */
+    pthread_mutex_lock(&lock);
+    receiving_frame = true;
+    idle_canvas_restore(&idle_frame);
+    pthread_mutex_unlock(&lock);
     unsigned image_rects = 0;
     uint64_t image_pixels = 0;
     bool used_large_scratch = false;
@@ -958,6 +1408,9 @@ static bool session(void) {
       uint32_t encoding = be32(b+8);
       if (encoding == (uint32_t)RFB_EXTENDED_DESKTOP_SIZE) {
         if (!read_layout(x,y,rw,rh,&display,&w,&h)) goto stop;
+        /* 整幀交換後原畫布會變成暫存區。縮小時先釋放超過新畫布的配置，
+         * 使交換兩側的容量一致，避免再放大後依舊容量寫入較小的畫布。 */
+        if (capacity > (size_t)w*h) release_scratch(&rectangle,&capacity);
         continue;
       }
       if (encoding == (uint32_t)-239) {
@@ -984,32 +1437,64 @@ static bool session(void) {
         if (input_end - input_start < 8 && !refill_input(8))
           goto stop;
         /* 零個子矩形的 RRE 只含背景色。收齊後可在鎖內直接上色。 */
-        if (!be32(incoming + input_start)) {
+        uint32_t parts = be32(input_buffer.bytes + input_start);
+        if (!parts) {
           uint32_t color;
-          memcpy(&color, incoming + input_start + 4, sizeof color);
+          memcpy(&color, input_buffer.bytes + input_start + 4, sizeof color);
           input_start += 8;
           commit_solid(display,w,(struct Region){x,y,rw,rh},color);
           continue;
         }
+        if (parts > rw * rh) goto stop;
+        if (parts <= RFB_RRE_MAX_PARTS) {
+          _Static_assert(8 + RFB_RRE_MAX_PARTS * 12 <= sizeof input_buffer.bytes,
+                         "RRE 色塊規劃須能放入預讀區");
+          size_t bytes = 8 + parts * 12;
+          if (input_end - input_start < bytes && !refill_input(bytes)) goto stop;
+          if (try_buffered_plan(display,w,(struct Region){x,y,rw,rh},true)) continue;
+        }
       }
       size_t count = (size_t)rw * rh;
+      if (!encoding && count <= sizeof input_buffer.words / sizeof *input_buffer.words) {
+        size_t bytes = count * sizeof *display;
+        if (input_end-input_start < bytes && !refill_input(bytes)) goto stop;
+        /* 未對齊時借用已消耗的標頭空間，僅移動本矩形，後方封包保持原位。 */
+        size_t aligned = input_start - input_start % sizeof *display;
+        if (aligned != input_start)
+          memmove(input_buffer.bytes + aligned, input_buffer.bytes + input_start, bytes);
+        const uint32_t *raw = input_buffer.words + aligned / sizeof *display;
+        commit_rectangle(display,raw,NULL,w,h,(struct Region){x,y,rw,rh});
+        input_start += bytes;
+        continue;
+      } else if (encoding == 5) {
+        uint32_t color;
+        if (buffered_solid_tile(rw,rh,&color)) {
+          commit_solid(display,w,(struct Region){x,y,rw,rh},color);
+          continue;
+        }
+        struct Region box = {x,y,rw,rh};
+        if (count >= RFB_FINE_MIN_PIXELS ? commit_plan(display,w,box,STREAM_TILES)
+                                        : commit_buffered_bands(display,w,box)) continue;
+      }
       if (count > capacity) {
         uint32_t *larger = realloc(rectangle, count * sizeof *rectangle);
         if (!larger)
           goto stop;
         rectangle = larger;
         capacity = count;
+        atomic_store(&scratch_bytes,capacity*sizeof *rectangle);
       }
       if (!decode_rectangle(encoding, rectangle, rw, rh, rw))
         goto stop;
-      used_large_scratch |= count > RFB_RETAIN_PIXELS;
-      display = commit_rectangle(display,&rectangle,w,h,(struct Region){x,y,rw,rh});
+      used_large_scratch |= renew_scratch(count, capacity);
+      display = commit_rectangle(display,rectangle,&rectangle,w,h,(struct Region){x,y,rw,rh});
     }
     if (used_large_scratch)
       scratch_deadline = monotonic_ms() + RFB_SCRATCH_IDLE_MS;
     bool repaint = preview_pending;
     preview_pending = false;
     pthread_mutex_lock(&lock);
+    receiving_frame = false;
     if (image_rects) {
       ++counters.batches;
       counters.rectangles += image_rects;
@@ -1040,7 +1525,7 @@ static bool session(void) {
       break;
   }
 stop:
-  free(rectangle);
+  release_scratch(&rectangle,&capacity);
   return false;
 }
 static void *receive(void *unused) {
@@ -1107,6 +1592,8 @@ static void disconnect_display(void) {
   file_transfer.notice = 0;
   file_transfer.can_upload = false;
   release_previous_frame();
+  idle_canvas_clear(&idle_frame);
+  receiving_frame = false;
   free(pixels);
   pixels = NULL;
   width = height = 0;
@@ -1278,22 +1765,51 @@ static void start_browser(enum BrowserService media) {
   }
 }
 void browser_open(void) { start_browser(BROWSER_NORMAL); }
-bool browser_performance(unsigned char payload[BROWSER_PERF_BYTES]) {
+static struct BrowserBuffers buffers_locked(void) {
+  uint64_t bytes=pixels ? (uint64_t)width*height*sizeof *pixels : 0;
+  return (struct BrowserBuffers){
+    .frame=bytes-idle_frame.released,
+    .previous=previous_frame.data ? (uint64_t)previous_frame.w*previous_frame.h*sizeof *pixels : 0,
+    .scratch=atomic_load(&scratch_bytes),
+    .hidden_canvas=refresh_visible ? 0 : bytes,
+    .reclaimed=idle_frame.released
+  };
+}
+struct BrowserBuffers browser_buffers(void) {
   pthread_mutex_lock(&lock);
-  bool ready = linkfd >= 0 && first_content && !failed && !closing;
-  uint64_t data[] = {streaming, counters.session, monotonic_ms(), refresh_visible,
-                     counters.batches, counters.rectangles, counters.pixels, counters.redraws};
+  struct BrowserBuffers buffers=buffers_locked();
   pthread_mutex_unlock(&lock);
-  if (!ready) return false;
-  _Static_assert(sizeof data + 2 == BROWSER_PERF_BYTES, "browser counter layout");
+  return buffers;
+}
+unsigned browser_performance(unsigned char *payload,unsigned version) {
+  if (version<1 || version>3) return 0;
+  pthread_mutex_lock(&lock);
+  bool ready = linkfd >= 0 && (first_content || (version>=2 && previous_frame.data)) && !failed && !closing;
+  struct BrowserBuffers b=buffers_locked();
+  /* 第二版以非零容量識別首幀。整張單色畫布都歸還時提供原始容量。 */
+  if (version==2 && !b.frame) b.frame=b.reclaimed;
+  uint64_t data[] = {streaming, counters.session, monotonic_ms(), refresh_visible,
+                     counters.batches, counters.rectangles, counters.pixels, counters.redraws,
+                     b.frame,b.previous,b.scratch,b.hidden_canvas,b.reclaimed};
+  pthread_mutex_unlock(&lock);
+  if (!ready) return 0;
+  _Static_assert(sizeof data + 2 == BROWSER_PERF_V3_BYTES, "browser counter layout");
+  unsigned length=version==1 ? BROWSER_PERF_BYTES : version==2 ? BROWSER_PERF_V2_BYTES : BROWSER_PERF_V3_BYTES;
   payload[0] = 0;
-  payload[1] = 1;
-  for (unsigned i=0; i<sizeof data / sizeof *data; ++i)
+  payload[1] = version;
+  for (unsigned i=0; i<(length-2)/8; ++i)
     for (unsigned j=0; j<8; ++j)
       payload[2+i*8+j] = (unsigned char)(data[i] >> (56-j*8));
-  return true;
+  return length;
 }
 
+#include "../gpu-clients.h"
+void browser_gpu_root(struct GpuRoots *roots) {
+  if (child>0 && !closing) {
+    roots->browser=child;
+    roots->app=streaming;
+  }
+}
 void browser_status(unsigned char payload[9]) {
   enum { CLOSED, STARTING, STREAMING, CLOSING, FAILED };
   pthread_mutex_lock(&lock);
@@ -1616,6 +2132,7 @@ void browser_action_run(enum BrowserAction action) {
 }
 /* 呼叫端持有接收鎖，直到繪圖完成。 */
 static struct BrowserFrame visible_frame(void) {
+  idle_canvas_restore(&idle_frame);
   return first_content ? (struct BrowserFrame){pixels,width,height} : previous_frame;
 }
 void browser_draw(int w, int h) {

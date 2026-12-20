@@ -1,7 +1,14 @@
-//! 日曆與天氣使用獨立的資料目錄，WebView 只能呼叫目前應用程式的操作。
-pub(crate) mod agenda;
+//! 日曆、待辦事項、物品庫存、借還、習慣、聯絡人與天氣使用各自的資料檔，WebView 只能呼叫目前應用程式的操作。
+mod daybook;
+mod agenda;
+mod contacts;
+mod tasks;
+mod habits;
+mod lending;
+mod inventory;
 mod availability;
 mod icalendar;
+mod ics_import;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -28,7 +35,7 @@ fn data_dir() -> Result<PathBuf> {
 
 fn load<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
     match File::open(path) {
-        Ok(file) => Ok(serde_json::from_reader(file)?),
+        Ok(file) => Ok(serde_json::from_reader(io::BufReader::new(file))?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e.into()),
     }
@@ -216,7 +223,7 @@ fn calendar(dir: &Path, request: &Value) -> Result<Value> {
     let op = request["op"].as_str().unwrap_or_default();
     let tool = matches!(
         op,
-        "calendar_query" | "calendar_availability" | "calendar_create" | "calendar_update" | "calendar_delete"
+        "calendar_query" | "calendar_availability" | "calendar_import_preview" | "calendar_import" | "calendar_create" | "calendar_update" | "calendar_delete"
     );
     if tool {
         lock.try_lock().context("日曆忙碌中，請稍後再試")?;
@@ -225,6 +232,9 @@ fn calendar(dir: &Path, request: &Value) -> Result<Value> {
     }
     let path = dir.join("calendar.json");
     let mut events: Vec<Event> = load(&path)?;
+    if matches!(op, "calendar_import_preview" | "calendar_import") {
+        return ics_import::apply(&path, events, request);
+    }
     if tool {
         return agenda::apply(&path, events, op, request.clone());
     }
@@ -331,19 +341,193 @@ fn weather(dir: &Path, request: &Value) -> Result<Value> {
     }
 }
 
+// 同一張操作表驅動 MCP 標註、參數預檢、規劃及派送，避免把預覽誤當成寫入。
+#[derive(Clone, Copy)]
+enum Access {
+    Query,
+    VersionedRead,
+    Append,
+    Modify,
+}
+
+pub(crate) struct Operation<'a> {
+    name: &'a str,
+    command: &'static str,
+    access: Access,
+}
+
+pub(crate) fn operation(name: &str) -> Option<Operation<'_>> {
+    use Access::*;
+    let (command, access) = match name {
+        "daybook_query" => ("--daybook", Query),
+        "habit_query" => ("--habits", Query),
+        "habit_create" => ("--habits", Append),
+        "habit_mark" | "habit_update" | "habit_delete" => ("--habits", Modify),
+        "lending_query" => ("--lending", Query),
+        "lending_history" => ("--lending", VersionedRead),
+        "lending_create" => ("--lending", Append),
+        "lending_update" | "lending_return" | "lending_undo_return" | "lending_delete" => ("--lending", Modify),
+        "inventory_query" => ("--inventory", Query),
+        "inventory_pick" => ("--inventory", VersionedRead),
+        "inventory_create" => ("--inventory", Append),
+        "inventory_update" | "inventory_withdraw" | "inventory_delete" => ("--inventory", Modify),
+        "task_query" => ("--tasks", Query),
+        "task_create" => ("--tasks", Append),
+        "task_update" | "task_delete" => ("--tasks", Modify),
+        "contacts_query" => ("--contacts", Query),
+        "contacts_merge_preview" => ("--contacts", VersionedRead),
+        "contacts_create" => ("--contacts", Append),
+        "contacts_update" | "contacts_delete" | "contacts_merge" => ("--contacts", Modify),
+        "calendar_query" | "calendar_availability" | "calendar_import_preview" => ("--calendar", Query),
+        "calendar_create" | "calendar_import" => ("--calendar", Append),
+        "calendar_update" | "calendar_delete" => ("--calendar", Modify),
+        _ => return None,
+    };
+    Some(Operation { name, command, access })
+}
+
+// 日曆檔案匯入與匯出亦須經相同的帳號及參數檢查。
+fn tool(name: &str, raw: &str) -> Result<Value> {
+    operation(name).context("未知的個人資料操作")?.execute(raw)
+}
+
+impl Operation<'_> {
+    pub(crate) fn read_only(&self) -> bool {
+        matches!(self.access, Access::Query | Access::VersionedRead)
+    }
+
+    pub(crate) fn requires_revision(&self) -> bool {
+        !matches!(self.access, Access::Query)
+    }
+
+    pub(crate) fn changes_existing(&self) -> bool {
+        matches!(self.access, Access::Modify)
+    }
+
+    // MCP 操作名稱由已授權的工具決定，禁止 request 覆寫操作或指定任意子命令。
+    pub(crate) fn execute(self, raw: &str) -> Result<Value> {
+        let (name, command_name) = (self.name, self.command);
+        let importing = matches!(name, "calendar_import_preview" | "calendar_import");
+        let limit = if importing { ics_import::REQUEST_LIMIT } else { 4096 };
+        ensure!(raw.len() <= limit, "參數過長");
+        let mut request: Value = serde_json::from_str(raw)?;
+        let fields = request.as_object_mut().context("參數必須是物件")?;
+        ensure!(!fields.contains_key("op"), "不接受自訂操作");
+        fields.insert("op".into(), json!(name));
+        let payload = serde_json::to_vec(&request)?;
+        ensure!(payload.len() <= limit, "要求過長");
+        // 系統服務以桌面帳號存取，避免讀寫 root 的家目錄。
+        #[cfg(target_os = "linux")]
+        if unsafe { libc::geteuid() } == 0 {
+            let (mut command, _) = crate::desktop_account::command()?;
+            // 切換到桌面帳號時原環境會清空。到期判斷沿用服務的本地日曆。
+            if let Some(zone) = std::env::var_os("TZ") {
+                command.env("TZ", zone);
+            }
+            command.arg(command_name);
+            let (status, output) = crate::process::bounded_output(
+                &mut command, &payload, None, if importing { 128 * 1024 } else { 32 * 1024 },
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(5)),
+            )?;
+            ensure!(status.success(), "操作未完成，請核對參數並重新查詢");
+            return Ok(serde_json::from_slice(&output)?);
+        }
+        let dir = data_dir()?;
+        match command_name {
+            "--contacts" => contacts::execute(&dir, &request),
+            "--daybook" => daybook::execute(&dir, &request),
+            "--habits" => habits::execute(&dir, &request),
+            "--lending" => lending::execute(&dir, &request),
+            "--inventory" => inventory::execute(&dir, &request),
+            "--tasks" => tasks::execute(&dir, &request),
+            "--calendar" => calendar(&dir, &request),
+            _ => bail!("未知的個人資料操作"),
+        }
+    }
+}
+
+pub fn run_daybook() -> Result<()> {
+    let result = daybook::execute(&data_dir()?, &read_request()?)?;
+    serde_json::to_writer(io::stdout().lock(), &result)?;
+    Ok(())
+}
+
+pub fn run_habits() -> Result<()> {
+    let result = habits::execute(&data_dir()?, &read_request()?)?;
+    serde_json::to_writer(io::stdout().lock(), &result)?;
+    Ok(())
+}
+
+pub fn run_lending() -> Result<()> {
+    let result = lending::execute(&data_dir()?, &read_request()?)?;
+    serde_json::to_writer(io::stdout().lock(), &result)?;
+    Ok(())
+}
+
+pub fn run_inventory() -> Result<()> {
+    let result = inventory::execute(&data_dir()?, &read_request()?)?;
+    serde_json::to_writer(io::stdout().lock(), &result)?;
+    Ok(())
+}
+
+pub fn run_tasks() -> Result<()> {
+    let result = tasks::execute(&data_dir()?, &read_request()?)?;
+    serde_json::to_writer(io::stdout().lock(), &result)?;
+    Ok(())
+}
+
+pub fn run_contacts() -> Result<()> {
+    let request = read_request()?;
+    let result = contacts::execute(&data_dir()?, &request)?;
+    serde_json::to_writer(io::stdout().lock(), &result)?;
+    Ok(())
+}
+
 fn read_request() -> Result<Value> {
+    read_limited(4096).map(|(value, _)| value)
+}
+
+fn read_limited(limit: usize) -> Result<(Value, usize)> {
     let mut input = Vec::new();
-    io::stdin().take(4097).read_to_end(&mut input)?;
-    ensure!(input.len() <= 4096, "要求過長");
-    Ok(serde_json::from_slice(&input)?)
+    io::stdin().take(limit as u64 + 1).read_to_end(&mut input)?;
+    ensure!(input.len() <= limit, "要求過長");
+    Ok((serde_json::from_slice(&input)?, input.len()))
 }
 
 pub fn export_ics(path: Option<&Path>) -> Result<()> {
     icalendar::output(read_request()?, path)
 }
 
+pub fn import_ics(mode: &str, path: &Path) -> Result<()> {
+    let source = ics_import::read_file(path)?;
+    let result = if mode == "read" {
+        json!({"icalendar":source})
+    } else {
+        let name = match mode {
+            "preview" => "calendar_import_preview",
+            "apply" => "calendar_import",
+            _ => bail!("請指定 preview 或 apply"),
+        };
+        let mut options = read_request()?;
+        let fields = options.as_object_mut().context("請提供 JSON 物件")?;
+        ensure!(!fields.contains_key("icalendar"), "已指定日曆檔");
+        fields.insert("icalendar".into(), json!(source));
+        tool(name, &options.to_string())?
+    };
+    serde_json::to_writer(io::stdout().lock(), &result)?;
+    Ok(())
+}
+
 pub fn run(is_weather: bool) -> Result<()> {
-    let request = read_request()?;
+    let request = if is_weather {
+        read_request()?
+    } else {
+        let (request, length) = read_limited(ics_import::REQUEST_LIMIT)?;
+        if !matches!(request["op"].as_str(), Some("calendar_import_preview" | "calendar_import")) {
+            ensure!(length <= 4096, "要求過長");
+        }
+        request
+    };
     let dir = data_dir()?;
     let result = if is_weather {
         weather(&dir, &request)
@@ -365,7 +549,7 @@ fn widget_field(value: &str, max_bytes: usize) -> String {
         .collect()
 }
 
-pub fn widget_snapshot(date: &str, locale: &str, recent: &str) -> Result<()> {
+pub fn widget_snapshot(date: &str, locale: &str, recent: &str, include_tasks: bool) -> Result<()> {
     let dir = data_dir()?;
     let date = NaiveDate::parse_from_str(date, "%Y-%m-%d")?.to_string();
     let today = chrono::Local::now();
@@ -375,6 +559,9 @@ pub fn widget_snapshot(date: &str, locale: &str, recent: &str) -> Result<()> {
     events.sort_by(|a, b| a.date.cmp(&b.date).then(a.time.cmp(&b.time)));
     let mut output = io::stdout().lock();
     writeln!(output, "recent\t{}", widget_field(recent, 220))?;
+    if include_tasks && let Ok(Some((count, title))) = tasks::due_summary(&dir, &today_date) {
+        writeln!(output, "tasks\t{count}  {}", widget_field(&title, 160))?;
+    }
     if let Some(event) = events
         .iter()
         .find(|event| event.date == today_date && (event.time.is_empty() || event.time >= now))

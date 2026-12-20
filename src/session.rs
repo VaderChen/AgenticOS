@@ -50,6 +50,8 @@ pub(crate) mod conversation_search;
 mod reply_status;
 mod reply_history;
 mod reply_follow;
+mod reply_file;
+pub use reply_file::ReplyFile;
 pub(crate) mod notifications;
 pub use conversation_export::cli as export_conversation_cli;
 pub use conversation_export::context_cli as conversation_context_cli;
@@ -60,7 +62,7 @@ pub use conversation_search::valid_id as valid_conversation_id;
 pub use conversation_search::message_reference as conversation_message_reference;
 pub use reply_status::cli as reply_status_cli;
 pub use reply_history::cli as reply_history_cli;
-pub use reply_follow::{accepted as follow_accepted_reply, cli as reply_follow_cli};
+pub use reply_follow::{ReplySchema, accepted_with_output as follow_reply_output, accepted as follow_accepted_reply, accepted_with_schema as follow_structured_reply, cli as reply_follow_cli};
 #[cfg(target_os = "linux")]
 pub use crate::store::followups::list_cli as reply_followup_list_cli;
 pub use tool_log::cli as tool_log_cli;
@@ -674,6 +676,11 @@ impl Session {
             let mut page = format!("branch-page\t{}\t{}\t{}",t.id,self.conversation_revision,u8::from(t.origin.is_some()));
             for index in &self.conversation_messages { write!(page, "\t{index}")?; }
             self.wire.send(CONVERSATION_EDIT, &page)?;
+            let mut times = format!("time-page\t{}\t{}", t.id, self.conversation_revision);
+            for &index in &self.conversation_messages {
+                write!(times, "\t{}", t.message_time_ms(index).unwrap_or_default())?;
+            }
+            self.wire.send(CONVERSATION_EDIT, &times)?;
             let traced: String = self.conversation_messages.iter()
                 .map(|index| if t.question_runs(*index).is_some() { '1' } else { '0' })
                 .collect();
@@ -791,6 +798,11 @@ impl Session {
         }
         Ok(())
     }
+    fn publish_harness_mode(&mut self) -> Result<()> {
+        let mode = if crate::provider::free_hand() { "free-hand" } else { "standard" };
+        self.wire.send(CONVERSATION_EDIT, &format!("desktop-harness\t{mode}"))
+    }
+
     fn publish_chat_model(&mut self) -> Result<()> {
         self.wire.send(b'm', &self.provider_model)?;
         let mut levels = String::from("desktop-efforts");
@@ -804,6 +816,7 @@ impl Session {
         }
         self.wire.send(CONVERSATION_EDIT, &levels)?;
         if self.native_provider {
+            self.publish_harness_mode()?;
             let kind = self.provider_kind.map(|k| k.id()).unwrap_or("");
             self.wire.send(CONVERSATION_EDIT, &format!("desktop-provider\t{kind}"))?;
         }
@@ -1012,8 +1025,9 @@ impl Session {
         }
         self.sync_dock()
     }
-    fn render(&mut self, id: &str) -> Result<()> {
+    fn render(&mut self, requested: &str) -> Result<()> {
         let d = &self.store.desktop;
+        let id = crate::daily::resolve(d, requested)?;
         let p = d
             .apps
             .get(id)
@@ -1058,11 +1072,21 @@ impl Session {
                 self.wire.send(crate::wire::APP_DOCUMENT, "board-record")?;
             }
         }
-        if crate::agent::local_tools::APPS.contains(&id)
-            && p.installed && p.native.is_none() && p.rendered_view.is_none()
-            && crate::agent::local_tools::manifest(id)? == p.manifest
-        {
-            let role = match id { "utilities.archive" => "archive", "development.uart" => "uart", crate::regex_lab::ID => "regex", crate::rea::ID => "rea", _ => "copy-only" };
+        // 額外的剪貼簿介面只交給已安裝、未替換內容的內建工具。
+        let mut copy_only = false;
+        let trusted_tool = if p.native.is_some() || p.rendered_view.is_some() {
+            false
+        } else {
+            match id {
+                crate::codec::ID => crate::codec::manifest()? == p.manifest,
+                crate::json_tools::ID => crate::json_tools::manifest()? == p.manifest,
+                _ => crate::agent::local_tools::APPS.contains(&id)
+                    && crate::agent::local_tools::manifest(id)? == p.manifest,
+            }
+        };
+        if trusted_tool {
+            let role = match id { "utilities.archive" => "archive", "development.uart" => "uart", crate::regex_lab::ID => "regex", crate::rea::ID => "rea", crate::frame_report::ID => "frame-report", crate::agent::local_tools::WORKFLOWS_APP => "agent-workflows", _ if crate::reports::analysis_view(id) => "analysis", crate::log_viewer::ID => "log-viewer", _ => "copy-only" };
+            copy_only = role == "copy-only";
             self.wire.send(crate::wire::APP_DOCUMENT, role)?;
         }
         if crate::table_tools::trusted(p) {
@@ -1075,6 +1099,13 @@ impl Session {
         if trusted_workbench {
             self.wire.send(crate::wire::APP_DOCUMENT,
                 match id { crate::workbench_apps::PAINT => "paint", crate::workbench_apps::CALENDAR => "calendar",
+                    crate::workbench_apps::CONTACTS => "contacts",
+                    crate::workbench_apps::DAYBOOK => "daybook",
+                    crate::workbench_apps::MATTER => "matter",
+                    crate::workbench_apps::HABITS => "habits",
+                    crate::workbench_apps::LENDING => "lending",
+                    crate::workbench_apps::INVENTORY => "inventory",
+                    crate::workbench_apps::TASKS => "tasks",
                     crate::workbench_apps::WEATHER => "weather",
                     crate::workbench_apps::SPREADSHEET => "spreadsheet",
                     crate::workbench_apps::OFFICE => "office",
@@ -1087,14 +1118,29 @@ impl Session {
             match view {
                 apps::AppView::Web { html, script } => {
                     let assembled;
-                    let page = if trusted_workbench && matches!(id, crate::workbench_apps::OFFICE | crate::workbench_apps::PRESENTATIONS) {
+                    let page = if trusted_tool && id == crate::tool_profile::ID && self.native_provider
+                        && self.temporary.is_none() && let Some(snapshot) = tool_log::profile_snapshot(&self.store.desktop) {
+                        assembled = html.replacen("<!--profile-->", &snapshot, 1);
+                        ensure!(assembled.len() <= apps::MANIFEST_LIMIT, "invalid_webview");
+                        &assembled
+                    } else if trusted_tool && requested != id {
+                        // resolve 只接受內建選單的固定識別碼。
+                        assembled = html.replacen("id=\"tool\"", &format!("id=\"tool\" data-initial=\"{requested}\""), 1);
+                        &assembled
+                    } else if trusted_workbench && matches!(id, crate::workbench_apps::OFFICE | crate::workbench_apps::PRESENTATIONS) {
                         assembled = crate::workbench_apps::office_page(html);
                         ensure!(assembled.len() <= apps::MANIFEST_LIMIT, "invalid_webview");
                         &assembled
                     } else {
                         html
                     };
-                    self.wire.send(b'h', script)?;
+                    if self.native_provider && copy_only && script.contains("navigator.clipboard") {
+                        let adapted = [include_str!("session/copy-only.js"), script.as_str()].concat();
+                        ensure!(adapted.len() <= apps::WEB_SCRIPT_LIMIT, "invalid_webview");
+                        self.wire.send(b'h', &adapted)?;
+                    } else {
+                        self.wire.send(b'h', script)?;
+                    }
                     self.wire.send(b'b', page)?;
                 }
                 apps::AppView::Vulkan { vertices } => {
@@ -1240,6 +1286,9 @@ impl Session {
                 None => format!("usage-v1\t{}\t-", p.id),
             };
             self.wire.send(PLAN_BUDGET, &usage)?;
+            if let Some(frame) = p.model_usage.as_ref().and_then(|u| u.output_frame("output-v1", &p.id)) {
+                self.wire.send(PLAN_BUDGET, &frame)?;
+            }
             Self::plan_origin_frame(&mut self.wire, p)?;
             if crate::plans::comparison::Comparison::new(all, p).is_ok() {
                 self.wire.send(PLAN_COMPARE, &format!("a\t{}", p.id))?;
@@ -1450,7 +1499,8 @@ impl Session {
             let result = (|| -> Result<serde_json::Value> {
                 let request: crate::agent::local_tools::Request = serde_json::from_str(id)?;
                 if let Some(app) = request.open_id()? {
-                    ensure!(self.store.desktop.apps.get(app).is_some_and(|p| p.installed), "not_installed");
+                    let target = crate::daily::resolve(&self.store.desktop, app)?;
+                    ensure!(self.store.desktop.apps.get(target).is_some_and(|p| p.installed), "not_installed");
                     self.render(app)?;
                     return Ok(serde_json::json!({"id":app,"view_sent":true}));
                 }
@@ -1478,6 +1528,16 @@ impl Session {
             };
             return reply(&mut self.wire, if result.is_ok() { "s" } else { "e" });
         }
+        // 只有明確的外層命令能要求原生格式。提問可能包含定位字元或任意 JSON。
+        let (action, detail, schema) = if action == "start-schema-reply" {
+            let Some((raw, rest)) = detail.and_then(|d| d.split_once('\t')) else {
+                return reply(&mut self.wire, "i");
+            };
+            let Some((kind @ ("start-reply" | "start-new-reply" | "start-fork-reply" | "start-effort-reply"), text))
+                = rest.split_once('\t') else { return reply(&mut self.wire, "i"); };
+            let Ok(schema) = ReplySchema::from_native(raw) else { return reply(&mut self.wire, "i"); };
+            (kind, Some(text), Some(schema))
+        } else { (action, detail, None) };
         let (action, detail, effort) = if action == "start-effort-reply" {
             let Some((kind, rest)) = detail.and_then(|d| d.split_once('\t')) else {
                 return reply(&mut self.wire, "i");
@@ -1503,11 +1563,12 @@ impl Session {
             let Some(prompt) = prompt.filter(|text| crate::wire::valid_reply_instruction(text)) else {
                 return reply(&mut self.wire, "i");
             };
-            let pending = match self.prepare_desktop_reply(id, prompt, action != "start-reply", fork) {
+            let pending = match self.prepare_desktop_reply(id, prompt, action != "start-reply", fork, schema.is_some()) {
                 Ok(pending) => pending,
                 Err(error) => return reply(&mut self.wire, match status_code(&error) {
                     "reply_thread_changed" => "t",
                     "reply_fork_message" => "m",
+                    "reply_schema_unsupported" => "unsupported-schema",
                     "reply_busy" => "b",
                     "needs_login" => "l",
                     _ => "e",
@@ -1517,7 +1578,7 @@ impl Session {
             let (thread, run) = pending.identity();
             reply(&mut self.wire, &format!("s\t{thread}\t{run}"))?;
             if let Some((_, model)) = &mut self.provider { model.set_effort(effort); }
-            let result = self.run_desktop_reply(pending);
+            let result = self.run_desktop_reply(pending, schema.as_ref());
             if let Some((_, model)) = &mut self.provider { model.set_effort(None); }
             return result;
         }
@@ -1545,7 +1606,7 @@ impl Session {
             // 待回覆提問已同步。先回傳新嘗試的識別碼，再開始模型串流。
             reply(&mut self.wire, &format!("s\t{id}\t{run}\t{}", pending.run))?;
             self.wire.send(b'&', &char::from(REPLY_RESUME).to_string())?;
-            return self.run_desktop_reply(pending);
+            return self.run_desktop_reply(pending, None);
         }
         if matches!(action, "park-reply" | "restore-reply") {
             let Some(run) = detail else { return reply(&mut self.wire, "e") };
@@ -2334,7 +2395,7 @@ impl Session {
         }
         let thread = self.store.desktop.active()?.id.clone();
         let pending = self.journal_prompt(thread, q)?;
-        self.reply(pending, true)
+        self.reply(pending, true, None)
     }
 
     fn journal_prompt(&mut self, thread: String, prompt: &str) -> Result<PendingReply> {
@@ -2349,10 +2410,17 @@ impl Session {
 
     #[cfg(any(target_os = "linux", test))]
     fn prepare_desktop_reply(
-        &mut self, thread: &str, prompt: &str, new: bool, fork: Option<(&str, usize)>,
+        &mut self, thread: &str, prompt: &str, new: bool, fork: Option<(&str, usize)>, native_schema: bool,
     ) -> Result<PendingReply> {
         ensure!(self.record_until.is_none(), fault("reply_busy"));
         self.refresh_provider()?;
+        if native_schema {
+            self.require_reply_provider()?;
+            ensure!(self.provider.as_ref().is_none_or(|(_, model)| model.supports_output_schema())
+                && PlanCommand::parse(prompt).is_none(), fault("reply_schema_unsupported"));
+            #[cfg(target_os = "linux")]
+            ensure!(!images::matches(prompt), fault("reply_schema_unsupported"));
+        }
         if new {
             ensure!(thread.len() == 22 && thread.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')),
                 fault("reply_thread_changed"));
@@ -2387,8 +2455,8 @@ impl Session {
     }
 
     #[cfg(any(target_os = "linux", test))]
-    fn run_desktop_reply(&mut self, pending: PendingReply) -> Result<()> {
-        let result = self.reply(pending, false);
+    fn run_desktop_reply(&mut self, pending: PendingReply, schema: Option<&ReplySchema>) -> Result<()> {
+        let result = self.reply(pending, false, schema);
         self.sync_dock()?;
         if !self.api.stop.load(Ordering::Acquire) {
             self.report_operation(&result, true, "ready")?;
@@ -2443,7 +2511,7 @@ impl Session {
             Ok(Some(Some(pending))) => {
                 self.wire.send(b'&', "Q")?;
                 self.publish_followups(false)?;
-                self.run_desktop_reply(pending)
+                self.run_desktop_reply(pending, None)
             }
             Ok(_) => self.publish_followups(true),
             Err(error) => {
@@ -2500,7 +2568,7 @@ impl Session {
             return self.publish_reply_resume();
         };
         match self.prepare_reply_resume(thread, run, false) {
-            Ok(pending) => self.reply(pending, false),
+            Ok(pending) => self.reply(pending, false, None),
             Err(error) if matches!(status_code(&error), "reply_thread_changed" | "reply_resume_stale" | "reply_busy") => {
                 self.publish_reply_resume()
             }
@@ -2514,7 +2582,7 @@ impl Session {
         let run = uuid::Uuid::parse_str(run).context("執行識別碼無效")?;
         self.store.set_reply_parked(thread, &run.to_string(), parked)
     }
-    fn reply(&mut self, mut pending: PendingReply, clear_draft: bool) -> Result<()> {
+    fn reply(&mut self, mut pending: PendingReply, clear_draft: bool, schema: Option<&ReplySchema>) -> Result<()> {
         let notices_before = self.store.desktop.notifications.last_id();
         let resumed = pending.is_resume();
         if self.conversation_bounds.is_some_and(|bounds| bounds.newer) {
@@ -2528,7 +2596,7 @@ impl Session {
         let plans_before = self.store.desktop.plans.len();
         let (answer, usage, elapsed) = loop {
             let started = Instant::now();
-            let (answer, instruction, usage) = self.answer(&pending.question, None, Some(&pending), clear_draft);
+            let (answer, instruction, usage) = self.answer(&pending.question, None, Some(&pending), clear_draft, schema);
             let elapsed = started.elapsed();
             let Some(instruction) = instruction else { break (answer, usage, elapsed); };
             self.wire.send(b'E', "")?;
@@ -2560,6 +2628,8 @@ impl Session {
         let disconnected = answer.as_ref().err().and_then(|error| error.downcast_ref::<io::Error>())
             .is_some_and(|error| matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::NotConnected));
         let failed = answer.is_err() && !self.api.stop.load(Ordering::Acquire);
+        #[cfg(target_os = "linux")]
+        let clear_draft = clear_draft && !(answer.is_err() && images::matches(&pending.question.content));
         let preserve = recovered_tools.is_ok() && (waiting.as_ref().is_ok_and(|&found| found) ||
             (failed && (!clear_draft || self.wire.reply_instructions_enabled() ||
                 self.store.desktop.observations.iter().rev()
@@ -2619,6 +2689,7 @@ impl Session {
         until: Option<Instant>,
         pending: Option<&PendingReply>,
         clear_draft: bool,
+        schema: Option<&ReplySchema>,
     ) -> (Result<String>, Option<ReplyInstruction>, Option<ReplyUsage>) {
         let saved = pending.map(PendingReply::identity);
         let stop = match self.wire.begin_answer(until.is_some(), saved) {
@@ -2627,7 +2698,12 @@ impl Session {
         };
         let mut usage = None;
         let result = (|| {
-            if let Some(pending) = pending {
+            #[cfg(target_os = "linux")]
+            let image_request = until.is_none() && images::matches(&question.content);
+            #[cfg(not(target_os = "linux"))]
+            let image_request = false;
+            // 生圖不接受中途指令，完成後再清空提示與附件。
+            if let Some(pending) = pending && !image_request {
                 self.wire.offer_reply_instruction(clear_draft && !pending.is_resume())?;
             }
             if stop.load(Ordering::Acquire) {
@@ -2641,10 +2717,13 @@ impl Session {
                 return command.reply(&desktop.plans, thread, &desktop.language);
             }
             #[cfg(target_os = "linux")]
-            if pending.is_some() && until.is_none() && images::matches(&question.content)
-                && let Some(answer) = images::answer(&question.content, &self.store.desktop.active()?.messages, self.store.followup_directory(), &stop, self.provider.as_ref().map(|(_, model)| model.as_ref()))
+            if pending.is_some() && image_request
+                && let Some(answer) = images::answer(&question.content, self.store.desktop.active()?, self.store.followup_directory(), &stop, self.provider.as_ref().map(|(_, model)| model.as_ref()))
             {
-                return answer.context(crate::Fault("chat_image_failed"));
+                return answer.map_err(|error| match status_code(&error) {
+                    "chat_source_access" | "chat_source_invalid" | "out_of_memory" => error,
+                    _ => error.context(crate::Fault("chat_image_failed")),
+                });
             }
             let mut account;
             let model: &mut dyn Model = if let Some((_, model)) = &mut self.provider {
@@ -2680,7 +2759,9 @@ impl Session {
             if let Some(pending) = pending {
                 model.set_summary_sink(Some(public_summary::sink(&pending.run)));
             }
+            model.set_output_schema(schema.map(ReplySchema::value));
             let result = agent.answer_message(model, question);
+            model.set_output_schema(None);
             #[cfg(target_os = "linux")]
             model.set_summary_sink(None);
             usage = agent.reply_usage();
@@ -2735,7 +2816,7 @@ impl Session {
         )?;
         self.wire.send(b'(', &question.content)?;
         self.wire.send(b'S', "working")?;
-        let (answer, _, _) = self.answer(&question, Some(until), None, false);
+        let (answer, _, _) = self.answer(&question, Some(until), None, false, None);
         if self.wire.clear_requested() {
             self.mic.silence();
             self.temporary = None;
@@ -2933,6 +3014,9 @@ impl Session {
                     self.wire.send(PLAN_EVIDENCE, &page)?;
                 }
             }
+            b'H' if self.native_provider && v == "harness-reload" => {
+                self.publish_harness_mode()?;
+            }
             b'H' if self.native_provider && v == "provider-reload" => {
                 self.load_linux_provider()?;
                 self.publish_chat_model()?;
@@ -3028,6 +3112,8 @@ impl Session {
                 let mut total = None;
                 let mut recalled = None;
                 let mut performance = None;
+                let mut latest_output = None;
+                let mut total_output = None;
                 if let Some((serial, draft)) = v.strip_prefix("v1\t").and_then(|v| v.split_once('\t'))
                     && let Ok(serial) = serial.parse::<u32>()
                     && serial != 0
@@ -3044,15 +3130,19 @@ impl Session {
                            context.dialogue_bytes, context.budget_bytes, u8::from(context.draft_included))?;
                     if let Some(usage) = &thread.last_reply_usage {
                         measured = Some(usage.frame("v1", serial));
+                        latest_output = usage.output_frame("output-v1", serial);
                         performance = usage.inference.as_ref().and_then(|sample| sample.frame(serial));
                     }
-                    total = thread.conversation_usage().map(|usage| usage.frame("total-v1", serial));
+                    if let Some(usage) = thread.conversation_usage() {
+                        total = Some(usage.frame("total-v1", serial));
+                        total_output = usage.output_frame("total-output-v1", serial);
+                    }
                     if context.recalled_history_messages > 0 {
                         recalled = Some(format!("recall-v1\t{serial}\t{}", context.recalled_history_messages));
                     }
                 }
                 self.wire.send(b'g', &report)?;
-                for frame in [measured, total, recalled, performance].into_iter().flatten() {
+                for frame in [measured, total, recalled, performance, latest_output, total_output].into_iter().flatten() {
                     self.wire.send(PROMPT_USAGE, &frame)?;
                 }
             }
@@ -3170,7 +3260,7 @@ impl Session {
                     self.wire.send(b'b', &html)?;
                 }
             }
-            crate::wire::APP_DOCUMENT if matches!(v.as_str(), "open" | "archive-open" | "paint-open" | "table-open" | "spreadsheet-open" | "office-open" | "slides-open" | "office-home") => {
+            crate::wire::APP_DOCUMENT if matches!(v.as_str(), "open" | "archive-open" | "paint-open" | "table-open" | "spreadsheet-open" | "office-open" | "slides-open" | "office-home" | "daily-calendar" | "daily-tasks" | "daily-habits" | "daily-lending" | "daily-inventory") => {
                 let (id, trusted): (&str, fn(&apps::Package) -> bool) = match v.as_str() {
                     "archive-open" => ("utilities.archive", |p| p.installed && p.native.is_none()
                         && p.rendered_view.is_none() && crate::agent::local_tools::manifest("utilities.archive")
@@ -3180,6 +3270,11 @@ impl Session {
                     "spreadsheet-open" => (crate::workbench_apps::SPREADSHEET, crate::workbench_apps::trusted),
                     "office-open" => (crate::workbench_apps::OFFICE, crate::workbench_apps::trusted),
                     "slides-open" => (crate::workbench_apps::PRESENTATIONS, crate::workbench_apps::trusted),
+                    "daily-calendar" => (crate::workbench_apps::CALENDAR, crate::workbench_apps::trusted),
+                    "daily-tasks" => (crate::workbench_apps::TASKS, crate::workbench_apps::trusted),
+                    "daily-habits" => (crate::workbench_apps::HABITS, crate::workbench_apps::trusted),
+                    "daily-lending" => (crate::workbench_apps::LENDING, crate::workbench_apps::trusted),
+                    "daily-inventory" => (crate::workbench_apps::INVENTORY, crate::workbench_apps::trusted),
                     "office-home" => (crate::workbench_apps::OFFICE_SUITE, crate::workbench_apps::trusted),
                     _ => (crate::document_editor::ID, crate::document_editor::trusted),
                 };

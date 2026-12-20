@@ -1,6 +1,8 @@
 //! 格線、CLI 與 Agent 共用的矩形貼上。先驗證整批，再交給一般儲存格編輯流程。
 use super::*;
 use ironcalc::base::expressions::types::CellReferenceIndex;
+#[path = "spreadsheet_special.rs"]
+mod special;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +20,9 @@ pub(super) struct Paste {
     sheet: u32,
     row: i32,
     column: i32,
+    bottom: Option<i32>,
+    right: Option<i32>,
+    operation: Option<special::Operation>,
     tsv: String,
     origin: Option<Origin>,
     #[serde(default)]
@@ -847,14 +852,24 @@ fn prepare_paste(workbook: &mut Workbook, paste: Paste) -> Result<Block> {
     ensure!(destination.state == ironcalc::base::types::SheetState::Visible, "請指定可見工作表");
     let mut edits = paste.parse()?;
     let last = edits.last().unwrap();
-    let (bottom, right) = (last.row, last.column);
+    let (height, width) = (last.row - paste.row + 1, last.column - paste.column + 1);
+    let (bottom, right) = match (paste.bottom, paste.right) {
+        (None, None) => (last.row, last.column),
+        (Some(bottom), Some(right)) => (bottom, right),
+        _ => bail!("重複貼上須同時指定末列及末欄"),
+    };
+    ensure!(coordinate(bottom, right) && bottom >= paste.row && right >= paste.column,
+        "選擇性貼上範圍無效");
+    let (rows, columns) = (bottom - paste.row + 1, right - paste.column + 1);
+    ensure!(i64::from(rows) * i64::from(columns) <= 2048, "一次最多可貼上 2048 格");
+    ensure!(rows % height == 0 && columns % width == 0, "選取範圍的長寬須為貼上資料的整數倍");
     if paste.values_only {
         ensure!(paste.origin.is_none(), "外部純值貼上不能指定公式來源");
         for edit in &mut edits {
             external_value(&mut edit.input)?;
         }
     } else if let Some(origin) = &paste.origin {
-        let (dr, dc) = paste.offsets(bottom - paste.row, right - paste.column);
+        let (dr, dc) = paste.offsets(height - 1, width - 1);
         ensure!(
             coordinate(origin.row, origin.column)
                 && coordinate(origin.row + dr, origin.column + dc),
@@ -874,12 +889,36 @@ fn prepare_paste(workbook: &mut Workbook, paste: Paste) -> Result<Block> {
             edit.input.insert(0, '\'');
             previous = Some(index);
         }
-        // 依複製時的快照解析，來源與目的地重疊也不會讀到正在覆寫的資料。
+    }
+    // 先還原文字型別再平鋪。只展開一次，來源和目的地重疊時仍使用複製當下的快照。
+    let count = edits.len();
+    let copies = (rows / height * (columns / width)) as usize;
+    if copies > 1 {
+        let bytes: usize = edits.iter().map(|edit| edit.input.len()).sum();
+        ensure!(bytes * copies <= REQUEST_LIMIT, "重複貼上超出復原上限");
+        edits.reserve_exact((copies - 1) * count);
+        for tile in 1..copies as i32 {
+            let dy = tile / (columns / width) * height;
+            let dx = tile % (columns / width) * width;
+            for i in 0..count {
+                let source = &edits[i];
+                edits.push(Edit {
+                    sheet: paste.sheet,
+                    row: source.row + dy,
+                    column: source.column + dx,
+                    input: source.input.clone(),
+                    rich_runs: None,
+                });
+            }
+        }
+    }
+    if let Some(origin) = &paste.origin {
         for edit in &mut edits {
             if !edit.input.starts_with('=') {
                 continue;
             }
-            let (dr, dc) = paste.offsets(edit.row - paste.row, edit.column - paste.column);
+            ensure!(paste.operation.is_none(), "運算貼上請提供公式的數值快照");
+            let (dr, dc) = paste.offsets((edit.row - paste.row) % height, (edit.column - paste.column) % width);
             let from = CellReferenceIndex {
                 sheet: origin.sheet,
                 row: origin.row + dr,
@@ -918,6 +957,7 @@ pub(super) fn apply_block(
     request: &mut Request,
     originals: &mut OriginalInputs,
 ) -> Result<Option<Value>> {
+    let operation = request.paste.as_ref().and_then(|paste| paste.operation);
     let Block {
         sheet,
         row,
@@ -935,8 +975,12 @@ pub(super) fn apply_block(
     let mut previous = Vec::new();
     let mut bytes = 0;
     let mut changed = Vec::new();
-    for edit in edits {
+    for mut edit in edits {
         let before = transfer_input(workbook, edit.sheet, edit.row, edit.column)?.0;
+        if let Some(op) = operation {
+            edit.input = op.apply(workbook, &edit, &before)
+                .with_context(|| format!("第 {} 列第 {} 欄", edit.row, edit.column))?;
+        }
         if before == edit.input {
             continue;
         }
@@ -981,6 +1025,9 @@ mod tests {
             sheet: 0,
             row: 28,
             column: 12,
+            bottom: None,
+            right: None,
+            operation: None,
             tsv: tsv.into(),
             values_only: false,
             transpose: false,
@@ -1030,6 +1077,9 @@ mod tests {
                 sheet: 0,
                 row: ROW_LIMIT,
                 column: COLUMN_LIMIT,
+                bottom: None,
+                right: None,
+                operation: None,
                 tsv: "1\t2".into(),
                 values_only: false,
                 transpose: false,

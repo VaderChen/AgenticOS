@@ -16,18 +16,23 @@ void send_frame(char type, const char *text) {
 #endif
     if (n > max)
         return;
-    hal.write_byte(0xa5);
-    hal.write_byte(0x5a);
-    hal.write_byte(type);
+    uint8_t header[9] = {0xa5, 0x5a, (uint8_t)type, 255, 255};
+    unsigned h = 5;
     if (n >= 0xffff) {
-        hal.write_byte(255);
-        hal.write_byte(255);
         for (unsigned shift = 0; shift < 32; shift += 8)
-            hal.write_byte((uint8_t)(n >> shift));
+            header[h++] = (uint8_t)(n >> shift);
     } else {
-        hal.write_byte(n & 255);
-        hal.write_byte(n >> 8);
+        header[3] = n & 255;
+        header[4] = n >> 8;
     }
+#ifdef AGENTICOS_LINUX
+    if (hal.write_frame) {
+        hal.write_frame(header,h,text,(unsigned)n);
+        return;
+    }
+#endif
+    for (unsigned i = 0; i < h; i++)
+        hal.write_byte(header[i]);
     for (size_t i = 0; i < n; i++)
         hal.write_byte(text[i]);
 }

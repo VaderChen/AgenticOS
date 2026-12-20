@@ -29,14 +29,15 @@ def capture():
             if packet[0] != ord("F"):
                 continue
             encoders.add(packet[3])
-            if not legacy and packet[1] and count in (5,6):
-                host.stdin.write(struct.pack("<cBHHH", b"N", 0, width, height, 0))
+            caps = 0x8000 if packet[6] == 2 else 0
+            if not legacy and packet[1] and packet[3]>=2 and not packet[2] and count in (5,6):
+                host.stdin.write(struct.pack("<cBHHH", b"N", 0, width, height, caps))
                 host.stdin.flush()
                 count+=1
                 continue
-            if not legacy and packet[1] and not packet[2] and count and count%10:
+            if not legacy and packet[1] and packet[3]>=2 and not packet[2] and count and count%10:
                 # 更新兩個不同位置，檢查解碼端仍收到完整視訊。
-                host.stdin.write(struct.pack("<cBHHH",b"D",2,width,height,0))
+                host.stdin.write(struct.pack("<cBHHH",b"D",2,width,height,caps))
                 for x,y in ((0,0),(width-32,height-32)):
                     host.stdin.write(struct.pack("<4H",x,y,32,32))
                     host.stdin.write(bytes([220,count%31,20])*1024)
@@ -44,7 +45,7 @@ def capture():
                 patches.append(count)
                 count+=1
                 continue
-            host.stdin.write(struct.pack("<cBHHH", b"F", 0, width, height, 0))
+            host.stdin.write(struct.pack("<cBHHH", b"F", 0, width, height, caps))
             host.stdin.write(bytes([220, count % 31, 20]) * (width * height))
             host.stdin.flush()
             count += 1

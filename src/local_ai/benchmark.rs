@@ -109,6 +109,11 @@ pub(crate) fn cli(options: &[String]) -> Result<()> {
     body.as_object_mut()
         .expect("測試請求為 JSON 物件")
         .extend(super::direct_answer_fields(&provider.model));
+    // 測速固定量測可見輸出，同步設定 Responses 與模型模板的推理開關。
+    if let Some(native) = super::profile(&provider.model).and_then(|p| p.efforts.get("none").cloned()) {
+        body["reasoning"] = json!({"effort":"none"});
+        body["chat_template_kwargs"]["reasoning_effort"] = json!(native);
+    }
     let mut samples = Vec::with_capacity(usize::from(count));
     for run in 1..=count {
         if !json_output {
@@ -119,6 +124,7 @@ pub(crate) fn cli(options: &[String]) -> Result<()> {
         samples.push(report);
     }
 
+    let summary = crate::inference_report::summarize(&samples)?;
     if json_output {
         serde_json::to_writer(
             io::stdout().lock(),
@@ -128,6 +134,7 @@ pub(crate) fn cli(options: &[String]) -> Result<()> {
                 "pid": runtime.0,
                 "start_ticks": runtime.1,
                 "samples": samples,
+                "summary": summary,
             }),
         )?;
         println!();
@@ -161,6 +168,20 @@ pub(crate) fn cli(options: &[String]) -> Result<()> {
                 integer("cached_tokens"),
             );
         }
+        println!("首段文字 P50 {} ms，P95 {} ms，整體生成速度 {:.1} token/s",
+                 summary["first_text_ms"]["p50"], summary["first_text_ms"]["p95"],
+                 summary["generation_tokens_per_second"].as_f64().unwrap_or_default());
     }
     Ok(())
+}
+
+// 僅執行自身的固定短文工作負載。服務帳號在子程序內讀取設定，通道只回傳量測。
+pub(crate) fn measure(runs: &str, stop: Option<&AtomicBool>, until: Option<Instant>) -> Result<Value> {
+    ensure!(matches!(runs, "1" | "2" | "3" | "4" | "5"), "請指定 1 至 5 次");
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.env_clear().args(["--local-ai-benchmark", "--runs", runs, "--json"]);
+    let (status, bytes) = crate::process::bounded_output(&mut command, &[], stop, 8192, until)?;
+    ensure!(status.success(), "量測失敗，請確認本地模型已就緒且支援計時");
+    let data: Value = serde_json::from_slice(&bytes)?;
+    Ok(json!({"samples":data["samples"], "summary":data["summary"], "workload":data["workload"]}))
 }

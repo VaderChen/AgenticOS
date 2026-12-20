@@ -41,7 +41,9 @@ static inline size_t web_theme_css(unsigned preset,char *css,size_t capacity) {
   int count = snprintf(css,capacity,":root{%s%s--aos-radius:%upx;--aos-rim-length:%upx;--aos-color-scheme:%s;}"
     ":where(:root){color-scheme:var(--aos-color-scheme);color:var(--aos-text);"
     "background-color:var(--aos-canvas);accent-color:var(--aos-accent);}"
-    "::selection{background-color:var(--aos-selection);color:var(--aos-text);}",
+    "::selection{background-color:var(--aos-selection);color:var(--aos-text);}"
+    /* 未支援動態對比色的引擎保留桌面配色表的前景色。 */
+    "@supports (color:contrast-color(blue)){:root{--aos-on-accent:contrast-color(var(--aos-accent));}}",
     colors[preset],timing,metrics[preset].radius,metrics[preset].accent,theme_is_dark((enum ThemePreset)preset) ? "dark" : "light");
   return count > 0 && (size_t)count < capacity ? (size_t)count : 0;
 }

@@ -4,6 +4,13 @@ use anyhow::Result;
 use serde_json::json;
 
 pub(crate) const PAINT: &str = "studio.paint";
+pub(crate) const DAYBOOK: &str = "office.daybook";
+pub(crate) const MATTER: &str = "utilities.matter";
+pub(crate) const HABITS: &str = "office.habits";
+pub(crate) const LENDING: &str = "office.lending";
+pub(crate) const INVENTORY: &str = "office.inventory";
+pub(crate) const TASKS: &str = "office.tasks";
+pub(crate) const CONTACTS: &str = "office.contacts";
 pub(crate) const CALENDAR: &str = "office.calendar";
 pub(crate) const WEATHER: &str = "utilities.weather";
 pub(crate) const MAIL: &str = "office.mail";
@@ -22,8 +29,50 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/paint/index.html"),
             include_str!("../apps/paint/paint.js"),
         ),
+        DAYBOOK => (
+            2, "productivity",
+            json!({"en":"Day Overview","zh-TW":"今日總覽","ja":"今日の予定","ko":"오늘의 일정"}),
+            include_str!("../apps/daybook/index.html"),
+            include_str!("../apps/daybook/app.js"),
+        ),
+        MATTER => (
+            1, "utilities",
+            json!({"en":"Matter Home","zh-TW":"智慧家庭","ja":"スマートホーム","ko":"스마트 홈"}),
+            include_str!("../apps/matter/index.html"),
+            include_str!("../apps/matter/app.js"),
+        ),
+        HABITS => (
+            1, "productivity",
+            json!({"en":"Habit Tracker","zh-TW":"習慣追蹤","ja":"習慣トラッカー","ko":"습관 추적"}),
+            include_str!("../apps/habits/index.html"),
+            include_str!("../apps/habits/app.js"),
+        ),
+        LENDING => (
+            1, "productivity",
+            json!({"en":"Item Lending","zh-TW":"物品借還","ja":"物品貸借","ko":"물품 대여"}),
+            include_str!("../apps/lending/index.html"),
+            include_str!("../apps/lending/app.js"),
+        ),
+        INVENTORY => (
+            1, "productivity",
+            json!({"en":"Inventory","zh-TW":"物品庫存","ja":"在庫管理","ko":"재고 관리"}),
+            include_str!("../apps/inventory/index.html"),
+            include_str!("../apps/inventory/app.js"),
+        ),
+        TASKS => (
+            1, "productivity",
+            json!({"en":"Tasks","zh-TW":"待辦事項","ja":"タスク","ko":"할 일"}),
+            include_str!("../apps/tasks/index.html"),
+            include_str!("../apps/tasks/app.js"),
+        ),
+        CONTACTS => (
+            1, "productivity",
+            json!({"en":"Contacts","zh-TW":"聯絡人","ja":"連絡先","ko":"연락처"}),
+            include_str!("../apps/contacts/index.html"),
+            include_str!("../apps/contacts/contacts.js"),
+        ),
         CALENDAR => (
-            8, "productivity",
+            9, "productivity",
             json!({"en":"Calendar","zh-TW":"日曆","ja":"カレンダー","ko":"달력"}),
             include_str!("../apps/calendar/index.html"),
             include_str!("../apps/calendar/calendar.js"),
@@ -42,14 +91,14 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/mail/mail.js"),
         ),
         SPATIAL_AUDIO => (
-            9,
+            10,
             "utilities",
             json!({"en":"Spatial Audio Lab","zh-TW":"3D 空間音訊與 HRTF 測試","ja":"空間オーディオテスト","ko":"공간 오디오 테스트"}),
             include_str!("../apps/spatial-audio/index.html"),
             include_str!("../apps/spatial-audio/app.bundle.js"),
         ),
         SPREADSHEET => (
-            47,
+            50,
             "productivity",
             json!({"en":"Agentic Office Sheets","zh-TW":"Agentic Office 試算表","ja":"Agentic Office 表計算","ko":"Agentic Office 스프레드시트"}),
             include_str!("../apps/spreadsheet/index.html"),
@@ -67,7 +116,7 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/office/office.bundle.js"),
         ),
         OFFICE_SUITE => (
-            3,
+            4,
             "productivity",
             json!({"en":"Agentic Office","zh-TW":"Agentic Office","ja":"Agentic Office","ko":"Agentic Office"}),
             include_str!("../apps/office-suite/index.html"),

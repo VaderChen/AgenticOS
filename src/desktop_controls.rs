@@ -2,6 +2,23 @@
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
+pub const CLIPBOARD_VIEWS: [&str; 3] = ["all", "pinned", "unpinned"];
+pub const CLIPBOARD_SEPARATORS: [(&str, &str); 6] = [
+    ("line", "\n"),
+    ("paragraph", "\n\n"),
+    ("tab", "\t"),
+    ("space", " "),
+    ("comma", ", "),
+    ("none", ""),
+];
+
+pub fn clipboard_separator(name: &str) -> Result<&'static str> {
+    CLIPBOARD_SEPARATORS
+        .iter()
+        .find_map(|&(id, text)| (id == name).then_some(text))
+        .context("請選擇 line、paragraph、tab、space、comma 或 none")
+}
+
 pub fn widget_ids() -> impl Iterator<Item = &'static str> {
     include_str!("../linux/theme-widgets.def")
         .lines()

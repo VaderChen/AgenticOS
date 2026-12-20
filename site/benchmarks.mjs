@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 
-async function readRows(file) {
-  const source = new URL('../docs/local-ai/2026-12-12/'+file, import.meta.url);
+async function readRows(file, date = '2026-12-12') {
+  const source = new URL('../docs/local-ai/'+date+'/'+file, import.meta.url);
   const [header, ...lines] = (await readFile(source, 'utf8')).trim().split(/\r?\n/);
   const keys = header.split(',');
   // 此版本測程輸出為無引號欄位。格式發生變化時中止建置，避免錯列。
@@ -11,7 +11,9 @@ async function readRows(file) {
     return Object.fromEntries(keys.map((key,i) => [key, fields[i]]));
   });
 }
-const [data,overview] = await Promise.all(['text.csv','matched-overview.csv'].map(readRows));
+const [data,overview,radeon] = await Promise.all([
+  readRows('text.csv'), readRows('matched-overview.csv'), readRows('radeon.csv','2026-12-18')
+]);
 const nv = 'Local_NVidia', amd = 'Local_AMD2-2';
 const qwen = 'Qwen4-35B-A3B', ink = 'Inkling-2-Mini';
 const platforms = [{site:nv,vendor:'nvidia',gpu:'NVIDIA GeForce RTX 4060 Ti'},{site:amd,vendor:'amd',gpu:'AMD Radeon 8060S'}];
@@ -61,45 +63,44 @@ function samples(gpu, model, mode, unit) {
 function resultsFor(card, metric) {
   if (metric==='prefill') return card.results;
   const {gpu,model,vendor} = card;
+  if (vendor==='amd') {
+    // 只配對本次顯存調整後的兩組數據，避免選到舊輪次的較高值。
+    const run = model===qwen ? 'vram48-qwen' : 'vram48-ink';
+    const [profile,engine] = model===qwen ? ['gfxvalue2','Vulkan · MTP 2 · V Q8'] :
+                                            ['ds2comboV','ROCm · DSpark 2 · K FP16 · V Q8'];
+    const [base,opt] = ['base',profile].map(variant=>{
+      const rows = radeon.filter(r=>r.平台==='amd' && r.設定===run+'-'+variant).sort((a,b)=>a.題號-b.題號);
+      if (rows.length!==5 || rows.some((r,i)=>+r.題號!==i+1 || r.基本檢查通過!=='True' || r.思考串流!=='是' ||
+          r.思考模式!==(model===qwen?'low':'medium') || r.結束原因!=='stop' ||
+          ![+r.生成token每秒,+r.整題秒數].every(v=>Number.isFinite(v) && v>0)))
+        throw Error('五題重測資料不完整 '+run+' '+variant);
+      return rows;
+    });
+    const keys = ['請求SHA256','模板SHA256','輸入token','模型檔','暖機提示SHA256','輸出上限'];
+    if (!opt.some(r=>+r.草稿token>0) || opt.some((r,i)=>keys.some(k=>!r[k] || r[k]!==base[i][k])))
+      throw Error('重測資料無法配對 '+run);
+    const median = values => values.sort((a,b)=>a-b)[2];
+    return [base,opt].map((rows,i)=>({
+      label:i?engine:'Vulkan', decode:median(rows.map(r=>+r.生成token每秒)), elapsed:median(rows.map(r=>+r.整題秒數)),
+      gain:median(rows.map((r,j)=>r.生成token每秒/base[j].生成token每秒-1))
+    }));
+  }
   const rows = samples(gpu,model.replaceAll('-',' '),model===qwen?'low':'medium','tokens/秒');
   const winner = rows.reduce((a,b)=>+b.實測值>+a.實測值?b:a);
-  const inkCache = () => {
-    const profile = winner.設定;
-    const precision = c => ({F:'FP16',A:'Q4_1',Q:'Q5_1',I:'IQ4_NL'}[c] ?? 'Q'+c);
-    const small = {q40:'Q4_0',q50:'Q5_0',q4k:'Q4_K_M',q6k:'Q6_K'}[profile.slice(3,6)];
-    const mix = /^ds[1-9](?:q40|q50|q4k|q6k|bs|ops)?(?:u\d+|pin|poll|nosdma|pinnosdma)?mix([458FAQI])([458FAQI])$/.exec(profile);
-    if (mix) {
-      const batch = profile.match(/u(\d+)/);
-      return (small?small+' · ':'')+'K '+precision(mix[1])+' · V '+precision(mix[2])+(batch?' · μBatch '+batch[1]:'');
-    }
-    const combo = /^ds[1-9](?:bs|u(\d+))?combo([KV]?)$/.exec(profile);
-    if (combo) {
-      const types = {K:'K Q8 · V FP16',V:'K FP16 · V Q8','':'Q8'};
-      return types[combo[2]]+(combo[1]?' · μBatch '+combo[1]:'');
-    }
-    return {ds2main8flashon:'Q8',ds2main4flashon:'Q4',ds2single:'FP16'}[profile];
-  };
   const strataKV = {q4_0:'Q4',q8_0:'Q8',fp16:'FP16'};
-  const cache = winner.輪次==='qfour'?'Q4':'Q8';
-  const vkKV = winner.設定.startsWith('gfx84')?' · K Q8 · V Q4':winner.設定.startsWith('gfx48')?' · K Q4 · V Q8':
-    winner.設定.includes('value')?' · V '+cache:winner.設定.includes('key')?' · K '+cache:
-    winner.設定.includes('both')?' · KV '+cache:'';
   const draft = /^int8d([2-8])$/.exec(winner.設定);
-  const engine = vendor==='nvidia'?'Strata'+(draft?' · INT8 · MTP '+draft[1]:strataKV[winner.設定]?' · '+strataKV[winner.設定]:''):
-    model===qwen?'Vulkan · MTP '+winner.設定.slice(-1)+vkKV:
-    'ROCm · DSpark '+winner.設定[2]+' · '+inkCache();
-  if (engine.includes('undefined')) throw Error('缺少快取設定 '+winner.設定);
+  const engine = 'Strata'+(draft?' · INT8 · MTP '+draft[1]:strataKV[winner.設定]?' · '+strataKV[winner.設定]:'');
   if (![+winner.基準整題秒數,+winner.實測整題秒數].every(v=>Number.isFinite(v) && v>0))
     throw Error('缺少同輪問答時間 '+winner.設定);
-  return [{label:vendor==='nvidia'?'CUDA':'Vulkan',decode:+winner.基準值,elapsed:+winner.基準整題秒數},
+  return [{label:'CUDA',decode:+winner.基準值,elapsed:+winner.基準整題秒數},
           {label:engine,decode:+winner.實測值,elapsed:+winner.實測整題秒數,gain:+winner.生成速度增益百分比/100}];
 }
 
 const words = {
-  'zh-Hant': ["本機 AI 效能", "回答速度", "閱讀速度", "原生 llama.cpp", "最佳化", "文件", "長答 · 67–71 tokens", "短問答 · 29 tokens · 容量 16K → 512K", "較原生", "測試方法與設定", "長條越長，AI 每秒處理的文字越多。回答包含思考，實際等待還取決於回答長度。", "每種模型都用相同的五道問題，比較原生與最快一輪的速度中位數。提升幅度先逐題比較，再取中位數。閱讀另用文件或短題測量，512K 指可用容量。", "五題 · 思考"],
-  en: ["Local AI performance", "Writing speed", "Reading speed", "Native llama.cpp", "Optimized", "Document", "Long answers · 67–71 tokens", "Short prompt · 29 tokens · 16K → 512K window", "vs native", "Methods and settings", "Longer bars mean more tokens per second. Writing includes reasoning. Longer answers can still take more time.", "Each model uses the same five questions. Bars show the native median and the fastest tested median. Gains use the median of per-question ratios. Reading uses separate prompts. 512K is window capacity.", "5 questions · Reasoning"],
-  ja: ["ローカル AI 性能", "回答速度", "読み取り速度", "標準 llama.cpp", "最適化", "文書", "長文回答 · 67–71 tokens", "短文 · 29 tokens · 容量 16K → 512K", "標準比", "測定方法と設定", "棒が長いほど毎秒の処理量が多くなります。回答には思考も含まれ、回答の長さで待ち時間が変わります。", "同じ5問で標準と最速の測定回の中央値を比較しました。向上率は各問の速度比の中央値です。読み取りは別の課題で測定し、512K は設定容量です。", "5問 · 思考"],
-  ko: ["로컬 AI 성능", "답변 속도", "읽기 속도", "기본 llama.cpp", "최적화", "문서", "긴 답변 · 67–71 tokens", "단문 · 29 tokens · 용량 16K → 512K", "기본 대비", "측정 방법 및 설정", "막대가 길수록 초당 더 많은 토큰을 처리합니다. 답변 속도에는 추론이 포함되며 답변 길이에 따라 대기 시간이 달라집니다.", "같은 다섯 문항으로 기본 설정과 가장 빠른 회차의 중앙값을 비교합니다. 향상률은 문항별 속도 비율의 중앙값입니다. 읽기는 별도로 측정하며 512K는 설정 용량입니다.", "5문항 · 추론"],
+  'zh-Hant': ["本機 AI 效能", "回答速度", "閱讀速度", "原生 llama.cpp", "最佳化", "文件", "長答 · 67–71 tokens", "短問答 · 29 tokens · 容量 16K → 512K", "較原生", "測試方法與設定", "長條越長，AI 每秒處理的文字越多。回答包含思考，實際等待還取決於回答長度。", "以相同五題比較原生與最佳化設定的速度中位數。Radeon 回答速度於 12 月 18 日以 48 GiB 顯存重測，其他項目沿用 12 月 10 至 13 日數據。提升幅度先逐題比較，再取中位數。閱讀另用文件或短題測量，512K 指可用容量。", "五題 · 思考"],
+  en: ["Local AI performance", "Writing speed", "Reading speed", "Native llama.cpp", "Optimized", "Document", "Long answers · 67–71 tokens", "Short prompt · 29 tokens · 16K → 512K window", "vs native", "Methods and settings", "Longer bars mean more tokens per second. Writing includes reasoning. Longer answers can still take more time.", "Each model uses the same five questions. Bars compare native and optimized medians. Radeon writing speed was retested on December 18 with 48 GiB of VRAM. Other results are from December 10–13. Gains use the median of per-question ratios. Reading uses separate prompts. 512K is window capacity.", "5 questions · Reasoning"],
+  ja: ["ローカル AI 性能", "回答速度", "読み取り速度", "標準 llama.cpp", "最適化", "文書", "長文回答 · 67–71 tokens", "短文 · 29 tokens · 容量 16K → 512K", "標準比", "測定方法と設定", "棒が長いほど毎秒の処理量が多くなります。回答には思考も含まれ、回答の長さで待ち時間が変わります。", "同じ5問で標準と最適化の中央値を比較しました。Radeonの回答速度は12月18日にVRAM 48 GiBで再測定し、他は12月10〜13日の結果を使用しました。向上率は各問の速度比の中央値です。読み取りは別の課題で測定し、512K は設定容量です。", "5問 · 思考"],
+  ko: ["로컬 AI 성능", "답변 속도", "읽기 속도", "기본 llama.cpp", "최적화", "문서", "긴 답변 · 67–71 tokens", "단문 · 29 tokens · 용량 16K → 512K", "기본 대비", "측정 방법 및 설정", "막대가 길수록 초당 더 많은 토큰을 처리합니다. 답변 속도에는 추론이 포함되며 답변 길이에 따라 대기 시간이 달라집니다.", "같은 다섯 문항으로 기본 설정과 최적화 설정의 중앙값을 비교합니다. Radeon 답변 속도는 12월 18일 VRAM 48 GiB로 다시 측정했습니다. 나머지는 12월 10~13일 결과입니다. 향상률은 문항별 속도 비율의 중앙값입니다. 읽기는 별도로 측정하며 512K는 설정 용량입니다.", "5문항 · 추론"],
 };
 
 const units = {
@@ -122,12 +123,12 @@ export function benchmarks(lang) {
   const grid = metric => cards.map(card=>{
     const {gpu,vendor,model,input,test} = card;
     const all = resultsFor(card,metric);
-    const results = [all[0],best(all,metric)];
+    const results = metric==='decode' ? all : [all[0],best(all,metric)];
     const task = metric==='decode'?questions+' · '+(model===qwen?'low':'medium'):{doc:doc+' · '+input.toLocaleString(lang)+' tokens',long,short}[test].replace('16K → 512K',results[0]===results[1]?'16K':'16K → 512K');
     const maximum = Math.max(...results.map(row=>row[metric]));
     const diff = i => percent.format(results[i].gain ?? (results[i][metric]/results[0][metric]-1));
     return `<article class="score" data-vendor="${vendor}">
-      <p class="device">${gpu}</p>
+      <p class="device">${gpu}${metric==='decode' && vendor==='amd'?' · 48 GiB VRAM':''}</p>
       <h3>${model.replaceAll('-',' ')}</h3><p class="task">${task}</p>
       <table aria-label="${gpu} · ${model} · ${metric==='decode'?decode:prefill} (${rate})"><tbody>
       ${results.map((row,i)=>`<tr><th scope="row">${stages[i]}</th>
@@ -139,7 +140,7 @@ export function benchmarks(lang) {
     </article>`;
   }).join('');
   return `<section id="benchmarks" aria-labelledby="performance">
-    <div class="section-head"><h2 id="performance">${title}</h2><span>2026.12.10 – 12.13 · ${rate}</span></div>
+    <div class="section-head"><h2 id="performance">${title}</h2><span>2026.12.10 – 12.18 · ${rate}</span></div>
     <p class="guide">${help}</p>
     <fieldset><legend>${title}</legend>
       <input type="radio" name="metric" id="decode" checked><label for="decode">${decode}</label>
@@ -152,7 +153,7 @@ export function benchmarks(lang) {
       <caption>${name}</caption><thead><tr><th>GPU / LLM</th>${stages.map(s=>`<th scope="col">${s}</th>`).join('')}</tr></thead>
       <tbody>${cards.map(c=>{
         const all = resultsFor(c,metric);
-        const winner = best(all,metric);
+        const winner = metric==='decode' ? all[1] : best(all,metric);
         const engine = metric==='decode'?'':(winner===all[2]?'Strata · ':'llama.cpp · ');
         return `<tr><th scope="row">${c.gpu} · ${c.model}</th><td>${all[0].label}</td><td>${engine}${winner.label}</td></tr>`;
       }).join('')}</tbody></table>`).join('')}

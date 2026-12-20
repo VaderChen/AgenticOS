@@ -1,4 +1,4 @@
-//! 先依列鍵與類別分組，再把各組的單一統計值放到對應欄位。
+//! 先依列鍵與類別分組，再把各組的統計值放到對應欄位。
 use super::{MAX_CELLS, Rows, grouped, indices};
 use anyhow::{Result, ensure};
 use std::collections::{HashMap, HashSet};
@@ -9,12 +9,13 @@ pub(super) fn expand(
     keys: &[usize],
     pivot: &[usize],
     metrics: &[(&str, usize)],
+    totals: bool,
 ) -> Result<Rows> {
     ensure!(
         !keys.is_empty() && pivot.len() == 1,
         "樞紐分析需要分組欄及一個樞紐欄"
     );
-    ensure!(metrics.len() <= 1, "樞紐分析最多指定一個統計欄");
+    let span = metrics.len().max(1);
     let field = indices(pivot, width)?[0];
     ensure!(!keys.contains(&field), "樞紐欄不可同時作為分組欄");
     let mut axes = keys.to_vec();
@@ -23,14 +24,32 @@ pub(super) fn expand(
     let mut header = groups[0][..keys.len()].to_vec();
     let mut columns = HashMap::new();
     let mut positions = HashMap::new();
+    let mut remaining = super::MAX_BYTES;
     for row in &groups[1..] {
         let name = row[keys.len()].as_str();
-        columns.entry(name).or_insert_with(|| {
-            header.push(name.to_owned());
-            header.len() - 1
-        });
+        if !columns.contains_key(name) {
+            ensure!(!name.trim().is_empty(), "樞紐分析欄名不可空白");
+            columns.insert(name, header.len());
+            if span == 1 {
+                header.push(name.to_owned());
+            } else {
+                for metric in &groups[0][axes.len() + 1..] {
+                    let bytes = name.len() + 1 + metric.len();
+                    ensure!(bytes <= remaining, "樞紐分析欄名超過 256 KiB");
+                    remaining -= bytes;
+                    header.push(format!("{name}_{metric}"));
+                }
+            }
+        }
         let next = positions.len() + 1;
         positions.entry(&row[..keys.len()]).or_insert(next);
+    }
+    if totals {
+        header.extend(
+            groups[0][groups[0].len() - span..]
+                .iter()
+                .map(|s| format!("total_{s}")),
+        );
     }
     let mut seen = HashSet::new();
     ensure!(
@@ -54,7 +73,18 @@ pub(super) fn expand(
             output.push(record);
         }
         let column = columns[row[keys.len()].as_str()];
-        output[index][column] = row[axes.len() + metrics.len()].clone();
+        output[index][column..column + span].clone_from_slice(&row[row.len() - span..]);
+    }
+    if totals {
+        // 平均、中位數、相異值等都需要跨類別的原始明細。沿用相同的分組順序。
+        for (target, mut row) in output[1..]
+            .iter_mut()
+            .zip(grouped(rows, 1, keys, metrics)?.into_iter().skip(1))
+        {
+            debug_assert_eq!(target[..keys.len()], row[..keys.len()]);
+            target.truncate(width - span);
+            target.extend(row.drain(row.len() - span..));
+        }
     }
     Ok(output)
 }
@@ -153,6 +183,28 @@ mod tests {
     }
 
     #[test]
+    fn pivot_totals_use_filtered_details() -> Result<()> {
+        let run = |data: &str, spec: &str| -> Result<String> {
+            Ok(query(data, "csv", "csv", &Query::parse(spec)?)?.text)
+        };
+        let data = "區,月,額\n甲,A,2\n乙,B,6\n甲,B,2\n甲,A,8\n甲,C,100";
+        let stats = r#"{"header":true,"group_by":[1],"pivot":[2],"pivot_totals":true,"avg":[3],"median":[3],"distinct":[3],"filter":{"column":2,"one_of":["A","B"]},"sort":{"column":8,"numeric":true,"descending":true},"columns":[1,8,9,10]}"#;
+        assert_eq!(
+            run(data, stats)?,
+            "區,total_avg_3,total_median_3,total_distinct_3\n乙,6,6,1\n甲,4,2,2"
+        );
+        let counts = r#"{"header":true,"group_by":[1],"pivot":[2],"pivot_totals":true}"#;
+        assert_eq!(
+            run(data, counts)?,
+            "區,A,B,C,total_count\n甲,2,1,1,4\n乙,,1,,1"
+        );
+        assert_eq!(run("區,月", counts)?, "區,total_count");
+        assert!(run("區,月\n甲,total_count", counts).is_err());
+        assert!(run(data, r#"{"pivot_totals":true}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn pivot_orders_filters_and_checks_sparse_size() -> Result<()> {
         let input = "區,月,件數\n甲,02,0.1\n乙,01,3\n甲,02,0.2\n甲,01,7";
         let run = |data: &str, spec: &str| -> Result<String> {
@@ -174,6 +226,14 @@ mod tests {
             )?,
             "區,02\n甲,0.15"
         );
+        let multi = r#"{"header":true,"group_by":[1],"pivot":[2],"avg":[3],"max":[3]}"#;
+        assert_eq!(
+            run(input, multi)?,
+            "區,02_avg_3,02_max_3,01_avg_3,01_max_3\n甲,0.15,0.2,7,7\n乙,,,3,3"
+        );
+        assert!(run("02_avg_3,月,件數\n甲,02,1", multi).is_err());
+        assert!(run("區,月,件數\n甲, ,1", multi).is_err());
+        assert!(run(&format!("區,月,件數\n甲,{},1", "x".repeat(132000)), multi).is_err());
         assert_eq!(run("區,月", count)?, "區");
         for invalid in ["區,月\n甲,區", "區,月\n甲, "] {
             assert!(run(invalid, count).is_err());
@@ -182,7 +242,6 @@ mod tests {
             r#"{"group_by":[1],"pivot":[2]}"#,
             r#"{"header":true,"pivot":[2]}"#,
             r#"{"header":true,"group_by":[1],"pivot":[1]}"#,
-            r#"{"header":true,"group_by":[1],"pivot":[2],"avg":[3],"max":[3]}"#,
         ] {
             assert!(run(input, invalid).is_err());
         }

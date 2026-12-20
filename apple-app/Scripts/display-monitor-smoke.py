@@ -1,0 +1,237 @@
+"""用隔離的 Mac Debug App 比對 RAM、Metal、對話工具、CLI 及持續連線的 MCP。"""
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import select
+import subprocess
+import time
+from uuid import uuid4
+
+
+def request(process, index, method, params):
+    line = json.dumps(dict(jsonrpc="2.0", id=index, method=method, params=params))
+    process.stdin.write(line + "\n")
+    process.stdin.flush()
+    if not select.select([process.stdout], [], [], 5)[0]:
+        raise TimeoutError("顯示 MCP 未回覆")
+    response = json.loads(process.stdout.readline())
+    assert response["id"] == index and "error" not in response, response
+    return response["result"]
+
+
+def read(process, index):
+    result = request(process, index, "tools/call", {"name": "apple_display_settings", "arguments": {}})
+    assert not result["isError"] and json.loads(result["content"][0]["text"]) == result["structuredContent"]
+    return result["structuredContent"]
+
+
+def status(executable):
+    return json.loads(subprocess.check_output([executable, "--display-status"], timeout=5))
+
+
+def check(snapshot, previous, *, hidden=False, trimmed=False):
+    assert set(snapshot) == {"width", "height", "published", "presented", "published_1s", "presented_1s",
+                             "drawable_width", "drawable_height", "drawable_trims",
+                             "gpu_samples_1s", "gpu_p95_us", "gpu_max_us", "gpu_failures",
+                             "p95_ms", "longest_ms", "app_footprint_bytes", "metal_allocated_bytes",
+                             "framebuffer_slots", "framebuffer_row_bytes", "metal_snapshots", "cpu_snapshots",
+                             "fifo_depth", "fifo_peak", "fifo_presented", "fifo_waits",
+                             "framebuffer_bytes", "webview_buffers", "webview_buffer_bytes",
+                             "webview_metal_bytes", "webview_metal_frames", "webview_frames",
+                             "webview_gpu_samples_1s", "webview_gpu_p95_us", "webview_gpu_max_us", "webview_gpu_failures",
+                             "webview_row_frames", "webview_payload_bytes", "webview_full_bytes"}
+    for key in ("webview_frames", "webview_row_frames", "webview_payload_bytes", "webview_full_bytes"):
+        assert snapshot[key] >= previous[key] >= 0
+    assert snapshot["webview_row_frames"] <= snapshot["webview_frames"]
+    assert snapshot["webview_payload_bytes"] <= snapshot["webview_full_bytes"]
+    assert all(isinstance(v, (int, float)) for v in snapshot.values())
+    for key in ("width", "height", "framebuffer_bytes", "framebuffer_row_bytes", "framebuffer_slots"):
+        assert snapshot[key] == previous[key] > 0
+    for key in ("published", "presented"):
+        assert snapshot[key] >= previous[key] > 0
+    assert snapshot["app_footprint_bytes"] > 0
+    assert snapshot["metal_allocated_bytes"] >= snapshot["framebuffer_bytes"]
+    assert snapshot["drawable_trims"] >= previous["drawable_trims"] >= 0
+    for prefix in ("gpu_", "webview_gpu_"):
+        assert snapshot[prefix+"failures"] == previous[prefix+"failures"] == 0
+        count = snapshot[prefix+"samples_1s"]
+        assert 0 <= count <= 256
+        if count:
+            assert 0 < snapshot[prefix+"p95_us"] <= snapshot[prefix+"max_us"]
+        else:
+            assert snapshot[prefix+"p95_us"] == snapshot[prefix+"max_us"] == 0
+    assert snapshot["webview_gpu_samples_1s"] <= snapshot["webview_metal_frames"]
+    if trimmed:
+        assert not snapshot["gpu_samples_1s"] and not snapshot["webview_gpu_samples_1s"]
+        assert snapshot["drawable_width"] == snapshot["drawable_height"] == 1
+    else:
+        for dimension in ("width", "height"):
+            assert 1 < snapshot["drawable_" + dimension] <= snapshot[dimension]
+    stride = snapshot["framebuffer_row_bytes"]
+    assert snapshot["framebuffer_slots"] == 2 and stride >= 4 * snapshot["width"]
+    assert snapshot["framebuffer_bytes"] == 2 * stride * snapshot["height"]
+    assert 0 <= snapshot["fifo_depth"] <= snapshot["fifo_peak"] <= snapshot["framebuffer_slots"]
+    for key in ("metal_snapshots", "cpu_snapshots", "fifo_peak", "fifo_presented", "fifo_waits"):
+        assert snapshot[key] >= previous[key] >= 0
+    sync_cpu = os.environ.get("AGENTICOS_CPU_FRAME_SYNC") == "1"
+    assert snapshot["cpu_snapshots" if sync_cpu else "metal_snapshots"] > 0
+    assert snapshot["metal_snapshots" if sync_cpu else "cpu_snapshots"] == 0
+    if hidden:
+        assert snapshot["webview_buffers"] == snapshot["webview_buffer_bytes"] == snapshot["webview_metal_bytes"] == 0
+    else:
+        assert snapshot["webview_buffers"] >= 2
+        if previous["webview_metal_frames"] > 0:
+            assert snapshot["webview_metal_bytes"] > 0
+    assert snapshot["webview_buffer_bytes"] >= snapshot["webview_buffers"] * 256 * 1024
+    assert 0 <= snapshot["webview_metal_bytes"] <= snapshot["webview_buffer_bytes"]
+    assert snapshot["webview_metal_frames"] >= previous["webview_metal_frames"] >= 0
+
+
+def check_restarted(current, previous):
+    assert current["webview_buffers"] >= 2 and current["webview_buffer_bytes"] > 0
+    if previous["webview_metal_frames"]:
+        assert current["webview_metal_frames"] > previous["webview_metal_frames"]
+    else:
+        assert current["webview_metal_bytes"] == current["webview_metal_frames"] == 0
+
+
+def guest_windows(root):
+    def sample(name):
+        return json.loads((root / f"guest-{name}.json").read_text())
+
+    paused, restored, both, covered, uncovered = map(sample, ("hidden", "restored", "both", "covered", "uncovered"))
+    assert [s["webview_buffers"] for s in (paused, restored, both, covered, uncovered)] == [0, 2, 4, 2, 4]
+    assert paused["webview_buffer_bytes"] == paused["webview_metal_bytes"] == 0
+    for previous, current in [(paused, restored), (both, covered)]:
+        check_restarted(current, previous)
+    for s in (paused, restored, both, covered, uncovered):
+        assert s["gpu_failures"] == 0
+        assert 0 <= s["webview_metal_bytes"] <= s["webview_buffer_bytes"]
+        assert s["drawable_trims"] == paused["drawable_trims"]
+    print("已驗證客體顯示桌面，以及日曆與天氣互相遮蔽時的快照回收與恢復。")
+    return paused, restored
+
+
+def guest_only(executable, root, resolution):
+    env = dict(os.environ, AGENTICOS_NATIVE_SMOKE_ROOT=str(root), AGENTICOS_NATIVE_SMOKE_PHASE="web-visibility-a")
+    with (root / "test.log").open("w") as log:
+        subprocess.run([executable, "-appResolution", resolution], env=env, stdout=log,
+                       stderr=log, check=True, timeout=90)
+    report = json.loads((root / "web-visibility-a.json").read_text())
+    assert report["success"], report
+    guest_windows(root)
+
+
+def test(executable, root, process, guest_visibility, resolution="1080p"):
+    request(process, 1, "initialize", {"protocolVersion": "2025-06-18"})
+    process.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    assert "framebuffer" not in read(process, 2) and "framebuffer" not in status(executable)
+    env = dict(os.environ, AGENTICOS_NATIVE_SMOKE_ROOT=str(root), AGENTICOS_NATIVE_SMOKE_PHASE="display-monitor-a",
+               AGENTICOS_CHECK_GUEST_VISIBILITY="1" if guest_visibility else "0")
+    with (root / "test.log").open("w") as log:
+        app = subprocess.Popen([executable, "-appResolution", resolution], env=env, stdout=log, stderr=log)
+        try:
+            def wait_for(name):
+                deadline = time.monotonic() + 35
+                while not (root / name).exists():
+                    assert app.poll() is None and time.monotonic() < deadline, f"等候 {name} 失敗"
+                    time.sleep(0.1)
+                return json.loads((root / name).read_text())
+
+            start = wait_for("display-active.json")
+            height = int(resolution[:-1])
+            assert (start["width"], start["height"]) == (height * 16 // 9, height)
+            assert 0 < start["gpu_samples_1s"] <= 256
+            assert 0 < start["gpu_p95_us"] <= start["gpu_max_us"]
+            print("近一秒 GPU 指令", start["gpu_samples_1s"], "筆，P95", start["gpu_p95_us"], "μs，最大", start["gpu_max_us"], "μs")
+            if height == 720:
+                assert start["webview_metal_frames"] == start["webview_gpu_samples_1s"] == 0
+                assert start["webview_gpu_p95_us"] == start["webview_gpu_max_us"] == 0
+            else:
+                assert 0 < start["webview_gpu_samples_1s"] <= 256
+                assert 0 < start["webview_gpu_p95_us"] <= start["webview_gpu_max_us"]
+            print("近一秒 WebView GPU 比對", start["webview_gpu_samples_1s"], "筆，P95",
+                  start["webview_gpu_p95_us"], "μs，最大", start["webview_gpu_max_us"], "μs")
+            cli = status(executable)
+            mcp = read(process, 3)
+            (root / "cli.json").write_text(json.dumps(cli))
+            (root / "mcp.json").write_text(json.dumps(mcp))
+            check(cli["framebuffer"], start)
+            check(mcp["framebuffer"], cli["framebuffer"])
+            print("顯示緩衝區", start["framebuffer_slots"], "個，合計", start["framebuffer_bytes"],
+                  "位元組。快照 GPU / CPU", start["metal_snapshots"], "/", start["cpu_snapshots"])
+            invalid = request(process, 4, "tools/call", {"name": "apple_display_settings", "arguments": {"x": 1}})
+            assert invalid["isError"] and "framebuffer" not in invalid["structuredContent"]
+            (root / "queried").touch()
+            hidden = wait_for("display-hidden.json")
+            check(hidden, mcp["framebuffer"], hidden=True, trimmed=True)
+            assert hidden["drawable_trims"] == start["drawable_trims"] + 1
+            hidden_cli = status(executable)["framebuffer"]
+            hidden_mcp = read(process, 5)["framebuffer"]
+            (root / "hidden_cli.json").write_text(json.dumps(hidden_cli))
+            check(hidden_cli, hidden, hidden=True, trimmed=True)
+            check(hidden_mcp, hidden_cli, hidden=True, trimmed=True)
+            assert hidden_mcp["webview_metal_frames"] == hidden["webview_metal_frames"]
+            (root / "queried-hidden").touch()
+            app.wait(timeout=30)
+            result = json.loads((root / "display-monitor-a.json").read_text())
+            assert app.returncode == 0 and result["success"], result
+            chat = json.loads((root / "display-chat.json").read_text())
+            check(chat["framebuffer"], hidden_mcp)
+            for key in ("drawable_width", "drawable_height"):
+                assert chat["framebuffer"][key] == start[key]
+            assert chat["framebuffer"]["drawable_trims"] == hidden["drawable_trims"]
+            assert chat["framebuffer"]["presented"] > hidden_mcp["presented"]
+            print("Metal 輸出", start["drawable_width"], "×", start["drawable_height"],
+                  "短暫隱藏維持尺寸，持續隱藏縮至 1 × 1 後已恢復上屏。")
+            check_restarted(chat["framebuffer"], hidden_mcp)
+            if height > 720:
+                assert chat["framebuffer"]["webview_gpu_samples_1s"] > 0
+            print("WebView 快照比對", "Metal" if start["webview_metal_frames"] else "CPU")
+            if guest_visibility:
+                paused, restored = guest_windows(root)
+                check(paused, chat["framebuffer"], hidden=True)
+                check(restored, paused)
+                assert restored["drawable_trims"] == chat["framebuffer"]["drawable_trims"]
+            assert (root / "display-monitor.png").stat().st_size > 1000
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                app.wait(timeout=10)
+    assert "framebuffer" not in read(process, 6) and "framebuffer" not in status(executable)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", required=True, type=Path)
+    parser.add_argument("--resolution", choices=["720p", "1080p", "1440p", "2160p"], default="1080p",
+                        help="Mac App 桌面解析度，預設 1080p")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--guest-only", action="store_true", help="只驗證客體視窗通知與回收，主機視窗可被遮蔽")
+    mode.add_argument("--guest-visibility", action="store_true", help="驗證支援視窗可見通知的 Linux 桌面")
+    args = parser.parse_args()
+    contents = args.app.resolve() / "Contents"
+    bundle = plistlib.loads((contents / "Info.plist").read_bytes())
+    if bundle["CFBundleIdentifier"] != "dev.agenticos.apple.local-desktop-smoke":
+        parser.error("請使用隔離的 local-desktop-smoke Debug 組建")
+    root = Path(__file__).resolve().parents[1] / ".build/native-smoke" / str(uuid4())
+    root.mkdir(parents=True)
+    print("測試資料", root, flush=True)
+    executable = contents / "MacOS/AgenticOS"
+    if args.guest_only:
+        guest_only(executable, root, args.resolution)
+        return
+    with subprocess.Popen([executable, "--display-mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True) as process:
+        try:
+            test(executable, root, process, args.guest_visibility, args.resolution)
+        finally:
+            process.stdin.close()
+            process.wait(timeout=5)
+    print("已驗證浮窗、日曆最大化、隱藏期間縮放、快照釋放與恢復、CLI、MCP、內建對話與桌面結束後清除資料。")
+
+
+if __name__ == "__main__":
+    main()

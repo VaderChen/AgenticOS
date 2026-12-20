@@ -234,7 +234,20 @@ fn open_log_file(path: &Path) -> Result<File> {
 }
 
 fn read_file(path: &Path, query: Query<'_>) -> Result<Report> {
-    let mut file = open_log_file(path)?;
+    read_tail(open_log_file(path)?, path, query)
+}
+
+/// 只讀取指定檔案末尾的完整行。重新開啟以跟上輪替，拒絕以符號連結替換的檔案。
+pub fn file_tail(path: &Path, lines: usize) -> Result<Report> {
+    ensure!(path.is_absolute() && (1..=MAX_LINES).contains(&lines), "請指定檔案絕對路徑與 1 至 {MAX_LINES} 行");
+    let file = OpenOptions::new().read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path).context("無法開啟日誌檔")?;
+    ensure!(file.metadata()?.is_file(), "日誌須為一般檔案");
+    read_tail(file, path, Query { tag: None, keyword: "", lines })
+}
+
+fn read_tail(mut file: File, path: &Path, query: Query<'_>) -> Result<Report> {
     let metadata = file.metadata()?;
     let start = metadata.len().saturating_sub(SCAN_BYTES);
     let offset = start.saturating_sub(1);

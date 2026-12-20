@@ -4,6 +4,9 @@
 
 void git_view_open(const char *path);
 void git_view_close(void);
+char *git_view_editor(void);
+void git_view_find(void);
+void git_view_submit(void);
 int git_view_fd(void);
 bool git_view_reaping(void);
 void git_view_poll(void);

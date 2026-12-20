@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+description="AgenticOS Matter 區域網路控制器"
+directory=/opt/agenticos/matter
+command=/usr/bin/node
+command_args=/opt/agenticos/matter/service.mjs
+command_user=agenticos-matter:agenticos
+supervisor=supervise-daemon
+respawn_delay=5
+respawn_max=3
+export HOME=/var/lib/agenticos-matter
+depend() { need localmount; after networking; }
+start_pre() {
+    [ -d "$directory/node_modules/@matter/main" ] || {
+        eerror "請先執行 /opt/agenticos/matter/enable 安裝鎖定版本的依賴。"
+        return 1
+    }
+    checkpath -d -m 0700 -o agenticos-matter:agenticos "$HOME" || return 1
+    checkpath -d -m 0750 -o agenticos-matter:agenticos /run/agenticos-matter || return 1
+}

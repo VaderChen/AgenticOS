@@ -1,0 +1,67 @@
+#!/bin/sh
+# 在已驗證的平板儲存區建立 /usr，保留根分割區上的啟動及救援工具。
+set -eu
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+data=/var/lib/agenticos-dev
+store="$data/system"
+[ "$(id -u)" = 0 ]
+[ "$(cat /run/tablet-root)" = emmc ]
+grep -qs " $data ext4 .*nosuid.*nodev" /proc/mounts
+[ ! -L "$store" ] && [ "$(stat -c '%u:%g:%a' "$store")" = 0:0:700 ] || exit 1
+grep -Fq 'system/.usr-ready' /sbin/tablet-data
+mkdir -p /run/agenticos-ota
+exec 9>>/run/agenticos-ota/lock
+flock -n 9
+if [ -f "$store/.usr-ready" ]; then
+    [ /usr -ef "$store/usr" ] || { echo '請先核對既有掛載' >&2; exit 1; }
+    echo '程式目錄已掛載'
+    exit 0
+fi
+[ ! -e "$store/usr" ] && [ ! -L "$store/usr" ] || exit 1
+awk '$5=="/usr" || index($5,"/usr/")==1 {exit 1}' /proc/self/mountinfo
+scratch=$(mktemp -d "$store/.usr-stage.XXXXXXXX")
+mounted=no
+finish() {
+    if [ "$mounted" = yes ] && [ ! -e "$store/.usr-ready" ]; then umount /usr; fi
+    if grep -qs " $scratch/original " /proc/mounts; then umount "$scratch/original"; fi
+    rmdir "$scratch/original" 2>/dev/null || :
+}
+trap finish EXIT
+mkdir "$scratch/original"
+mount -o bind /usr "$scratch/original"
+cp -a /usr "$scratch/usr"
+# 整棵樹比對一般檔案、擁有者、群組、模式與符號連結。
+manifest() (
+    cd "$1"
+    find . -exec stat -c '%a %u %g %F %N' '{}' + > "$2.meta"
+    find . -type f -exec sha256sum '{}' + > "$2.files"
+    LC_ALL=C sort "$2.meta" >"$2.modes"
+    LC_ALL=C sort "$2.files" >"$2.hashes"
+)
+manifest /usr "$scratch/from"
+manifest "$scratch/usr" "$scratch/to"
+cmp "$scratch/from.modes" "$scratch/to.modes"
+cmp "$scratch/from.hashes" "$scratch/to.hashes"
+[ -x "$scratch/usr/bin/env" ] && [ -d "$scratch/usr/lib" ] || exit 1
+mv "$scratch/usr" "$store/usr"
+sync
+mount -o bind "$store/usr" /usr
+mounted=yes
+[ /usr -ef "$store/usr" ]
+[ "$(stat -c %d /usr)" != "$(stat -c %d "$scratch/original")" ]
+/usr/bin/env /bin/sh -c 'apk --version && test -x /usr/sbin/sshd'
+touch "$store/.usr-ready"
+sync
+# 只回收已核對的字型副本，保留 /usr/bin、/usr/lib 供救援使用。
+fonts=share/fonts/agenticos
+if [ -d "/usr/$fonts" ] && [ ! -L "/usr/$fonts" ] && [ ! -L "$scratch/original/$fonts" ]; then
+    find "$scratch/original/$fonts" -maxdepth 1 -type f -name '*.ttf' -exec rm '{}' +
+fi
+sync
+wc -l "$scratch/to.hashes"
+rm "$scratch"/from.* "$scratch"/to.*
+finish
+trap - EXIT
+rmdir "$scratch"
+df -k /usr /cache

@@ -5,6 +5,8 @@ void linux_draw_behind_chat(void);
 void linux_surface_draw(int width, int height);
 bool linux_surface_tap(int x, int y, int width, int height);
 bool desktop_chat_framed(void);
+int desktop_chat_preview_fd(void);
+bool desktop_chat_preview_pending(void);
 struct DockWorkspace desktop_chat_workspace(int width,int height);
 int agent_sidebar_width(int width);
 void linux_draw_desktop_toolbar(int side,int height);
@@ -85,6 +87,9 @@ bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned s
 /* 同一個非零版本表示圖層內容未變。沒有圖層時回傳版本零。 */
 const uint32_t *linux_layer_info(unsigned *pixels, unsigned *rgba, uint64_t *revision);
 struct LayerUpdate;
+struct LayerPatch;
+bool linux_refresh_image_patches(const uint32_t *previous,const uint32_t *pixels,unsigned count,
+                                 unsigned first,unsigned length,const struct LayerPatch *patches,unsigned n);
 struct LayerUpdate linux_layer_update(void);
 /* 只在既有桌面仍能以同一組圖層索引呈現時，排入一次合成。 */
 bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count);
@@ -188,6 +193,7 @@ unsigned thread_menu_icon(int row);
 bool thread_menu_available(void);
 void thread_menu_activate(int row);
 bool desktop_edit_hit(int x, int y);
+const char *desktop_chat_selection(void);
 const char *linux_system_value(const char *command, char *output);
 
 enum { LINUX_STATUS_HEIGHT = 28 };
@@ -265,8 +271,11 @@ void linux_prompt_usage_frame(const char *text);
 struct PromptUsage {
   unsigned rounds, reported, cache_reported;
   unsigned long long input, cache_input, cached;
+  unsigned output_reported, reasoning_reported;
+  unsigned long long output, reasoning_base, reasoning;
   bool valid;
 };
+bool linux_prompt_output_read(const char *fields,struct PromptUsage *out);
 bool linux_prompt_usage_read(const char *fields,struct PromptUsage *out);
 void linux_prompt_usage_rows(const struct PromptUsage *reading,int y,int right,unsigned unavailable);
 void linux_speech_rate_frame(const char *text);

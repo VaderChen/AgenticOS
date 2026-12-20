@@ -5340,7 +5340,7 @@ static void verify_batch_rename(const char *home) {
   assert(path_in(dir,"備份-29.txt",target,sizeof target) && !access(target,F_OK));
   files_shortcut(KEY_LEFT_CTRL,KEY_Z);
   finish();
-  assert(files->confirmation == CONFIRM_RENAME_UNDO && files->undo_rename_count == reports);
+  assert(files->confirmation == CONFIRM_RENAME_HISTORY && files->rename_history_count == reports);
   FILE *conflict = fopen(source,"wx");
   assert(conflict && !fclose(conflict));
   menu_key(KEY_TAB);
@@ -5351,22 +5351,63 @@ static void verify_batch_rename(const char *home) {
 
   files_shortcut(KEY_LEFT_CTRL,KEY_Z);
   finish();
-  assert(files->confirmation == CONFIRM_RENAME_UNDO && files->confirm_focus == CONFIRM_CANCEL_BUTTON);
+  assert(files->confirmation == CONFIRM_RENAME_HISTORY && files->confirm_focus == CONFIRM_CANCEL_BUTTON);
   menu_key(KEY_ESCAPE);
   assert(!files->confirmation && !access(target,F_OK));
   files_shortcut(KEY_LEFT_CTRL,KEY_Z);
   finish();
-  assert(files->confirmation == CONFIRM_RENAME_UNDO);
+  assert(files->confirmation == CONFIRM_RENAME_HISTORY);
   render(getenv("AOS_FILES_UNDO_RENAME_SCREENSHOT"));
   struct ControlRect undo = confirmation_choice(w,h,true);
   files_tap(undo.x+8,undo.y+8,w,h);
   finish();
-  assert(files->view == BROWSER && files->batch_report && files->undo_rename_report &&
+  assert(files->view == BROWSER && files->batch_report && files->rename_result_label == T_files_undo_rename_result &&
          files->batch_done == reports && !files->batch_failed);
   assert(!access(source,F_OK) && access(target,F_OK) != 0);
   files_shortcut(KEY_LEFT_CTRL,KEY_Z);
   finish();
   assert(!files->confirmation && files->notice == T_files_undo_rename_empty);
+  // 同一筆更名可反覆切換方向。確認視窗預設取消，送出前再核對同名項目。
+  assert(files_can_transfer(FILE_REDO_RENAME));
+  files_transfer(FILE_REDO_RENAME);
+  finish();
+  assert(files->confirmation == CONFIRM_RENAME_HISTORY && files->redo_rename &&
+         files->rename_history_count == reports && files->confirm_focus == CONFIRM_CANCEL_BUTTON);
+  assert(rename_history_title() == T_files_redo_rename);
+  render(getenv("AOS_FILES_REDO_RENAME_SCREENSHOT"));
+  menu_key(KEY_ENTER);
+  assert(!files->confirmation && !access(source,F_OK) && access(target,F_OK) != 0);
+  files_shortcut(KEY_LEFT_CTRL,KEY_Y);
+  finish();
+  assert(files->confirmation == CONFIRM_RENAME_HISTORY && files->redo_rename);
+  conflict = fopen(target,"wx");
+  assert(conflict && !fclose(conflict));
+  menu_key(KEY_TAB);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->notice == T_files_redo_rename_conflict && !access(source,F_OK));
+  assert(!unlink(target));
+  linux_surface_key(KEY_LEFT_SHIFT,true);
+  files_shortcut(KEY_LEFT_SUPER,KEY_Z);
+  linux_surface_key(KEY_LEFT_SHIFT,false);
+  finish();
+  assert(files->confirmation == CONFIRM_RENAME_HISTORY && files->redo_rename);
+  menu_key(KEY_TAB);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(files->batch_report && files->rename_result_label == T_files_redo_rename_result &&
+         files->batch_done == reports && !files->batch_failed);
+  assert(access(source,F_OK) != 0 && !access(target,F_OK));
+  files_shortcut(KEY_LEFT_CTRL,KEY_Y);
+  finish();
+  assert(!files->confirmation && files->notice == T_files_redo_rename_empty);
+  files_shortcut(KEY_LEFT_CTRL,KEY_Z);
+  finish();
+  assert(files->confirmation == CONFIRM_RENAME_HISTORY && !files->redo_rename);
+  menu_key(KEY_TAB);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(!access(source,F_OK) && access(target,F_OK) != 0);
   assert(path_in(dir,"保留.log",target,sizeof target) && !access(target,F_OK));
 
   assert(path_in(home,"連續編號測試",dir,sizeof dir) && !mkdir(dir,0755));
@@ -5377,6 +5418,8 @@ static void verify_batch_rename(const char *home) {
   assert(path_in(dir,"c.png",source,sizeof source));
   FILE *png = fopen(source,"wx");
   assert(png && !fclose(png));
+  struct timespec stamp[2] = {{1709208000,0},{1709208000,0}};
+  assert(!utimensat(AT_FDCWD,source,stamp,0));
   list(dir,0);
   finish();
   render(NULL);
@@ -5384,6 +5427,42 @@ static void verify_batch_rename(const char *home) {
   finish();
   assert(files->picked.count == 3);
   menu_key(KEY_F2);
+  struct ControlRect date_mode = rename_mode_rect(w,RENAME_DATE);
+  files_tap(date_mode.x+8,date_mode.y+8,w,h);
+  assert(!files_editor() && files->rename_draft->focus == RENAME_DATE_SOURCE);
+  menu_key(KEY_RIGHT);
+  assert(files->rename_draft->date_created);
+  menu_key(KEY_SPACE);
+  assert(!files->rename_draft->date_created);
+  menu_key(KEY_TAB);
+  assert(files->rename_draft->focus == RENAME_DATE_FORMAT);
+  menu_key(KEY_LEFT);
+  assert(files->rename_draft->date_format == DATE_TIME);
+  struct ControlRect compact = rename_date_option(w,RENAME_DATE_FORMAT,DATE_COMPACT);
+  files_tap(compact.x+8,compact.y+8,w,h);
+  assert(files->rename_draft->date_format == DATE_COMPACT);
+  menu_key(KEY_TAB);
+  menu_key(KEY_RIGHT);
+  assert(!files->rename_draft->date_before);
+  menu_key(KEY_TAB);
+  assert(files_editor() && !strcmp(files_editor(),"-"));
+  strcpy(files_editor(),"/");
+  files_accept();
+  assert(files->notice==T_files_invalid && !files->child);
+  strcpy(files_editor(),"_");
+  render(getenv("AOS_FILES_RENAME_DATE_SCREENSHOT"));
+  menu_key(KEY_TAB);
+  menu_key(KEY_ENTER);
+  finish();
+  assert(rename_can_apply() && files->rename_draft->changes==2);
+  assert(!strcmp(files->rename_draft->rows[0].new,"a.folder"));
+  assert(!strcmp(files->rename_draft->rows[2].new,"c_20240229.png"));
+  menu_key(KEY_ESCAPE);
+  struct ControlRect sep = rename_field(w,0);
+  files_tap(sep.x+8,sep.y+8,w,h);
+  assert(files_editor() && !strcmp(files_editor(),"_"));
+  strcpy(files_editor(),"-");
+  puts("日期更名格式、鍵盤與滑鼠、修改時間、分隔符號驗證、略過資料夾與返回表單通過。");
   for (int mode=RENAME_STRIP_PREFIX;mode<=RENAME_STRIP_SUFFIX;++mode) {
     struct ControlRect strip = rename_mode_rect(w,mode);
     assert(strip.y+strip.h<=rename_field(w,0).y-24);
@@ -5477,7 +5556,7 @@ static void verify_batch_rename(const char *home) {
          path_in(dir,"旅行-009",target,sizeof target) && !stat(target,&owner) && S_ISDIR(owner.st_mode));
   files_shortcut(KEY_LEFT_CTRL,KEY_Z);
   finish();
-  assert(files->confirmation == CONFIRM_RENAME_UNDO && files->undo_rename_count == 3);
+  assert(files->confirmation == CONFIRM_RENAME_HISTORY && files->rename_history_count == 3);
   files_tap(undo.x+8,undo.y+8,w,h);
   finish();
   assert(files->batch_done == 3 && access(target,F_OK) != 0 && !access(source,F_OK));
@@ -5510,7 +5589,7 @@ static void verify_batch_rename(const char *home) {
   assert(path_in(dir,"照片-003.txt",target,sizeof target) && !access(target,F_OK));
   files_shortcut(KEY_LEFT_CTRL,KEY_Z);
   finish();
-  assert(files->confirmation == CONFIRM_RENAME_UNDO && files->undo_rename_count == 2);
+  assert(files->confirmation == CONFIRM_RENAME_HISTORY && files->rename_history_count == 2);
   files_tap(undo.x+8,undo.y+8,w,h);
   finish();
   assert(files->batch_done == 2 && !files->batch_failed && !access(source,F_OK));
@@ -5634,7 +5713,42 @@ static void verify_trash_search(const char *home) {
   menu_key(KEY_F);
   on_key(KEY_LEFT_CTRL,false);
   assert(files->view == TRASH_SEARCH_FORM && files_editor() == files->input);
+  const int width=window_get(WIN_FILES)->w-4;
+  struct TrashPresets presets=trash_presets(width);
+  for (int w=300;w<=1440;w+=10) {
+    struct TrashPresets small=trash_presets(w);
+    for (int i=0;i<small.count;++i) {
+      struct ControlRect r=small.buttons[i].box;
+      assert(r.w>0 && r.x>=18 && r.x+r.w<=w-18);
+      if (i && small.buttons[i-1].box.y==r.y)
+        assert(small.buttons[i-1].box.x+small.buttons[i-1].box.w<r.x);
+    }
+    assert(!small.more.w || small.more.x+small.more.w<=w-18);
+  }
+  if (presets.more.w) {
+    tap_browser(presets.more);
+    assert(files->trash_date_index==presets.next);
+    for (int i=0;i<6 && files->trash_date_index;++i) tap_browser(trash_presets(width).more);
+    assert(!files->trash_date_index);
+  }
+  snprintf(files->input,sizeof files->input,"text:kind:file  測試");
+  tap_browser(presets.buttons[0].box);
+  tap_browser(presets.buttons[presets.count-TRASH_KINDS].box);
+  assert(!strcmp(files->input,"kind:file deleted:today text:kind:file  測試"));
+  tap_browser(presets.buttons[0].box);
+  tap_browser(presets.buttons[presets.count-TRASH_KINDS].box);
+  assert(!strcmp(files->input,"text:kind:file  測試"));
+  snprintf(files->input,sizeof files->input,"deleted:2025-02-29");
+  files_accept();
+  finish();
+  assert(files->view==TRASH_SEARCH_FORM && files->notice==T_files_search_criteria_invalid);
   snprintf(files->input,sizeof files->input,"ÁUDIO ARCHIVE");
+  tap_browser(presets.buttons[1].box);
+  tap_browser(presets.buttons[0].box);
+  tap_browser(presets.buttons[presets.count-TRASH_KINDS+1].box);
+  tap_browser(presets.buttons[presets.count-TRASH_KINDS].box);
+  assert(!strcmp(files->input,"kind:file deleted:today ÁUDIO ARCHIVE"));
+  render(getenv("AOS_TRASH_PRESETS_SCREENSHOT"));
   files_accept();
   finish();
   assert(files_in_trash() && !files->notice && files->total == PAGE+2 && !can_empty_trash());
@@ -6115,6 +6229,23 @@ static void verify_extension_selection(const char *home) {
   files_shortcut(KEY_LEFT_CTRL,KEY_H);
   finish();
   assert(!files->show_hidden && !files_can_transfer(FILE_SELECT_HIDDEN));
+  files_find();
+  focus_search_field(SEARCH_CRITERIA,false);
+  assert(can_select_filter());
+  struct ControlRect filter_button = select_filter_button();
+  strcpy(files->input,"ext:csv size:3B glob:data-00.*");
+  render(NULL);
+  files_tap(filter_button.x+4,filter_button.y+4,800,600);
+  finish();
+  assert(files->view==BROWSER && files->picked.count==1 && pick_index(&files->picked,"data-00.csv")==0);
+  files_find();
+  focus_search_field(SEARCH_CRITERIA,false);
+  strcpy(files->input,"depth:2");
+  files_tap(filter_button.x+4,filter_button.y+4,800,600);
+  finish();
+  assert(files->view==SEARCH_FORM && files->notice==T_files_search_criteria_invalid && files->picked.count==1);
+  files_key(KEY_ESCAPE,true);
+  files_transfer(FILE_SELECT_NONE);
   assert(files_set_presentation(FILE_LIST_VIEW));
   render(NULL);
   select_name("b");
@@ -6179,7 +6310,8 @@ static void verify_extension_selection(const char *home) {
     group_click("data-00.csv",0,true);
     for (int i=0;i<3;i++) menu_key(KEY_UP);
     menu_key(KEY_RIGHT);
-    for (int i=0;i<FILE_ACTIONS-action;i++) menu_key(KEY_UP);
+    for (int i=FILE_SELECT_EXTENSION;i>=action;--i)
+      if (files_can_transfer((enum FileAction)i)) menu_key(KEY_UP);
     menu_key(KEY_ENTER);
     finish();
     if (action==FILE_SELECT_EMPTY || action==FILE_SELECT_YESTERDAY ||
@@ -6335,6 +6467,9 @@ static void verify_extension_selection(const char *home) {
     snprintf(name,sizeof name,"data-00.extra%d",i);
     group_fixture(directory,name,"a",&owner);
   }
+  assert(files_selection_request("filter:glob:*.extra*",reply,sizeof reply));
+  finish();
+  assert(files->notice==T_files_selection_limit && files->picked.count==1 && pick_index(&files->picked,"data-00.csv")==0);
   files_transfer(FILE_SELECT_STEM);
   finish();
   assert(files->notice==T_files_selection_limit && files->picked.count==1 &&
@@ -6607,6 +6742,8 @@ static void verify_file_tabs(const char *home) {
     assert(strstr(shortcuts,"file-tab-number\tfiles\t") && strstr(shortcuts,"terminal-tab-number\tterminal\t"));
     assert(quick_launch_shortcuts_request("search\tfile-tab-next",shortcuts,sizeof shortcuts)>3);
     assert(strstr(shortcuts,"Ctrl+Page Down"));
+    assert(quick_launch_shortcuts_request("search\tfile-redo-rename",shortcuts,sizeof shortcuts)>3);
+    assert(strstr(shortcuts,tr(T_files_redo_rename)) && strstr(shortcuts,"Ctrl+Y, Ctrl+Shift+Z, Super+Shift+Z"));
   }
   desktop_set_language(1);
   desktop_open_start();
@@ -6615,6 +6752,9 @@ static void verify_file_tabs(const char *home) {
   char *lookup[]={"agenticos","--shortcuts","search","file-tab-next","--json",NULL};
   assert(!launch_desktop_command(program,lookup,true,result,sizeof result));
   assert(strstr(result,"file-tab-next") && strstr(result,"Ctrl+Page Down"));
+  char *rename_keys[]={"agenticos","--local-tool","find_keyboard_shortcuts","{\"query\":\"重做更名\"}",NULL};
+  assert(!launch_desktop_command(program,rename_keys,true,result,sizeof result));
+  assert(strstr(result,"file-redo-rename") && strstr(result,"Ctrl+Shift+Z"));
   assert(!launch_desktop_command(program,args,true,result,sizeof result));
   assert(strstr(result,"\"window_open\":true") && strstr(result,"\"position\":3,\"active\":true") &&
          strstr(result,"\"directory_hex\":") && strstr(result,"74616209ff\"") &&
@@ -7521,6 +7661,20 @@ static void write_search_sample(const char *path) {
   assert(file && fputs("開頭\n年度報告\n",file) >= 0 && !fclose(file));
 }
 
+static void tap_tag_preset(int w,int h,int index) {
+  struct ControlRect next=search_date_switch(w);
+  for (int step=0;step<search_preset_total();step+=search_preset_capacity(w)) {
+    int start=search_preset_start(w);
+    if (index>=start && index<start+search_preset_count(w)) {
+      struct ControlRect box=search_preset_button(w,index);
+      files_tap(box.x+2,box.y+2,w,h);
+      return;
+    }
+    files_tap(next.x+2,next.y+2,w,h);
+  }
+  assert(0 && "無法切換至指定標籤");
+}
+
 static void verify_filtered_search(const char *home) {
   const struct Window *window = window_get(WIN_FILES);
   int w = window->w-4, h = window->h-40-FILES_TAB_STRIP;
@@ -7577,6 +7731,18 @@ static void verify_filtered_search(const char *home) {
       }
     }
     files->date_preset_index=0;
+    files->preset_page=PRESET_TAG;
+    const int tag_widths[]={window->min_w-4,808,280+96*(TAG_COUNT+1)};
+    for (size_t j=0;j<sizeof tag_widths/sizeof *tag_widths;++j) {
+      for (int i=0;i<=TAG_COUNT;++i) {
+        files->tag_preset_index=i;
+        struct ControlRect b=search_preset_button(tag_widths[j],i);
+        assert(text_width(search_preset_label(b.w,i))+(i<TAG_COUNT ? 24 : 8)<=b.w);
+        assert(b.x>=262 && b.x+b.w<=tag_widths[j]-18);
+        if (i<TAG_COUNT) assert(!strcmp(search_preset(i)+4,tag_colors[i].key));
+      }
+    }
+    files->tag_preset_index=0;
     files->preset_page=PRESET_SIZE;
     assert(text_width(tr(T_files_info_size))+6<=search_access_switch(window->min_w-4).w);
     assert(text_width(tr(T_files_info_allocated))+6<=search_access_switch(window->min_w-4).w);
@@ -7605,6 +7771,7 @@ static void verify_filtered_search(const char *home) {
     files->preset_page=PRESET_DATE;
     assert(text_width(tr(T_files_search_criteria_hint))<=hint_width);
     assert(text_width(tr(T_files_search_depth_hint))<=hint_width);
+    assert(text_width(tr(T_files_tag_status_hint))<=hint_width);
   }
   desktop_set_language(1);
   int narrow=window->min_w-4;
@@ -7614,9 +7781,24 @@ static void verify_filtered_search(const char *home) {
   assert(access_date.x>18 && access_date.x+access_date.w<search_type_switch(narrow).x);
   snprintf(files_editor(),PATH_MAX,"ext:pdf modified:today 季報");
   files_tap(access_date.x+2,access_date.y+2,narrow,h);
-  assert(files->access_dates);
+  assert(files->date_field==DATE_ACCESSED);
   files_tap(first_day.x+2,first_day.y+2,narrow,h);
   assert(!strcmp(files_editor(),"accessed:today ext:pdf modified:today 季報"));
+  files_tap(access_date.x+2,access_date.y+2,narrow,h);
+  assert(files->date_field==DATE_CREATED);
+  files_tap(first_day.x+2,first_day.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"created:today accessed:today ext:pdf modified:today 季報"));
+  for (int i=0;i<SEARCH_DATES;++i) assert(!strncmp(search_preset(i),"created:",8));
+  render(NULL);
+  files_tap(access_date.x+2,access_date.y+2,narrow,h);
+  assert(files->date_field==DATE_MODIFIED);
+  files_tap(first_day.x+2,first_day.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"created:today accessed:today ext:pdf 季報"));
+  files_tap(first_day.x+2,first_day.y+2,narrow,h);
+  files_tap(access_date.x+2,access_date.y+2,narrow,h);
+  files_tap(access_date.x+2,access_date.y+2,narrow,h);
+  files_tap(first_day.x+2,first_day.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"modified:today accessed:today ext:pdf 季報"));
   files_tap(access_date.x+2,access_date.y+2,narrow,h);
   files_tap(first_day.x+2,first_day.y+2,narrow,h);
   assert(!strcmp(files_editor(),"accessed:today ext:pdf 季報"));
@@ -7717,10 +7899,34 @@ static void verify_filtered_search(const char *home) {
   files_tap(today.x+2,today.y+2,w,h);
   assert(!strcmp(files_editor(),"modified:today ext:pdf 季報"));
   render(getenv("AOS_FILTERED_SEARCH_SCREENSHOT"));
+  files_tap(tag.x+2,tag.y+2,narrow,h);
+  assert(files->preset_page==PRESET_TAG && !files->exclude_tags);
+  struct ControlRect exclude=search_access_switch(narrow);
+  tap_tag_preset(narrow,h,0);
+  tap_tag_preset(narrow,h,4);
+  assert(!strcmp(files_editor(),"tag:blue tag:red modified:today ext:pdf 季報"));
+  render(getenv("AOS_FILE_TAG_FILTER_SCREENSHOT"));
+  files_tap(exclude.x+2,exclude.y+2,narrow,h);
+  tap_tag_preset(narrow,h,4);
+  assert(!strcmp(files_editor(),"-tag:blue tag:red modified:today ext:pdf 季報"));
+  tap_tag_preset(narrow,h,4);
+  tap_tag_preset(narrow,h,TAG_COUNT);
+  assert(!strcmp(files_editor(),"-tag:none tag:red modified:today ext:pdf 季報"));
+  files_tap(exclude.x+2,exclude.y+2,narrow,h);
+  snprintf(files_editor(),PATH_MAX,"dir:\"old data\" -TAG:BLUE 季報 tag:blue");
+  tap_tag_preset(narrow,h,4);
+  assert(!strcmp(files_editor(),"dir:\"old data\" tag:blue 季報 tag:blue"));
+  files_tap(tag.x+2,tag.y+2,narrow,h);
+  assert(files->preset_page==PRESET_DATE);
   focus_search_field(SEARCH_TEXT,false);
   snprintf(files_editor(),PATH_MAX,"年度報告");
   files_tap(week.x+2,week.y+2,w,h);
   assert(files->search_filter_focused && !strcmp(files_editor(),"modified:last7d"));
+  files_tap(tag.x+2,tag.y+2,narrow,h);
+  tap_tag_preset(narrow,h,TAG_COUNT);
+  assert(!strcmp(files_editor(),"tag:none modified:last7d") && !strcmp(files->input,"年度報告"));
+  tap_tag_preset(narrow,h,TAG_COUNT);
+  files_tap(tag.x+2,tag.y+2,narrow,h);
   struct ControlRect last_week=search_preset_button(980,5);
   files_tap(last_week.x+2,last_week.y+2,980,h);
   assert(!strcmp(files_editor(),"modified:lastweek") && !strcmp(files->input,"年度報告"));

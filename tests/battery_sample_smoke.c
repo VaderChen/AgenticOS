@@ -114,6 +114,19 @@ int main(void) {
       "gauge/type", "battery/type", "battery/status", "absent/type", "absent/present", "absent/capacity", "absent/status"};
   for (size_t i=0; i<sizeof files/sizeof *files; ++i) assert(!unlink(files[i]));
   sample(14000, "", "");
+  assert(linux_battery_host("C:82"));
+  sample(15000,"82","Charging");
+  assert(!linux_battery_host("C:101") && !linux_battery_host("F:") && !linux_battery_host("U:0x2"));
+  assert(!linux_battery_host("D:-1") && !linux_battery_host("C:0000") && !linux_battery_host("X:99"));
+  sample(16000,"82","Charging");
+  assert(linux_battery_host("F:100"));
+  sample(17000,"100","Full");
+  assert(linux_battery_host("D:100"));
+  sample(18000,"100","Discharging");
+  assert(linux_battery_host("U:0"));
+  sample(19000,"0","Unknown");
+  assert(linux_battery_host("unavailable"));
+  sample(20000,"","");
   assert(!rmdir("mouse") && !rmdir("gauge") && !rmdir("battery") && !rmdir("absent") && !chdir("/") && !rmdir(dir));
   puts("電池切換、外接周邊排除、續航更新、隱藏取消與查詢逾時通過");
 }

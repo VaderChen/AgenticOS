@@ -22,17 +22,21 @@ const path="/tmp/專案備份.zip";
 function files(...args){return run(exe,"--files",...args)}
 (async()=>{
  for(const engine of [chromium,webkit]){
- const b=await engine.launch(engine===webkit?{executablePath:process.env.WEBKIT_BIN}:{});
+ const b=await engine.launch({executablePath:engine===webkit?process.env.WEBKIT_BIN:process.env.CHROMIUM_BIN});
  try{for(const locale of ["zh-TW","en","ja","ko"]){
  const page=await b.newPage({locale,viewport:{width:880,height:580}});
  const errors=[];page.on("pageerror",e=>errors.push(e.message));page.setDefaultTimeout(5000);
- let saved,offer=0;
+ let saved,offer=0,backup;
  await page.exposeFunction("archiveRequest",request=>{
    if(request==="selected"&&offer)return "D\t"+offer+"\n新增.txt\n照片 1.png";
    if(request==="discard-drop"){offer=0;return "C"}
    if(request==="open"||request==="selected")return files("archive-list-json",path);
    if(request==="verify")return files("archive-test",path);
    if(request==="folder")return files("zip",root);
+   if(request==="volumes 1"){
+     backup=files("zip-volumes","1",root+"/工作紀錄-01.txt",root+"/工作紀錄-02.txt");
+     return backup;
+   }
    if(request==="pack")return files("zip",root+"/工作紀錄-01.txt",root+"/工作紀錄-02.txt");
    const [op,n,revision]=request.split(/[ \n]/);
    if(op==="drop"){
@@ -124,6 +128,16 @@ function files(...args){return run(exe,"--files",...args)}
  assert.equal(JSON.parse(files("archive-list-json",path)).total,31);
  await page.setViewportSize({width:340,height:640});
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await page.click("#volumes");
+ await page.fill("#mib","0");await page.click("#volumePick");
+ assert(await page.isVisible("#volumeDialog"));
+ await page.click("#volumeCancel");assert.equal(backup,undefined);
+ await page.click("#volumes");await page.fill("#mib","1");
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await page.click("#volumePick");await page.waitForSelector("#open:enabled");
+ assert.ok(backup && (await page.innerText("#status")).includes(backup));
+ assert.equal(JSON.parse(files("verify-sha256-json",backup+"/SHA256SUMS")).matched,1);
+ assert.equal(JSON.parse(files("archive-test",backup+"/Volume-001.zip")).checked_entries,2);
  assert.deepEqual(errors,[]);await page.close();
  }}finally{await b.close()}
  console.log(engine.name(),"四語系、分頁、篩選、驗證、拖放確認、壓縮與解壓縮通過");

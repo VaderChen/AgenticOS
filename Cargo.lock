@@ -51,6 +51,7 @@ dependencies = [
  "reqwest",
  "resvg",
  "ring",
+ "roxmltree",
  "rsa",
  "rustix",
  "rustls",
@@ -387,6 +388,7 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
+ "serde",
  "wasm-bindgen",
  "windows-link",
 ]

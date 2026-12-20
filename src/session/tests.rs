@@ -585,6 +585,72 @@ fn followups_start_as_independent_replies_in_the_original_thread() -> Result<()>
 }
 
 #[test]
+fn native_schema_is_separate_from_history_and_only_applies_to_one_reply() -> Result<()> {
+    use crate::wire::DESKTOP_PLAN_CONTROL as CONTROL;
+    use serde_json::json;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let initial = store.desktop.threads.len();
+    let fresh = crate::store::Desktop::new_thread_id();
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(4)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    let frame = |nonce, command: &str| Frame(CONTROL, format!("{nonce}\t{}\t{command}", retention_clock().as_millis()+2400));
+    let prompt = "回傳數量\n\t物品有三件";
+    let schema = json!({"type":"object","properties":{"件數":{"type":"integer","description":"僅限本次規格\t欄位"}},"required":["件數"],"additionalProperties":false});
+    let command = |raw: &str, action: &str| format!("start-schema-reply\t{fresh}\t{raw}\t{action}\t{prompt}");
+    session.provider = Some(("不支援".into(), Box::new(Echo(RefCell::default()))));
+    for (i, raw, action, error) in [
+        (1, "true", "start-new-reply", "i"),
+        (2, r#"{"type":"object","type":"array"}"#, "start-new-reply", "i"),
+        (3, r#"{"$ref":"outside"}"#, "start-new-reply", "i"),
+        (4, "{}", "delete-thread", "i"),
+        (5, "{}", "start-new-reply", "unsupported-schema"),
+    ] {
+        session.handle(&frame(i, &command(raw, action)))?;
+        assert_eq!(wait_frame(&mut peer, |f| f.0 == CONTROL)?.1, format!("{i}\t{error}"));
+        assert_eq!(session.store.desktop.threads.len(), initial);
+        assert!(!dir.path().join("pending-reply.json").exists());
+    }
+    let endpoint = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
+    let base = format!("http://{}/v1", endpoint.server_addr());
+    let http = crate::http::Http::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))?.loopback()?;
+    let model = crate::responses::Responses::new(http, &base, "key".into(), "test".into());
+    session.provider = Some(("測試".into(), Box::new(model)));
+    let start = command(&schema.to_string(), "start-effort-reply\tstart-new-reply\tlow");
+    let worker = std::thread::spawn(move || {
+        for (i, text) in [r#"{"件數":3}"#, "正常回覆"].into_iter().enumerate() {
+            let mut request = endpoint.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(request.url(), "/v1/responses");
+            let body: Value = serde_json::from_reader(request.as_reader()).unwrap();
+            assert!(!body["input"].to_string().contains("僅限本次規格"));
+            if i == 0 {
+                assert_eq!(body["text"], json!({"format":{"type":"json_schema","name":"agenticos_reply","strict":true,"schema":schema}}));
+                assert_eq!(body["reasoning"]["effort"], "low");
+            } else {
+                assert!(body.get("text").is_none() && body.get("reasoning").is_none());
+            }
+            let reply = json!({"type":"response.completed","response":{"status":"completed","output":[
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}
+            ]}});
+            request.respond(tiny_http::Response::from_string(format!("data: {reply}\n\n"))).unwrap();
+        }
+    });
+    for (i, cmd) in [(6, start), (7, format!("start-reply\t{fresh}\t回到一般文字"))] {
+        session.handle(&frame(i, &cmd))?;
+        assert!(wait_frame(&mut peer, |f| f.0 == CONTROL)?.1.starts_with(&format!("{i}\ts\t{fresh}\t")));
+        wait_frame(&mut peer, |f| f.0 == b'&' && f.1.is_empty())?;
+    }
+    worker.join().unwrap();
+    let active = session.store.desktop.active()?;
+    assert_eq!(active.messages[0].content, prompt);
+    assert_eq!(active.messages[1].content, r#"{"件數":3}"#);
+    assert_eq!(active.messages[3].content, "正常回覆");
+    assert!(!fs::read_to_string(dir.path().join("desktop.json"))?.contains("僅限本次規格"));
+    Ok(())
+}
+
+#[test]
 fn cli_starts_a_saved_prompt_in_the_requested_conversation() -> Result<()> {
     use crate::wire::{DESKTOP_PLAN_CONTROL as CONTROL, read_frame};
 
@@ -1170,7 +1236,7 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
     headless.manifest.actions.clear();
     assert!(CatalogRequest::system_tool(&headless));
     assert!(!CatalogRequest::system_tool(&store.desktop.apps[apps::MARINE_ID]));
-    assert!(!CatalogRequest::system_tool(&store.desktop.apps[crate::workdays::ID]));
+    assert!(!CatalogRequest::system_tool(&store.desktop.apps[crate::daily::OFFICE]));
     let game_count = store.desktop.apps.values()
         .filter(|app| app.manifest.category() == apps::Category::Games).count();
     let legacy_pages = store.desktop.apps.len().div_ceil(5);
@@ -2353,6 +2419,8 @@ fn launcher_searches_installed_apps_in_each_language_without_changing_the_open_a
         search(&mut session, "49\t五子 gomoku")?,
         "49\ngames.gomoku\t五子棋\n"
     );
+    assert_eq!(search(&mut session, "46\t工作日")?, "46\noffice.calculators\t辦公試算\n");
+    assert_eq!(search(&mut session, "47\tutilities.raid-capacity")?, "47\nutilities.system-calc\t系統試算\n");
     assert_eq!(search(&mut session, "50\tMedia Player")?, "50\n");
     assert_eq!(search(&mut session, "51\tmedia")?, "51\nmedia.netflix\tNetflix\nmedia.spotify\tSpotify\nmedia.aquarium-marine\t海水水族箱\nmedia.aquarium-freshwater\t淡水水族箱\n");
     session.store.update(|d| {
@@ -2901,9 +2969,9 @@ fn foreground_prompt_usage_counts_reports_and_survives_restart_without_temporary
     let base = format!("http://{}/v1", server.server_addr());
     let worker = std::thread::spawn(move || {
         for (index, usage) in [
-            json!({"input_tokens":2048,"input_tokens_details":{"cached_tokens":1024}}),
-            json!({"input_tokens":2500}),
-            json!({"input_tokens":8000,"input_tokens_details":{"cached_tokens":8000}}),
+            json!({"input_tokens":2048,"output_tokens":40,"output_tokens_details":{"reasoning_tokens":15},"input_tokens_details":{"cached_tokens":1024}}),
+            json!({"input_tokens":2500,"output_tokens":10}),
+            json!({"input_tokens":8000,"output_tokens":900,"input_tokens_details":{"cached_tokens":8000}}),
             json!({"input_tokens":222,"input_tokens_details":{"cached_tokens":0}}),
         ].into_iter().enumerate() {
             let mut request = server.recv_timeout(Duration::from_secs(6)).unwrap().unwrap();
@@ -2944,6 +3012,10 @@ fn foreground_prompt_usage_counts_reports_and_survives_restart_without_temporary
         rounds: 2, reported_rounds: 2, input_tokens: 4548,
         cache: Some(CacheUsage { reported_rounds: 1, input_tokens: 2048, cached_tokens: 1024 }),
         inference: None,
+        output: Some(crate::prompt_usage::OutputTotals {
+            reported_rounds: 2, output_tokens: 50, reasoning_rounds: 1,
+            reasoning_base_tokens: 40, reasoning_tokens: 15,
+        }),
     });
     assert_eq!(session.store.desktop.active()?.last_reply_usage, expected);
     session.handle(&Frame(b'g', "v1\t55\t".into()))?;
@@ -2952,6 +3024,10 @@ fn foreground_prompt_usage_counts_reports_and_survives_restart_without_temporary
     let total = wait_frame(&mut peer, |frame| frame.0 == PROMPT_USAGE)?;
     assert_eq!(total.1, "total-v1\t55\t2\t2\t4548\t1\t2048\t1024");
 
+    for kind in ["output-v1", "total-output-v1"] {
+        let extra = wait_frame(&mut peer, |frame| frame.0 == PROMPT_USAGE)?;
+        assert_eq!(extra.1, format!("{kind}\t55\t2\t2\t50\t1\t40\t15"));
+    }
     session.temporary_query("臨時對話".into())?;
     assert_eq!(session.store.desktop.active()?.last_reply_usage, expected);
     assert_eq!(session.store.desktop.active()?.conversation_usage(), expected);
@@ -2962,6 +3038,7 @@ fn foreground_prompt_usage_counts_reports_and_survives_restart_without_temporary
         rounds: 1, reported_rounds: 1, input_tokens: 222,
         cache: Some(CacheUsage { reported_rounds: 1, input_tokens: 222, cached_tokens: 0 }),
         inference: None,
+        output: None,
     });
     assert_eq!(session.store.desktop.active()?.last_reply_usage, zero_hit);
     drop(session);
@@ -3227,7 +3304,9 @@ fn plan_detail_sends_only_selected_usage_and_clears_unmeasured_plans() -> Result
     let mut store = Store::open(dir.path())?;
     let mut measured = crate::plans::Plan::new("第一份計畫", "thread", "zh-TW", false)?;
     let mut usage = ReplyUsage::default();
-    usage.record(Some(crate::responses::InputUsage {input_tokens:200,cached_tokens:Some(50)}));
+    usage.record_round(crate::prompt_usage::RoundUsage::from_compatible(
+        &serde_json::json!({"prompt_tokens":200,"cached_input_tokens":50,"completion_tokens":12,
+                "completion_tokens_details":{"reasoning_tokens":0}})));
     measured.model_usage = Some(usage);
     let other = measured.id.clone();
     let empty = crate::plans::Plan::new("第二份計畫", "thread", "zh-TW", false)?;
@@ -3239,6 +3318,10 @@ fn plan_detail_sends_only_selected_usage_and_clears_unmeasured_plans() -> Result
         session.plan_view()?;
         let frame = wait_frame(&mut peer, |f| f.0==PLAN_BUDGET && f.1.starts_with("usage-v1\t"))?;
         assert_eq!(frame.1, format!("usage-v1\t{id}\t{fields}"));
+        if id == &other {
+            let frame = wait_frame(&mut peer, |f| f.0==PLAN_BUDGET && f.1.starts_with("output-v1\t"))?;
+            assert_eq!(frame.1, format!("output-v1\t{id}\t1\t1\t12\t1\t12\t0"));
+        }
     }
     Ok(())
 }
@@ -3251,6 +3334,9 @@ fn background_plans_read_current_memory_only_when_enabled() -> Result<()> {
         fn background(&self) -> Option<Box<dyn Model>> { Some(Box::new(self.clone())) }
         fn set_plan_cache_scope(&mut self, id: &str) { self.1 = id.to_owned(); }
         fn take_input_usage(&mut self) -> Option<crate::responses::InputUsage> { self.2.take() }
+        fn take_output_usage(&mut self) -> Option<crate::responses::OutputUsage> {
+            Some(crate::responses::OutputUsage { output_tokens: 20, reasoning_tokens: Some(4) })
+        }
         fn round(&mut self, history: &[Value], _: &[Value], _: &str,
                  _: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
             let note = history.iter().find_map(|item| item["content"][0]["text"].as_str());
@@ -3308,10 +3394,13 @@ fn background_plans_read_current_memory_only_when_enabled() -> Result<()> {
     let status = crate::plans::status::for_conversation(&reopened.desktop.plans, &plan.thread, &plan.id)?;
     assert_eq!(status["model_usage"], serde_json::json!({
         "rounds":5,"reported_rounds":2,"input_tokens":200,
+        "output":{"reported_rounds":5,"output_tokens":100,"reasoning_rounds":5,
+                  "reasoning_base_tokens":100,"reasoning_tokens":20},
         "cache":{"reported_rounds":2,"input_tokens":200,"cached_tokens":50}
     }));
     for language in crate::LANGUAGES {
         let report = crate::plans::report::render(plan, language)?;
+        assert!(report.contains("20 / 100 (5/5)"));
         assert!(report.contains("50 / 200 (25%)") && report.contains("2 / 5"));
     }
     assert!(plan.copy_outline("zh-TW")?.model_usage.is_none());
@@ -5448,11 +5537,11 @@ fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
     };
     request(&mut session,"desktop","list_apps")?;
     let apps = receive(&mut peer)?;
-    // 生活試算保留舊套件的工具別名，新桌面只安裝整合入口。
+    // 各組試算保留舊套件的工具別名，新桌面只安裝整合入口。
     let listed = apps.as_array().unwrap();
-    for id in crate::agent::local_tools::APPS {
+    for &id in crate::agent::local_tools::APPS {
         let installed = listed.iter().any(|a| a["id"] == id && a["installed"] == true);
-        assert_eq!(installed, !crate::daily::PAGES.contains(&id), "安裝狀態不符 {id}");
+        assert_eq!(installed, crate::daily::parent(id).is_none(), "安裝狀態不符 {id}");
     }
     assert!(listed.iter().any(|a| a["id"] == crate::daily::ID && a["installed"] == true));
     assert!(listed.iter().any(|a| a["id"] == crate::version_compare::ID && a["installed"] == true));
@@ -5927,8 +6016,8 @@ fn plan_chat_offline_commands_follow_saved_thread_and_keep_plans_unchanged() -> 
     session.query("/handoff")?;
     assert!(last(&session)?.contains("分析 GPU 13"));
     let command = format!("/handoff {}", session.store.desktop.plans[0].id);
-    let pending = session.prepare_desktop_reply(&current, &command, false, None)?;
-    session.reply(pending, false)?;
+    let pending = session.prepare_desktop_reply(&current, &command, false, None, false)?;
+    session.reply(pending, false, None)?;
     assert!(last(&session)?.contains("分析 GPU 00"));
     session.query(&format!("/handoff {foreign}"))?;
     assert!(last(&session)?.contains("找不到"));
@@ -5937,7 +6026,7 @@ fn plan_chat_offline_commands_follow_saved_thread_and_keep_plans_unchanged() -> 
     let interrupted = session.journal_prompt(current.clone(), "/handoff")?;
     session.store.recover_reply()?;
     let resumed = session.prepare_reply_resume(&current, &interrupted.run, false)?;
-    session.reply(resumed, false)?;
+    session.reply(resumed, false, None)?;
     assert!(last(&session)?.contains("分析 GPU 13"));
     assert_eq!(serde_json::to_value(&session.store.desktop.plans)?, before);
     drop(session);
@@ -6045,6 +6134,279 @@ fn desktop_composer_session() -> Result<()> {
     for i in [3, 5] {
         let path = messages[i].content.lines().last().unwrap().trim_matches('`');
         assert_eq!(image::image_dimensions(path)?, (768, 432));
+    }
+    Ok(())
+}
+
+#[test]
+fn installed_tasks_gets_its_own_desktop_bridge() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut store = Store::open(root.path())?;
+    store.seed(std::path::Path::new("."))?;
+    let id = crate::workbench_apps::TASKS;
+    assert!(crate::workbench_apps::trusted(&store.desktop.apps[id]));
+    let mut modified = store.desktop.apps[id].clone();
+    modified.manifest.revision += 1;
+    assert!(!crate::workbench_apps::trusted(&modified));
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    std::thread::scope(|scope| -> Result<()> {
+        // 保留通道至 handle 完成，避免讀完 HTML 就關閉後續的桌面同步。
+        let desktop = scope.spawn(|| -> Result<()> {
+            let role = wait_frame(&mut peer, |frame| {
+                frame.0 == crate::wire::APP_DOCUMENT && !frame.1.starts_with("window\t")
+            })?;
+            assert_eq!(role.1, "tasks");
+            assert!(wait_frame(&mut peer, |frame| frame.0 == b'h')?.1.contains("tasks_changed"));
+            assert!(wait_frame(&mut peer, |frame| frame.0 == b'b')?.1.contains("id=\"clearDue\""));
+            Ok(())
+        });
+        session.handle(&Frame(b'L', id.into()))?;
+        desktop.join().expect("待辦事項桌面測試執行緒異常")
+    })
+}
+
+#[test]
+fn frame_report_gets_its_own_desktop_bridge() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut store = Store::open(root.path())?;
+    store.seed(std::path::Path::new("."))?;
+    let id = crate::frame_report::ID;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    std::thread::scope(|scope| -> Result<()> {
+        // 保留通道至 handle 完成，避免讀完 HTML 就關閉後續的桌面同步。
+        let desktop = scope.spawn(|| -> Result<()> {
+            let role = wait_frame(&mut peer, |frame| {
+                frame.0 == crate::wire::APP_DOCUMENT && !frame.1.starts_with("window\t")
+            })?;
+            assert_eq!(role.1, "frame-report");
+            assert!(wait_frame(&mut peer, |frame| frame.0 == b'h')?.1.contains("frame-samples"));
+            assert!(wait_frame(&mut peer, |frame| frame.0 == b'b')?.1.contains("id=\"desktop\""));
+            Ok(())
+        });
+        session.handle(&Frame(b'L', id.into()))?;
+        desktop.join().expect("畫格分析桌面測試執行緒異常")
+    })
+}
+
+#[test]
+fn harness_title_follows_provider_without_reloading_model() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Store::open(directory.path())?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    let mode = if crate::provider::free_hand() { "free-hand" } else { "standard" };
+    for startup in [true, false] {
+        if startup {
+            session.publish_chat_model()?;
+        } else {
+            session.handle(&Frame(b'H', "harness-reload".into()))?;
+        }
+        let frame = wait_frame(&mut peer, |f| f.0 == CONVERSATION_EDIT && f.1.starts_with("desktop-harness\t"))?;
+        assert_eq!(frame.1, format!("desktop-harness\t{mode}"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "需搭配隔離的桌面帳號與離線圖片引擎"]
+fn private_image_retry() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut session = Session::new(Store::open(dir.path())?, Api::new()?,
+        Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.store.desktop.new_thread();
+    let id = session.store.desktop.current.clone();
+    let key = id.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let root = dir.path().join("conversation-drafts");
+    let folder = root.join(format!("images-{key}"));
+    std::fs::create_dir_all(&folder)?;
+    for d in [&root, &folder] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let path = folder.join("1234567890abcdef.png");
+    let prompt = format!("/edit-image \"{}\" --model z-image-turbo --size 768x432 水彩", path.display());
+    crate::wire::write_frame(&mut peer, REPLY_INSTRUCTION, "enable")?;
+    for _ in 0..100 {
+        if session.wire.reply_instructions_enabled() { break; }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(session.wire.reply_instructions_enabled());
+    for expected in [Some("chat_source_access"), Some("chat_source_invalid"), None] {
+        let ready = expected.is_none();
+        if expected == Some("chat_source_invalid") {
+            std::fs::write(&path, b"not a png")?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        if ready {
+            std::fs::copy("/wide.png", &path)?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let pending = session.journal_prompt(id.clone(), &prompt)?;
+        let result = session.reply(pending, true, None);
+        if let Some(code) = expected { assert_eq!(status_code(&result.unwrap_err()), code); } else { result?; }
+        session.wire.send(b'!', "end-test")?;
+        let mut clears = 0;
+        loop {
+            let Frame(kind, text) = crate::wire::read_frame(&mut peer)?;
+            if kind == b'!' && text == "end-test" { break; }
+            assert!(!(kind == REPLY_INSTRUCTION && text.starts_with("ready\t")));
+            if kind == b'K' && text.is_empty() { clears += 1; }
+        }
+        assert_eq!(clears, usize::from(ready));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "搭配 YourDesk 原生貼圖面板與隔離的生圖目錄"]
+fn yourdesk_image_history() -> Result<()> {
+    use base64::Engine as _;
+    let dir = PathBuf::from(std::env::var("AOS_TEST_IMAGE_HOME")?);
+    let prompt = std::env::var("AOS_TEST_IMAGE_PROMPT")?;
+    assert!(images::matches(&prompt) && prompt.contains("conversation-drafts/images-"));
+    assert!(dir.is_absolute() && !dir.join("desktop.json").exists());
+    let mut expected = Vec::new();
+    for first in [true, false] {
+        let mut store = Store::open(&dir)?;
+        if first {
+            store.desktop.new_thread();
+            store.desktop.threads.last_mut().unwrap().id = "macrtc".into();
+            store.desktop.current = "macrtc".into();
+        }
+        assert_eq!(store.desktop.active()?.id, "macrtc");
+        let (host, mut peer) = UnixStream::pair()?;
+        let receiver = std::thread::spawn(move || {
+            // 只重播重新開啟的頁面，使用桌面原有的訊息、時間和圖片協定。
+            let mut replay = Vec::new();
+            let mut clears = 0;
+            let mut pixels = Vec::new();
+            let mut path = PathBuf::new();
+            while let Ok(Frame(kind, text)) = crate::wire::read_frame(&mut peer) {
+                if !first {
+                    crate::wire::write_frame(&mut replay, kind, &text).unwrap();
+                }
+                if kind == b'K' && text.is_empty() { clears += 1; }
+                if kind != CONVERSATION_EDIT || !text.starts_with("image-page\t") { continue; }
+                let fields: Vec<_> = text.split('\t').collect();
+                assert_eq!(fields[1], "macrtc");
+                assert_eq!(fields[3], "2");
+                assert_eq!(fields[4], (pixels.len() / 9600).to_string());
+                if fields[4] == "0" { path = fields[5].into(); }
+                let bytes = base64::engine::general_purpose::STANDARD.decode(fields.last().unwrap()).unwrap();
+                assert_eq!(bytes.len(), 9600);
+                pixels.extend(bytes);
+            }
+            (clears, path, pixels, replay)
+        });
+        let mut session = Session::new(store, Api::new()?, Wire::new(host)?,
+            Box::new(Speech(Default::default())));
+        session.native_provider = true;
+        if first { session.query(&prompt)?; } else { session.open_thread()?; }
+        let thread = session.store.desktop.active()?;
+        assert_eq!(thread.messages.len(), 2);
+        assert_eq!(thread.messages[0].content, prompt);
+        assert_eq!(thread.messages[1].role, "assistant");
+        let answer = thread.messages[1].content.clone();
+        drop(session);
+        let (clears, path, pixels, replay) = receiver.join().unwrap();
+        assert_eq!(clears, usize::from(first));
+        assert!(path.canonicalize()?.starts_with(dir.canonicalize()?));
+        assert!(answer.contains(path.to_str().unwrap()));
+        if first {
+            let image = image::open(&path)?;
+            assert_eq!((image.width(), image.height()), (512,512));
+            expected = image.thumbnail(160,160).to_rgb8().into_raw();
+            println!("{}", answer.lines().next().unwrap());
+        }
+        assert_eq!(pixels.len(), 76800);
+        assert!(pixels == expected, "縮圖與生成結果不同");
+        if !first {
+            std::fs::write(dir.join("reopen.frames"), replay)?;
+        }
+    }
+    println!("原圖、對話歷史與重新開啟後的八段預覽一致");
+    Ok(())
+}
+
+#[test]
+fn desktop_copy_only_requires_original_web_view() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut store = Store::open(root.path())?;
+    store.seed(std::path::Path::new("."))?;
+    let (host, mut peer) = UnixStream::pair()?;
+    peer.set_read_timeout(Some(Duration::from_secs(4)))?;
+    let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+    session.native_provider = true;
+    let current = session.store.desktop.current.clone();
+    for (thread, name) in [(current.as_str(), "local_probe"), ("other", "other_probe"), (&current, "read_tool_result")] {
+        session.store.desktop.observations.push(crate::store::Observation {
+            thread: thread.into(), name: name.into(), run: "run".into(), call: name.into(),
+            arguments: "cli private_args".into(), result: "private_result".into(), duration_ms: Some(25),
+            recorded_at_ms: None, guest_outcome: None, not_dispatched: false,
+        });
+    }
+    let mut check = |session: &mut Session, id: &str, trusted: bool| {
+        std::thread::scope(|scope| -> Result<()> {
+            let peer = &mut peer;
+            let reader = scope.spawn(move || -> Result<()> {
+                let mut role = None;
+                loop {
+                    let Frame(kind, text) = crate::wire::read_frame(peer)?;
+                    match kind {
+                        crate::wire::APP_DOCUMENT if !text.starts_with("window\t") => role = Some(text),
+                        b'h' => {
+                            let analysis = matches!(id, crate::reports::STUDIO | crate::reports::RECONCILE | crate::reports::BUDGET | crate::reports::AGING | crate::agent::local_tools::eval::ID | crate::reports::junit::ID | crate::json_tools::schema::migration::ID | crate::json_tools::schema::ID | crate::reports::PROFILE | crate::reports::CASH | crate::reports::STORAGE | crate::reports::CHECK);
+                            assert_eq!(role.as_deref(), trusted.then_some(if analysis { "analysis" } else { "copy-only" }), "{id}");
+                            assert_eq!(text.starts_with(include_str!("copy-only.js")), trusted && !analysis, "{id}");
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let Frame(kind, html) = crate::wire::read_frame(peer)?;
+                assert_eq!(kind, b'b');
+                assert_eq!(html.contains("local_probe"), trusted && id == crate::tool_profile::ID);
+                for hidden in ["other_probe", "private_args", "private_result", "read_tool_result"] {
+                    assert!(!html.contains(hidden));
+                }
+                if crate::daily::parent(id).is_some() {
+                    assert!(html.contains(&format!("data-initial=\"{id}\"")));
+                }
+                Ok(())
+            });
+            session.render(id)?;
+            reader.join().expect("讀取桌面腳本失敗")
+        })
+    };
+    for id in [crate::daily::ID, crate::daily::OFFICE, crate::daily::SYSTEM, crate::daily::IMAGE, crate::gantt::ID,
+               crate::mail_merge::ID, crate::inference_report::ID, crate::usage_report::ID, crate::codec::ID] {
+        check(&mut session, id, true)?;
+    }
+    for id in [crate::weighted_average::ID, crate::permission_mode::ID, crate::color_contrast::ID] {
+        check(&mut session, id, true)?;
+        assert_eq!(session.app, crate::daily::parent(id).unwrap().id);
+    }
+    for id in [crate::json_tools::ID, crate::tool_profile::ID, crate::reports::STUDIO, crate::reports::RECONCILE, crate::reports::BUDGET, crate::reports::AGING, crate::agent::local_tools::eval::ID, crate::reports::junit::ID, crate::json_tools::schema::migration::ID, crate::json_tools::schema::ID, crate::reports::PROFILE, crate::reports::CASH, crate::reports::STORAGE, crate::reports::CHECK] {
+        check(&mut session, id, true)?;
+        let app = session.store.desktop.apps.get_mut(id).unwrap();
+        app.rendered_view = app.manifest.view.clone();
+        check(&mut session, id, false)?;
+        let app = session.store.desktop.apps.get_mut(id).unwrap();
+        app.rendered_view = None;
+        app.manifest.revision += 1;
+        check(&mut session, id, false)?;
     }
     Ok(())
 }

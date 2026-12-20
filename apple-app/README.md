@@ -19,12 +19,17 @@ macOS 與 iPadOS 共用啟動選單、環境管理和 ARM64 Linux 使用者空�
 - 「模型設定 → 本地 AI」可從 AgenticOS 模型目錄下載適合裝置記憶體的 GGUF。App 核對檔案大小與 SHA-256，並透過內建 llama.cpp 執行推論。支援 Metal 的 Apple 裝置會將模型運算交給 GPU。權重由同一部裝置的環境共用，對話紀錄由各環境分別儲存。支援此功能的模型可在同一對話中重用已算過、且仍與輸入相符的 token 前綴。切換對話會建立新的推論上下文，進入背景會釋放快取。
 - 模型設定接受 OpenAI 相容的 `/v1/responses` API。一般連線使用 HTTPS，Mac 本機模型可用 `http://127.0.0.1`。API 金鑰只保留在目前程序的記憶體中。
 - 在已啟動 Linux 桌面的對話中，Responses API 模型預設可使用客體提供的唯讀與資料運算工具。例如「檢查前景與背景的色彩對比」、「統計這段文字的字頻」、「目前系統可分配多少工作執行緒？」、「用商品編號合併兩份 CSV」或「依 id 比較兩份 JSON 清單」。工具執行時，桌面會顯示工具名稱。結果會送回所選的模型服務，並存入對話紀錄。工具紀錄不占用桌面顯示的 24 則訊息。直接載入 GGUF 的推論路徑維持原有行為。
+- Mac 和 iPad 的「模型設定」提供「串流顯示回覆」，預設關閉。開啟後，Responses API 的文字會先在對話視窗或桌面首頁顯示，預覽更新間隔至少 80 毫秒。只顯示回覆文字或拒答內容。每次串流請求最多讀取 8 MiB。服務若直接回傳一般 JSON，App 會讀取同一次請求的回覆。服務若拒絕串流，請關閉選項再送出。
+- 串流中的工具要等到 `response.completed` 才能執行。App 會核對事件提供的工具位置、識別碼、名稱及結束事件中的參數，並先檢查整批參數是否都是 JSON 物件。按下「停止回覆」、串流中斷或驗證失敗時，預覽會清除，未完成的對話不會寫入歷史。停止不會撤銷已執行的工具操作。
 - Responses 模型在同一輪提出多項請求時，App 會先檢查整批呼叫識別碼和工具名稱。連續的唯讀請求可以並行，相同工具且參數的 UTF-8 位元組完全相同時只執行一次，結果依呼叫順序回傳。遇到變更顯示設定或啟動背景程式時，App 會先等前面的查詢完成，再單獨執行該操作。操作後的查詢會重新取樣。
 - 每輪送出模型請求前，App 會記錄主機 CPU 的累計使用時間。收到多項獨立唯讀工具請求時，App 依這段期間的閒置比例估算可用核心數，並與溫度、低耗電模式及記憶體壓力的限制取最低值。平時最多並行四項，低耗電、高溫或記憶體警告時最多兩項，CPU 滿載、溫度或記憶體壓力危急時一次一項。取樣間隔太短或取不到資料時，沿用該輪上次的 CPU 估算。沒有估算值時，仍套用其他限制。
 - 只要還有工具排隊，App 就會在收到結果時及每隔約 250 毫秒重新評估。若第一項仍在等磁碟或客體回覆，資源恢復後可先派下一項。額度降低時會等執行中的工作完成再補位。取消會停止派送後續請求，已送出的工作可能繼續完成。沒有排隊工作時不會定期取樣。
 - ARM64 客體將唯讀工具交給背景執行緒，桌面事件迴圈負責收件與回覆。執行中和排隊中的工作合計最多八項，超額時只回覆該筆忙碌。客體依[資源調度規則](../docs/agent-resource-dispatch.md)分配一至四個名額。若仍有工作排隊且尚未達四項，等待期間每 250 毫秒重新檢查額度。無法建立執行緒時，桌面迴圈會直接完成該項。相容層採用交錯排程，實際耗時視工作和主機負載而定。
 - 工具清單按 UTF-8 位元組數分頁，每則訊息含識別碼最多 16 KiB。Apple App 取得所有頁面後才快取清單。若續頁位置不符、名稱重複或缺頁，該次對話會略過客體工具。舊版客體的單頁清單仍可使用。單次工具的參數和結果各自受訊息上限限制，較大的資料可在客體內直接使用 CLI 或本機 MCP。
 - 資料處理工具包含表格轉換、查詢、跨表查找、JSON 鍵名與路徑查詢、合併、產生及套用 JSON Patch、依鍵比對紀錄，以及[文字比對與正反向套用差異](../apps/text-diff/README.md)。這些操作只處理輸入文字，不會修改原始檔案。
+- 在[檔案管理員的搜尋條件](../docs/file-search.md)可用 `created:today` 等建立日期條件。Apple 使用者空間依 [Linux statx 的欄位定義](https://github.com/torvalds/linux/blob/master/include/uapi/linux/stat.h)填入建立時間，優先取用 [Python 提供的整數奈秒](https://docs.python.org/3/library/os.html#os.stat_result.st_birthtime_ns)，舊版可改讀浮點秒。虛擬節點沒有此資料時，保留缺值。已設定下方的 `LIBUNICORN_PATH` 與 `PYTHONPATH` 時，可用 `python3 -B Scripts/guest-statx-smoke.py` 核對時間欄位。
+- 在檔案管理員可[依日期批次更名](../docs/file-date-rename.md)。Apple 相容層把 [Linux 的 `RENAME_NOREPLACE`](https://man7.org/linux/man-pages/man2/rename.2.html) 對應到 [Darwin 的 `RENAME_EXCL`](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/rename.2)。更名時由檔案系統直接檢查目標是否已被占用。若磁碟不支援排他更名，操作會回報失敗。
+- 開啟目錄及禁止跟隨符號連結的旗標依 [Linux ARM64 定義](https://github.com/torvalds/linux/blob/master/arch/arm64/include/uapi/asm/fcntl.h)解讀。客體要求取得本機連結本身的中繼資料時，使用 [Darwin 的連結與事件描述元旗標](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/fcntl.h)。即使連結目標不存在，仍可比對連結自己的建立時間。外部磁碟沿用原有的連結限制。
 - 客體尚未啟動或版本不支援工具查詢時，模型仍可呼叫 `linux_uname`，由 Swift 執行層載入安裝內的靜態 ARM64 ELF。執行層提供該工具所需的 A64 指令與 Linux ABI `uname`、`write`、`exit`，並將結果回送模型。 [Arm ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/aaelf64/aaelf64.rst) · [Linux 系統呼叫慣例](https://man7.org/linux/man-pages/man2/syscall.2.html)
 
 ## 在對話裡連續處理資料
@@ -84,6 +89,8 @@ Spotify 與 Netflix 各自使用暫存 WebView，分別保存於 `spotify.sealed
 
 在已建置的 macOS App 執行 `python3 Scripts/fork-memory-smoke.py <AgenticOS.app>`，可核對多層子程序的私有頁、共用頁、頁面權限及 4 KiB 頁尾。
 
+Mac 建置另需可用的 Cargo 與 Rust 1.90 或更新版本，建置階段依專案的 Cargo.lock 封裝原生工具。使用已封裝的 App 不需要另裝 Rust。
+
 準備 Xcode、Zig 以及 ARM64 發行套件的 APK 和公鑰。Xcode 首次建置時會取得鎖定版本的 llama.cpp XCFramework 並核對套件雜湊。若簽出後缺少原型所需的桌面資源，先在專案根目錄執行 `scripts/prepare-source-assets.sh`，再執行 `cargo run --locked --release --bin image-build -- --resources`。進入 `apple-app/` 後執行以下指令。
 
 ```sh
@@ -132,26 +139,227 @@ Mac 和 iPad 執行 Linux 桌面時，可從工具列的速度表圖示調整「
 
 在專案根目錄執行 `apple-app/Scripts/desktop-refresh-smoke.sh` 可檢查模擬的電源與溫度變化、59.94 Hz 顯示模式、手動切換及畫格等待。
 
+### Mac 本機工具
+
+在「視窗」選單選「本機工具」或按 ⇧⌘K。也可以按桌面工具列的扳手圖示。無須先安裝或啟動 Linux 環境。搜尋可輸入中文名稱或工具識別碼，例如 `table_query`。選擇「套用範例」後按 ⌘↩ 執行，或直接貼上自己的資料。「重設」會清除目前輸入與結果。切換工具或關閉視窗時也會清除資料。
+
+視窗從 App 內嵌的純計算目錄取得參數與選項，涵蓋辦公表格、日常試算、文字、開發、JSON、系統試算與 Agent 報表。小型表格可直接檢視欄位。複製結果會取得完整的輸出文字，切換至「檢視原始 JSON」則可複製包含欄數和列數等資訊的 JSON。視窗預覽最多 16,000 字，命令列參數上限 256 KiB，各工具另有輸入限制，請查閱「工具說明」。
+
+在「本機工具 → 日誌查詢」可按小時篩選日誌。按「套用範例」試用 Unix 時間戳，或指定 JSON 時間欄位、起訖時分及地區時區。按圖中的小時可查看該時段，切換時重回第一頁。範例與 Agent 參數見[日誌檢視器](../apps/log-viewer/README.md#依-unix-時間戳排查)。
+
+在「XML 檢視器」貼入 XML，可依元素名稱、屬性或文字搜尋。選「節點文字」、XML 或 JSON 後，填入清單列出的完整路徑，例如 `/orders[1]/item[2]`。留空會讀取根元素。只在本機解析，XML 上限為 32 KiB，拒絕 DTD。XML 清單、日誌與清單比對都可設定每頁筆數，起始索引從 0 算起。按「上一頁」或「下一頁」會直接讀取該頁。
+
+「分批規劃」可用整數分鐘安排會議、用克分裝行李、用 MiB 分卷備份，或用 Token 分配模型上下文。所有欄位須使用相同單位。每批會先扣除預留量。依原順序可保留議程順序，緊密分裝會先放較大的項目。超過可用量的項目會另外列出。可用「複製 MCP 呼叫」取得 `batch_plan` 或 `xml_inspect` 的完整請求。
+
+在 `apple-app` 目錄直接呼叫 Release 版。以標準輸入傳入資料，各欄位皆為字串。
+
+```sh
+app="$PWD/.build/mac-arm64/Build/Products/Release/AgenticOS.app"
+bin="$app/Contents/MacOS/AgenticOS"
+"$bin" --local-tool --list --names
+"$bin" --local-tool --describe table_tools
+printf '%s\n' '{"action":"convert","from":"csv","to":"tsv","text":"品項,金額\n鍵盤,1140\n滑鼠,340"}' |
+  "$bin" --local-tool table_tools
+```
+
+MCP 用戶端可採用以下設定，請依安裝位置替換執行檔路徑。使用 `--mcp` 即可連線到完整的純計算目錄，「複製 MCP 呼叫」會產生可在初始化後送出的單行 JSON-RPC 請求。
+
+```json
+{
+  "mcpServers": {
+    "agenticos-local": {
+      "command": "/Applications/AgenticOS.app/Contents/MacOS/AgenticOS",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+需要節省 Agent 上下文時，可改用 `["--mcp", "--defer-tools"]`，初始只列出 `agenticos.search` 與 `agenticos.call`。可再加 `--allow calculate,table_tools` 縮小範圍。這個服務只計算傳入的內容，無法讀取主機檔案、連網、啟動程式或操作客體桌面。顯示控制仍使用獨立的 `--display-mcp`。命令列和 MCP 都可在主視窗開啟或關閉時執行。
+
+執行 `sh Scripts/local-tools-smoke.sh "$app"` 可核對簽章、權限、CLI 與 MCP 結果、視窗範例及獨立測試剪貼簿。若要輸出原生視圖的離屏預覽，請加上絕對 PNG 路徑與範例識別碼，例如 `sh Scripts/local-tools-smoke.sh "$app" /tmp/agenticos-table.png table_tools`。
+
+### 查詢目前對話的模型用量與工具進度
+
+在 Apple App 中啟動桌面，按 **Option + 空白鍵**，搜尋 `usage` 並按 Enter。開啟「使用量」後，用左右方向鍵切換「最近回覆」與「對話累計」，按 F5 重新讀取。最近回覆包含同一則提問觸發的所有模型請求。例如模型先呼叫一次工具，再根據工具結果作答，這則回覆會計入兩輪。多個工具若在同一輪提出，該輪只計一次。
+
+輸入已包含快取讀取量，輸出已包含推理量。若兩輪分別輸入 50 和 100 個 token，只有第二輪回報快取 40 個，命中率為 40 ÷ 100，也就是 40%。未回報的細項在桌面顯示為「—」。舊對話仍可開啟，沒有紀錄的回覆只計入回覆數。統計只涵蓋成功保存的回覆，無法用來核對取消或中斷請求的帳單。
+
+Mac 可以在終端機直接查詢，或把最後一個指令設為 Agent 的 stdio MCP 服務。
+
+```sh
+APP="/Applications/AgenticOS.app/Contents/MacOS/AgenticOS"
+"$APP" --conversation-usage
+"$APP" --conversation-turns --limit 8
+"$APP" --conversation-turns --filter failed --limit 5
+"$APP" --conversation-mcp
+```
+
+此服務公開兩個唯讀工具。`apple_conversation_usage` 使用空參數 `{}` 取得下表的統計，`apple_conversation_turns` 可依條件分頁查詢。每次查詢都從目前啟動的桌面讀取狀態和數字，不傳出對話文字、工具名稱、參數、模型金鑰或目錄。桌面未就緒、無法讀取存檔或查詢逾時時回傳 `{"available":false}`。查詢不會啟動模型或切換環境。
+
+| 欄位 | 讀法 |
+| --- | --- |
+| `replies`、`tracked_replies`、`tool_calls` | 回覆總數、有回合紀錄的回覆數、工具呼叫總數 |
+| `tool_attempt` | 本次提問跨輪累計的工具派送情況。尚未排入任何有效批次時為 `null` |
+| `tool_reviews` | 目前環境最多 8 筆工具摘要，最新在前。`recorded_at_ms` 是記錄當下的 Unix 毫秒數，`reviewed` 僅表示使用者已核對，舊紀錄預設為 `false` |
+| `tool_reviews_pending` | 尚未核對的紀錄筆數，包含畫面篩選隱藏的項目。一筆紀錄可能包含多次工具操作 |
+| `tool_reviews_saved` | 核對紀錄可正常讀寫時為 `true`。若為 `false`，目前的清單可能不完整，或新紀錄尚未存入磁碟 |
+| `tool_activity.running` | 正在執行的工具數，已合併重複讀取，不含排隊中的工作 |
+| `tool_activity.batch` | 目前批次的即時統計。未執行工具、整批結束或取消後為 `null` |
+| `tool_activity.latest`、`tool_activity.total` | 最近一則已保存回覆與整段對話的工具統計。還沒有回覆時，最近一則為 `null` |
+| `latest`、`total` | 最近一則回覆與目前環境整段對話的統計。最近一則沒有回合紀錄時，`latest` 為 `null` |
+| `rounds`、`input_rounds`、`output_rounds` | 記錄的模型請求數、已回報輸入和輸出用量的輪數 |
+| `input_tokens`、`output_tokens` | 已回報的輸入與輸出總數，未回報為 `null` |
+| `cache_rounds`、`cached_input_tokens`、`cache_base_tokens` | 回報快取的輪數、讀取量、對應的輸入總數 |
+| `reasoning_rounds`、`reasoning_output_tokens`、`reasoning_base_tokens` | 回報推理的輪數、推理量、對應的輸出總數 |
+
+桌面狀態列會顯示本批已完成幾項、等候幾項，並列出正在執行的工具。在「工具執行紀錄」按 F7 可查看經過時間。這項設計參考 [Codex App Server 的工具進度事件](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#mcp-task-progress) 和 [LocalAI 的工作狀態](https://localai.io/docs/features/agent-jobs/index.html)。
+
+CLI 與 MCP 的 `tool_activity.batch` 以模型單輪提出的要求為一批。若模型同時要求四次操作，其中兩次是相同讀取，就只排三項工作。下面的範例中，第一項已回傳錯誤，第二項正在執行，第三項是必須依序執行的寫入。
+
+```json
+{
+  "running": 1,
+  "batch": {"total": 3, "completed": 1, "failed": 1, "queued": 1, "coalesced": 1}
+}
+```
+
+`batch.total` 等於 `batch.completed`、`running` 和 `batch.queued` 的總和。`batch.failed` 計入已完成數。`batch.coalesced` 是本輪合併的重複讀取要求數，與已執行的工作分開計算。等候數包含因資源上限暫緩的工作，也包含必須等前一段工作結束的操作。暫時沒有工具在執行時，仍可從 `batch.queued` 判斷是否在等待派送。
+
+只有成功存檔的回覆才會更新 `tool_activity.latest` 和 `tool_activity.total`。取消不會撤回已送出的操作。
+
+最近回覆與累計的工具統計都包含下列數值。
+
+| 欄位 | 讀法 |
+| --- | --- |
+| `executions`、`failed` | 實際執行次數，以及其中回傳頂層非空值 `error` 或 `isError=true` 的次數 |
+| `reused`、`untracked` | 重用同批結果的次數，以及沒有執行紀錄的舊版呼叫次數 |
+| `duration_ms`、`longest_ms` | 各次執行毫秒數的總和與單次最長時間，沒有執行紀錄時為 `null`。並行時間會分別計入，總和可能比實際等待時間長 |
+
+同一段讀取中，工具名稱和參數位元組完全相同的呼叫只執行一次。寫入會分隔前後的讀取，每筆寫入都會獨立執行。例如模型連續查詢兩次相同資料再調整一次顯示設定，會記下 3 次呼叫、2 次執行與 1 次重用。若要對帳，將 `tool_activity.total` 的 `executions`、`reused` 和 `untracked` 相加即為 `tool_calls`。
+
+最近與累計分開呈現的方式參考 [Codex App Server 用量通知](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/json/v2/ThreadTokenUsageUpdatedNotification.json)。連接支援 [LocalAI Open Responses](https://localai.io/docs/models/capabilities/text/text-generation/) 的服務時，每次只讀完成結果的 `usage`。本機 GGUF 與 Neural Engine 直接記錄分詞後的輸入、實際重用的前綴與生成量，排除結束記號。這些計數無法得知下一次提問可用的上下文，桌面的上下文預覽仍會顯示無法取得。
+
+#### 逐輪用量
+
+在 Apple 桌面工具列按「逐輪用量」，每頁由新到舊列出最多 8 筆已保存回覆。點一下回覆可展開輸入、輸出、快取與推理的回報範圍，以及工具呼叫、實際執行、失敗、重用和耗時。再點一次即可收合。「已保存回覆」顯示整個對話的回覆數。更換篩選條件會回到第一頁。
+
+回覆編號從最早一筆的 1 起算。模型在回答前呼叫工具、接收結果再回答時，這幾輪合併在同一筆回覆裡。例如有兩輪都回報輸入，只有一輪回報輸出，就會顯示輸入回報 2 / 2、輸出回報 1 / 2。輸出只加總已回報的一輪，並標示「用量不完整」。舊版未記錄狀態的工具呼叫計入 `untracked`。
+
+CLI 的 `--conversation-turns` 和 MCP 的 `apple_conversation_turns` 接受相同選項。篩選與分頁參考 [Codex App Server 的回合歷史](https://learn.chatgpt.com/docs/app-server) 與 [LocalAI 的工作紀錄](https://localai.io/docs/features/agent-jobs/index.html)。
+
+| CLI | MCP | 用法 |
+| --- | --- | --- |
+| `--filter` | `filter` | `all` 全部、`tools` 有工具呼叫、`failed` 有工具回報失敗、`reused` 有重用結果、`incomplete` 缺少用量紀錄或輸入、輸出回報不全。只有快取或推理細項缺漏時仍視為完整 |
+| `--limit` | `limit` | 每頁 1 至 20 筆，預設 10 |
+| `--cursor` | `cursor` | 原樣傳入上一頁的 `next_cursor`，自動沿用原篩選。收到 `null` 即已讀完 |
+
+例如呼叫 `apple_conversation_turns` 並傳入 `{"filter":"tools","limit":5}`。回傳的 `replies` 是保存總數，`items` 每筆包含 `number`、`usage`、`tool_calls` 和 `tool_activity`。用量格式沿用上表的 `latest`，工具統計沿用 `tool_activity.latest`。並行工具的耗時會各自累加，總和可能大於實際等待時間。
+
+翻頁期間新增回覆不會改變已取得的續頁位置。更換篩選條件、切換環境或重啟桌面時，請省略游標重新查詢。無效參數或失效游標會讓 CLI 回傳非零結束碼，MCP 則回傳 `isError=true`。只有成功寫入對話的回覆才會列入。索引僅在記憶體保留位置和篩選旗標，顯示時才為當頁加總，沒有額外的對話副本。
+
+#### 中斷後確認工具結果
+
+如果工具已排入批次，提問在中途停止或失敗，桌面會顯示已回覆、其中回報錯誤、結果未確認及未派送的數量。若修改操作沒有收到結果，即使模型已回覆也會提示核對。按「關閉」只會收起提示。
+
+在 Apple 桌面工具列按「模型設定」旁的「工具核對紀錄」。角標顯示目前環境待核對的筆數。「只看待核對」可以和「只看有修改操作的紀錄」一起使用。清單最多保留 8 筆，滿了先移除最舊的已核對項目。若全部仍待核對，才移除最舊的一筆。清單不含對話文字、工具名稱、參數、結果或呼叫識別碼。
+
+核對實際結果後，按該筆的「標為已核對」。要取消標記，在「全部」找到該筆，再按「已核對」。標記只記錄使用者的核對進度，失敗、中斷及修改未確認數仍保留。重新開啟時，已核對的中斷紀錄不會再彈出提醒。標記與回合結果分開的設計參考 [Codex App Server 的讀取狀態](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#thread-read-state-experimental)。本機 CLI 和 MCP 僅提供查詢。
+
+等回覆停止後才能更改標記或清除紀錄。「清除紀錄」可選「清除已核對」或「清除全部紀錄」，兩者皆包含篩選後隱藏且符合清除範圍的項目。操作不會刪除對話、重設用量、撤回或重送工作。
+
+紀錄放在環境目錄的 `tool-reviews.json`，與 `conversation.json` 分開。修改操作送出或收到回覆時會原子更新檢查點，下一次啟動若仍有檢查點，會以 `interrupted` 標示最後一次保存的進度。此後的工具活動可能尚未記錄。唯讀操作不會逐次寫入檢查點。正常完成且修改都有回覆時會移除檢查點，不占用歷史名額。遇到損毀的核對檔時，App 會保留原檔並顯示警告，仍可使用對話，清除核對紀錄後即可重新建立。
+
+目前提問的 `tool_attempt` 保留到下一次提問或環境關閉。另存的 `tool_reviews` 不會隨下一個問題消失，重開後即使 `tool_attempt` 為 `null` 也能查閱。工具狀態的區分參考 [Codex App Server 的回合結果](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server) 與 [LocalAI 的工作歷史](https://localai.io/docs/features/agent-jobs/)。保留筆數與以下欄位為 AgenticOS 的本機設計。
+
+| 欄位 | 讀法 |
+| --- | --- |
+| `status` | 整次提問處於 `running`、`completed`、`cancelled` 或 `failed`。回覆完成仍可能有工具回報錯誤。歷史另有 `interrupted`，表示恢復自上次修改的檢查點 |
+| `planned`、`coalesced` | 去重後排入的工作數，以及合併的重複讀取數 |
+| `sent`、`not_sent` | 已交給本機處理程序或客體通道接受的工作數，以及尚未送出的數量。後者等於 `planned - sent`，執行期間包含排隊中的工作 |
+| `replied`、`failed` | 已回覆的工作數，以及其中回報錯誤的數量。通訊中斷時主機提供給模型的替代訊息不算工具回覆 |
+| `unconfirmed` | 等於 `sent - replied`。執行期間包含仍在等候回覆的工作 |
+| `writes`、`unconfirmed_writes` | 已派送的修改操作及其中尚未收到結果的數量。包含調整顯示、背景開啟應用程式或群組。送出不保證變更成功 |
+
+例如，使用者取消時查詢已回報錯誤，背景開啟操作已送出但沒有回覆，最後一項仍在排隊。此時應先檢查工作區，避免重複開啟。
+
+```json
+{"status":"cancelled","planned":3,"coalesced":1,"sent":2,"replied":1,"failed":1,"not_sent":1,"unconfirmed":1,"writes":1,"unconfirmed_writes":1}
+```
+
+在已建置的隔離 Mac Debug App，用 `python3 apple-app/Scripts/conversation-usage-smoke.py --app "$APP_BUNDLE" --root "$TEST_ROOT"` 核對兩個頁籤的截圖、逐輪用量寬窄版、執行中的工具、CLI 和同一條 MCP 連線。逐輪查詢會檢查五種篩選、存檔前後的續頁及重啟後的舊游標。測試會在本機啟動暫時的模擬模型，涵蓋重複讀取、錯誤回覆、派送後取消、遲到的回覆及模型中斷，並核對未完成的提問沒有改寫歷史。請使用全新的測試目錄，內含單一已安裝的測試環境 `Environments/<識別碼>/manifest.json`，測試會拒絕覆寫現有的對話與核對紀錄。測試會在模擬修改送出後強制結束獨立的測試程序，以同一環境重新啟動，核對恢復與清除前後的統計及原始對話。另用 `responses-stream-smoke.py` 測試工具來回、串流與還原。
+
 ### Mac 原生桌面快照
 
-使用原生備援桌面時，桌面執行緒會分區比對畫面，將變動列合併為連續區間並記錄各列最後更新的版本。視窗讀取時只補上該版本以後變更的列，初次顯示與截圖會取得完整畫面。AppKit 重繪範圍取自變更列的上下界。此機制只涵蓋桌面快照與視窗緩衝區，建立 Core Graphics 影像仍使用完整像素資料。Linux 桌面與 iPadOS 沿用 Metal 呈現流程。
+使用原生備援桌面時，開機動畫每次換幀及全畫面繪製會標記整個畫面。單獨移動游標時，只比對清除舊游標及畫出新游標的列，重疊區間合併處理。沒有繪圖時略過像素比對。桌面執行緒會將變動列合併為連續區間並記錄各列最後更新的版本。視窗讀取時只補上該版本以後變更的列，初次顯示與截圖會取得完整畫面。AppKit 重繪範圍取自變更列的上下界。此機制只涵蓋桌面快照與視窗緩衝區，建立 Core Graphics 影像仍使用完整像素資料。Linux 桌面與 iPadOS 沿用 Metal 呈現流程。
+
+視窗有新畫格或待讀訊息才會收到更新通知。主執行緒忙碌時會合併通知，若三個影像槽都還在使用或一次未讀完訊息，桌面執行緒會在下一輪重試。沒有訊息時不配置訊息接收緩衝區。核心排程器仍會定期檢查輸入和動畫。
 
 準備好桌面建置用的標頭後，可在專案根目錄執行以下測試。
 
 ```sh
 clang -O2 -Ibuild -Wl,-dead_strip apple-app/Scripts/desktop-snapshot-smoke.c -o build/desktop-snapshot-smoke
 build/desktop-snapshot-smoke
+sh apple-app/Scripts/desktop-provider-smoke.sh
 ```
 
-### 快捷鍵查看畫格統計
+在 Apple Silicon Mac 建置 App 後，可另執行 `sh apple-app/Scripts/desktop-wakeup-smoke.sh "$obj"`。將 `obj` 設成該次 Xcode 建置中含有 `DesktopBridge.o` 的 `Objects-normal/arm64` 目錄。測試會連結 App 的原生物件，用暫存磁碟啟動桌面，驗證開機畫格、就緒訊息和游標像素。
 
-桌面取得鍵盤焦點後，按 **Control + Option + Shift + F** 切換右上角的統計。iPad 使用外接鍵盤。每次啟動預設隱藏，浮窗不攔截觸控或滑鼠操作。開啟時每半秒更新一次，關閉後停止更新浮窗，不需開啟逐幀日誌。
+### 查看桌面效能
 
-- **FB** 左側為最近一秒 framebuffer 發布的不同序號數，右側為 Metal 確認已上屏的畫格數。畫面靜止時可降至零。排隊中的畫格也會造成差距，兩者相減不能直接當成掉幀數。
-- **P95 / MAX** 顯示最近一秒的呈現間隔，單位為毫秒。P95 顯示區間上界，超過 100 毫秒顯示 `>100`，不足兩張顯示 `—`。
-- **Σ** 是目前 framebuffer 的累計發布和呈現數。切換至新解析度並更換緩衝區後重新計數。游標、動畫及背景刷新都可能更新畫面，這組統計涵蓋整個桌面。
+在 Linux 桌面工具列打開「桌面更新率」，勾選「顯示效能浮窗」。桌面取得鍵盤焦點後，也可以按 **Control + Option + Shift + F** 切換。iPad 可用外接鍵盤。每次啟動預設隱藏，浮窗不攔截觸控或滑鼠操作。「複製效能報告」會將當下的顯示偏好與一份統計快照以 JSON 放進系統剪貼簿。
 
-在 Apple App 內的 Linux 終端機執行 `cat /proc/agenticos-framebuffer` 可取得唯讀 JSON，每次開檔取得一份快照。對話 Agent 呼叫 `apple_display_settings` 時可讀取 `framebuffer`。兩者都不會打開浮窗。欄位 `published_1s`、`presented_1s` 對應 FB，`published`、`presented` 對應 Σ，`p95_ms` 超過 100 毫秒回傳 -1，不足兩張回傳 0，`longest_ms` 是最長間隔。獨立的 `--display-mcp` 程序沒有連接執行中的畫面緩衝區，只回傳顯示偏好和政策。
+- **上屏與發布** 分別以綠色實線、藍色虛線顯示。上屏是最近一秒 Metal 確認呈現的畫格數，發布是最近一秒 framebuffer 發布的不同序號數。畫面靜止時可降至零。排隊中的畫格也會造成差距，兩者相減不能直接當成掉幀數。
+- **30 秒趨勢** 僅在浮窗及桌面可見時每秒取樣一次。關閉、遮蔽或更換畫面緩衝區時清除趨勢。浮窗只保留數值，不保留畫面或逐幀日誌。
+- **上屏間隔** 顯示最近一秒相鄰兩次上屏的間隔，單位為毫秒。P95 顯示區間上界，超過 100 毫秒顯示 `>100`，不足兩張顯示 `—`。靜態桌面的兩次更新可能相隔很久。
+- **桌面 GPU** 顯示最近一秒桌面繪製的第 95 百分位（P95）和最長時間（MAX），單位為微秒（µs）。這列涵蓋讀取桌面貼圖、縮放及寫入輸出畫面。上屏間隔很長時，可對照這列判斷繪製本身是否也變慢。
+- **WebView GPU** 顯示同一桌面所有內嵌網頁的快照轉換與差異比對耗時。即使內容沒有變化，GPU 完成比對也會計入。小視窗走 CPU 路徑時，不會產生 GPU 樣本。
+- **桌面 GPU 累計失敗** 和 **WebView GPU 累計失敗** 只在各自的 Metal 指令執行失敗時出現。前者在更換畫格佇列後歸零，後者累計至桌面工作階段結束。快照比對失敗時會重新讀取原圖交給 CPU。沒有計時資料或略過重複畫格不算失敗。
+- **App 記憶體** 是 Apple 系統回報給本程序的實體記憶體用量（phys_footprint）。**Metal 配置** 是目前繪圖裝置為本程序配置的資源量。兩者可能重疊，請勿相加。各項以 MiB 顯示。
+- **Metal 輸出** 顯示目前圖層的繪圖尺寸，單位為像素。右上角顯示客體解析度，縮小視窗時兩者可能不同。**閒置縮減次數** 記錄目前圖層因隱藏而縮小輸出的次數。
+- **顯示緩衝區** 是 Metal 配置中用來輪替顯示桌面的部分。**快照 GPU／CPU** 分列由 Metal 與 CPU 完成的桌面快照次數，內容未變也會計入。次數無法換算成 GPU 使用率或上屏幀率。
+- **WebView 快照** 顯示目前桌面所有內嵌網頁的快照緩衝區容量。**快照中的 Metal** 顯示其中使用共享 Metal 緩衝區的部分，已計入快照總量。這兩項不包含 WebKit 程序、網頁內容和客體畫布。
+- **累計發布／上屏** 涵蓋整個桌面。游標、動畫及背景刷新都可能更新畫面。同一序號重畫不重複計數。切換至新解析度並更換緩衝區後重新計數。
+
+Mac 視窗完全被遮住或縮到 Dock，或 iPad 場景失去作用時，桌面會暫停繪圖。若持續一秒，App 會等進行中的繪圖完成，再將 Metal 輸出縮至 1 × 1，讓系統釋放多餘的輸出緩衝區。客體解析度與共用畫格保持不變。重新顯示時會依最新視窗大小恢復輸出並重畫。短暫切換視窗不會觸發縮減。
+
+兩列 GPU 耗時都在指令完成後讀取[硬體起訖時間](https://developer.apple.com/documentation/metal/mtlcommandbuffer/gpustarttime)，各自保留最近一秒內最多 256 筆有效樣本。沒有有效樣本時顯示 `—`。網頁快照和桌面輸出各自執行，不能相加推算單張畫格耗時、整機 GPU 使用率或掉幀數。讀取舊版桌面時，新增欄位可能省略。
+
+在 Apple App 內的 Linux 終端機執行 `cat /proc/agenticos-framebuffer` 可取得唯讀 JSON，每次開檔取得一份畫格統計，包含顯示緩衝區、桌面快照、GPU 耗時和 FIFO 資料。App 記憶體、Metal 配置總量與 WebView 統計由 Apple 端另行提供。在 Mac 也能直接查詢 App，無須啟動新視窗或開啟浮窗。
+
+```sh
+"/Applications/AgenticOS.app/Contents/MacOS/AgenticOS" --display-status
+```
+
+Mac 命令列、獨立 MCP 和內建對話的 `apple_display_settings` 共用同一份快照格式。桌面執行中會在 `framebuffer` 物件回傳下列資料。
+
+| 欄位 | 說明 |
+|---|---|
+| `width`、`height` | 畫面緩衝區寬高，單位為像素 |
+| `drawable_width`、`drawable_height` | Metal 輸出圖層的繪圖寬高，單位為像素。閒置縮減時均為 1 |
+| `drawable_trims` | 目前圖層累計的閒置縮減次數。重新掛接新圖層時歸零。尚未掛接或查詢舊版時，省略此欄及輸出尺寸 |
+| `published_1s`、`presented_1s` | 最近一秒發布與上屏數 |
+| `published`、`presented` | 目前畫面緩衝區的累計發布與上屏數 |
+| `p95_ms`、`longest_ms` | 最近一秒上屏間隔的 P95 上界與最大值。P95 超過 100 毫秒回傳 -1，不足兩張回傳 0 |
+| `app_footprint_bytes` | App 記憶體，系統無法提供時省略 |
+| `metal_allocated_bytes` | Metal 配置量，單位為位元組 |
+| `gpu_samples_1s` | 最近一秒收到成功完成的 Metal 桌面繪製指令緩衝區回呼，且有有效計時的筆數，最多保留最近 256 筆。同一畫格因視窗縮放重畫時會再計一次 |
+| `gpu_p95_us`、`gpu_max_us` | 前述取樣的 P95 和最大耗時，單位為微秒。逐筆四捨五入，正值最少為 1。沒有樣本時兩欄回傳 0 |
+| `gpu_failures` | 目前畫格佇列累計執行失敗次數。失敗的指令不納入耗時統計 |
+| `framebuffer_slots`、`framebuffer_row_bytes` | 顯示緩衝區數量與每列位元組數，含每列對齊空間 |
+| `framebuffer_bytes` | 顯示緩衝區容量合計，等於 `framebuffer_slots × framebuffer_row_bytes × height` |
+| `metal_snapshots`、`cpu_snapshots` | Metal 與 CPU 累計完成的桌面快照次數，含內容相同的快照。Metal 包含成功的共享快照 |
+| `fifo_depth`、`fifo_peak` | 先進先出佇列目前與歷來最多的待呈現畫格數 |
+| `fifo_presented`、`fifo_waits` | 先進先出畫格累計上屏次數與寫入端等待次數。同一張畫格可能等待多次 |
+| `webview_buffers` | 仍在配置中的快照緩衝區數，包含快取和傳輸中仍有引用的緩衝區 |
+| `webview_buffer_bytes` | 快照緩衝區配置總量，含預留空間與差異遮罩，單位為位元組 |
+| `webview_metal_bytes` | 快照總量中的 Metal 共享緩衝區長度，單位為位元組 |
+| `webview_metal_frames` | 本次桌面工作階段成功完成的 GPU 快照比對次數。內容未變也計入，不能當作上屏畫格數 |
+| `webview_gpu_samples_1s` | 最近一秒成功完成且有有效計時的 WebView GPU 快照比對筆數，最多 256 筆 |
+| `webview_gpu_p95_us`、`webview_gpu_max_us` | 這些比對的 P95 和最長耗時，單位為微秒。逐筆四捨五入，正值最少為 1。沒有樣本時兩欄回傳 0 |
+| `webview_gpu_failures` | 本次桌面工作階段中，已提交的 WebView GPU 快照比對指令執行失敗的次數。未提交就改用 CPU 的比對不計入 |
+
+Mac 命令列及 MCP 每次查詢都經由同一使用者的本機訊息埠取得即時數值。埠號識別碼每次啟動重新產生，存於 App 原有的單一實例鎖檔。這個通道只回傳統計數字，不傳輸像素，也沒有修改設定的操作。若桌面尚未就緒、已結束或本機查詢逾時，回覆保留顯示偏好與政策，省略 `framebuffer`。數值不會沿用前一次結果。
 
 ## 讓 Agent 查詢與調整桌面顯示
 
@@ -174,6 +382,14 @@ Mac 也提供獨立的本機 MCP 服務，僅提供 Apple App 顯示工具。請
 
 - 使用 `apple_display_settings` 搭配 `{}` 查詢。回傳的 `policy_max_fps` 表示更新率政策上限，實際畫面更新率仍受螢幕與負載影響。
 - 使用 `apple_set_display` 搭配 `{"refresh":"limit30","scaling":"keep"}` 可將上限設為 30 FPS，保留原有縮放。兩欄皆必填。`refresh` 可用 `automatic`、`display`、`limit60`、`limit30` 或 `keep`，`scaling` 可用 `smooth`、`pixel`、`antialias` 或 `keep`。
+
+執行端對端測試時，請將 `APP` 指向以 `AGENTICOS_APP_BUNDLE_IDENTIFIER=dev.agenticos.apple.local-desktop-smoke` 建置的 Mac Debug App。在 Apple Silicon Mac 的 `apple-app` 目錄執行 `python3 -B Scripts/display-monitor-smoke.py --app "$APP"`。測試會在獨立桌面最大化日曆，驗證短暫遮蔽、長時間隱藏、隱藏期間調整尺寸、恢復上屏及 WebView 快照回收。測試也會核對快捷鍵、浮窗取樣、CLI、內建對話及同一條 MCP 連線的回覆。測試目錄內的 `display-monitor.png` 使用實際取樣繪製。
+
+測試視窗需能實際上屏。加上 `--guest-visibility` 可在完整流程中再驗證客體的視窗可見通知。若主機視窗會被其他程式遮住，使用 `--guest-only` 單獨測試客體畫格發布、顯示桌面及日曆與天氣視窗的快照回收。這個模式無法用來判斷主機的實際上屏時間。
+
+預設解析度為 1080p。可用 `--resolution` 選擇 720p、1080p、1440p 或 2160p。720p 畫面小於 WebView 的 Metal 比對門檻，測試會核對 CPU 路徑。其他三種解析度會檢查最大化日曆後是否有新的 GPU 比對紀錄。桌面本身仍由 Metal 繪製。
+
+若 App 已封裝支援 `WEB_VISIBILITY_SUPPORT` 的 Linux 桌面，可再加上 `--guest-visibility`。測試會保持 Mac 視窗可見，切換客體的「顯示桌面」，再將日曆靠左排列並開啟天氣。天氣最大化並完全覆蓋日曆時，應只保留前景視窗的快照。還原視窗後，兩個應用程式都應恢復更新。
 
 服務與 App 共用偏好。若已開啟的 App 尚未同步外部變更，可重新開啟 App。開發時透過 `Scripts/inference-budget-smoke.sh` 執行顯示工具測試，測試程式使用獨立的暫存偏好。
 
@@ -245,9 +461,11 @@ export LIBUNICORN_PATH="$PWD/.build/unicorn-tci-mac"
 
 ## Metal 三角形場景
 
-Mac 與 iPad 的圖形服務只快取最近一次場景尺寸的色彩與深度紋理。每次繪製都會先清除兩個附件。支援的 Apple GPU 使用晶片內暫存深度，若配置失敗則改用私有深度紋理。色彩回讀完成後，系統可回收私有紋理的內容，下一幀會重新繪製。這項最佳化適用於 `GFX_SCENE`，一般桌面合成使用另一條路徑。
+Mac 與 iPad 的 `GFX_SCENE` 在支援的 Apple GPU 上，若頂點後的輸出起點和每列位元組數符合裝置對齊要求，就建立暫時的 Metal 紋理視圖，直接繪入共享輸出區。小型場景由編碼器內嵌頂點，超過 4 KiB 時重用最多 24 KiB 的頂點緩衝區。每次同步提交完成即釋放視圖，不保留客體傳輸區。一般桌面合成使用另一條路徑。
 
-在有 Metal 工具鏈的 Mac 上，從專案根目錄執行 `sh apple-app/Scripts/metal-scene-smoke.sh`，可檢查深度遮擋、相同尺寸重用、切換尺寸、私有深度附件與強制清除後的像素。另執行 `sh apple-app/Scripts/desktop-snapshot-native-smoke.sh` 檢查桌面三槽輪替。
+不符合對齊要求或無法建立視圖時，沿用私有色彩紋理與複製流程，只快取最近尺寸。切回直接輸出即釋放私有色彩紋理。支援的裝置使用晶片內暫存深度，若配置失敗則改用私有深度紋理。每幀先清除附件，完成後允許系統回收私有紋理內容。圖形服務日誌的 `direct_scenes` 統計成功直接輸出的幀數，`direct_scene_bytes` 累計省去的整幀複製位元組數，不能當作常駐記憶體降幅。
+
+在有 Metal 工具鏈的 Mac 上，從專案根目錄執行 `sh apple-app/Scripts/metal-scene-smoke.sh`。附加本機 `.app` 路徑可使用已封裝的著色器，例如 `MTL_DEBUG_LAYER=1 sh apple-app/Scripts/metal-scene-smoke.sh /Applications/AgenticOS.app`。測試涵蓋對齊與未對齊的列寬、切換傳輸區、頂點上限、輸出邊界、深度遮擋、附件重用與回收後重繪。另執行 `sh apple-app/Scripts/desktop-snapshot-native-smoke.sh` 檢查桌面三槽輪替。
 
 ## 內建動態桌布的 Metal 合成
 
@@ -263,6 +481,14 @@ Apple 面板更新動態桌布時，桌面會分開記錄 GPU 圖層更新和 CP
 
 在 `desktop.log` 核對 `metal_wallpaper_shared`、`metal_wallpaper` 的上傳像素與直接合成次數。這些計數包含影片桌布。測試內建主題時應單獨啟用該主題。離屏畫格通知只能量測產出速率，確認螢幕 FPS 需在前景檢查 Metal 的 `presentedTime`。
 
+### 桌布特效的同步與記憶體
+
+Mac 和 iPad 收到新的混色與磨砂配置時，會檢查各道特效的輸入索引。若某道特效要讀取尚未同步的先前輸出，Metal 會在該道開始前同步緩衝區。同一份配置可跨幀重用同步位置。結束桌面後可在 `desktop.log` 查看 `mac_metal_effect_sync` 或 `ipad_metal_effect_sync`。`barriers` 是實際加入的同步次數，`skipped` 是相較於每兩道特效之間都同步所省下的次數。兩者無法直接換算為畫格率。
+
+特效輸入與輸出緩衝區分別依需求調整。現有容量超過需求四倍且可回收至少 1 MiB 時才縮小，減少小幅變動造成的重新配置。若縮小失敗會沿用原緩衝區，清空特效時則釋放兩者。此處的配置量不包含桌布、顯示畫格、應用程式或系統其他記憶體。
+
+在 `apple-app` 執行 `sh Scripts/metal-effects-smoke.sh` 可用本機 Metal 裝置檢查互不相依、逐道相依與混合相依的特效，逐像素比對完整同步結果，並驗證縮容、清空及無效請求處理。
+
 ### 核對 Metal 實際呈現率
 
 結束桌面後，可在該環境的 `desktop.log` 查看 `ipad_frame_timing` 或 `mac_frame_timing`。一般執行時只在記憶體累計，無須開啟逐幀追蹤。相同畫格序號、時間為零、重複或倒序的呈現時間都不會增加樣本數。少於兩筆有效樣本時不輸出這一行，可先查 `frame_transfer` 的 `presented`。
@@ -275,23 +501,64 @@ macOS 和 iPadOS 會比對縮放、裁切後的像素。相鄰畫格內容相同
 
 如果整個循環已確認只含同一張畫面，客體會保留該畫面，播放器會結束解碼工作並釋放快取。切換桌布或結束桌面時，連線事件會觸發清理。這套流程適用於 Metal 共享緩衝區、差異傳輸與完整像素傳輸。
 
-在 Apple Silicon Mac 的 `apple-app` 目錄執行 `sh Scripts/wallpaper-gif-smoke.sh`，會以 ImageIO 產生測試檔，檢查像素、畫格時序、靜止時停止取樣，以及關閉連線後釋放播放器。另可傳入修改前的 `GuestWallpaper.swift` 絕對路徑，輸出舊版取樣次數供比較。這是離屏測試，取樣次數只代表 GIF 播放迴圈的工作量。
+短 GIF 在 8 MiB 預算內快取整輪畫格。每一格都已解碼並存入快取後，播放器會放開 ImageIO 來源和繪圖工作區，依原來的時間表繼續播放。若播放途中曾跳格，會保留來源直到補齊缺格。超過快取預算的 GIF 會按需解碼。
 
-## MP4 桌布的 Metal 轉換
+無法使用 Metal 共享時，短 GIF 會直接以快取的像素比對上一格。需要比對的影片、SVG 和未快取的 GIF 會輪用兩個像素緩衝區，整個封包送完才交換。即使只送了局部變動，也可把本次重繪的整張圖作為下一次的比對基準。內容相同或傳送失敗時，原基準會保留。
 
-macOS 和 iPadOS 共用三個輪替的輸出緩衝區。當 BGRA 每列位元組數符合裝置的 Metal 對齊要求，且三個緩衝區都能建立紋理時，Core Image 會直接寫入輸出緩衝區，省下一次逐幀複製。其他尺寸沿用中間紋理與複製流程，保持原本的畫面比例和像素排列。
+在 Apple Silicon Mac 的 `apple-app` 目錄執行 `sh Scripts/wallpaper-gif-smoke.sh`，會以 ImageIO 產生測試檔，檢查快取上限內外的播放時序、靜止時停止取樣、解碼來源和工作區釋放，以及關閉連線後釋放播放器。測試也會重建接收端的畫面，核對首尾像素、跨區段變動、緩衝區輪替與傳送失敗。另可傳入修改前的 `GuestWallpaper.swift` 絕對路徑，輸出舊版取樣次數供比較。這是離屏測試，取樣次數只代表 GIF 播放迴圈的工作量。
+
+## SVG 桌布的 Metal 共享
+
+在「顯示」中選取本機 SVG 動態桌布，或執行 `agenticos --wallpaper video /home/agenticos/loop.svg fill`。使用 `fit` 可保留完整構圖。WebKit 負責排版與取圖，播放器將結果繪入 Metal 共享緩衝區。GIF 與 SVG 都會比對像素，內容相同時不傳送畫格。未快取的畫格按需輪用最多兩個緩衝區。短 GIF 仍可保留整輪快取，配置預算為 8 MiB。
+
+主機宣告 `AGENTICOS_METAL_SVG` 且桌面可用 Metal 共享時，每個更新畫格透過播放器連線傳送 16 位元組的通知，收到 1 位元組確認後才繼續。較舊的主機及需要讀取像素的桌面仍可使用差異傳輸。開啟玻璃效果時，視窗下方可見的桌布會繼續播放。關閉玻璃效果且視窗遮住大半桌面時，合成器會保留最後一格並停止播放器，回到桌面後再啟動。
+
+在 `apple-app` 目錄執行 `sh Scripts/wallpaper-gif-smoke.sh` 可檢查共享像素、輪替與斷線處理。使用本次建置的 Mac App 及相同版本的 ARM64 測試環境，執行 `python3 Scripts/wallpaper-svg-smoke.py --app "$APP" --environment "$ENVIRONMENT"`。其中 `APP` 指向 .app，`ENVIRONMENT` 指向包含 `manifest.json` 的環境目錄。測試使用臨時副本，驗證暫停、恢復、首格停留十二秒後播放及玻璃合成，並核對 `desktop.log` 的共享畫格與上傳像素數。
+
+## 影片桌布的 Metal 轉換
+
+macOS 和 iPadOS 的影片播放器使用兩個輪替的輸出緩衝區，一個顯示、一個準備。當 BGRA 每列位元組數符合裝置的 Metal 對齊要求，且兩個緩衝區都能建立紋理時，Core Image 會直接寫入輸出緩衝區，省下一次逐幀複製。其他尺寸沿用中間紋理與複製流程，保持原本的畫面比例和像素排列。
+
+影片、GIF 和 SVG 共用相同的交付流程。合成器會等讀取桌布的 GPU 命令完成，換上新畫格後才記錄接收編號。播放器收到客體回覆，並核對播放世代及接收編號後，才能覆寫前一格。中斷連線、回覆無效或編號不符都會停止該次播放。合成器只讀取播放器交付的畫格。切換至一般上傳或主題繪製時，合成器會另行配置可寫入的緩衝區。局部上傳會保留未覆蓋的像素。
+
+在 Apple M4 Pro 上，以 `MTLBuffer.allocatedSize` 加總 640 × 360 影片輸出緩衝區的配置量，從三格的 2,801,664 位元組降至兩格的 1,867,776 位元組。此數據只計影片輸出，未計入解碼、額外紋理和其他桌面資源。可執行 `sh Scripts/metal-effects-smoke.sh` 檢查切換時原始畫格是否保持完整，以及舊的播放世代是否失效。
 
 使用 Metal 共享桌布時，GPU 在同一個命令緩衝區內逐像素比對轉換結果與上次送出的畫格。完全相同時仍依影片時間戳等待，但沿用目前畫面，省下傳送通知、等待回覆與桌面重繪。影片仍會解碼和轉換，每格都不同的影片會多出比對成本。若無法建立比對管線或共享旗標，則照常逐格送出。
 
 在 Mac 的 `apple-app` 目錄執行 `sh Scripts/wallpaper-metal-smoke.sh`，可用實體 GPU 驗證五種尺寸的像素、方向及緩衝區輪替。測試也會連續重送四次相同畫格，再檢查只改一個色彩位元時能否偵測變化，涵蓋跨步邊界與最後一個像素。這是離屏測試。桌面 FPS 需另在 App 進入前景後量測實際呈現時間。
 
+桌面和輸出尺寸一致且未旋轉時，Metal 可直接用整數座標合成動態桌布。原尺寸桌布與玻璃效果使用獨立的合成管線，讓一般視窗維持原本的繪圖路徑。直寫面板時保留完整列寬與局部更新的起點，無須增加中間畫格。透光狀態列仍會取樣背景，色彩濾鏡和其他像素格式仍依面板設定轉換。縮放、旋轉與語音動畫沿用各自的合成方式。
+
+可在 `desktop.log` 查看 `mac_metal_wallpaper_native frames` 或 `ipad_metal_wallpaper_native frames`。這項數字計算成功的原尺寸桌布合成次數，局部更新也會計入，無法直接換算成螢幕 FPS。在 `apple-app` 目錄執行 `sh Scripts/metal-wallpaper-composition-smoke.sh > 合成耗時.csv` 可逐像素比對一般與原尺寸管線，檢查局部更新邊界，並在三種解析度各量測三組輸出設定。每組先暖機四輪，再交替記錄 31 對 GPU 命令耗時，單位為微秒。
+
 ## Metal 桌面快照
 
-macOS 與 iPadOS 的桌面共用三個顯示緩衝區。每列依 SIMD 群組分段，每段有四批像素。同步記錄用一個位元組的低四位和高四位分別追蹤前後半段，各用三個位元標示已同步的緩衝區。以 32 個執行緒的 SIMD 群組和 3840 × 2160 畫面計算，同步遮罩占 64,800 位元組，回填單位從 128 個像素縮小到 64 個。
+macOS 與 iPadOS 的桌面使用兩個顯示緩衝區，另保留來源畫布。呈現器同時只讀一張畫面。取得可繪製表面後，呈現器在同一次加鎖期間選取最新的普通畫格並確認是否切換到 FIFO。FIFO 依序呈現，最多排入兩張。必須等 GPU 完成並收到實際上屏通知，才會回收成功呈現的 FIFO 畫格。
+
+在 M4 Pro 的本機 Mac Debug App 上，以 `--display-status` 比對兩次組建的 `framebuffer_bytes`。改用雙緩衝後，這部分容量減少三分之一。App 實體記憶體用量還會受其他配置影響，須分別量測。
+
+| 桌面解析度 | 原三個緩衝區（位元組） | 現行兩個緩衝區（位元組） | 減少量 |
+|---|---:|---:|---:|
+| 1920 × 1080 | 24,883,200 | 16,588,800 | 7.91 MiB |
+| 3840 × 2160 | 99,532,800 | 66,355,200 | 31.64 MiB |
+
+在專案根目錄驗證佇列與 Metal 快照。最後兩項測試的 `app` 變數須指向隔離的 `dev.agenticos.apple.local-desktop-smoke` Debug App。
+
+```sh
+sh apple-app/Scripts/desktop-frame-queue-smoke.sh
+sh apple-app/Scripts/desktop-frame-queue-smoke.sh -fsanitize=thread
+MTL_DEBUG_LAYER=1 sh apple-app/Scripts/desktop-snapshot-native-smoke.sh
+python3 -B apple-app/Scripts/display-monitor-smoke.py --app "$app" --resolution 2160p
+AGENTICOS_CPU_FRAME_SYNC=1 python3 -B apple-app/Scripts/display-monitor-smoke.py --app "$app" --resolution 1080p
+```
+
+### 同步遮罩與取樣
+
+每列依 SIMD 群組分段，每段有四批像素。同步記錄用一個位元組的低四位和高四位分別追蹤前後半段，各用三個位元標示已同步的緩衝區。以 32 個執行緒的 SIMD 群組和 3840 × 2160 畫面計算，同步遮罩占 64,800 位元組，回填單位從 128 個像素縮小到 64 個。
 
 輪替時 GPU 比對來源與最近發布的畫面。每個完整區段的前後半段各取兩點。單點取樣先將無號 32 位元像素乘以 `0x01030507`，保留乘積低 32 位元中的最高八位。每半段以起點取樣加上兩倍中點取樣，保留總和的低八位。若兩點同色，相當於將單點取樣乘三，原先相異的八位元值仍可區別。同步遮罩的最高位記錄取樣是否有效，`0x08` 標示當前畫格是否有變動。靜止區段只需在變動後的第一張重複畫格清除此位元。CPU 每次合併檢查 64 個區段，尾端僅檢查有效位元組。
 
-在 3840 × 2160、每個 SIMD 群組 32 個執行緒時，取樣占 129,600 位元組。合併旗標後，快照狀態緩衝區從 259,200 降至 194,400 位元組，減少 25%。此數字只計算請求的狀態緩衝區長度，三個顯示緩衝區與桌面像素格式維持原樣。M4 Pro 的十種 4K 離屏測試各交替比較三輪，各情境 GPU 耗時變化的中位數介於 −1.61% 與 +1.09% 之間。這項調整主要節省狀態資料，未測量整體桌面幀率。
+在 3840 × 2160、每個 SIMD 群組 32 個執行緒時，取樣占 129,600 位元組。合併旗標後，快照狀態緩衝區從 259,200 降至 194,400 位元組，減少 25%。此處僅計算先前合併旗標時的狀態緩衝區長度，未計入顯示緩衝區。M4 Pro 的十種 4K 離屏測試各交替比較三輪，各情境 GPU 耗時變化的中位數介於 −1.61% 與 +1.09% 之間。這項調整主要節省狀態資料，未測量整體桌面幀率。
 
 首次顯示與 FIFO 畫格會完整寫入並使舊取樣失效。CPU 接手或快照失敗時會清除同步記錄。
 
@@ -399,17 +666,33 @@ build/frame-sync-smoke
 
 ## 內嵌 WebView 快照
 
-macOS 和 iPadOS 在主執行緒向 WKWebView 取得快照，再由背景工作讀取像素、轉換色彩及比對靜止畫面。每個頁面同時只處理一張快照。尺寸改變或重新載入時，App 會忽略尚未完成的舊快照。
+macOS 和 iPadOS 在主執行緒向 WKWebView 取得快照，再由背景工作讀取像素、轉換色彩、判斷變更範圍和組裝差分封包。每個頁面同時只處理一張快照。主執行緒會先核對頁面、可見狀態與尺寸變更序號，才會替換差分基準、送出畫面。拖曳視窗時，即使尺寸變更後又回到原值，先前尚未送出的快照也會被捨棄。
 
-拖曳改變視窗大小時，App 會用尺寸變更序號識別過期快照。即使視窗又回到原來的尺寸，也會丟棄變更前尚未完成的畫格。每個頁面最多快取兩個點陣圖緩衝區，容量以 256 KiB 為單位成長。差分比對或傳輸仍在使用的緩衝區不會被覆寫。不同尺寸可以重用同一塊記憶體，傳送時只包含目前畫格的像素。
+每頁最多快取兩個點陣圖緩衝區，容量以 256 KiB 為單位。優先重用能容納新畫面的最小閒置緩衝區。尺寸變更的第一張畫格沿用現有空間，除非緩衝區容量已達新需求的兩倍，而且能省下至少 1 MiB。後續取得相同尺寸的畫格時，單頁自用的緩衝區若能省下至少 1 MiB，就可換成較小的配置。低頻探測時借來的共用暫存仍保留同組較大視窗所需的空間。
 
-Apple Silicon 上，符合尺寸、預乘透明度與 sRGB 格式的快照經由 Accelerate 的 vImage 讀入可重用緩衝區，接著用 NEON 原地完成通道重排與白底合成。其他格式或讀取失敗時交由 Core Graphics 繪製。
+若新基準與上一張畫格逐像素相同，主機會直接保留已轉換好的較小緩衝區，省去複製及重送。若有任何像素變動，仍依協商的格式傳送差分或完整畫格。差分比對或傳輸仍在使用的緩衝區不會被覆寫，傳送時只包含目前畫格的像素。
+
+頁面持續靜止半秒後，每秒最多探測四次。同一桌面的靜止頁面各自保留上一張畫面，容量接近時可輪流使用同一個暫存緩衝區。小於 1 MiB 的快照依原容量分組，從 1 MiB 起每 1 MiB 一組，從 Metal 配置門檻 5 MiB 起每 2 MiB 一組。每組保留實際用過且已無人讀取的最大暫存，不會預先配滿上限。若另一頁正使用暫存，當前頁面會直接使用自己的緩衝區。畫面有變化就立即送出，仍靜止時才將下一次探測錯開最多約 16.7 毫秒，避免兩頁持續同時取圖。最後一頁離開這組容量後，共用暫存即可釋放。此機制同時適用於 CPU 點陣圖與 Metal 共享記憶體。
+
+可從 `--display-status` 或本機 MCP 的 `apple_display_settings` 讀取 `framebuffer.webview_buffers` 和 `framebuffer.webview_buffer_bytes`。例如 3 MiB 和 3.5 MiB 的兩個靜止視窗，沒有傳輸或同時探測時，兩張基準加上一個 3.5 MiB 暫存共占 10 MiB。這些計數只涵蓋快照，不代表整個 App 的記憶體用量。
+
+Mac 視窗被完全遮住或 iPad App 進入背景時會暫停快照。主機透過 `WEB_READY` 宣告 `WEB_VISIBILITY_SUPPORT` 後，支援此功能的 Linux 桌面也會在個別視窗可見狀態改變時送出 `WEB_VISIBILITY`。只有主機與客體視窗都可見時才會取圖。與舊版搭配時仍沿用原有的接收確認機制。
+
+持續隱藏 750 毫秒後釋放快取與差分基準。短暫切換視窗可以沿用原基準，恢復時仍能送差分。若基準已釋放，第一張會重新傳送完整畫格。傳送佇列保留尚未送完的資料，主機也會等上一張畫格收到 `WEB_ACK` 才啟動下一張。
+
+Apple Silicon 上，符合尺寸、預乘透明度及 sRGB 格式的快照，會經由 Accelerate 的 vImage 直接讀入緩衝區。當快照至少有 1,310,720 個像素、同尺寸的前一張已送出，而且兩張圖都使用 Metal 共享記憶體時，GPU 會在原地完成通道重排、白底合成與差異比對。每 32 個像素會額外占用 4 位元組來記錄哪些像素有變化。背景工作讀取這份遮罩，依接收端支援的格式及資料量選擇單段、多段或完整畫格。內容相同時不會重送。
+
+Metal 快照比對時，每條執行緒一次處理四個像素。如果四個像素都是不透明的 BGRA，就直接和舊畫格比對，省去白底合成與寫回。每八條執行緒合併成一個 32 位元遮罩。末組不足四個像素時，緩衝區仍預留完整的 16 位元組，填充部分不計入差異或傳輸。
+
+Apple Silicon 的背景工作使用 NEON 一次檢查 16 個遮罩，能略過連續 512 個未變的像素。若畫面首尾兩組都有變化，就直接定位範圍。靜止頁面再次比對相同時，會沿用原有基準，省去建立傳輸用的 `Data` 和釋放回呼。
+
+較小的快照、首張畫面或缺少相容 Metal 管線時，沿用 CPU 的 NEON 轉換。若 GPU 執行失敗，會從原始影像重新讀入像素，避免把部分轉換的結果當作新畫面。其他格式則交給 Core Graphics。
 
 若縮放前最近兩次快照相同，App 會在拖曳期間保留這個判斷。每個新尺寸的第一張快照仍按螢幕更新節拍取得，後續同尺寸的探測間隔至少為 80 毫秒。新的尺寸或輸入會取消等待。偵測到同尺寸的內容變動後，取圖會恢復螢幕更新節拍。
 
-視窗改變尺寸時，WebView 必須傳送完整畫格才能重新建立差分基準。App 依 `WEB_MAX_PIXELS` 與封包表頭設定傳送緩衝區，目前上限約 3 MiB。若系統拒絕，App 會逐級降低要求並保留分段續傳功能。下一張畫格仍須等客體確認接收。
+視窗尺寸改變後，WebView 會傳送完整畫格以建立新基準。每邊最多 2,048 像素，總量依 `linux/webview/protocol.h` 的 `web_size` 和 `WEB_MAX_PIXELS` 最多 2,304,000 像素。支援 `WEB_NATIVE_SIZE_SUPPORT` 的版本可傳送 1920 × 1200，完整像素占 9,216,000 位元組。Linux 用戶端連到未宣告此能力的舊服務時，仍會把畫面限制在 786,432 像素。App 優先請求可容納整張畫面及表頭的傳送緩衝區，若系統拒絕則逐級降低要求並分段續傳。下一張畫格仍須等客體確認接收。
 
-在 Apple Silicon Mac 的 `apple-app` 目錄執行 `sh Scripts/web-snapshot-smoke.sh`，可核對完整畫格與分段傳輸的內容、寫入次數、像素、靜止判斷及傳送期間的緩衝區保留。客體測試須用 `linux/webview/protocol.h` 的 `web_size` 驗證尺寸。目前每邊最多 2,048 像素，總像素最多 786,432。這個上限只適用於內嵌網頁畫格，桌面解析度另行設定。
+在 Apple Silicon Mac 的 `apple-app` 目錄執行 `sh Scripts/web-snapshot-smoke.sh`，可核對完整及分段傳輸、CPU 與 Metal 像素、差異遮罩、靜止判斷、邊界及緩衝區保留。四頁測試涵蓋等寬等高與不同高度的視窗，也會占用共用暫存，核對其他頁面可獨立更新、釋放多餘配置，並逐一比對同步更新前後的畫格。登入圖形桌面後可加上 `--webkit`，以獨立的 WKWebView 載入本機頁面，經過實際通訊端還原畫面。測試會將視窗從 1920 × 1080 逐步縮至 960 × 704，核對每次穩定後的 CPU 和 Metal 快照配置量、畫格傳送數、基準內容、短暫隱藏時的差分更新、持續隱藏後的快取釋放，以及傳送途中隱藏再還原時的畫格完整性。
 
 ## 本機選配的 Linux ARM64 Chrome
 
@@ -428,15 +711,31 @@ python3 Scripts/package-browser-runtime.py "$BROWSER_ROOT" .build/BrowserRuntime
 
 Chrome 使用既有的 Linux 使用者空間相容層和沙箱。大型唯讀程式區段可由同一次工作階段的子程序共用。桌面仍由 Metal 呈現，Chrome 自身的 GPU 繪圖目前停用。外部網站、下載及長時間瀏覽仍需另行驗證。
 
+同一工作階段會為以唯讀描述符開啟的系統函式庫與 Chrome 內建資源保留最多 96 MiB 的檔案映像。映射長度至少 64 KiB，並以裝置、檔案編號、檔案長度、修改時間、狀態變更時間、偏移和映射長度識別。每次都用 Darwin 的 `vm_copy` 建立可獨立寫入的副本。快取滿時先釋放最久未使用的映像，瀏覽器關閉時全部清除，既有映射仍可繼續使用。無法複製時直接讀取檔案。`file-views-smoke.py` 會核對獨立寫入、檔尾補零、變更後重新載入、淘汰與回退行為。
+
+瀏覽器程序透過 `/dev/shm` 共用暫存資料。只有客體內已解除連結的一般檔案，且初次建立映射的描述符可讀寫、大小與偏移均已通過檢查，才會直接使用 Darwin 的共享映射，省去 Python 建立檔案映射前的磁碟同步。各程序仍依自己的描述符權限存取。最後一個引用釋放前禁止截短檔案。原生映射不可用時沿用 Python 映射，一般檔案及外接磁碟仍走既有流程。
+
 在 Mac 建置後可用以下命令測試。請將 `APP` 指向建置完成的 macOS App，並確定 Zig 已安裝。`--tabs` 會在獨立暫存環境執行 ARM64 Chrome，透過桌面使用的顯示連線驗證點擊、按鍵、開啟第二個分頁及切回第一頁後的畫面。省略此選項可只測試啟動、隔離及資料保留。
 
-使用 `--tabs --rounds 6` 可連續執行六輪點擊與按鍵，再測試分頁切換。每筆 `AOS_COST` 以毫秒記錄兩次畫面標記之間的經過時間、宿主 CPU 時間，以及各程序在相容層內累計的 CPU 時間。macOS 另記錄整個測試程序至今的常駐記憶體峰值（MiB），首次顯示網頁時會列出各程序的位元碼快取容量（MiB）。這些容量是預留的空間，實際常駐量可能較小。宿主 CPU 數值已包含各程序的成本，請勿相加。比較時請分開看首次操作及後五輪的中位數、最大值。Mac 測試端點每次讀取畫面後等待 250 毫秒才繼續輪詢，等待時間計入結果。此測試透過本機頁面顏色變化判定回應，無法量測實體螢幕的更新率或外部網站的網路延遲。
+使用 `--tabs --rounds 6 --incremental` 可連續執行六輪點擊與按鍵，再測試分頁切換。測試端點先讀取一個像素，之後比照桌面送出 RFB 增量更新請求，等顯示服務通知顏色變化。省略 `--incremental` 和 `--full-frame` 時沿用每次取樣後等待 250 毫秒的方式，等待時間也計入結果。比較新舊版時請採用相同的取樣方式和輪數。
+
+使用 `--tabs --full-frame` 時，測試端會接收 960 × 520 視窗的增量更新，依桌面順序協商 CopyRect、Hextile、RRE 與原始像素，並沿用桌面的 Hextile 和 RRE 解碼器。指定 `--full-frame raw` 可只協商原始像素。每次操作的 `AOS_RFB` 會記錄收到的矩形數、採用 Hextile 的矩形數、解碼後的像素位元組數及實際畫面訊息位元組數。兩者均包含重複更新的區域，訊息大小包含 RFB 標頭。
+
+每筆 `AOS_COST` 以毫秒記錄兩次畫面標記之間的經過時間、宿主 CPU 時間，以及各程序在相容層內累計的 CPU 時間。macOS 另記錄整個測試程序至今的常駐記憶體峰值（MiB），首次顯示網頁時會列出各程序的位元碼快取容量（MiB）。這些容量是預留的空間，實際常駐量可能較小。宿主 CPU 數值已包含各程序的成本，請勿相加。比較時請分開看首次操作及後五輪的中位數、最大值。單像素模式量到顯示服務回傳取樣點為止。完整視窗模式量到包含目標顏色的畫面訊息解碼完成為止。兩者都不涵蓋桌面最後合成、實體螢幕更新或外部網站的網路延遲。
 
 ```sh
-runtime="$APP/Contents/Resources/Arm64Userland"
-LIBUNICORN_PATH="$runtime/unicorn/lib" PYTHONPATH="$runtime" \
-  python3 -B Scripts/browser-session-smoke.py .build/BrowserRuntime.tar.gz --tabs
+python3 -B Scripts/browser-session-smoke.py --app "$APP" --tabs --rounds 6 --incremental
+python3 -B Scripts/browser-session-smoke.py --app "$APP" --tabs --rounds 6 --full-frame
 ```
+
+以 `--gpu-probe` 在暫存環境切換測試程序的 Chrome 繪圖參數，保留沙箱及原本的 App 設定。兩種模式都會執行分頁互動與 WebGL 像素讀回，輸出 JSON。使用 `angle` 時須在 WebGL 或 WebGL 2 讀回指定的 RGBA。使用 `vulkan` 時停用 GL，要求 Vulkan 有繪圖指令。兩者都需要 MoltenVK 建立裝置、送出佇列工作且沒有 GPU 程序初始化失敗。回傳碼 0 代表通過，2 代表互動成功但未能證實硬體繪圖，1 代表測試程序失敗。診斷追蹤會影響時間，請分開測速。
+
+```sh
+python3 -B Scripts/browser-session-smoke.py --app "$APP" --tabs --full-frame --gpu-probe angle
+python3 -B Scripts/browser-session-smoke.py --app "$APP" --tabs --full-frame --gpu-probe vulkan
+```
+
+`--app` 會一起載入指定 App 的 Python 模組、ARM64 引擎與瀏覽器封裝，並核對實際使用的動態函式庫。若要測試工作區的程式碼，可沿用封裝檔路徑作為位置參數，另設定 `LIBUNICORN_PATH` 和 `PYTHONPATH`。
 
 ## 顯示與效能診斷
 
@@ -516,7 +815,9 @@ Apple ARM64 版在轉譯時記錄每個指令區塊引用的全域暫存器。�
 
 ### 事件查詢效能測試
 
-以 `python3 Scripts/event-poll-smoke.py` 檢查事件通知、跨頁存取、權限變動和訊號遮罩。若要比較兩版 App 的查詢成本，先在 `apple-app` 編譯一次測試程式，再用相同的 ELF 交錯測試兩版。測試使用暫存客體目錄，不會開啟既有環境。
+客體同時等候管線、通訊端與 `eventfd` 或 `SOCK_SEQPACKET` 時，排程器會保留監看清單。只有宿主通知相關描述符、客體事件狀態或監看項目改變，或等待逾時，才重新檢查。其他仍須主動查詢的裝置沿用原本的檢查方式。瀏覽器寫入記憶體與設定寫入權限時，會依位址查找唯讀區間。資料用量上限也用相同方式排除共用頁。可用 `python3 Scripts/sparse-mapping-smoke.py` 驗證邊界、局部覆蓋和 fork 後的保護。
+
+以 `python3 Scripts/event-poll-smoke.py` 檢查混合等待、跨程序喚醒、逾時、跨頁存取、權限變動和訊號遮罩。桌面經由標準輸出通知 App 已可互動，測試會驗證管線塞滿時停止回報可寫，讀端清空後原描述符和副本都能恢復傳送。若要比較兩版 App 的查詢成本，先在 `apple-app` 編譯一次測試程式，再用相同的 ELF 交錯測試兩版。測試使用暫存客體目錄，不會開啟既有環境。
 
 ```sh
 zig cc -target aarch64-linux-musl -O2 -static Scripts/pselect-bench.c -o .build/pselect-bench.elf
@@ -551,6 +852,10 @@ sh Scripts/desktop-agent-smoke.sh /路徑/ARM64執行檔目錄 /路徑/llama.xcf
 
 Apple 版執行層會先檢查記憶體區段是否各自獨立。符合條件時批次排序，遇到重疊、巢狀或需要裁切的區段時，依原有優先順序處理。Linux 程式在同一段保留空間內呼叫 `mprotect` 時，相容層只切分該保留區。跨區要求仍會核對整個範圍和權限。
 
+ARM64 直譯器依內部 RAM 位址排列區段。第一次釋放前直接從尾端配置，之後單次走訪串列尋找可用的最小空隙。快照還原時，先清除各區段在快照之後寫入的副本，再移除新區段，避免重建的位址表引用已釋放的頁面。寫入時複製所使用的容器保留原始的客體位址與權限。
+
+`memory-regions-smoke.py` 會分四批重建 128、512、1,024 個不等長區段，核對每個區段的首尾內容，並測試快照還原與重疊映射。重建計時包含區段配置、解除、初始化及新頁檢查，不含每批結束後的全表內容核對。`descriptor-rights-smoke.py` 會檢查跨程序傳遞描述符、偏移映射、關閉描述符後的存取，以及最後一個映射釋放後的清理。
+
 Apple ARM64 相容層在程序結束時，先將所有子區段移出位址空間，再一次更新映射表，最後依原本的順序釋放各區段。程序執行期間的單次解除映射仍立即生效。`memory-regions-smoke.py` 會以 0、1、128、512、1,024 個區段各測五次，列出關閉引擎的 CPU 奈秒數，並核對另一個引擎仍可讀取共用頁面。這段時間不含建立映射、瀏覽器繪圖或分頁切換。
 
 在 `apple-app` 執行以下指令時，請將 `app` 設為要測量的 Mac App 路徑。比較不同版本時，分別指定各自的動態函式庫，避免載入同一個本機引擎。
@@ -560,6 +865,7 @@ app=/path/to/AgenticOS.app
 export PYTHONPATH="$app/Contents/Resources/Arm64Userland"
 export LIBUNICORN_PATH="$PYTHONPATH/unicorn/lib"
 python3 Scripts/memory-regions-smoke.py
+python3 Scripts/descriptor-rights-smoke.py
 python3 Scripts/file-views-smoke.py
 zig cc -target aarch64-linux-musl -O2 -static Scripts/region-map-bench.c -o .build/region-map-bench.elf
 python3 Scripts/mesa-smoke.py "$app" .build/region-map-bench.elf
@@ -569,9 +875,11 @@ python3 Scripts/mesa-smoke.py "$app" .build/region-map-bench.elf
 
 ### ARM64 動態函式庫的記憶體操作
 
-相容層會在私有、可讀且可執行的 `libc.so.6` 映射中搜尋已核對的 AArch64 複製與填值函式。入口特徵只用於搜尋，完整指令的 SHA-256 必須相符才會註冊。子程序繼承映射時會重新比對指令。原生引擎在每次呼叫前再檢查程式碼、範圍和權限。小於 256 位元組、跨映射、重疊複製或不支援的函式仍由原路徑處理。
+相容層會在私有、可讀且可執行的 `libc.so.6` 映射中搜尋已核對的 AArch64 複製、填值與比對函式。入口特徵只用於搜尋，完整指令的 SHA-256 必須相符才會註冊。子程序繼承映射時會重新比對指令。原生引擎在每次呼叫前再檢查程式碼、範圍和權限。複製與填值至少需要 256 位元組。跨映射、重疊複製或不支援的函式仍由原路徑處理。
 
-在 `apple-app` 使用前節的 Mac App 和 `LIBUNICORN_PATH`，將 `libc` 設為待驗證的 ARM64 glibc 檔案路徑，再執行下列測試。此測試要求兩種函式都符合已核對的實作。
+`memcmp` 的長區塊入口適用於至少 160 位元組且前 16 位元組相同的資料。Apple CPU 比對剩餘內容，依原函式回傳完全一致的 32 位元結果。`native_bulk_memory operation=memcmp` 的位元組數不含前 16 位元組。快照、讀寫追蹤、指令變更、區段界線與權限不符時沿用直譯。撤銷讀取權限時會清除位址轉譯快取，不可讀頁在重新填入快取後仍須逐次檢查權限。`tci-ram-smoke.py` 驗證撤銷、重試與恢復讀取。
+
+在 `apple-app` 使用前節的 Mac App 和 `LIBUNICORN_PATH`，將 `libc` 設為待驗證的 ARM64 glibc 檔案路徑，再執行下列測試。此測試要求三種函式都符合已核對的實作。
 
 ```sh
 PYTHONPATH="$app/Contents/Resources/Arm64Userland" python3 -B Scripts/libc-bulk-smoke.py "$libc"
@@ -603,7 +911,7 @@ Venus 的 GPU 完成通知會透過原生管線喚醒 Linux 排程器。等待 G
 
 使用 ARM64 Linux glibc 工具鏈及 EGL、GL、Vulkan 開發套件編譯 `Guest/mesa-smoke.c`，連結 `-lEGL -lGL -lvulkan`。在 Mac 使用 `python3 Scripts/mesa-smoke.py /path/to/AgenticOS.app /path/to/mesa-smoke` 測試。iPad 實機測試先將 ELF 複製到 App 容器的 `tmp/agenticos-mesa-smoke.elf`，再以 `TEST_RUNNER_AGENTICOS_MESA_SMOKE=1` 執行 `testDesktopWindowDragging`。檢查 `desktop.log` 的 GPU 名稱、讀回結果及 `mesa_smoke status=0`。
 
-若要測試 OpenGL ES，編譯同一檔案時加上 `-DAGENTICOS_MESA_GLES_SMOKE=2` 或 `=3`，改連結 `-lEGL -lGLESv2 -lvulkan`。測試會列出兩個版本符合 RGBA8 離屏需求的 EGL 設定數。所選版本沒有相符設定時會回傳 3。成功時應同時看到 Apple GPU 名稱、`OpenGL ES GPU readback 16/16` 和 `GLSL ES GPU readback 16/16`。Chrome 的 ANGLE 還須另外驗證瀏覽器繪圖環境和網頁內容。
+若要測試 OpenGL ES，編譯同一檔案時加上 `-DAGENTICOS_MESA_GLES_SMOKE=2` 或 `=3`，改連結 `-lEGL -lGLESv2 -lvulkan`。測試會列出兩個版本符合 RGBA8 離屏需求的 EGL 設定數。所選版本沒有相符設定時會回傳 3。成功時應同時看到 Apple GPU 名稱、`OpenGL ES GPU readback 16/16` 和 `GLSL ES GPU readback 16/16`。`GPU_CAPS` 分別列出 `provokingVertexExt` 和 `provokingVertexLast`，用來辨識驅動是否公開擴充並提供對應功能。Chrome 的 ANGLE 還須另外驗證瀏覽器繪圖環境和網頁內容。
 
 EGL pbuffer、OpenGL 與 Vulkan 的離屏繪圖均已驗證。ARM64 Vulkan 程式可用標準 `VK_KHR_display` 列舉 AgenticOS 面板，再透過 `VK_KHR_swapchain` 全螢幕呈現。Mesa 等待 Vulkan 佇列完成後，將 GPU 複製到 Venus 共享緩衝區的畫格交給既有 fbdev 呈現路徑。使用 ARM64 glibc 工具鏈編譯 [Vulkan 顯示測試](Guest/vulkan-display-smoke.c) 並連結 `-lvulkan`，可將四色畫格呈現到面板。X11、Wayland 與 musl 版 Mesa 的呈現仍待整合。Zink 在這組後端回報缺少邏輯運算、自訂邊框色及深度裁切控制，使用這些功能的程式可能有繪圖差異。
 
@@ -615,11 +923,33 @@ iPad 的 Vulkan FIFO 交換鏈會按螢幕更新週期排程，最多同時保�
 
 ## macOS Smoke 測試
 
-Linux 桌面測試會在隔離的測試目錄中驗證並安裝兩套 ARM64 AgenticOS APK，核對原始桌面 ELF 的 SHA-256。測試用 AppKit 鍵盤輸入指令並點擊 Linux 主控台的執行按鈕，在兩套環境的同一路徑寫入不同資料。關閉 App 後分別再啟動兩套環境，確認內容保留並能返回啟動選單。JSON 結果和畫面存放於 `.build/native-smoke/`。
+Linux 桌面測試會在隔離的測試目錄中驗證並安裝兩套 ARM64 AgenticOS APK，核對原始桌面 ELF 的 SHA-256。測試用 AppKit 滑鼠事件操作桌面，按 F9 開啟主控台，輸入指令後按 Return，在兩套環境的同一路徑寫入不同資料。關閉 App 後分別再啟動兩套環境，確認內容保留並能返回啟動選單。JSON 結果和 Metal 畫格存放於 `.build/native-smoke/`。若操作失敗，請查看報告中的階段和對應的 `*-failure.png`。
 
 ```sh
 python3 Scripts/native-desktop-smoke.py \
   --app .build/mac-arm64/Build/Products/Debug/AgenticOS.app
+```
+
+在 Apple Silicon 上，客體透過 `MADV_DONTNEED` 清除私有匿名記憶體時，相容層用 `vm_copy` 將至少三個完整且可寫的宿主頁換成未觸碰的匿名頁。兩端未對齊的部分、小範圍或無法取得直接存取權的區段由引擎清零。`mincore` 依宿主頁的常駐位元回報可讀取的私有頁，共用同一宿主頁的客體頁會一起計入。畫布測試的第四欄為實際回收位元組數，可與第三欄的畫布大小比較。
+
+在 `apple-app` 目錄執行以下測試。需先建置 Mac 版並備妥 Zig。原生 Linux 測試保留客體頁大小的預設值，只有在 Mac 相容層才傳入宿主頁大小。
+
+```sh
+(
+  set -eu
+  app="$PWD/.build/mac-arm64/Build/Products/Release/AgenticOS.app"
+  runtime="$app/Contents/Resources/Arm64Userland"
+  export PYTHONPATH="$runtime" LIBUNICORN_PATH="$runtime/unicorn/lib"
+  /usr/bin/python3 -B Scripts/sparse-mapping-smoke.py
+  /usr/bin/python3 -B Scripts/rootfs-links-smoke.py
+  /usr/bin/python3 -B Scripts/event-poll-smoke.py
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  zig cc -target aarch64-linux-musl -static -std=c11 -O2 -fno-builtin -Wall -Wextra -Werror \
+    -DIDLE_HOST_PAGE_BYTES="$(/usr/bin/python3 -c 'import mmap; print(mmap.PAGESIZE)')" \
+    ../tests/idle_canvas_smoke.c -o "$work/idle-canvas"
+  /usr/bin/python3 -B Scripts/mesa-smoke.py "$app" "$work/idle-canvas"
+)
 ```
 
 共用對話流程另有 smoke 測試。它讓模型自動呼叫 Linux 工具，取得客體輸出並回答，再重開 App 核對訊息內容、順序和 ID。
@@ -628,6 +958,12 @@ python3 Scripts/native-desktop-smoke.py \
 python3 Scripts/smoke.py \
   --app .build/mac-arm64/Build/Products/Debug/AgenticOS.app \
   --base-url http://127.0.0.1:8080/v1 --model qwen3-local
+```
+
+在上面的指令加上 `--stream` 可檢查串流預覽。要離線重現服務中斷與資料不一致的情況，可將 `APP` 指向識別碼為 `dev.agenticos.apple.local-desktop-smoke` 的 Mac Debug App，在 `apple-app` 目錄執行下列測試。測試服務只監聽本機，送出部分文字後會等 App 回報預覽再繼續，並核對取消、工具執行、一般 JSON 回覆及重新啟動後的歷史紀錄。測試使用暫存目錄，結束後會自動移除。
+
+```sh
+python3 -B Scripts/responses-stream-smoke.py --app "$APP"
 ```
 
 測試需使用支援 Responses API 及工具呼叫的服務。若服務需要驗證，可將金鑰設為 `AGENTICOS_SMOKE_KEY` 環境變數。本機驗證使用 llama.cpp 和 Qwen3 0.6B，模型服務獨立於 App。[llama.cpp 伺服器文件](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [Qwen3 0.6B](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF)
@@ -644,3 +980,143 @@ xcodebuild -project AgenticOS.xcodeproj -scheme AgenticOS -configuration Debug \
   -parallel-testing-enabled NO ARCHS=arm64 CODE_SIGN_IDENTITY=- \
   AGENTICOS_APP_BUNDLE_IDENTIFIER=dev.agenticos.apple.uitesthost test
 ```
+
+### 本機時段投票
+
+在「本機工具」的「辦公與表格」選擇「時段投票」，每行輸入一個候選時段。每位成員依時段順序填寫回覆，例如 `Y?N-` 代表可以、待定、不能、未回覆。從試算表貼上時，依序提供姓名、回覆與選填的必到欄（true 或 false），用 Tab 分隔，不含標題列。可先按「套用範例」查看推薦結果。工具只在本機計算，[CLI 與 MCP 使用說明](../apps/meeting-poll/README.md)列出完整格式與排序規則。
+
+### 推論報表與相對效能門檻
+
+在「本機工具」的「Agent 與分析」開啟「推論報表」。可貼上基準測速 JSON，再填本次工作負載、輸出上限與各筆測速。未設門檻時，比較表列出基準、本次與百分比變化。設定任一門檻後，表格改列實測值、門檻與判定。相對門檻的負值表示改善，破折號表示缺少可比較的量測。可按「複製 MCP 呼叫」讓 Agent 重算相同資料。完整格式與自動化範例見[推論效能報表](../apps/inference-report/README.md)。
+
+### 本機排程試算
+
+從「本機工具」的「系統與網路」開啟「排程預覽」。輸入五欄 cron 規則或從「常用規則」選擇範本。預設以本機現在的鐘面時間為起點，往後查詢 8 筆。可改為往前，每頁 1 至 32 筆。起點本身不計入，下一頁從本頁最後一筆繼續。改動條件會清除翻頁紀錄。
+
+| 操作 | 本機 MCP | 用途 |
+|---|---|---|
+| 排程預覽 | `cron_preview` | 列出一條規則的啟動時刻 |
+| 同時啟動 | `cron_overlap` | 找出兩條規則在同一分鐘啟動的時刻 |
+| 執行重疊 | `cron_windows` | 各指定 1 至 1440 分鐘，列出兩個啟動時刻、重疊起點與重疊分鐘 |
+
+例如排程 A 用 `55 23 * * *` 持續 15 分鐘，排程 B 用 `0 0 * * *` 持續 20 分鐘。兩者不會同時啟動，但每天午夜會重疊 10 分鐘。模式切換會保留共用欄位，「複製 MCP 呼叫」只帶入目前模式需要的參數。「複製本頁」可直接貼到試算表。
+
+這些工具只推算時間，不建立、讀取或執行系統工作，也不調整夏令時間。詳細規則與命令列範例見[排程預覽](../apps/cron-preview/README.md)。
+
+### 收支、預算、帳齡與對帳
+
+Mac 的「本機工具」中，從「辦公與表格」選擇報表。每次使用同一幣別，不含標題列。從試算表複製時選 TSV，貼上逗號分隔資料時選 CSV。日期請用 YYYY-MM-DD，金額最多兩位小數。按「套用範例」可先查看欄位順序。
+
+| 工具 | 每列輸入 | 本機 MCP |
+|---|---|---|
+| [收支報表](../apps/reports/README.md) | 日期、分類、金額、選填備註。收入填正值，支出填負值。可按分類或月份彙整，起訖日期含當日 | `cashflow_report` |
+| [預算執行](../apps/budget/README.md) | 項目、預算、實支、選填已承諾未付。使用率包含已承諾未付金額，零預算時以破折號表示 | `budget_report` |
+| [帳齡分析](../apps/aging/README.md) | 往來對象、單號、到期日、原額、選填已結清額。填寫基準日期後可依對象或單號查看，當日到期仍屬未逾期 | `aging_report` |
+| [雙表對帳](../apps/reconcile/README.md) | 帳本、對帳單分別貼入單號與金額。兩邊採同一正負方向，差額為帳本減對帳單 | `reconcile_report` |
+
+「查看單號明細」可追查本頁單號在兩張表中的列號。列號從 1 起算，破折號代表該側未配對。「總額相同但明細不同」代表逐筆配對仍有差異，例如兩筆 60 和 40 對上一筆 100。「回到全部單號」會清除單號與狀態篩選。
+
+預算、帳齡與對帳的摘要涵蓋全表。帳齡長條顯示各區間未結清額占全表未結清額的比例。每頁預設 20 筆，最多 50 筆。可複製明細到試算表，或用「複製 MCP 呼叫」取得含輸入資料的完整本機請求。
+
+### 在 Mac 檢查 Agent 輸出
+
+開啟「本機工具」的「Agent 與分析」。這兩種工具會在本機核對已取得的輸出，不會啟動模型或執行待測工具。可按「套用範例」試用。若需把相同資料交給 Agent，按「複製 MCP 呼叫」會連同測試資料一起複製。
+
+- **結構化輸出檢查**（`output_check`）可直接指定 JSON Schema，或用每行一份 JSON 的參考樣本推導規格。待驗值可以是物件、陣列、字串、數字、布林值或 null。按「查看推導規格」檢視草稿，再用「套用推導規格」切換到可編輯的規格。推導只反映參考樣本的結構，請核對所需限制。規格包含欄位名稱，分享前請先確認。結果表的 `""` 表示根節點，最多列出前 32 個問題。
+- **Agent 回歸測試**（`output_eval`）按案例 ID 配對本次與基準輸出。輸出齊全才可用「本次輸出設為基準」，此操作會替換表單中的基準。案例狀態可選退步、修復或持續未通過，點選原因可進一步縮小範圍。修復案例以基準失敗原因篩選。摘要通過率依全部案例計算。每次列出每個案例在兩版各自的第一個失敗條件，`case 1 [2]` 代表個別案例的第一條條件在陣列第二項失敗。介面從 1 起算，原始 JSON 的索引從 0 起算。
+
+完整格式、支援的規格關鍵字與 CLI 範例見[結構化輸出檢查](../apps/output-check/README.md)及[Agent 回歸測試](../apps/output-eval/README.md)。
+
+### 環境設定比對
+
+按 ⇧⌘K，在「本機工具」的「文字與開發」選擇「環境設定比對」。輸入基準和目標兩份設定，選「待檢查」可查看差異、重複和目標空值。點「複製 MCP 範例」只會複製內建示範資料。報表不帶設定值，輸入欄和送往工具的請求仍含明文。
+
+Mac App 執行檔也支援 `--env-compare --files .env.example .env`、`--local-tool env_compare` 和 `--mcp --allow env_compare`。檔案比對只開放給明確指定路徑的命令列。詳見[環境設定比對](../apps/env-compare/README.md)。
+
+
+### Mac 檔案容量分布
+
+按 ⇧⌘K 開啟「本機工具」，在「系統與網路」選「檔案容量分布」。按「選取資料夾」匯入一般檔案的相對路徑與邏輯大小。掃描會略過符號連結，不讀取檔案內容。硬連結依路徑逐筆計算，合計可能與磁碟實際占用量不同。也可以直接貼上無標題列的 TSV 或 CSV，每列依序填寫位元組數與路徑。
+
+在「分組方式」選「檔案類別」，可以按類別名稱查看檔案排行，再按「回類別總覽」比較各類別。操作參考 [Mac 的儲存空間設定](https://support.apple.com/zh-tw/guide/mac-help/mchl3d437fbc/27/mac/27)，類別依 AgenticOS 的副檔名規則判斷。將「類別篩選」和單檔大小搭配使用，能找出大型影片或模型權重。比較兩份清單時，點已移除的類別也能查到原本的檔案。詳見[類別代碼與 MCP 範例](../apps/reports/README.md#找出占用空間最多的檔案類別)。
+
+「逐層瀏覽」可點選資料夾進入下一層。瀏覽與篩選都沿用已匯入的清單，若檔案有異動，請重新選取資料夾。可改按副檔名、直屬資料夾分組或查看檔案排行。單檔大小可填 `>=10MiB` 或 `1KB..2MiB`。長條以目前範圍通過篩選的全部位元組為分母，跨頁維持相同比例。「複製表格」保留本頁的整數位元組。
+
+產生報表後按「設為基準」，再次選取同一資料夾或貼上新清單，即可查看容量增減。前後可選不同的資料格式。按「還原清單」能取回基準，已有新資料時按「移除基準」會保留新清單。比較時長條表示變化幅度，前後兩次容量差絕對值最大的項目會顯示滿格。掃描失敗會保留原本表單。關閉視窗前若需保存清單，可使用下方的命令列。
+
+每份清單最多 4096 筆，兩份合計的 JSON 請求上限 64 KiB，單次匯入時預留 1 KiB 給篩選和分頁。超出時可改選子目錄，或直接在終端機使用 App 的唯讀掃描指令。以下沿用「Mac 本機工具」的 `bin` 設定。
+
+```sh
+"$bin" --storage-report --directory "$HOME/Downloads" category
+"$bin" --storage-report --directory "$HOME/Downloads" file --category video --size '>=10MiB'
+"$bin" --storage-report --directory "$HOME/Downloads" tree --size '>=10MiB'
+"$bin" --storage-report --inventory "$HOME/Downloads"
+```
+
+第一行直接彙總目錄並回報略過的筆數。第二行輸出可供本機工具使用的清單。MCP 的 `storage_report` 只接受清單計算，將清單 JSON 編碼成字串放入 `request` 即可。「複製 MCP 呼叫」會包含完整清單，分享前請確認相對路徑是否適合揭露。
+
+要保留兩次掃描的比較基準，請將輸出放在目標目錄以外。比較前後兩個現有資料夾時，可將第二行的 `-` 換成基準目錄，並去掉輸入重導。完整欄位和限制見[容量變化說明](../apps/reports/README.md#比較兩次清單的容量變化)。
+
+```sh
+"$bin" --storage-report --inventory "$HOME/Downloads" > "$HOME/Downloads-baseline.json"
+"$bin" --storage-report --compare - "$HOME/Downloads" tree < "$HOME/Downloads-baseline.json"
+```
+
+### Mac 文字比對與差異套用
+
+按 ⇧⌘K 開啟「本機工具」，從「文字與開發」選「文字比對」。將原文和新版貼到左右兩側，或按「套用範例」。可保留前後各 0 到 20 行，按「上一處」和「下一處」查看區塊。減號表示刪除，正號表示新增。「複製結果」包含全部已選區塊與標頭，每個區塊的畫面預覽上限為 16,000 字。
+
+在下列四個比對工具之間切換會保留原文、新版和前後行數。
+
+| 工具 | 本機呼叫名稱 | 用途 |
+| --- | --- | --- |
+| 文字比對 | `text_diff` | 精確比對並產生統一格式差異 |
+| 空白比對 | `text_diff_whitespace` | 另傳 `whitespace`，例如 `trailing` 忽略行尾空白。非精確模式也會忽略 CRLF 與 LF 的差異 |
+| 選取差異區塊 | `text_diff_select` | 另傳 `hunks`，例如 `1,3-5` 選取或 `!2` 排除。編號依精確比對和前後行數決定 |
+| 變更行號 | `text_diff_ranges` | 只輸出區塊與行號資料。表格每頁 20 筆，複製結果為完整 JSONL |
+
+按「預覽套用結果」將原文和差異帶到「套用差異」(`text_patch`)。按「以結果反向驗證」會把結果和同一份差異交給「還原差異」(`text_patch_reverse`)。按「返回比對」可還原比對時的輸入。可直接提供 `text` 和 `patch`，若行號或內容不符會顯示錯誤。兩個工具都只回傳文字，不會寫入檔案。
+
+Mac App 的 CLI 與 MCP 各欄位皆用字串。每份原文、新版或差異輸入上限各為 32 KiB。若產生的差異超過此限制，可先選取部分區塊再預覽。以下沿用「Mac 本機工具」的 `bin` 設定。
+
+```sh
+printf '%s' '{"left":"星期三\n","right":"星期五\n","context":"1"}' | "$bin" --local-tool text_diff
+```
+
+MCP 用戶端可將相同參數傳給 `tools/call`。即使只查詢變更行號，「複製 MCP 呼叫」仍會包含兩側全文。分享前請確認輸入內容。
+
+### Mac 多步計算
+
+按 ⇧⌘K 開啟「本機工具」，在「Agent 與分析」選擇「多步計算」。表單預設開啟「只檢查流程」。在「套用範例」選「單筆計算」可查看兩步計算的相依關係與呼叫上限。步驟索引從 0 起算，索引 1 的文字統計會讀取索引 0 的算式結果。
+
+按「執行此流程」會關閉「只檢查流程」並計算。範例將 36 × 8 的結果與字元數分別放進 `total` 和 `digits`。可用「共用輸入」重用資料，以「選取輸出」指定回傳欄位。開啟「執行時計時」可查看各步耗時與呼叫次數。「顯示失敗階段」可協助定位中止原因。
+
+在「套用範例」選「批次計算」，「共用輸入」會填入兩組算式。「批次設定」以 `/rows` 選取資料，以 `/name` 識別各組。預檢通過後按「執行此流程」，表格會依序顯示兩組結果。若兩組名稱相同，預檢會指出重複的那一筆。表單和原始輸入模式皆可套用此範例。詳見[批次流程](../docs/mcp-preflight.md#逐筆套用同一份流程)。
+
+以下沿用「Mac 本機工具」的 `bin` 設定。使用 [CLI 與 MCP 預檢入口](../docs/mcp-preflight.md#只檢查流程) 可直接檢查原有流程。
+
+```sh
+printf '%s' '{"calls":[{"name":"calculate","arguments":{"expression":"36 * 8"}}]}' | "$bin" --local-tool --plan-flow
+```
+
+### Mac 欄位遮蔽
+
+按 ⇧⌘K 開啟「本機工具」，在「辦公與表格」選擇「欄位遮蔽」。貼上表格後按「讀取欄名」。預設遮蔽所有欄位，改用代號可保留同欄重複值的關係。更換來源格式或修改表格時會清除舊規則。重新讀取欄名後再設定。
+
+按「複製規則」可儲存不含資料列的規則，按「複製結果」取得處理後的 CSV 或 TSV。原始輸入仍會留在表單。CLI 與本機 MCP 工具是 `table_mask`，請參考[欄位遮蔽](../apps/table-mask/README.md)。
+
+### Mac 跨時區排程
+
+按 ⇧⌘K 開啟「本機工具」，在「辦公與表格」選擇「跨時區排程」。可按「套用範例」，或輸入含 UTC 時差的起點。每行依序填姓名、城市或 IANA 時區、工作日、當地時段。從試算表貼上時以 Tab 分欄。週一至週五填 12345，午休可寫成 09:00-12:00,13:00-18:00。
+
+每個交集列出最早與最晚開始時間、重疊分鐘和各地開始時間。當地日期與 UTC 相同時省略日期，跨日會顯示完整日期。按「將本頁帶入時段投票」把這頁的所有候選與成員帶到投票表單。初始回覆均為未回覆。按鈕會切換工具，要保留原班表可先複製 MCP 呼叫。
+
+以下沿用「Mac 本機工具」的 `bin` 設定。Mac CLI 與 MCP 的 `meeting_windows` 接受同一份參數，詳見[跨時區排程](../apps/meeting-windows/README.md)。
+
+```sh
+printf '%s' '{"request":"{\"at\":\"2026-03-09T08:00:00+08:00\",\"minutes\":30,\"people\":[{\"name\":\"小安\",\"zone\":\"台北\"},{\"name\":\"Sam\",\"zone\":\"倫敦\"}]}"}' | "$bin" --local-tool meeting_windows
+```
+
+### 習慣追蹤與今日總覽
+
+在隔離的 ARM64 桌面中，使用本機 Mac App 的 `habits-a` 測試階段。這個測試需要建立新帳本的測試副本，會透過 WKWebView 新增四個習慣、指定每週排程、補登上週、回到本週，並只分享其中一筆至總覽。從總覽開啟習慣追蹤並打卡後，再核對未完成排程少了今天的一筆。測試目錄會留下週表、編輯視窗及總覽的截圖。

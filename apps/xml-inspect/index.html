@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XML 檢視器</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:14px/1.45 system-ui,sans-serif;--blue:var(--aos-accent,#1769c8);--line:var(--aos-border,#ccd8e4);--paper:var(--aos-surface,#fff);--muted:var(--aos-secondary,#506379);color:var(--aos-text,#172c40);background:var(--aos-canvas,#f4f8fc)}
+*{box-sizing:border-box;min-width:0}body,h1,p{margin:0}main{display:flex;flex-direction:column;max-width:1420px;height:100vh;margin:auto;padding:16px;gap:12px}
+header,.bar,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}h1{font-size:21px}h1,strong,#stat{margin-right:auto}
+button,input,textarea,select{font:inherit;background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+button,select{cursor:pointer}button:hover{border-color:var(--blue)}:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+#copy{background:var(--blue);color:var(--aos-on-accent,white);border-color:transparent}button:disabled{opacity:.5;cursor:default}
+#work{display:grid;grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);grid-template-rows: minmax(0,1.12fr) minmax(0,1fr);flex:1;gap:12px;min-height:450px}
+section{display:flex;flex-direction:column;min-height:0;gap:10px;background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:12px}
+#editor{grid-row:1/3}textarea,#path,.entry{font:13px/1.55 ui-monospace,monospace}
+textarea{flex:1;resize:none;width:100%;tab-size:2;padding:9px;overflow-wrap:anywhere}
+#query{flex:1;width:100px}#tree{overflow:auto;flex:1}
+.entry{display:flex;align-items:center;border-radius:6px;padding-left:var(--indent)}
+.entry button{border:1px solid transparent;background:transparent;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:4px;outline-offset:-2px}
+.entry .item{flex:1}.entry .arrow{width:25px;text-align:center;flex:none}
+.entry:hover{background:var(--aos-canvas,#f4f8fc)}.entry.active{background:color-mix(in srgb,var(--blue) 12%,var(--paper));color:var(--blue)}
+#path{flex:1;overflow:auto;white-space:nowrap;padding:5px 8px}
+small,footer,#bytes,#matches,.entry span{font-size:12px;color:var(--muted)}.entry span{margin-left:10px}#status{overflow-wrap:anywhere}
+[aria-invalid=true]{border-color:#c84a39}#status.error{color:var(--aos-danger,#b64232)}
+@media(max-width:720px){main{padding:10px;height:auto}#work{grid-template-columns:100%;grid-template-rows:220px 290px 280px}#editor{grid-row:auto}section{padding:10px}#query{flex-basis:100%}.bar{gap:6px}}
+</style></head>
+<body><main>
+<header><h1 id="title"></h1><button id="sample"></button><button id="clear"></button></header>
+<div id="work">
+<section id="editor"><div class="bar"><strong><label for="source">XML</label></strong><span id="bytes"></span></div>
+<textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea><small id="note"></small></section>
+<section><div class="bar"><input type="search" id="query"><button id="expand"></button><button id="collapse"></button></div>
+<div id="tree"></div><div id="matches"></div></section>
+<section><div class="bar"><input id="path" readonly><button id="copyPath"></button></div>
+<div class="bar"><strong id="detail"></strong><select id="mode"><option value="attrs"></option><option value="text"></option><option value="xml">XML</option><option value="json">JSON</option></select><button id="copy"></button></div>
+<textarea readonly id="result" spellcheck="false"></textarea></section>
+</div><footer><span id="stat"></span><span id="status" role="status"></span></footer>
+</main></body></html>

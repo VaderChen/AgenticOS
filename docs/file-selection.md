@@ -25,6 +25,20 @@
 
 ## 依條件選取
 
+在目前資料夾按 **Ctrl+F**，切到「條件」，輸入 `ext:csv size:>0B -glob:*舊版*`，再按「勾選」。這會選取大小大於零的 CSV 檔，排除檔名含有「舊版」的項目。若要包含子資料夾，請改用「搜尋」。
+
+條件可組合使用，語法見[檔案搜尋](file-search.md)。例如 `kind:folder glob:2026*` 可選取名稱以 2026 開頭的資料夾，`kind:link` 可選取符號連結。勾選沿用目前排序與隱藏檔設定，條件最多 1,024 位元組，不接受 `dir:`、`-dir:`、`depth:`、`scope:` 或 `sort:`。符合項目為零會清除勾選。條件無效或超過 1,024 項會保留原選取。
+
+```sh
+agenticos --file-selection filter 'ext:csv size:>0B -glob:*舊版*' --json
+agenticos --file-selection info --json
+agenticos --selected-files --json
+```
+
+本機 MCP 工具 `desktop_file_select_filter` 接受 `{"query":"ext:csv size:>0B -glob:*舊版*"}`。若回傳 `pending: true`，請用 `desktop_file_selection` 的 `info` 等待更新完成，再用 `selected_files` 核對實際清單。背景工作期間的數量仍是原有選取。
+
+### 以現有檔案為基準
+
 在一般資料夾選取一個檔案，按 **Ctrl+Shift+E**，或在右鍵選單的「更多操作」中選「選取相同副檔名」。清單、大圖示及小圖示都能使用。
 
 例如選取 `報表.csv` 後，`資料.CSV` 和 `銷售.12.csv` 也會納入。比對最後一個句點後的副檔名，忽略英文字母大小寫。單獨的前導句點不算副檔名。資料夾及符號連結不會被納入。

@@ -19,6 +19,13 @@ cp "$SRCROOT/.build/unicorn-tci-mac/libunicorn.2.dylib" "$engine"
 cp "$SRCROOT/.build/unicorn-tci/COPYING" "$destination/unicorn/COPYING"
 codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$engine"
 
+# 使用 Xcode 隨附的 Python 和剛封裝的客體模組，避免開窗後才發現不相容的型別或依賴。
+LIBUNICORN_PATH="$destination/unicorn/lib" /usr/bin/python3 -I -B - "$destination" <<'PYTHON'
+import sys
+sys.path.insert(0, sys.argv[1])
+from linuxarm64 import run_embedded
+PYTHON
+
 # 先核對套件簽章，再為發行版實際使用的 ELF 和字型產生原生加速資料。
 work=$(mktemp -d "$TARGET_TEMP_DIR/mac-userland.XXXXXX")
 trap 'rm -r "$work"' EXIT
@@ -34,3 +41,14 @@ sh "$SRCROOT/Scripts/embed-mesa-metal.sh" "$destination"
 sh "$SRCROOT/Scripts/embed-guest-shell.sh" "$destination"
 
 /usr/bin/python3 "$SRCROOT/Scripts/embed-ffmpeg.py" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH"
+
+# 與桌面共用純計算及 MCP。只封裝原生入口，不在使用者啟動 App 時依賴 Cargo。
+(
+    cd "$SRCROOT/.."
+    export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+    cargo build --locked --release --bin agenticos-apple-tools --target-dir "$PWD/target"
+    helper="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/agenticos-apple-tools"
+    mkdir -p "$(dirname "$helper")"
+    install -m 755 target/release/agenticos-apple-tools "$helper"
+    codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$helper"
+)

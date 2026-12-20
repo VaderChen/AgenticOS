@@ -2,6 +2,8 @@
 
 在工具目錄、`agenticos --find-tools`、本機 Agent 的 `find_tools` 和 `list_tools`，以及延遲載入的 MCP 入口 `agenticos.search`，都能用相同查詢篩選工具。工具是否可用仍取決於目前的系統、桌面狀態與連線權限。
 
+在桌面工具目錄輸入名稱的開頭，例如 `text_st` 或 `cli.text_st`，用 ↑、↓ 選取結果。選取列出現 `Tab` 時，按 Tab 或點選該按鈕即可填入完整工具名稱並繼續編輯。點選名稱則開啟工具說明。補全不會執行工具或改寫進階篩選條件。
+
 輸入法停在全形模式時，工具搜尋也接受全形英數、空格與查詢符號。例如 `ｂｒｉｅｆ：ｆｉｒｓｔ：ｃｌｉ．ｊｓｏｎ＿ｋｅｙｓ｜計算機` 和 `brief:first:cli.json_keys|計算機` 會依序查找 JSON 鍵名和計算機工具。分頁保留原查詢。實際呼叫請使用結果中的工具名稱，參數內容與權限清單會保留原值。
 
 | 想做的事 | 查詢 |
@@ -146,6 +148,67 @@ MCP 用戶端可用 `resources/templates/list` 找到 `agenticos://mcp/tools/{na
 
 將回覆的 `result.contents[0].text` 解析成 JSON，即可取得和 `tools/list` 相同的名稱、說明及輸入結構。按需模式只列出 `agenticos.search` 和 `agenticos.call`，也可按名稱讀取搜尋結果中允許的工具定義。服務會重新確認工具是否可用，未授權、已離線或不存在的工具一律回傳 `-32002`。
 
+## 只查工具識別碼
+
+對已快取規格的工具，可先用 `ids:` 比對目前可用的完整 ID。這項查詢沿用連線權限、排序和分頁，省略說明、參數與調用別名。查詢本機 Agent 時不會載入或執行工具。
+
+```sh
+agenticos --find-tools 'ids:first:cli.json_tools|cli.text_stats' --json
+```
+
+CLI、Agent 與標準 MCP 的 `desktop.find_tools` 在 `matches` 提供字串陣列。上例為 `["cli.json_tools","cli.text_stats"]`。若使用 `first:` 或 `multi:`，仍可用 `task_offsets` 對應每個用途。桌面 `desktop.list_tools` 以 `tools` 回傳識別碼。
+
+按需 MCP 的 `agenticos.search` 可用以下參數查詢，每頁最多 128 筆，仍受 `--page-size` 限制。結果的 `tools` 只包含完整 ID，沒有 `transformable` 清單。依 `next_offset` 續查。
+
+```json
+{"query":"ids:cli:name:json_*","limit":32}
+```
+
+選定後再向同一入口查詢輸入規格，將回傳的 `name` 用於 `agenticos.call`。需要工具說明時將 `query` 留空。
+
+```json
+{"query":"schema:","names":["cli.json_tools","cli.text_stats"]}
+```
+
+## 只查看必填參數與可選值
+
+需要確認操作名稱、檔案格式等列舉值時，可在查詢前加上 `options:`。例如要把 CSV 資料交給表格工具，再將查詢結果轉成 JSON，可先查詢輸入和輸出格式。
+
+```sh
+agenticos --find-tools 'options:cli.table_query' --json
+```
+
+這筆 `matches` 結果會包含以下內容。
+
+```json
+{"id":"cli.table_query","options":{"from":["csv","tsv","json","records"],"query":[],"text":[],"to":["csv","tsv","json","records"]}}
+```
+
+每個鍵都是必填的字串參數。非空陣列列出允許的字串，`[]` 表示未設定列舉，仍須遵守格式和長度限制。不要把陣列直接當成參數值。沒有參數的工具會回傳 `"options":{}`。需要確認 JSON 內容格式、權限提示或操作副作用時請讀完整工具說明。
+
+- 本機 Agent 可用 `find_tools` 預覽，選定後再以完整 ID 查詢以載入工具。使用 `list_tools` 續頁時，`options` 陣列與 `tools` 順序一致。
+- 按需 MCP 的 `agenticos.search` 可傳入 `{"query":"options:first:cli.json_tools|cli.table_query"}`，或指定 `{"query":"options:","names":["json_tools","table_query"]}`。沿用輸入規格預覽的分頁上限，依 `next_offset` 續查。實際調用使用回傳的 `name`。
+- MCP 的 `agenticos/describeTools` 及 CLI 的 `--describe-batch` 接受 `"detail":"options"`。別名和重複項目共用當頁索引，無權使用及找不到的工具都對應到 `null`。
+
+```sh
+printf '%s\n' '{"names":["json_tools","cli.json_tools","table_query"],"detail":"options"}' |
+  agenticos --local-tool --describe-batch --allow json_tools,table_query
+```
+
+## 預覽工具的輸入規格
+
+只想知道參數名稱時用 `brief:`。需要確認必填欄位、資料型別或列舉值時用 `schema:`，保留完整輸入規格並略去工具的長說明。若要查閱使用範例、限制或以字串傳入的 JSON 內容格式，請查詢完整定義。
+
+```sh
+agenticos --find-tools 'schema:first:cli.json_tools|cli.table_query' --json
+printf '%s\n' '{"names":["json_tools","cli.json_tools","table_query"],"detail":"schema"}' |
+  agenticos --local-tool --describe-batch --allow json_tools,table_query
+```
+
+本機 Agent 的預覽不會載入或執行工具。要載入工具時，用完整名稱再查詢一次，例如 `cli.json_tools`。桌面 `desktop.list_tools` 回傳的 `inputSchemas` 和 `tools` 依位置一一對應。
+
+按需 MCP 的 `agenticos.search` 可傳入 `{"query":"schema:","names":["json_tools","table_query"]}`。指定名稱時，前綴後面請留空。批次介面 `agenticos/describeTools` 和 CLI 的 `--describe-batch` 使用 `"detail":"schema"`，省略時預設為 `full`。兩種模式都遵守原本的權限與分頁限制。
+
 ## 一次取得多個工具定義
 
 已知多步任務要用哪些工具時，可以一次查詢 1 至 16 個名稱。每個名稱限 1 至 64 個位元組。CLI 工具可省略 `cli.`，桌面與系統工具須保留 `desktop.` 或 `system.`。
@@ -163,3 +226,23 @@ MCP 用戶端可從 `initialize` 回覆的 `result.capabilities.experimental["ag
 ```
 
 按需搜尋預設每頁三筆，可由伺服器的 `--page-size` 調整，請求的 `limit` 可再縮小頁面。保留原始名稱陣列，將回覆的 `next_offset` 傳入下一次的 `offset`，直到收到 `null`。分頁依輸入位置計算，每頁索引從零開始。
+
+## 補全工具名稱與範本參數
+
+MCP 初始化後可使用 [completion/complete](https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion)。CLI 從標準輸入讀取同一份參數，例如以下查詢會建議 `text_stats`，不會執行工具。
+
+```sh
+agenticos --local-tool --complete --allow text_stats <<'JSON'
+{"ref":{"type":"ref/resource","uri":"agenticos://mcp/tools/{name}"},"argument":{"name":"name","value":"text_"}}
+JSON
+```
+
+工具名稱支援全形英數和英文大小寫。建議依目前連線的允許與排除清單篩選。啟用 `--defer-tools` 時也可以補全可查詢的工具名稱。每次最多列出 100 筆，若 `completion.hasMore` 為真，可輸入更長的前綴縮小範圍。
+
+範本支援圖片版面的裁切位置、分帳小數位和 JSON 紀錄的識別欄位。以下範例會建議 `/id`。上下文的每個參數都要用字串，輸入中的 JSON 尚未完整時不提供識別欄位。
+
+```json
+{"ref":{"type":"ref/prompt","name":"json-record-changes"},"argument":{"name":"key","value":"/"},"context":{"arguments":{"before":"[{\"id\":1},{\"id\":2}]","after":"[{\"id\":2}]"}}}
+```
+
+識別欄位必須存在於已提供的每筆紀錄，且字串或整數值在各自的資料集中不能重複。建議只列欄位路徑。仍需確認欄位的意義適合跨版本比對。

@@ -70,6 +70,12 @@ if [ -f bmc.openrc ]; then
     if [ -d /etc/init.d ]; then put bmc.openrc /etc/init.d/agenticos-bmc 755; fi
 fi
 if [ -f firewall.openrc ] && [ -d /etc/init.d ]; then put firewall.openrc /etc/init.d/agenticos-firewall 755; fi
+if [ -d matter ]; then
+    mkdir -p /opt/agenticos/matter
+    for f in package.json package-lock.json service.mjs; do put "matter/$f" "/opt/agenticos/matter/$f" 644; done
+    put matter/enable /opt/agenticos/matter/enable 755
+    if [ -d /etc/init.d ]; then put matter/agenticos-matter.openrc /etc/init.d/agenticos-matter 755; fi
+fi
 put agenticos-source /usr/local/sbin/agenticos-source 755
 put release-url /etc/agenticos/release-url 644
 put ota-public.der /etc/agenticos/ota-public.der 644

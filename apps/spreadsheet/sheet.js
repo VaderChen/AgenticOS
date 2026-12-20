@@ -107,7 +107,7 @@ textTools.onchange = () => {
   return operation("page",{text_transform:{...area,mode}});
 };
 $("sheet-rename").before(textTools);
-const controls = ["text-transform","manage-names","values","transpose",...fillIds,"install-office","office-home","new","open","update","save","pdf","pdf-range","apply","up","down","left","right","sheet","cut","copy","paste","sheet-add","sheet-rename"].map($);
+const controls = ["text-transform","manage-names","values","transpose","paste-special",...fillIds,"install-office","office-home","new","open","update","save","pdf","pdf-range","apply","up","down","left","right","sheet","cut","copy","paste","sheet-add","sheet-rename"].map($);
 const rowLimit = 1048576, columnLimit = 16384, pageRows = 28, pageColumns = 12;
 const editHistory = new OfficeEditHistory();
 let savedFormats = new Map();
@@ -325,7 +325,7 @@ function installRangeFilter(){
   controls.push(open);
   const panel=node("dialog","filter-panel"),bar=node("div","filter-bar"),heading=node("strong");
   const scroll=node("div","filter-scroll"),table=node("table"),foot=node("div","filter-foot"),count=node("output","filter-count");
-  const reset=button("filter-reset",clear,()=>load(0,new Map(),sort,null));
+  const reset=button("filter-reset",clear,()=>load(0,new Map(),sort,null,null));
   const back=button("filter-prev",prev,()=>load(Math.max(0,offset-pageRows),rules));
   const forward=button("filter-next",next,()=>load(following,rules));
   const restore=button("filter-unsort",resetOrder,()=>load(0,rules,[]));
@@ -349,7 +349,46 @@ function installRangeFilter(){
   orderButtons.append(asc,desc,remove);
   const [duplicate,unique]=labels("重複值|只出現一次","重複する値|一度だけ","중복 값|한 번만","Duplicates|Occurs once");
   const frequencies=node("div","filter-frequency");
-  let frequency;
+  let frequency,rank;
+  const [rankTitle,topText,bottomText,rankHint,rankClear,rankSize]=labels(
+    "排名|最高|最低|僅計數值，保留並列。輸入 1 至 100000。|清除排名|筆數",
+    "順位|上位|下位|数値のみ、同順位を含む。1～100000。|順位を解除|件数",
+    "순위|상위|하위|숫자만 비교하며 동점 포함. 1~100000.|순위 지우기|개수",
+    "Rank|Top|Bottom|Numbers only, including ties. Enter 1–100000.|Clear rank|Count"
+  );
+  const [unitTitle,percentText,percentHint]=labels(
+    "排名單位|百分比|輸入 1 至 100。依數值筆數進位，保留並列。",
+    "順位の単位|割合|1～100。数値の件数で切り上げ、同順位を含む。",
+    "순위 단위|백분율|1~100. 숫자 개수를 기준으로 올림하며 동점을 포함합니다.",
+    "Rank unit|Percent|Enter 1–100. Round up numeric rows and include ties."
+  );
+  const unit=node("select","filter-unit");
+  unit.add(new Option(rankSize,"count"));
+  unit.add(new Option(percentText+" (%)","percent"));
+  aria(unit,"label",unitTitle);
+  unit.onchange=validateRank;
+  const ranking=node("div","filter-ranking"),direction=node("select","filter-direction");
+  direction.add(new Option(topText,"top"));
+  direction.add(new Option(bottomText,"bottom"));
+  aria(direction,"label",rankTitle);
+  const amount=node("input","filter-amount");
+  amount.inputMode="numeric";
+  aria(amount,"label",rankSize);
+  amount.oninput=validateRank;
+  amount.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing&&!accept.disabled)finish(false);};
+  const clearRank=button("filter-clear-rank",rankClear,()=>{
+    if(busy)return;
+    menu.close();
+    load(0,rules,sort,frequency,null);
+  });
+  ranking.append(direction,amount,unit,clearRank);
+  function validateRank(){
+    const percent=unit.value==="percent";
+    aria(amount,"label",percent?percentText:rankSize);
+    accept.disabled=!/^[1-9][0-9]{0,5}$/.test(amount.value)||Number(amount.value)>(percent?100:100000);
+    aria(amount,"invalid",accept.disabled);
+    note.textContent=percent?percentHint:rankHint;
+  }
   function byFrequency(mode){
     if(busy) return;
     const active=frequency?.column===column && frequency.mode===mode;
@@ -358,13 +397,82 @@ function installRangeFilter(){
   }
   const duplicates=button("filter-duplicate",duplicate,()=>byFrequency("duplicate"));
   const singles=button("filter-unique",unique,()=>byFrequency("unique"));
-  frequencies.append(duplicates,singles);
+  const [rangeText,minText,maxText,rangeHint,badRange]=labels(
+    "數值範圍|下限|上限|含邊界，可只填一端。|請輸入有效數字，下限不可大於上限。",
+    "数値範囲|下限|上限|境界を含み、片方のみでも可。|有効な数値を小さい順に入力してください。",
+    "숫자 범위|최솟값|최댓값|경곗값 포함, 한쪽만 입력 가능.|올바른 숫자를 오름차순으로 입력하세요.",
+    "Number range|Minimum|Maximum|Inclusive. Either limit may be blank.|Enter valid numbers in ascending order."
+  );
+  const bounds=node("div","filter-bounds");
+  const toggle=button("filter-number",rangeText,()=>mode(bounds.hidden));
+  const rankToggle=button("filter-rank",rankTitle,()=>{
+    mode(false,ranking.hidden);
+    if(!ranking.hidden)amount.select();
+  });
+  frequencies.append(duplicates,singles,toggle,rankToggle);
+  function bound(id,title){
+    const label=node("label","",title),field=node("input",id);
+    field.inputMode="decimal";
+    field.oninput=validateBounds;
+    field.onkeydown=e=>{if(e.key==="Enter" && !e.isComposing && !accept.disabled) finish(false);};
+    label.append(field);
+    bounds.append(label);
+    return field;
+  }
+  const low=bound("filter-min",minText),high=bound("filter-max",maxText);
+  function validateBounds(){
+    const parse=field=>{
+      const text=field.value.trim();
+      if(!text)return undefined;
+      return /^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:e[+-]?[0-9]+)?$/i.test(text)?Number(text):NaN;
+    };
+    const min=parse(low),max=parse(high);
+    const invalid=[min,max].some(n=>n!==undefined&&!Number.isFinite(n))||min>max;
+    accept.disabled=invalid||(min===undefined && max===undefined);
+    note.textContent=invalid?badRange:rangeHint;
+    return {column,min,max};
+  }
+  const [list,contains,starts,ends,negate,tip]=labels(
+    "勾選欄位值|包含|開頭是|結尾是|排除符合項|比對全部資料列，不分大小寫。",
+    "値を選択|含む|で始まる|で終わる|一致を除外|全行を大文字と小文字を区別せずに検索します。",
+    "값 선택|포함|시작 문자|끝 문자|일치 제외|모든 행에서 대소문자를 구분하지 않습니다.",
+    "Select values|Contains|Starts with|Ends with|Exclude matches|Matches all rows, ignoring case."
+  );
+  const operator=node("select","filter-operator");
+  aria(operator,"label",title);
+  for(const [value,name] of [["",list],["contains",contains],["starts_with",starts],["ends_with",ends]])
+    operator.add(new Option(name,value));
+  operator.onchange=()=>{mode(false);query.focus();};
+  function mode(numeric,rankMode=false){
+    clearTimeout(debounce);
+    version++;
+    aria(toggle,"pressed",numeric);
+    aria(rankToggle,"pressed",rankMode);
+    ranking.hidden=!rankMode;
+    searchBar.hidden=numeric || rankMode;
+    values.hidden=numeric || rankMode || !!operator.value;
+    excludeLabel.lastChild.textContent=operator.value?negate:excludeText;
+    bounds.hidden=!numeric || rankMode;
+    if(rankMode || numeric || operator.value){
+      duplicates.disabled=singles.disabled=asc.disabled=desc.disabled=remove.disabled=false;
+      if(rankMode) validateRank();
+      else if(numeric) validateBounds();
+      else {
+        note.textContent=tip;
+        accept.disabled=!query.value;
+      }
+    }else{
+      note.textContent="";
+      choices(version);
+    }
+    positionMenu();
+  }
   const [excludeText]=labels("排除勾選值","選択した値を除外","선택한 값 제외","Exclude checked values");
   const exclude=node("input","filter-exclude"),excludeLabel=node("label"),searchBar=node("div","filter-search-bar");
   exclude.type="checkbox";
   excludeLabel.append(exclude,excludeText);
-  searchBar.append(query,excludeLabel);
-  menu.append(caption,orderButtons,frequencies,searchBar,values,note,buttons);
+  searchBar.append(operator,query,excludeLabel);
+  menu.append(caption,orderButtons,frequencies,ranking,bounds,searchBar,values,note,buttons);
   document.body.append(panel,menu);
   let area,rules,offset,following,column,chosen,debounce,version=0,sort=[];
   function orderBy(direction){
@@ -379,8 +487,8 @@ function installRangeFilter(){
     menu.close();
     load(0,rules,order);
   }
-  const read=(extra,filters=rules)=>findSheetPage({row:undefined,column:undefined,filter_range:{
-    ...area,criteria:[...filters.values()],...extra}});
+  const read=(extra,filters=rules,current)=>findSheetPage({row:undefined,column:undefined,filter_range:{
+    ...area,criteria:[...filters.values()],...extra}},null,current);
   async function start(){
     if(!officeCanFind() || dialogOpen() || !commit()) return;
     area=selection?{...selection}:{sheet:view.sheet,row:1,column:1,bottom:view.used_rows,right:view.used_columns};
@@ -396,20 +504,21 @@ function installRangeFilter(){
     restore.disabled=back.disabled=forward.disabled=reset.disabled=true;
     filterPages.clear();
     panel.showModal();
-    await load(0,new Map(),[],null);
+    await load(0,new Map(),[],null,null);
   }
-  async function load(index,filters,order=sort,occurrence=frequency){
+  async function load(index,filters,order=sort,occurrence=frequency,placement=rank){
     if(busy || !panel.open) return;
     try{
-      const page=await read({offset:index,sort:order,frequency:occurrence},filters);
+      const page=await read({offset:index,sort:order,frequency:occurrence,rank:placement},filters);
       if(!panel.open) return;
       frequency=occurrence;
+      rank=placement;
       rules=filters;
       sort=order;
       restore.disabled=!sort.length;
       offset=index;
       following=page.next_offset;
-      reset.disabled=!rules.size && !frequency;
+      reset.disabled=!rules.size && !frequency && !rank;
       back.disabled=!offset;
       forward.disabled=following==null;
       const header=node("thead"),line=node("tr"),body=node("tbody");
@@ -417,14 +526,16 @@ function installRangeFilter(){
       page.headers.forEach((name,i)=>{
         const col=area.column+i,cell=node("th");
         const label=name||columnName(col);
-        const rank=sort.findIndex(key=>key.column===col);
+        const sortRank=sort.findIndex(key=>key.column===col);
         const selected=frequency?.column===col;
-        const flag=(rank<0?"":(sort[rank].descending?" ↓":" ↑")+(rank+1))+
+        const flag=(sortRank<0?"":(sort[sortRank].descending?" ↓":" ↑")+(sortRank+1))+
+          (rank?.column===col?" · "+(rank.mode==="top"?topText:bottomText)+" "+(rank.count??rank.percent+"%"):"")+
           (selected?" · "+(frequency.mode==="duplicate"?duplicate:unique):"")+
-          (rules.get(col)?.exclude?" · "+excludeText:"");
-        if(rank===0) aria(cell,"sort",sort[rank].descending?"descending":"ascending");
+          (rules.has(col)&&!rules.get(col).values?" · "+({contains,starts_with:starts,ends_with:ends}[rules.get(col).operator]||rangeText):"")+
+          (rules.get(col)?.exclude?" · "+(rules.get(col).operator?negate:excludeText):"");
+        if(sortRank===0) aria(cell,"sort",sort[sortRank].descending?"descending":"ascending");
         const b=button("filter-col-"+col,label+flag+(rules.has(col)?" ●":" ▾"),()=>options(col,label));
-        aria(b,"pressed",rules.has(col)||selected);
+        aria(b,"pressed",rules.has(col)||selected||rank?.column===col);
         b.title=label+flag;
         cell.append(b);
         line.append(cell);
@@ -463,12 +574,19 @@ function installRangeFilter(){
     exclude.checked=!!criterion?.exclude;
     caption.textContent=label;
     aria(menu,"label",label);
-    query.value="";
+    operator.value=criterion?.operator||"";
+    query.value=criterion?.text||"";
     values.replaceChildren();
     note.textContent="";
+    low.value=criterion?.min??"";
+    high.value=criterion?.max??"";
     menu.showModal();
-    positionMenu();
-    choices(++version);
+    const ranked=rank?.column===col;
+    clearRank.hidden=!ranked;
+    direction.value=ranked?rank.mode:"top";
+    unit.value=ranked&&rank.percent!=null?"percent":"count";
+    amount.value=ranked?String(rank.count??rank.percent):"10";
+    mode(!ranked&&!!criterion&&!criterion.values&&!criterion.operator,ranked);
   }
   function positionMenu(){
     if(!menu.open) return;
@@ -505,7 +623,7 @@ function installRangeFilter(){
         accept.disabled=!chosen.size || chosen.size>256;
         return;
       }
-      const page=await read({choices:column,query:query.value});
+      const page=await read({choices:column,query:query.value},rules,()=>menu.open && ticket===version);
       if(!menu.open || ticket!==version) return;
       if(!term && page.clipped===false) complete=[];
       const fragment=document.createDocumentFragment();
@@ -529,7 +647,11 @@ function installRangeFilter(){
     }catch(error){if(ticket===version) note.textContent=error.message;}
     finally{if(ticket===version) duplicates.disabled=singles.disabled=asc.disabled=desc.disabled=remove.disabled=false;}
   }
+  query.onkeydown=e=>{
+    if(operator.value && e.key==="Enter" && !e.isComposing && !accept.disabled)finish(false);
+  };
   query.oninput=()=>{
+    if(operator.value){accept.disabled=!query.value;return;}
     clearTimeout(debounce);
     const ticket=++version;
     if(complete) choices(ticket);
@@ -541,10 +663,26 @@ function installRangeFilter(){
   function finish(remove){
     if(busy) return;
     const filters=new Map(rules);
+    if(!remove && !ranking.hidden){
+      validateRank();
+      if(accept.disabled)return;
+      menu.close();
+      load(0,rules,sort,frequency,{column,mode:direction.value,[unit.value]:Number(amount.value)});
+      return;
+    }
     if(remove) filters.delete(column);
+    else if(!bounds.hidden){
+      const range=validateBounds();
+      if(accept.disabled)return;
+      filters.set(column,range);
+    }
+    else if(operator.value){
+      if(!query.value)return;
+      filters.set(column,{column,operator:operator.value,text:query.value,exclude:exclude.checked});
+    }
     else filters.set(column,{column,values:[...chosen],exclude:exclude.checked});
     menu.close();
-    load(0,filters);
+    load(0,filters,sort,frequency,remove&&rank?.column===column?null:rank);
   }
 }
 installRangeFilter();
@@ -802,7 +940,7 @@ function enable() {
   $("down").disabled ||= view.row+pageRows > rowLimit;
   $("right").disabled ||= view.column+pageColumns > columnLimit;
   input.readOnly = busy || view.cells[active[0]][active[1]].truncated;
-  for (const id of ["apply","cut","paste","values","transpose"]) $(id).disabled ||= input.readOnly;
+  for (const id of ["apply","cut","paste","values","transpose","paste-special"]) $(id).disabled ||= input.readOnly;
   updateInsertName();
   enableFill();
 }
@@ -962,10 +1100,10 @@ function decision() {
 }
 $("discard").onclick = () => dialog.close("discard");
 $("cancel").onclick = () => dialog.close("cancel");
-async function operation(action, extra = {}, replay = null) {
+async function operation(action, extra = {}, replay = null, prepared = null) {
   if (!host) { status(t[16]); return; }
   const handoff = action === "selected";
-  if (busy || manager.open || dialog.open || nameDialog.open) {
+  if (busy || manager.open || dialog.open || nameDialog.open || special.open) {
     if (handoff) host.postMessage("skip-selected").catch(() => {});
     return;
   }
@@ -983,9 +1121,9 @@ async function operation(action, extra = {}, replay = null) {
     const turn = action==="page" && !replay;
     const payload = turn ? null : handoff ? "selected" : replacing ? "sheet-" + action : "sheet-" + action + "\n" + request(extra,replay?.changes,replay?.steps);
     if (!turn) pendingPages.clear();
-    const text = turn ? await readSheetPage(extra) : await host.postMessage(payload);
+    const text = prepared ? null : turn ? await readSheetPage(extra) : await host.postMessage(payload);
     if (text === "C") { status(dirty() ? t[18] : ""); return; }
-    const reply = JSON.parse(text);
+    const reply = prepared || JSON.parse(text);
     if (reply.error) {
       status(locale==="zh" ? reply.error : extra.text_transform ? textError : extra.fill ? fillLabels[4] : extra.paste ? t[36] : reply.error);
       sheetPicker.value = view?.sheet ?? "";
@@ -1076,19 +1214,23 @@ async function operation(action, extra = {}, replay = null) {
   finally { busy = false; enable(); }
 }
 function officeCanFind() {
-  return !!view && !!host && !busy && !dialog.open && !nameDialog.open;
+  return !!view && !!host && !busy && !dialog.open && !nameDialog.open && !special.open;
 }
-async function findSheetPage(extra, selected) {
+async function findSheetPage(extra, selected, current) {
   if (!officeCanFind()) throw Error(t[16]);
   if (!commit()) throw Error(t[17]);
   clearTimeout(timer);
-  busy = true;
-  enable();
+  // 候選值沿用原生橋接佇列。切換模式後仍能立即套用，過期的查詢不送出。
+  const background=!!extra.filter_range?.choices;
+  if(!background){busy=true;enable();}
   try {
     // 篩選只在本次面板內重用，避免清除工作表翻頁快取。
     const key=extra.filter_range && view.revision ? request(extra) : null;
     const cached=key && filterPages.get(key);
-    const text=key ? cached ?? await host.postMessage("sheet-page\n"+key) : await readSheetPage(extra);
+    const text=key || background
+      ? cached ?? await host.postMessage("sheet-page\n"+(key??request(extra)),current)
+      : await readSheetPage(extra);
+    if(current && !current()) return null;
     const result=JSON.parse(text);
     if(key && !cached && !result.error && result.revision===view.revision &&
         result.sheet===view.sheet && $("filter-panel").open) rememberPage(key,text,filterPages);
@@ -1096,8 +1238,7 @@ async function findSheetPage(extra, selected) {
     if (selected) render(result,true,selected);
     return result;
   } finally {
-    busy = false;
-    enable();
+    if(!background){busy=false;enable();}
   }
 }
 function officeSearchPage(search) {
@@ -1596,11 +1737,14 @@ async function moveCell(row,column,extend,bounds=null) {
     await findSheetPage({row:row-(row-1)%pageRows,column:column-(column-1)%pageColumns},point);
   } catch (error) { status(error.message); }
 }
-function pasteAt(range,tsv,origin,values_only,transpose,skip_blanks) {
+function pasteRequest(range,tsv,origin,values_only,transpose,skip_blanks) {
   const {sheet,row,column}=range;
   const page = view.cells[row-view.row]?.[column-view.column] ? {} :
     {row:row-(row-1)%pageRows,column:column-(column-1)%pageColumns};
-  return operation("page",{...page,paste:{sheet,row,column,tsv,origin,values_only,transpose,skip_blanks}});
+  return {...page,paste:{sheet,row,column,tsv,origin,values_only,transpose,skip_blanks}};
+}
+function pasteAt(...args) {
+  return operation("page",pasteRequest(...args));
 }
 function clearRange(range) {
   const height=range.bottom-range.row+1, width=range.right-range.column+1;
@@ -1694,6 +1838,135 @@ async function copyGrid(tsv,origin,cut,values) {
   if (size(plain)>16384 || size(packet)>524288 || /[\x00-\x08\x0b-\x0d\x0e-\x1f\x7f]/.test(plain)) throw Error();
   if (await clipboardMessage("sheet-grid-store\n"+packet)!=="OK") throw Error();
 }
+function plainTSV(text){return /[\t\r\n]/.test(text) ? text : '"'+text.replaceAll('"','""')+'"';}
+const special=$("special-dialog"),specialButton=$("paste-special");
+function installSpecialPaste(){
+  // 只在使用者開啟對話框時擷取一次剪貼簿。預覽及套用共用同一張試算表快照。
+  const specialWords=labels(
+    "選擇性貼上|運算方式|直接貼上|加上複製值|減去複製值|乘以複製值|除以複製值|貼上選項|重複填滿選區|預覽中…|變更格數|無變更|請檢查範圍、數字和除數。|套用|空白|請先複製資料。",
+    "形式を選択して貼り付け|演算|そのまま貼り付け|コピーした値を加算|コピーした値を減算|コピーした値を乗算|コピーした値で除算|オプション|選択範囲に繰り返す|プレビュー中…|変更セル数|変更なし|範囲、数値、除数を確認してください。|適用|空白|データをコピーしてください。",
+    "선택하여 붙여넣기|연산|그대로 붙여넣기|복사한 값 더하기|복사한 값 빼기|복사한 값 곱하기|복사한 값으로 나누기|옵션|선택 영역 반복 채우기|미리 보는 중…|변경된 셀 수|변경 없음|범위, 숫자 및 나누는 값을 확인하세요.|적용|빈 셀|먼저 데이터를 복사하세요.",
+    "Paste Special|Operation|Replace|Add copied values|Subtract copied values|Multiply by copied values|Divide by copied values|Options|Repeat over selection|Previewing…|Cells to change|No changes|Check the size, numbers and divisor.|Apply|Blank|Copy some data first."
+  );
+  const specialForm=$("special-form"), math=$("special-operation"), only=$("special-values"),
+    tile=$("special-tile"), flip=$("special-transpose"), skip=$("special-skip"),
+    confirmPaste=$("special-apply"), message=$("special-message"), list=$("special-list");
+  specialButton.textContent=$("special-title").textContent=specialWords[0];
+  aria(specialButton,"description","Ctrl / ⌘ + Alt / ⌥ + V");
+  // 共用工具列在編輯器初始化後才將剪貼簿按鈕分組。
+  queueMicrotask(()=>extraPaste.after(specialButton));
+  $("special-label").textContent=specialWords[1];
+  $("special-options-title").textContent=specialWords[7];
+  $("special-cancel").textContent=t[11];
+  confirmPaste.textContent=specialWords[13];
+  for(const [i,key] of ["","add","subtract","multiply","divide"].entries())
+    math.add(new Option(["","＋  ","−  ","×  ","÷  "][i]+specialWords[i+2],key));
+  for(const [box,label] of [[only,valuesLabel],[flip,transposeLabel],[skip,skipLabel],[tile,specialWords[8]]])
+    box.labels[0].textContent=label;
+  let snapshot=null, draftPaste=null, pasteSerial=0, pasteTimer, preferValues=true;
+  function resetPreview(text) {
+    ++pasteSerial;
+    clearTimeout(pasteTimer);
+    draftPaste=null;
+    confirmPaste.disabled=true;
+    list.replaceChildren();
+    message.textContent=text;
+  }
+  function previewSpecial(){
+    resetPreview(specialWords[9]);
+    const mathMode=math.value;
+    only.disabled=!!mathMode;
+    only.checked=!!mathMode || preferValues;
+    if(!snapshot) return;
+    const {grid:packet,plain,range}=snapshot;
+    const serial=pasteSerial;
+    const current=()=>special.open && pasteSerial===serial;
+    pasteTimer=setTimeout(async()=>{
+      if(!current()) return;
+      try {
+        const table=packet && (only.checked ? packet.values : packet);
+        const tsv=packet ? table.tsv : plainTSV(plain);
+        const origin=packet ? {...table.origin,sheet:range.sheet} : undefined;
+        const extra=pasteRequest(range,tsv,origin,!packet && only.checked,flip.checked,skip.checked);
+        if(tile.checked) Object.assign(extra.paste,{bottom:range.bottom,right:range.right});
+        if(mathMode) extra.paste.operation=mathMode;
+        if(!fitsRequest(extra,changes,sheetSteps)){message.textContent=t[35];return;}
+        const body=request(extra);
+        const raw=await host.postMessage("sheet-page\n"+body,current);
+        if(!current()) return;
+        const reply=JSON.parse(raw);
+        if(reply.error) {message.textContent=locale==="zh"?reply.error:specialWords[12];return;}
+        const {changes:items,...bounds}=reply.pasted;
+        $("special-range").textContent=rangeReference(bounds);
+        message.textContent=items.length ? specialWords[10]+" · "+items.length : specialWords[11];
+        for(const item of items.slice(0,3)){
+          const line=createElement("div");
+          for(const part of [columnName(item.column)+item.row,item.before,"→",item.after]){
+            const field=createElement("span");
+            field.textContent=part || "("+specialWords[14]+")";
+            field.title=field.textContent;
+            line.append(field);
+          }
+          list.append(line);
+        }
+        if(items.length) {
+          draftPaste={extra,body,reply};
+          confirmPaste.disabled=false;
+        }
+      } catch { if(current) message.textContent=specialWords[12]; }
+    },100);
+  }
+  specialButton.onclick=async()=>{
+    if(!host || !view || busy || dialogOpen() || input.readOnly || !commit()) return;
+    if(anchor?.axis) {status(t[35]);return;}
+    const range=selection || sheetLocation();
+    clearTimeout(timer);
+    specialForm.reset();
+    preferValues=true;
+    tile.checked=!!selection;
+    tile.disabled=!selection;
+    only.disabled=false;
+    snapshot=null;
+    resetPreview(specialWords[9]);
+    const serial=pasteSerial;
+    $("special-range").textContent=rangeReference(range);
+    special.showModal();
+    const current=()=>special.open && serial===pasteSerial;
+    try {
+      const response=await host.postMessage("sheet-grid-read",current);
+      if(!current()) return;
+      if(response.startsWith("G\n")) {
+        const packet=JSON.parse(response.slice(2));
+        if(packet.cut){resetPreview(specialWords[15]);return;}
+        snapshot={range,grid:packet};
+      } else if(response.startsWith("P\n") && response.length>2) {
+        snapshot={range,plain:response.slice(2)};
+      } else {resetPreview(specialWords[15]);return;}
+      previewSpecial();
+    } catch { if(current()) resetPreview(t[36]); }
+  };
+  specialForm.onchange=e=>{
+    if(e.target===only) preferValues=only.checked;
+    if(snapshot) previewSpecial();
+  };
+  $("special-cancel").onclick=()=>special.close();
+  special.onclose=()=>{
+    if(special.open) return;
+    snapshot=null;
+    resetPreview("");
+    $("special-range").textContent="";
+    if(needsRecalc && !busy) scheduleRecalc();
+  };
+  specialForm.onsubmit=e=>{
+    e.preventDefault();
+    const prepared=draftPaste;
+    if(!prepared || !special.open || confirmPaste.disabled) return;
+    if(request(prepared.extra)!==prepared.body) {previewSpecial();return;}
+    special.close();
+    operation("page",prepared.extra,null,prepared.reply);
+  };
+}
+installSpecialPaste();
 async function clipboard(key,editing,valuesOnly=false,transpose,skip_blanks) {
   if (!host || !view || busy || (input.readOnly && key !== "c")) return;
   const range = !editing && selection;
@@ -1737,7 +2010,7 @@ async function clipboard(key,editing,valuesOnly=false,transpose,skip_blanks) {
     if (key==="v" && response.startsWith("P\n")) {
       const text = response.slice(2);
       if (valuesOnly || transpose || skip_blanks) {
-        const tsv=/[\t\r\n]/.test(text) ? text : '"'+text.replaceAll('"','""')+'"';
+        const tsv=plainTSV(text);
         await pasteAt(target,tsv,undefined,valuesOnly,transpose,skip_blanks);
         return;
       }
@@ -1760,7 +2033,16 @@ async function clipboard(key,editing,valuesOnly=false,transpose,skip_blanks) {
 }
 for (const [id,key] of [["cut","x"],["copy","c"]]) $(id).onclick = () => clipboard(key,false);
 window.addEventListener("keydown", event => {
-  if (event.altKey || event.isComposing || dialogOpen()) return;
+  if (event.isComposing || dialogOpen()) return;
+  if (event.altKey) {
+    if (!event.shiftKey && event.ctrlKey!==event.metaKey &&
+        (event.code==="KeyV" || event.key.toLowerCase()==="v") &&
+        (event.target.matches("td") || event.target.closest(".office-ribbon"))) {
+      event.preventDefault();
+      specialButton.click();
+    }
+    return;
+  }
   if (!event.shiftKey && ((event.key==="F5" && !event.ctrlKey && !event.metaKey) ||
       (event.key.toLowerCase()==="g" && event.ctrlKey!==event.metaKey))) {
     event.preventDefault();
@@ -1792,7 +2074,7 @@ window.addEventListener("keydown", event => {
 });
 window.addEventListener("agenticos-editor-close", async () => {
   if (!host) return;
-  const close = !busy && !manager.open && !nameDialog.open && !dialog.open && await decision();
+  const close = !busy && !manager.open && !nameDialog.open && !dialog.open && !special.open && await decision();
   host.postMessage(close ? "close" : "stay").catch(() => {});
 });
 window.addEventListener("agenticos-editor-open",async () => { await initialSheet; operation("selected"); });

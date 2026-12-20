@@ -41,6 +41,9 @@ var languages []byte
 //go:embed mark.svg
 var logo []byte
 
+//go:embed messages.js
+var messageComponents []byte
+
 //go:embed app.js
 var js []byte
 
@@ -225,6 +228,7 @@ func handler(mode, addr string, call func(request) response) http.HandlerFunc {
 				w.Write(logo)
 			case "/app.js":
 				h.Set("Content-Type", "text/javascript; charset=utf-8")
+				w.Write(messageComponents)
 				w.Write(js)
 			case "/style.css":
 				h.Set("Content-Type", "text/css; charset=utf-8")

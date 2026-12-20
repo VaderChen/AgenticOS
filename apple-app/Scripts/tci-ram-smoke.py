@@ -1,10 +1,10 @@
-"""以 Linux ARM64 的一般寫入指令核對資料頁、權限切換、裝置與快照。"""
+"""以 Linux ARM64 的一般讀寫指令核對資料頁、權限切換、裝置與快照。"""
 
 import ctypes
 import struct
 
 from unicorn import (Uc, UcError, UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_READ, UC_PROT_WRITE,
-                     UC_HOOK_MEM_WRITE, UC_ERR_WRITE_PROT, UC_CTL_CONTEXT_MODE, UC_CTL_CONTEXT_CPU,
+                     UC_HOOK_MEM_WRITE, UC_ERR_WRITE_PROT, UC_ERR_READ_PROT, UC_CTL_CONTEXT_MODE, UC_CTL_CONTEXT_CPU,
                      UC_CTL_CONTEXT_MEMORY, UC_CTL_IO_WRITE)
 from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_CPU_ARM64_A53, UC_CPU_ARM64_A57,
                                  UC_CPU_ARM64_A72, UC_CPU_ARM64_MAX)
@@ -22,6 +22,31 @@ def store(cpu, width, address, value):
     cpu.reg_write(UC_ARM64_REG_X0, address)
     cpu.reg_write(UC_ARM64_REG_X1, value)
     cpu.emu_start(pc, pc + 4)
+
+
+def check_read_permissions():
+    cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    cpu.mem_map(CODE, PAGE)
+    cpu.mem_write(CODE, struct.pack("<2I", 0xf9400001, 0xf9000001))  # ldr x1,[x0]、str x1,[x0]
+    cpu.mem_map(DATA, PAGE, UC_PROT_READ | UC_PROT_WRITE)
+    cpu.reg_write(UC_ARM64_REG_X0, DATA)
+    for permissions, write_first in ((UC_PROT_WRITE, False), (UC_PROT_WRITE, True), (0, False)):
+        cpu.emu_start(CODE, CODE+4)
+        cpu.mem_protect(DATA, PAGE, permissions)
+        if write_first:
+            cpu.reg_write(UC_ARM64_REG_X1, 73)
+            cpu.emu_start(CODE+4, CODE+8)
+        for _ in range(2):
+            try:
+                cpu.emu_start(CODE, CODE+4)
+            except UcError as error:
+                assert error.errno == UC_ERR_READ_PROT
+            else:
+                raise AssertionError("撤銷讀取權限後仍能讀取資料")
+        cpu.mem_protect(DATA, PAGE, UC_PROT_READ | UC_PROT_WRITE)
+        cpu.emu_start(CODE, CODE+4)
+        if write_first:
+            assert cpu.reg_read(UC_ARM64_REG_X1) == 73
 
 
 def check_native_view(model):
@@ -65,6 +90,7 @@ def check_native_view(model):
 
 
 def main():
+    check_read_permissions()
     for model in (UC_CPU_ARM64_A53, UC_CPU_ARM64_A57, UC_CPU_ARM64_A72, UC_CPU_ARM64_MAX):
         check_native_view(model)
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
@@ -112,7 +138,7 @@ def main():
     assert cpu.mem_read(DATA, 4) == struct.pack("<I", 906)
     cpu.context_restore(snapshot)
     assert cpu.mem_read(DATA, 4) == struct.pack("<I", 905)
-    print("ARM64 資料頁寫入、跨頁、權限、MMIO、觀察回呼與快照還原均通過。")
+    print("ARM64 資料頁讀寫、跨頁、權限、MMIO、觀察回呼與快照還原均通過。")
 
 
 if __name__ == "__main__":

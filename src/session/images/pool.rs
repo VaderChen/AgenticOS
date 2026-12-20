@@ -3,7 +3,7 @@ use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
-pub(super) const SOCKET: &str = "/run/agenticos-local-ai/render.sock";
+pub(crate) const SOCKET: &str = "/run/agenticos-local-ai/render.sock";
 
 fn client(seconds: u64) -> Result<reqwest::blocking::Client> {
     Ok(reqwest::blocking::Client::builder()
@@ -15,10 +15,8 @@ fn client(seconds: u64) -> Result<reqwest::blocking::Client> {
 }
 
 pub fn pool_control(action: &str) -> Result<serde_json::Value> {
-    // 模型池是選用服務。未啟動時仍可查詢狀態，卸載和連線失敗則照常回報錯誤。
-    if action == "status" && !Path::new(SOCKET).try_exists()? {
-        return Ok(serde_json::json!({"available":false, "reason":"socket_missing",
-            "busy":null, "text":null, "image":null, "free_mib":null, "total_mib":null}));
+    if !Path::new(SOCKET).try_exists()? {
+        return super::standalone::control(action);
     }
     let client = client(10)?;
     let request = match action {
@@ -28,7 +26,14 @@ pub fn pool_control(action: &str) -> Result<serde_json::Value> {
     };
     let response = request.send().context("無法連接本機 CUDA 模型池")?;
     ensure!(response.status().is_success(), "模型池回報 {}", response.status());
-    Ok(serde_json::from_reader(response.take(8192))?)
+    let mut result: serde_json::Value = serde_json::from_reader(response.take(8192))?;
+    // 既有模型池以 busy 表示是否能接受操作，僅缺少 socket 時才有 available 欄位。
+    // 在 CLI、MCP 和桌面共用的邊界統一格式，忙碌與未啟用仍可區分。
+    ensure!(result["busy"].is_boolean(), "模型池未提供忙碌狀態");
+    result["available"] = serde_json::Value::Bool(true);
+    result["controller"] = serde_json::json!("modelpool");
+    result["release_targets"] = serde_json::json!(["text", "image", "all"]);
+    Ok(result)
 }
 
 pub(super) fn render(
@@ -60,7 +65,7 @@ pub(super) fn render(
         .context("無法連接本機模型調度服務")?;
     ensure!(
         response.status() != reqwest::StatusCode::INSUFFICIENT_STORAGE,
-        "GPU 顯存不足，暫時無法使用主記憶體承接權重，請釋放資源後重試"
+        memory_error("GPU 顯存不足，暫時無法使用主記憶體承接權重，請釋放資源後重試")
     );
     ensure!(
         response.status().is_success(),

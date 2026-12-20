@@ -52,12 +52,17 @@ static uint sourceAt(device const uint *pixels, uint2 at, constant GraphicsConst
     return pixels[local.y * args.tile.z + local.x];
 }
 
+static uint videoPixel(uint value, device const uint *video, device const uint *effects,
+                       uint videoCount, uint effectCount) {
+    uint index = value - 0xfe000000u;
+    if (index < videoCount) return video[index];
+    index = value - 0xfc000000u;
+    return index < effectCount ? effects[index] : value;
+}
+
 static uint3 videoColor(uint value, device const uint *video, device const uint *effects,
                         uint videoCount, uint effectCount) {
-    uint index = value - 0xfe000000u;
-    if (index < videoCount) return channels(video[index]);
-    index = value - 0xfc000000u;
-    return channels(index < effectCount ? effects[index] : value);
+    return channels(videoPixel(value, video, effects, videoCount, effectCount));
 }
 
 static uint3 surface(device const uint *pixels, uint2 at, constant GraphicsConstants &args,
@@ -133,13 +138,18 @@ static void composeGlass(device const uint *input, device uint *output,
     bool refract = f.orb_tick != 0u;
     uint2 extent = uint2(f.w, f.h);
     uint2 base = group * step;
-    // 折射至多挪動 3 個像素。涵蓋區塊兩端及插值所需的相鄰格點。
-    uint padding = refract ? 3u : 0u;
-    uint2 first = (max(base, uint2(padding)) - padding) / step;
-    uint2 last = min(base + step - 1u + padding, extent - 1u) / step;
-    uint2 shape = last - first + 2u;
+    // 只有邊緣工作組需要折射座標。中央的 8×8 像素共用四個濾波格點。
+    bool edge = refract && (any(base < 10u) || any(base + step - 1u + 10u >= extent));
+    uint2 first = group, shape = uint2(2u);
+    if (edge) {
+        uint2 last = min(base + step - 1u, extent - 1u);
+        first = uint2(glassCoordinate(base.x, f.w, true), glassCoordinate(base.y, f.h, true)) / step;
+        last = uint2(glassCoordinate(last.x, f.w, true), glassCoordinate(last.y, f.h, true)) / step;
+        shape = last - first + 2u;
+    }
     if (lane < shape.x * shape.y) {
-        uint2 point = first + uint2(lane % shape.x, lane / shape.x);
+        uint2 point = edge ? first + uint2(lane % shape.x, lane / shape.x)
+                           : group + uint2(lane & 1u, lane >> 1u);
         uint3 sum = uint3(0u);
         for (uint y = 0; y < 3u; ++y)
             for (uint x = 0; x < 3u; ++x) {
@@ -151,8 +161,8 @@ static void composeGlass(device const uint *input, device uint *output,
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (any(pixel >= extent)) return;
-    uint2 sample = uint2(glassCoordinate(int(pixel.x), int(f.w), refract),
-                         glassCoordinate(int(pixel.y), int(f.h), refract));
+    uint2 sample = uint2(glassCoordinate(int(pixel.x), int(f.w), edge),
+                         glassCoordinate(int(pixel.y), int(f.h), edge));
     uint2 weight = (sample % step) * 32u;
     uint2 origin = sample / step - first;
     uint index = origin.y * shape.x + origin.x;
@@ -173,7 +183,7 @@ kernel void compose_agenticos_glass(device uint *shared [[buffer(0)]],
                                    uint2 pixel [[thread_position_in_grid]],
                                    uint2 group [[threadgroup_position_in_grid]],
                                    uint lane [[thread_index_in_threadgroup]]) {
-    threadgroup uint3 grid[16];
+    threadgroup uint3 grid[9];
     composeGlass(shared, shared + args.inputWords, shared, shared, args, pixel, group, lane, grid);
 }
 
@@ -184,7 +194,7 @@ kernel void compose_agenticos_video_glass(device const uint *input [[buffer(0)]]
                                          uint2 pixel [[thread_position_in_grid]],
                                          uint2 group [[threadgroup_position_in_grid]],
                                          uint lane [[thread_index_in_threadgroup]]) {
-    threadgroup uint3 grid[16];
+    threadgroup uint3 grid[9];
     composeGlass(input + args.grid.z, effects + args.grid.w, video, effects, args, pixel, group, lane, grid);
 }
 
@@ -199,6 +209,45 @@ kernel void compose_agenticos_video_blend(device const uint *input [[buffer(0)]]
     uint tint = input[source + 1u];
     uint3 rgb = glassMix(base, channels(tint), tint >> 24u);
     effects[args.grid.w + index] = (rgb.r << 16u) | (rgb.g << 8u) | rgb.b;
+}
+
+// 透光狀態列須取樣背景，色彩濾鏡及不同面板色序須經過轉換。
+static bool nativeRGB(constant Frame &f, uint y) {
+    return y >= f.bar_height && !(f.layer_rgba & 0x00ffff00u) &&
+           f.red == 264u && f.green == 136u && f.blue == 8u && (f.alpha == 392u || !f.alpha);
+}
+
+// 一般視窗獨立合成，免去每個像素判斷桌布索引與輸出位置的成本。
+kernel void compose_agenticos_native(device uint *shared [[buffer(0)]],
+                                     constant GraphicsConstants &args [[buffer(1)]],
+                                     uint2 local [[thread_position_in_grid]]) {
+    constant Frame &f = args.frame;
+    uint2 at = local + uint2(f.x, f.y);
+    uint output = args.inputWords + local.y * f.w + local.x;
+    if (!f.layer_pixels && nativeRGB(f, at.y)) {
+        shared[output] = (sourceAt(shared, at, args) & 0xffffffu) | (f.alpha ? 0xff000000u : 0u);
+        return;
+    }
+    shared[output] = panel(desktop(shared, at, args, shared, shared), f);
+}
+
+// 原尺寸桌布直接用整數座標。一般輸出緊接輸入區，直寫面板則保留完整列寬與更新原點。
+kernel void compose_agenticos_wallpaper_native(device uint *shared [[buffer(0)]],
+                                               constant GraphicsConstants &args [[buffer(1)]],
+                                               device uint *target [[buffer(2)]],
+                                               device const uint *video [[buffer(3)]],
+                                               device const uint *effects [[buffer(4)]],
+                                               uint2 local [[thread_position_in_grid]]) {
+    constant Frame &f = args.frame;
+    uint2 at = local + uint2(f.x, f.y);
+    device uint *out = args.outputStride ? target + at.y * args.outputStride + at.x :
+                                          shared + args.inputWords + local.y * f.w + local.x;
+    if (nativeRGB(f, at.y)) {
+        uint value = videoPixel(sourceAt(shared, at, args), video, effects, f.layer_pixels, args.grid.x);
+        *out = (value & 0xffffffu) | (f.alpha ? 0xff000000u : 0u);
+        return;
+    }
+    *out = panel(desktop(shared, at, args, video, effects), f);
 }
 
 // 每組放大 16 × 16 個面板像素。來源步幅至多 0.9，含雙線性濾波的
@@ -227,7 +276,14 @@ kernel void compose_agenticos_panel(device const uint *shared [[buffer(0)]],
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (any(local >= uint2(f.w, f.h))) return;
 
-    float2 exact = clamp((float2(position) + 0.5f) * scale - 0.5f, float2(0.0f), float2(limit));
+    float2 exact;
+    if (args.outputStride) {
+        exact = clamp((float2(position) + 0.5f) * scale - 0.5f, float2(0.0f), float2(limit));
+    } else {
+        // desktopPixel 會先用 logical 選取像素。此處也先捨入乘積，避免融合乘加造成一階色差。
+        volatile float2 logical = (float2(position) + 0.5f) * scale;
+        exact = clamp(logical - 0.5f, float2(0.0f), float2(limit));
+    }
     // 座標落在整數邊界時，限制索引和權重，讓四個鄰點都在已寫入的範圍內。
     uint2 top = clamp(uint2(exact), origin, origin + extent - 2u);
     uint2 at = top - origin;
@@ -235,9 +291,13 @@ kernel void compose_agenticos_panel(device const uint *shared [[buffer(0)]],
     float3 upper = mix(float3(colors[at.y][at.x].xyz), float3(colors[at.y][at.x+1u].xyz), weight.x);
     float3 lower = mix(float3(colors[at.y+1u][at.x].xyz), float3(colors[at.y+1u][at.x+1u].xyz), weight.x);
     uint3 rgb = uint3(clamp(mix(upper, lower, weight.y) + 0.5f, 0.0f, 255.0f));
-    // 直接面板已驗證是 XRGB8888，未啟用濾鏡時可直接組合輸出。
-    out[position.y * args.outputStride + position.x] = (f.layer_rgba & 0x00ffff00u)
-        ? panel(rgb, f) : (rgb.r << 16u) | (rgb.g << 8u) | rgb.b;
+    // 直接面板使用全域座標。一般合成寫入來源和圖層之後，區塊內的輸出逐列緊密排列。
+    if (args.outputStride) {
+        out[position.y * args.outputStride + position.x] = (f.layer_rgba & 0x00ffff00u)
+            ? panel(rgb, f) : (rgb.r << 16u) | (rgb.g << 8u) | rgb.b;
+    } else {
+        out[args.inputWords + local.y * f.w + local.x] = panel(rgb, f);
+    }
 }
 
 static uint desktopPixel(device const uint *shared, constant GraphicsConstants &args,

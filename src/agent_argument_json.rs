@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 // 預檢只保留各層物件的鍵，避免建立整棵值樹或讓後面的同名欄位覆寫前面的值。
 #[derive(PartialEq)]
 enum Shape {
-    Object,
+    Object { operation: bool, revision: bool },
     Array,
-    String,
+    String { nonempty: bool },
     Scalar,
 }
 
@@ -28,13 +28,21 @@ impl<'de> serde::de::Visitor<'de> for ShapeVisitor {
 
     fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Shape, M::Error> {
         let mut keys = std::collections::HashSet::new();
+        let mut revision = false;
         while let Some(key) = map.next_key::<String>()? {
+            let is_revision = key == "revision";
             if !keys.insert(key) {
                 return Err(serde::de::Error::custom("duplicate_key"));
             }
-            map.next_value::<Shape>()?;
+            let value = map.next_value::<Shape>()?;
+            if is_revision {
+                revision = matches!(value, Shape::String { nonempty: true });
+            }
         }
-        Ok(Shape::Object)
+        Ok(Shape::Object {
+            operation: keys.contains("op"),
+            revision,
+        })
     }
 
     fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut seq: S) -> Result<Shape, S::Error> {
@@ -42,8 +50,10 @@ impl<'de> serde::de::Visitor<'de> for ShapeVisitor {
         Ok(Shape::Array)
     }
 
-    fn visit_str<E>(self, _: &str) -> Result<Shape, E> {
-        Ok(Shape::String)
+    fn visit_str<E>(self, value: &str) -> Result<Shape, E> {
+        Ok(Shape::String {
+            nonempty: !value.trim().is_empty(),
+        })
     }
 
     fn visit_unit<E>(self) -> Result<Shape, E> {
@@ -70,14 +80,22 @@ impl<'de> serde::de::Visitor<'de> for ShapeVisitor {
 #[derive(Clone, Copy)]
 pub(super) enum Format {
     Object,
+    Flow,
+    Workspace { require_revision: bool },
     Office,
     Timesheet,
 }
 
 impl Format {
     pub(super) fn for_field(tool: &Tool, key: &str) -> Option<Self> {
+        if tool.id() == ("desktop", "calculate_flow") && key == "request" {
+            return Some(Self::Flow);
+        }
         if tool.namespace != "cli" || key != "request" {
             return None;
+        }
+        if let Some(operation) = crate::daily_workspace::operation(tool.name()) {
+            return Some(Self::Workspace { require_revision: operation.requires_revision() });
         }
         Some(match tool.name() {
             "timesheet_total" => Self::Timesheet,
@@ -85,11 +103,6 @@ impl Format {
             | "spreadsheet_save" | "spreadsheet_update" | "spreadsheet_pdf" => Self::Office,
             "mail_draft_link"
             | "desktop_mail_compose"
-            | "calendar_availability"
-            | "calendar_query"
-            | "calendar_create"
-            | "calendar_update"
-            | "calendar_delete"
             | "rea_disassemble"
             | "regex_test"
             | "compare_lists"
@@ -98,10 +111,33 @@ impl Format {
             | "weighted_average"
             | "compare_unit_prices"
             | "trip_cost"
+            | "disk_allocation"
+            | "restock"
+            | "expense_claim"
+            | "sales_quote"
+            | "team_plan"
+            | "shift_plan"
+            | "purchase_plan"
+            | "print_plan"
+            | "tool_profile"
+            | "local_ai_tokens"
+            | "usage_report"
+            | "project_schedule"
+            | "frame_report"
+            | "budget_report" | "aging_report" | "reconcile_report" | "output_check" | "output_eval" | "env_compare" | "schema_migration" | "junit_report" | "har_report" | "coverage_report" | "table_profile" | "cashflow_report" | "subscription_calendar" | "storage_report"
+            | "mail_merge"
+            | "table_compare"
+            | "inference_report"
+            | "log_query"
             | "compare_versions"
             | "raid_capacity"
+            | "batch_plan"
             | "energy_cost"
             | "url_inspect"
+            | "xml_inspect"
+            | "table_mask"
+            | "meeting_windows"
+            | "meeting_poll"
             | "split_bill"
             | "workday_calc"
             | "document_read"
@@ -123,6 +159,13 @@ impl Format {
     pub(super) fn description(self) -> &'static str {
         match self {
             Self::Object => "將 JSON 物件序列化一次，傳入字串。",
+            Self::Flow => "將流程 JSON 物件序列化一次，傳入字串。請勿重複欄位，長編號請用字串。",
+            Self::Workspace { require_revision: false } => {
+                "傳入 JSON 物件字串，省略頂層 op。續頁時沿用查詢的 revision。"
+            }
+            Self::Workspace { require_revision: true } => {
+                "傳入 JSON 物件字串，省略頂層 op，必須包含查詢取得的 revision 字串。"
+            }
             Self::Office => "傳入 JSON 物件字串，空字串沿用預設參數。",
             Self::Timesheet => "傳入 TSV 文字、班次 JSON 陣列字串或報表 JSON 物件字串。",
         }
@@ -135,9 +178,20 @@ impl Format {
             _ => {}
         }
         match serde_json::from_str::<Shape>(raw) {
-            Ok(Shape::Object) => None,
+            Ok(Shape::Object {
+                operation: true, ..
+            }) if matches!(self, Self::Workspace { .. }) => Some(Issue::ReservedOperation),
+            Ok(Shape::Object {
+                revision: false, ..
+            }) if matches!(self, Self::Workspace { require_revision: true }) => Some(Issue::RevisionRequired),
+            Ok(Shape::Object { .. }) if matches!(self, Self::Flow) => {
+                crate::json_tools::schema::exact_numbers(raw)
+                    .err()
+                    .map(|_| Issue::NumberPrecision)
+            }
+            Ok(Shape::Object { .. }) => None,
             Ok(Shape::Array) if matches!(self, Self::Timesheet) => None,
-            Ok(Shape::String) => Some(Issue::StringInsteadOfObject),
+            Ok(Shape::String { .. }) => Some(Issue::StringInsteadOfObject),
             Ok(_) => Some(Issue::ExpectedObject),
             // 所有合法 JSON 型別都有對應的訪問方法，唯一的資料錯誤是重複鍵。
             Err(error) if error.is_data() => Some(Issue::DuplicateKey {
@@ -157,8 +211,11 @@ impl Format {
 pub(super) enum Issue {
     DuplicateKey { line: usize, column: usize },
     InvalidSyntax { line: usize, column: usize },
+    ReservedOperation,
+    RevisionRequired,
     ExpectedObject,
     StringInsteadOfObject,
+    NumberPrecision,
 }
 
 #[cfg(test)]
@@ -166,6 +223,57 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn workspace_operations_are_fixed_before_dispatch() {
+        for name in [
+            "habit_query", "habit_create", "habit_mark", "habit_update", "habit_delete",
+            "daybook_query", "lending_query", "lending_history", "lending_create", "lending_update", "lending_return", "lending_undo_return", "lending_delete",
+            "inventory_query", "inventory_create", "inventory_update", "inventory_pick", "inventory_withdraw", "inventory_delete",
+            "task_query", "task_create", "task_update", "task_delete",
+            "contacts_query",
+            "calendar_query",
+            "calendar_availability",
+            "calendar_import_preview",
+            "calendar_import",
+            "contacts_create",
+            "contacts_update",
+            "contacts_delete",
+            "contacts_merge_preview",
+            "contacts_merge",
+            "calendar_create",
+            "calendar_update",
+            "calendar_delete",
+        ] {
+            let tool = Tool::new("cli", name, "", &["request"]);
+            let format = Format::for_field(&tool, "request").unwrap();
+            assert!(matches!(
+                format.issue(r#"{"o\u0070":"private"}"#),
+                Some(Issue::ReservedOperation)
+            ));
+            assert!(
+                format
+                    .issue(r#"{"revision":"v","nested":{"op":"ok"}}"#)
+                    .is_none()
+            );
+            let require_revision = !matches!(
+                name,
+                "habit_query" | "daybook_query" | "lending_query" | "inventory_query" | "task_query" | "contacts_query"
+                    | "calendar_query" | "calendar_availability" | "calendar_import_preview"
+            );
+            for raw in [
+                r#"{"revision":" "}"#,
+                r#"{"revision":1}"#,
+                r#"{"nested":{"revision":"v"}}"#,
+            ] {
+                assert_eq!(
+                    matches!(format.issue(raw), Some(Issue::RevisionRequired)),
+                    require_revision
+                );
+            }
+        }
+        assert!(Format::Object.issue(r#"{"op":"ok"}"#).is_none());
+    }
 
     #[test]
     fn embedded_json_preserves_non_json_paths_and_scopes() {

@@ -1,0 +1,57 @@
+diff --git a/uc.c b/uc.c
+--- a/uc.c
++++ b/uc.c
+@@ -1031,6 +1031,53 @@
+     return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_bulk_hook, operation, entry, entry);
+ }
+ 
++/* glibc 的長區塊入口已經比過前 16 位元組。短字串與開頭不同的
++ * 資料完全不經過此 hook，避免瀏覽器大量短字串比較的往返成本。 */
++enum { AOS_COMPARE_LONG = 0x114, AOS_COMPARE_LENGTH = 456 };
++
++static void aos_compare_hook(uc_engine *uc, uint64_t address, uint32_t size,
++                             void *opaque)
++{
++    (void)size;
++    struct aos_bulk_memory *operation = opaque;
++    uint64_t *regs = aos_aarch64_xregs(uc->cpu->env_ptr);
++    uint64_t count = regs[2];
++    if (count < 160 || count > 128 * 1024 * 1024 || !aos_direct_memory(uc) ||
++        regs[7] != regs[0] + count || regs[8] != regs[1] + count) {
++        return;
++    }
++    const uint8_t *code = aos_bulk_ram(uc, address - AOS_COMPARE_LONG,
++                                       AOS_COMPARE_LENGTH, UC_PROT_EXEC);
++    if (!code || memcmp(code, operation->code, AOS_COMPARE_LENGTH)) {
++        return;
++    }
++    const uint8_t *left = aos_bulk_ram(uc, regs[0], count, UC_PROT_READ);
++    const uint8_t *right = aos_bulk_ram(uc, regs[1], count, UC_PROT_READ);
++    if (!left || !right) {
++        return;
++    }
++    /* 此版本長區塊的 CSET/CNEG 以 W0 回傳 -1、0 或 1，寫 W0 會清除高位。 */
++    int result = memcmp(left + 16, right + 16, count - 16);
++    regs[0] = result < 0 ? UINT32_MAX : (result > 0);
++    uint64_t resume = regs[30];
++    operation->calls++;
++    operation->bytes += count - 16;
++    uc_reg_write(uc, UC_ARM64_REG_PC, &resume);
++}
++
++UNICORN_EXPORT
++uc_err uc_aos_compare_install(uc_engine *uc, uc_hook *hook, uint64_t entry,
++                              struct aos_bulk_memory *operation)
++{
++    if (uc->arch != UC_ARCH_ARM64 || !operation || !operation->code ||
++        operation->length != AOS_COMPARE_LENGTH || entry % 4 ||
++        entry > UINT64_MAX - AOS_COMPARE_LENGTH) {
++        return UC_ERR_ARG;
++    }
++    entry += AOS_COMPARE_LONG;
++    return uc_hook_add(uc, hook, UC_HOOK_CODE, aos_compare_hook, operation, entry, entry);
++}
++
+ struct aos_rectangle_fill {
+     const uint8_t *code;
+     size_t length;

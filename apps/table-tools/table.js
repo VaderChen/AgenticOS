@@ -44,7 +44,14 @@
     "JSON records|Header keys. Missing/null → blank. String values.|JSON records output exceeds 4 MiB.",
     "JSON オブジェクト配列|先頭行は列名。欠損・null は空欄。文字列で出力。|出力が 4 MiB を超えました。",
     "JSON 객체 배열|첫 행은 열 이름. 누락값과 null은 빈칸, 출력은 문자열.|출력이 4 MiB를 초과했습니다.");
-  for (const select of [from,to,$("lookupFormat")]) for(const f of ["csv","tsv","json","records"])select.add(new Option(f==="records"?recordLabels[0]:f.toUpperCase(),f));
+  const lineLabels=localized(
+    "每行一個 JSON 物件，略過空白行。首列為欄名，輸出值皆為字串。|第 # 行應為單一 JSON 物件，欄名不可重複。|定位錯誤",
+    "One JSON object per line. Blank lines skipped. Header keys, string values.|Line # needs one JSON object with unique keys.|Go to line",
+    "空行を除き 1 行に 1 オブジェクト。先頭は列名、値は文字列。|# 行目にはキーが重複しない JSON オブジェクトを 1 件入力してください。|該当行へ",
+    "한 줄에 JSON 객체 하나. 빈 줄은 건너뜁니다. 첫 행은 열 이름이며 값은 문자열입니다.|#번째 줄에는 키가 중복되지 않는 JSON 객체 하나만 입력하세요.|오류 줄로");
+  const objectFormat=fmt=>fmt==="records"||fmt==="jsonl";
+  const recordHeader=()=>objectFormat(from.value)||objectFormat(to.value);
+  for (const select of [from,to,$("lookupFormat")]) for(const f of ["csv","tsv","json","records","jsonl"])select.add(new Option(f==="records"?recordLabels[0]:f.toUpperCase(),f));
   to.value="json";
   const q=localized("篩選與排序|首列為標題|篩選欄|全部|包含|等於|搜尋文字|排序欄|原順序|文字遞增|文字遞減|輸出欄|欄號從 1 開始，不可重複。輸出欄留空會保留全部欄位。|請檢查欄號，範圍為 1–|沒有符合的資料",
     "Filter & sort|Header row|Filter column|All|Contains|Equals|Search text|Sort column|Original order|Text A–Z|Text Z–A|Output columns|Unique columns from 1. Blank output keeps all.|Use distinct columns in range 1–|No matching rows",
@@ -114,6 +121,14 @@
   $("unpivot").title=unfold[1];
   const pivotLabels=ui.pivot[lang];
   caption("pivotLabel",pivotLabels[0]);
+  const totalLabels=localized(
+    "每列總計|從篩選後的明細重算各列的跨類別統計。",
+    "Row totals|Recalculate each row across categories from filtered records.",
+    "行の総計|絞り込んだ明細から分類をまたいで行ごとに再集計します。",
+    "행 총계|필터링된 원본에서 범주 전체의 행 통계를 다시 계산합니다."
+  );
+  caption("pivotTotalsLabel",totalLabels[0]);
+  $("pivotOption").title=totalLabels[1];
   const sumLabels={
     zh:["加總欄","請檢查十進位數字，欄號 "],
     en:["Sum columns","Check decimal values in column "],
@@ -185,7 +200,8 @@
   }
   function queryMode(){
     const active=action.value==="query";
-    const records=from.value==="records"||to.value==="records";
+    $("pivotOption").hidden=!$("pivot").value.trim();
+    const records=recordHeader();
     const heading=$("heading");
     heading.disabled=records;
     if(records){
@@ -195,7 +211,7 @@
       heading.checked=savedHeading;savedHeading=null;
     }
     $("editQuery").hidden=$("options").hidden=!active;
-    $("hint").textContent=!active?(records?recordLabels[1]:t[12]):$("unpivot").value.trim()?unfold[1]:$("pivot").value.trim()?pivotLabels[1]:$("blank").value.trim()||$("duplicates").value.trim()?({
+    $("hint").textContent=!active?([from.value,to.value,action.value==="join"&&$("lookupFormat").value].includes("jsonl")?lineLabels[0]:records?recordLabels[1]:t[12]):$("unpivot").value.trim()?unfold[1]:$("pivot").value.trim()?pivotLabels[1]:$("blank").value.trim()||$("duplicates").value.trim()?({
       zh:"空白筆數包含只有半形空格、Tab 或換行的格子。重複筆數只計每個非空白值第二次起的出現次數。",
       en:"Blanks include cells with only spaces, tabs or line breaks. Duplicates count every occurrence after the first for each nonblank value.",
       ja:"半角スペース、タブ、改行のみのセルも空欄です。重複件数は空欄を除き、同じ値の2回目以降を数えます。",
@@ -371,19 +387,35 @@
   const pageLabels=ui.paging[lang];
   paging.forEach((id,i)=>{caption(id+"Label",pageLabels[i]);$(id).title=pageLabels[3];});
   $("limit").placeholder=pageLabels[2];
-  const running=["running_sum","delta","partition_by","moving_avg","moving_sum","moving_min","moving_max","moving_range","moving_nonblank","moving_blank","rank","dense_rank","rank_asc","dense_rank_asc","frequency","occurrence","partition_sum","partition_avg","partition_min","partition_max","partition_range","lag","lead"];
-  const runningLabels=localized("累計加總欄|與前筆差額欄|分區欄（選填）|移動平均欄|最近列數|分區需搭配逐筆計算|逐筆計算欄名重複|請指定移動統計欄及列數 1–32768|排名欄（高至低）|密集排名欄|移動加總欄|移動最小值欄|移動最大值欄|前列取值欄|後列取值欄|跨列距離|請指定前後列欄位及距離 1–32768|出現次數欄|第幾次出現|分區合計欄|分區平均欄|分區最小值欄|分區最大值欄|分區全距欄|移動非空白數欄|移動空白數欄|移動全距欄|排名欄（升冪）|密集排名欄（升冪）",
-    "Running sum|Change from previous|Partition by (optional)|Moving average|Window rows|Choose a running calculation|Duplicate result header|Select rolling columns and 1–32768 rows|Rank (highest first)|Dense rank|Moving sum|Moving minimum|Moving maximum|Lag columns|Lead columns|Row distance|Choose lag or lead and 1–32768 rows|Frequency|Occurrence|Partition sum|Partition average|Partition minimum|Partition maximum|Partition range|Rolling nonblank count|Rolling blank count|Moving range|Rank (ascending)|Dense rank (ascending)",
-    "累計する列|前回差の列|区分列（任意）|移動平均の列|直近の行数|区分には計算列が必要です|列名が重複しています|移動統計の列と行数（1～32768）を指定してください|順位（降順）|密順位|移動合計の列|移動最小値の列|移動最大値の列|前の行の列|次の行の列|行間隔|対象列と行間隔 1–32768 を指定|出現回数|出現順|区分合計|区分平均|区分最小値|区分最大値|区分範囲差|直近の非空白数|直近の空白数|移動範囲|順位（昇順）|密順位（昇順）",
-    "누적 합계 열|이전 값과의 차이|그룹 열 (선택)|이동 평균 열|최근 행 수|계산 열을 선택하세요|열 이름 중복|이동 통계 열과 행 수(1~32768)를 지정하세요|순위 (내림차순)|밀집 순위|이동 합계 열|이동 최솟값 열|이동 최댓값 열|이전 행 열|다음 행 열|행 간격|열과 간격 1–32768을 지정하세요|빈도|출현 순서|그룹 합계|그룹 평균|그룹 최솟값|그룹 최댓값|그룹 범위|최근 입력된 셀 수|최근 빈칸 수|이동 범위|순위 (오름차순)|밀집 순위 (오름차순)");
+  const detailMetrics=metrics.filter(op=>!["sum","avg","min","max","range"].includes(op));
+  const running=["running_sum","delta","partition_by","moving_avg","moving_sum","moving_min","moving_max","moving_range","moving_nonblank","moving_blank","moving_distinct","moving_duplicates","rank","dense_rank","rank_asc","dense_rank_asc","frequency","occurrence","partition_sum","partition_avg","partition_min","partition_max","partition_range",...detailMetrics.map(op=>"partition_"+op),"lag","lead"];
+  const runningLabels=localized("累計加總欄|與前筆差額欄|分區欄（選填）|移動平均欄|最近列數|分區需搭配逐筆計算|逐筆計算欄名重複|請指定移動統計欄及列數 1–32768|排名欄（高至低）|密集排名欄|移動加總欄|移動最小值欄|移動最大值欄|前列取值欄|後列取值欄|跨列距離|請指定前後列欄位及距離 1–32768|出現次數欄|第幾次出現|分區合計欄|分區平均欄|分區最小值欄|分區最大值欄|分區全距欄|移動非空白數欄|移動空白數欄|移動全距欄|排名欄（升冪）|密集排名欄（升冪）|移動相異值數欄|移動重複筆數欄",
+    "Running sum|Change from previous|Partition by (optional)|Moving average|Window rows|Choose a running calculation|Duplicate result header|Select rolling columns and 1–32768 rows|Rank (highest first)|Dense rank|Moving sum|Moving minimum|Moving maximum|Lag columns|Lead columns|Row distance|Choose lag or lead and 1–32768 rows|Frequency|Occurrence|Partition sum|Partition average|Partition minimum|Partition maximum|Partition range|Rolling nonblank count|Rolling blank count|Moving range|Rank (ascending)|Dense rank (ascending)|Rolling distinct count|Rolling duplicate count",
+    "累計する列|前回差の列|区分列（任意）|移動平均の列|直近の行数|区分には計算列が必要です|列名が重複しています|移動統計の列と行数（1～32768）を指定してください|順位（降順）|密順位|移動合計の列|移動最小値の列|移動最大値の列|前の行の列|次の行の列|行間隔|対象列と行間隔 1–32768 を指定|出現回数|出現順|区分合計|区分平均|区分最小値|区分最大値|区分範囲差|直近の非空白数|直近の空白数|移動範囲|順位（昇順）|密順位（昇順）|直近の異なる値の数|直近の重複数",
+    "누적 합계 열|이전 값과의 차이|그룹 열 (선택)|이동 평균 열|최근 행 수|계산 열을 선택하세요|열 이름 중복|이동 통계 열과 행 수(1~32768)를 지정하세요|순위 (내림차순)|밀집 순위|이동 합계 열|이동 최솟값 열|이동 최댓값 열|이전 행 열|다음 행 열|행 간격|열과 간격 1–32768을 지정하세요|빈도|출현 순서|그룹 합계|그룹 평균|그룹 최솟값|그룹 최댓값|그룹 범위|최근 입력된 셀 수|최근 빈칸 수|이동 범위|순위 (오름차순)|밀집 순위 (오름차순)|최근 고유 값 수|최근 중복 수");
+  const runningControlLabels={
+    running_sum:0,delta:1,partition_by:2,moving_avg:3,windowRows:4,rank:8,dense_rank:9,
+    moving_sum:10,moving_min:11,moving_max:12,lag:13,lead:14,shift:15,frequency:17,occurrence:18,
+    partition_sum:19,partition_avg:20,partition_min:21,partition_max:22,partition_range:23,
+    moving_nonblank:24,moving_blank:25,moving_range:26,rank_asc:27,dense_rank_asc:28,
+    moving_distinct:29,moving_duplicates:30
+  };
   const runningBox=element("div");
-  $("dedup").after(runningBox);
+  const detailBox=element("details"), detailTitle=element("summary"), detailGrid=element("div");
+  detailBox.id="detailStats";
+  detailTitle.textContent=localized("分區統計 · 保留明細","Partition statistics · Keep rows","区分集計 · 明細を保持","그룹 통계 · 행 유지")[0];
+  detailBox.append(detailTitle,detailGrid);
+  $("dedup").after(runningBox,detailBox);
   [...running,"windowRows","shift"].forEach((id,i)=>{
     const label=element("label"), input=element("input");
     input.id=id;input.autocomplete="off";input.placeholder=id==="partition_by"?"1":"3, 4";
     if(i>=running.length)Object.assign(input,{type:"number",min:1,max:32768,placeholder:id==="shift"?1:3});
-    label.append(runningLabels[[0,1,2,3,10,11,12,26,24,25,8,9,27,28,17,18,19,20,21,22,23,13,14,4,15][i]],input);
-    runningBox.append(label);
+    const partition=id.startsWith("partition_")&&id!=="partition_by";
+    const op=id.slice(10), extra=detailMetrics.includes(op)&&partition;
+    const index=runningControlLabels[id];
+    const text=extra?labels[metrics.indexOf(op)-1]:runningLabels[index];
+    label.append(text,input);
+    (partition?detailGrid:runningBox).append(label);
   });
   const windowRows=$("windowRows");
   paging.push("shift");
@@ -391,6 +423,7 @@
   const listInput=id=>$(id==="group_by"?"group":id);
   function readForm(){
     const spec={header:$("heading").checked};
+    if($("pivot").value.trim()&&$("pivotTotals").checked)spec.pivot_totals=true;
     if(!windowRows.validity.valid)fail(runningLabels[7]);
     if(windowRows.value!=="")spec.window=windowRows.valueAsNumber;
     for(const id of paging){
@@ -444,9 +477,11 @@
   }
   function setForm(spec){
     setDedup(spec.dedup);
+    $("pivotTotals").checked=!!spec.pivot_totals;
     windowRows.value=spec.window??"";
     for(const id of paging)$(id).value=spec[id]??"";
     for(const id of lists)listInput(id).value=(spec[id]||[]).join(", ");
+    detailBox.open=metrics.some(op=>spec["partition_"+op]?.length);
     for(const id of ["filters","sorts"])for(const row of rules(id).slice(1))row.remove();
     $("filterMode").value=spec.filter_mode||"all";
     $("heading").checked=!!spec.header||$("heading").disabled;
@@ -486,12 +521,13 @@
       check(v&&typeof v==="object"&&!isArray(v)&&fieldNames(v).every(k=>keys.includes(k)));
     }
     const string=v=>typeof v==="string"&&!/[\r\n\uD800-\uDFFF]/u.test(v);
-    object(spec,["header","filter","filter_mode","sort","dedup","window",...paging,...lists]);
+    object(spec,["header","pivot_totals","filter","filter_mode","sort","dedup","window",...paging,...lists]);
     if("dedup" in spec){
       object(spec.dedup,["columns","keep"]);
       check(isArray(spec.dedup.columns)&&spec.dedup.columns.length>0);
       check(!("keep" in spec.dedup)||keepModes.includes(spec.dedup.keep));
     }
+    check(spec.pivot_totals===undefined||typeof spec.pivot_totals==="boolean");
     check(spec.header===undefined||typeof spec.header==="boolean");
     check(spec.filter_mode===undefined||["all","any"].includes(spec.filter_mode));
     for(const id of lists)if(id in spec)check(isArray(spec[id])&&spec[id].length>0);
@@ -529,7 +565,7 @@
       if(new Set(fields).size!==fields.length)invalid();
       return fields;
     }
-    let header=spec.header||from.value==="records"||to.value==="records"?data.shift():null;
+    let header=spec.header||recordHeader()?data.shift():null;
     const tests=[];
     for(const f of listOf(spec.filter)){
       const [match,value,high]=filterValues(f), col=column(f.column);
@@ -563,7 +599,7 @@
     }
     const fields=indices("unpivot");
     if(fields){
-      if(!(spec.header||from.value==="records"||to.value==="records")||spec.pivot||keys.length||plan.length||!fields.length)
+      if(!(spec.header||recordHeader())||spec.pivot||keys.length||plan.length||!fields.length)
         fail(unfold[1]);
       if(header){
         const chosen=new Set(fields);
@@ -586,12 +622,13 @@
       }else width=32768;
     }
     const pivot=indices("pivot");
+    if(spec.pivot_totals&&!pivot)fail(pivotLabels[1]);
     if(pivot){
-      if(!(spec.header||from.value==="records"||to.value==="records")||!keys.length||
-         pivot.length!==1||keys.includes(pivot[0])||plan.length>1)fail(pivotLabels[1]);
+      if(!(spec.header||recordHeader())||!keys.length||
+         pivot.length!==1||keys.includes(pivot[0]))fail(pivotLabels[1]);
       keys.push(pivot[0]);
     }
-    if(keys.length||plan.length){
+    function aggregate(keys){
       const groups=new Map(), project=row=>keys.map(i=>row[i]);
       const fieldsToRead=Array.from(specs.values());
       function group(fields){
@@ -605,21 +642,39 @@
         item.count++;
         fieldsToRead.forEach((spec,i)=>accumulate(item.values[i],row[spec.col],spec));
       }
+      const groupWidth=keys.length+1+plan.length;
+      if((groups.size+Number(!!header))*groupWidth>32768)fail(t[14]);
+      return Array.from(groups.values(),({fields,count,values})=>[...fields,String(count),...plan.map(({op,index})=>metricText(values[index],op,count))]);
+    }
+    // 先依原始明細計算跨類別統計，避免把各分類的平均或相異值數直接相加。
+    const totalsByKey=spec.pivot_totals?aggregate(keys.slice(0,-1)):null;
+    if(keys.length||plan.length){
+      data=aggregate(keys);
       width=keys.length+1+plan.length;
-      if((groups.size+Number(!!header))*width>32768)fail(t[14]);
-      data=Array.from(groups.values(),({fields,count,values})=>[...fields,String(count),...plan.map(({op,index})=>metricText(values[index],op,count))]);
-      if(header)header=[...project(header),"count",...plan.map(({op,col})=>op+"_"+(col+1))];
+      if(header)header=[...keys.map(i=>header[i]),"count",...plan.map(({op,col})=>op+"_"+(col+1))];
     }
     if(pivot&&header){
       const n=keys.length-1, names=header.slice(0,n), positions=new Map(), columns=new Map();
+      const span=Math.max(1,plan.length), suffixes=header.slice(-span);
+      let remaining=limit;
       for(const row of data){
         if(!columns.has(row[n])){
+          if(!row[n].trim())fail(pivotLabels[2]);
           columns.set(row[n],names.length);
-          names.push(row[n]);
+          if(span===1)names.push(row[n]);
+          else{
+            const bytes=encoder.encode(row[n]).length+1;
+            for(const metric of suffixes){
+              remaining-=bytes+metric.length;
+              if(remaining<0)fail(t[14]);
+              names.push(row[n]+"_"+metric);
+            }
+          }
         }
         const key=stringify(row.slice(0,n));
         if(!positions.has(key))positions.set(key,positions.size);
       }
+      if(totalsByKey)names.push(...suffixes.map(name=>"total_"+name));
       if(names.some(name=>!name.trim())||new Set(names).size!==names.length)fail(pivotLabels[2]);
       width=names.length;
       if((positions.size+1)*width>32768)fail(t[14]);
@@ -627,8 +682,12 @@
       for(const row of data){
         const fields=row.slice(0,n), index=positions.get(stringify(fields));
         if(index===matrix.length)matrix.push(fields.concat(Array(width-n).fill("")));
-        matrix[index][columns.get(row[n])]=row.at(-1);
+        const start=columns.get(row[n]);
+        for(let j=0;j<span;j++)matrix[index][start+j]=row[row.length-span+j];
       }
+      if(totalsByKey)totalsByKey.forEach((row,i)=>{
+        for(let j=0;j<span;j++)matrix[i][width-span+j]=row[row.length-span+j];
+      });
       header=names;
       data=matrix;
     }else if(pivot)width=32768; // 尚未載入資料時，欄數須等到實際套用才能確定。
@@ -726,6 +785,28 @@
         }
         moving.forEach(([op,col],i)=>{
           const avg=state.moving[i], queue=avg.values;
+          if(op==="moving_distinct"||op==="moving_duplicates"){
+            const rolling=state.rolling??=new Map();
+            if(!rolling.has(col))rolling.set(col,{values:[],counts:new Map(),filled:0});
+            const stats=rolling.get(col), counts=stats.counts;
+            // 同一欄在一列只移動一次，空白占位置但不進入計數表。
+            if(stats.pos!==pos){
+              stats.pos=pos;
+              const slot=pos%span, old=stats.values[slot];
+              if(old!=null){
+                const n=counts.get(old)-1;
+                if(n)counts.set(old,n);else counts.delete(old);
+                stats.filled--;
+              }
+              const value=isBlank(row[col])?null:row[col];
+              stats.values[slot]=value;
+              if(value!==null){
+                counts.set(value,(counts.get(value)||0)+1);
+                stats.filled++;
+              }
+            }
+            return row.push(String(op==="moving_distinct"?counts.size:stats.filled-counts.size));
+          }
           if(op==="moving_blank"||op==="moving_nonblank"){
             const hit=isBlank(row[col])===(op==="moving_blank");
             if(queue[avg.next])avg.count--;
@@ -763,16 +844,22 @@
           row.push(metricText(avg,op==="moving_avg"?"avg":"sum"));
         });
       }
+      const detailFields=new Map();
+      for(const [id,cols] of partitionOps)if(id.startsWith("partition_"))for(const col of cols){
+        if(!detailFields.has(col))detailFields.set(col,{col});
+        setMetric(detailFields.get(col),id.slice(10));
+      }
       let summaryBudget=4*limit;
       for(const {rows} of balances.values()){
         const rankOrders=new Map();
+        for(const field of detailFields.values()){
+          field.stats=newStats();
+          for(const row of rows)accumulate(field.stats,row[field.col],field);
+        }
         for(const [id,cols] of partitionOps)for(const col of cols){
           if(id.startsWith("partition_")){
-            const stats=newStats(), op=id.slice(10), field={col};
-            setMetric(field,op);
-            for(const row of rows)accumulate(stats,row[col],field);
-            const value=metricText(stats,op);
-            if((summaryBudget-=value.length*rows.length)<0)fail(t[14]);
+            const value=metricText(detailFields.get(col).stats,id.slice(10),rows.length);
+            if((summaryBudget-=encoder.encode(value).length*rows.length)<0)fail(t[14]);
             for(const row of rows)row.push(value);
             continue;
           }
@@ -822,7 +909,41 @@
   }
   const encoder=new TextEncoder(), limit=256*1024;
   let original="", output=null, rows=null;
+  const locate=$("locate");
+  locate.textContent=lineLabels[2];
+  class LineError extends Error {
+    constructor(number,field){
+      super(lineLabels[1].replace("#",number));
+      this.number=number;
+      this.field=field;
+    }
+  }
+  let problem=null;
+  locate.onclick=()=>{
+    if(!problem)return;
+    const {field,number}=problem, text=field.value;
+    let start=0;
+    for(let i=1;i<number;i++)start=text.indexOf("\n",start)+1;
+    const end=text.indexOf("\n",start);
+    field.focus();
+    field.setSelectionRange(start,end<0?text.length:end);
+  };
   function status(text,invalid=false){
+    if(problem){
+      problem.field.removeAttribute("aria-invalid");
+      problem.field.removeAttribute("aria-describedby");
+      problem=null;
+      locate.hidden=true;
+    }
+    if(text instanceof LineError){
+      if(text.field){
+        problem=text;
+        text.field.setAttribute("aria-invalid","true");
+        text.field.setAttribute("aria-describedby","status");
+        locate.hidden=false;
+      }
+      text=text.message;
+    }
     caption("status",text);
     $("status").classList.toggle("invalid",invalid);
   }
@@ -842,15 +963,11 @@
   }
   // JSON.parse 只驗證語法，按原文讀取欄位可保留大整數、數字欄名順序與重複鍵。
   const jsonTokens=text=>text.matchAll(/"(?:[^"\\]|\\.)*"|[\[\]{},:]|[^\s"\[\]{},:]+/g);
-  function readRecords(text){
-    if(!isArray(parseJSON(text)))fail(t[13]);
-    const tokens=jsonTokens(text);
-    const next=()=>tokens.next().value;
-    next();
+  function readRecords(text,lines,field){
     const names=[],columns=new Map(),data=[names];
-    for(let token=next();token[0]!=="]";token=next()){
-      if(token[0]===",")continue;
-      if(token[0]!=="{")fail(t[13]);
+    function readObject(text,next){
+      const max=Math.floor(32768/(data.length+1));
+      if(!max||names.length>max)fail(t[14]);
       const row=[];
       for(let key=next();key[0]!=="}";key=next()){
         if(key[0]===",")continue;
@@ -859,7 +976,7 @@
           columns.set(name,names.length);
           names.push(name);
         }
-        if(names.length*(data.length+1)>32768)fail(t[14]);
+        if(names.length>max)fail(t[14]);
         const col=columns.get(name);
         if(row[col]!==undefined)fail(t[13]);
         next(); // 冒號
@@ -876,25 +993,55 @@
       }
       data.push(row);
     }
-    if(names.length*data.length>32768)fail(t[14]);
+    if(lines){
+      let start=0;
+      for(let number=1;start<text.length;number++){
+        const end=text.indexOf("\n",start);
+        const line=text.slice(start,end<0?text.length:end);
+        if(!/^[ \t\r]*$/.test(line)){
+          try{
+            const item=parseJSON(line);
+            if(item===null||typeof item!=="object"||isArray(item))fail(t[13]);
+            const tokens=jsonTokens(line);
+            tokens.next();
+            readObject(line,()=>tokens.next().value);
+          }catch(e){
+            if(e.message===t[14])throw e;
+            throw new LineError(number,field);
+          }
+        }
+        if(end<0)break;
+        start=end+1;
+      }
+    }else{
+      if(!isArray(parseJSON(text)))fail(t[13]);
+      const tokens=jsonTokens(text);
+      const next=()=>tokens.next().value;
+      next();
+      for(let token=next();token[0]!=="]";token=next()){
+        if(token[0]===",")continue;
+        if(token[0]!=="{")fail(t[13]);
+        readObject(text,next);
+      }
+    }
     for(const row of data)for(let i=0;i<names.length;i++)row[i]??="";
     return data;
   }
-  function writeRecords([names,...data]){
+  function writeRecords([names,...data],lines){
     if(new Set(names).size!==names.length||names.some(n=>!n.trim()))fail(t[13]);
     const keys=names.map(n=>stringify(n)+":");
-    let bytes=2;
+    let bytes=lines?0:2;
     const objects=data.map((row,i)=>{
       const text="{"+row.map((v,j)=>keys[j]+stringify(v)).join(",")+"}";
       bytes+=encoder.encode(text).length+Number(i>0);
       if(bytes>4*1024*1024)fail(recordLabels[2]);
       return text;
     });
-    return "["+objects.join(",")+"]";
+    return lines?objects.join("\n"):"["+objects.join(",")+"]";
   }
-  function parse(text,fmt){
+  function parse(text,fmt,field){
     text=text.replace(/^\uFEFF/,"");
-    if(fmt==="records")return readRecords(text);
+    if(objectFormat(fmt))return readRecords(text,fmt==="jsonl",field);
     if(fmt==="json")return parseJSON(text);
     const sep=fmt==="csv"?",":"\t", data=[];
     let i=0, cells=0;
@@ -933,7 +1080,7 @@
     return data;
   }
   function serialize(data,fmt){
-    if(fmt==="records")return writeRecords(data);
+    if(objectFormat(fmt))return writeRecords(data,fmt==="jsonl");
     if(fmt==="json")return stringify(data);
     const sep=fmt==="csv"?",":"\t";
     return data.map(row=>row.map(v=>
@@ -942,11 +1089,11 @@
   }
   function summary(){
     const clipped=!$("grid").hidden&&(rows.length>100||rows[0].length>20);
-    status(rows.length+" "+t[15]+" × "+rows[0].length+" "+t[16]+(clipped?" · "+t[19]:"")+($("swap").disabled?" · "+(output==="[]"?q[14]:t[21]):""));
+    status(rows.length+" "+t[15]+" × "+rows[0].length+" "+t[16]+(clipped?" · "+t[19]:"")+($("swap").disabled?" · "+(output==="[]"||output===""?q[14]:t[21]):""));
   }
-  function checked(text,format){
+  function checked(text,format,field){
       if(encoder.encode(text).length>limit)fail(t[14]);
-      const data=parse(text,format);
+      const data=parse(text,format,field);
       if(!isArray(data)||!data.length||!isArray(data[0])||!data[0].length)fail(t[13]);
       const width=data[0].length;
       if(data.length*width>32768)fail(t[14]);
@@ -957,7 +1104,7 @@
       return data;
   }
   function joinTables(main){
-    const other=checked(reference,$("lookupFormat").value);
+    const other=checked(reference,$("lookupFormat").value,$("lookup"));
     const mode=$("joinMode").value;
     function columns(id,width){
       const raw=$(id).value.split(",").map(s=>s.trim());
@@ -1016,7 +1163,7 @@
   function convert(validated){
     reset();
     try{
-      let data=validated||checked(original,from.value);
+      let data=validated||checked(original,from.value,source);
       const width=data[0].length;
       if(action.value==="join")data=joinTables(data);
       if(action.value==="query"){
@@ -1064,7 +1211,7 @@
         }
       }
       if(clean||action.value==="drop_blank_rows"){
-        const header=from.value==="records"||to.value==="records";
+        const header=recordHeader();
         data=data.filter((row,i)=>(header&&i===0)||row.some(v=>!isBlank(v)));
         if(!data.length)fail(cleanupLabels[4]);
       }
@@ -1079,7 +1226,7 @@
         data=data.filter(row=>{const key=stringify(row);if(seen.has(key))return false;seen.add(key);return true;});
       }
       showOutput(data,serialize(data,to.value));
-    }catch(e){status(e.message===cleanupLabels[4]||e.message===fillLabels[4]||e.message===pageLabels[3]||j.slice(9).some(m=>e.message.startsWith(m))||queryError(e.message)||e.message.startsWith(t[13])||e.message===recordLabels[2]||e.message===t[14]?e.message:t[13],true);}
+    }catch(e){status(e instanceof LineError?e:e.message===cleanupLabels[4]||e.message===fillLabels[4]||e.message===pageLabels[3]||j.slice(9).some(m=>e.message.startsWith(m))||queryError(e.message)||e.message.startsWith(t[13])||e.message===recordLabels[2]||e.message===t[14]?e.message:t[13],true);}
   }
   function showOutput(data,text){
       output=result.value=text;
@@ -1091,9 +1238,10 @@
       rows=data;
       const bytes=encoder.encode(output).length;
       caption("size",bytes+" B");
-      $("swap").disabled=bytes>limit||(to.value==="records"&&data.length===1);
+      $("swap").disabled=bytes>limit||(objectFormat(to.value)&&data.length===1);
       refreshExport();
-      $("copy").disabled=$("preview").disabled=false;
+      $("copy").disabled=!bytes;
+      $("preview").disabled=false;
       summary();
   }
   $("preview").onclick=()=>{
@@ -1120,7 +1268,7 @@
   const host=window.webkit?.messageHandlers?.documentEditor;
   let dirty=false, loading=false;
   function refreshExport(){
-    $("export").disabled=loading||output===null||encoder.encode(output).length>512*1024||
+    $("export").disabled=loading||!output||encoder.encode(output).length>512*1024||
       /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/.test(output);
   }
   function filename(name){
@@ -1149,7 +1297,7 @@
       if(apply&&original)return {spec,data:computed,text:serialize(computed,to.value)};
       return {spec};
     }catch(e){
-      notice.textContent=[pageLabels[3],queryLabels[6],cmp[9],cmp[10],t[14],t[13]].includes(e.message)||queryError(e.message)?e.message:queryLabels[5];
+      notice.textContent=e instanceof LineError?e.message:[pageLabels[3],queryLabels[6],cmp[9],cmp[10],t[14],t[13]].includes(e.message)||queryError(e.message)?e.message:queryLabels[5];
       return null;
     }
   }
@@ -1204,7 +1352,8 @@
         if(!reply.startsWith("D\t")||end<3)fail(labels[4]);
         const name=reply.slice(2,end), text=reply.slice(end+1);
         let format=name.split(".").pop().toLowerCase();
-        if(!["csv","tsv","json"].includes(format))fail(t[13]);
+        if(format==="ndjson")format="jsonl";
+        if(!["csv","tsv","json","jsonl"].includes(format))fail(t[13]);
         if(format==="json"&&/^\s*\[\s*\{/.test(text))format="records";
         const data=checked(text,format);
         const mainOnly=action.value==="join"&&command==="open";
@@ -1220,12 +1369,12 @@
         $("clear").click();
         filename(name);
         original=text;source.value=text;
-        from.value=format;to.value=(format==="json"||format==="records")?"csv":"json";
+        from.value=format;to.value=(format==="json"||objectFormat(format))?"csv":"json";
         action.value="convert";
         convert(data);
         $("preview").click();
       }catch(error){
-        status([labels[4],t[14]].includes(error.message)?error.message:t[13],true);
+        status(error instanceof LineError?error:[labels[4],t[14]].includes(error.message)?error.message:t[13],true);
       }finally{loading=$("open").disabled=false;refreshExport();}
     }
     const saveLabels=({
@@ -1318,7 +1467,7 @@
     for(const id of [...metrics,...paging,...running])$(id).value="";
     original=source.value=$("unpivot").value=$("pivot").value=$("group").value=$("columns").value=$("term").value=$("upper").value="";
     savedHeading=null;
-    $("heading").checked=false;
+    $("pivotTotals").checked=$("heading").checked=false;
     $("match").selectedIndex=$("direction").selectedIndex=0;
     $("field").value=$("order").value="1";
     reset();source.focus();

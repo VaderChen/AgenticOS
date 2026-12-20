@@ -18,8 +18,8 @@ impl Query<'_> {
     }
 
     // 僅辨識工具選擇所需的線索，實際條件仍交給檔案搜尋解析。
-    fn filtered_search(&self) -> Option<&'static str> {
-        let criteria = self.text.split(|c: char| {
+    fn has_file_filter(&self) -> bool {
+        self.text.split(|c: char| {
             c.is_whitespace() || matches!(c, '\'' | '"' | '`' | '(' | ')' | ',' | '，' | '「' | '」')
         }).any(|token| {
             token.split_once(':').is_some_and(|(key, value)| {
@@ -31,17 +31,26 @@ impl Query<'_> {
                     "kind" => matches!(value, "file" | "folder" | "directory" | "link" | "symlink"),
                     "scope" => value == "volume",
                     "sort" => matches!(value, "size:asc" | "size:desc" | "modified:asc" | "modified:desc" | "name:asc" | "name:desc"),
-                    "ext" | "-ext" | "dir" | "-dir" | "glob" | "-glob" | "modified" | "accessed" => !value.starts_with('/'),
+                    "ext" | "-ext" | "dir" | "-dir" | "glob" | "-glob" | "modified" | "accessed" | "created" => !value.starts_with('/'),
                     _ => false,
                 }
             })
-        });
+        })
+    }
+
+    fn filtered_search(&self, criteria: bool) -> Option<&'static str> {
         let find = self.any("找|搜尋|查詢|列出|search|find|list|grep|検索|探す|검색|찾기|찾아");
         let storage = self.any("已配置空間|磁碟佔用量|allocated space|size on disk|ディスク上のサイズ|할당된공간|硬連結|稀疏檔|實佔較小|hard link|hard links|hardlink|hardlinks|sparse file|sparse files|ハードリンク|スパースファイル|하드링크|희소파일");
         let attributes = self.any(FILES)
             && self.any("唯讀|可執行|readonly|read-only|executable|読み取り専用|実行可能|읽기전용|실행가능");
         let suffix = self.any("無副檔名|沒有副檔名|有副檔名|extensionless|without an extension|without extensions|with extensions|拡張子なし|拡張子のない|拡張子がない|확장자없는|확장자가없는");
-        if !criteria && !suffix && !(find && (storage || attributes)) {
+        let creation = self.any(FILES)
+            && self.any("建立日期|建立時間|建立的|新增的|creation date|date created|created|作成日|作成した|생성일|생성된");
+        let select = self.any("勾選|選取|select|選択|선택");
+        if select && (criteria || creation) {
+            return Some("desktop_file_select_filter");
+        }
+        if !criteria && !suffix && !(find && (storage || attributes || creation)) {
             return None;
         }
         let content = self.any("內容|內文|文字|包含字串|grep|inside files|content|contents|containing|search text|find text|text in|内容|本文|文字列|내용|본문|문자열");
@@ -100,12 +109,15 @@ impl Query<'_> {
         {
             return None;
         }
+        let redo = self.any("重做|重作|再次套用|redo|reapply|やり直|再実行|다시실행");
         let undo = self.any("復原|還原|撤銷|撤回|undo|restore|取り消|元に戻|취소|되돌");
-        let inspect = self.any("預覽|只查|查看|狀態|能否|可否|是否|不要套用|不要執行|不要變更|先看|preview|dry run|dry-run|read only|read-only|status|can i|can we|check if|without applying|do not apply|don't apply|プレビュー|確認|取り消せる|미리보기|상태|가능");
+        let inspect = self.any("預覽|只查|查看|狀態|能否|可否|是否|不要套用|不要執行|不要變更|先看|preview|dry run|dry-run|read only|read-only|status|can i|can we|check if|without applying|do not apply|don't apply|プレビュー|確認|取り消せる|やり直せる|미리보기|상태|가능");
         if !inspect {
             return None;
         }
-        if undo {
+        if redo {
+            Some("host_rename_redo_status")
+        } else if undo {
             Some("host_rename_undo_status")
         } else if self.any(FILES)
             || self.any("批次|批量|batch|bulk|一括|일괄")
@@ -184,6 +196,18 @@ const SLIDES: &str = "簡報|投影片|powerpoint|pptx|slide|slides|スライド
 pub(super) fn matches(name: &str, text: &str, compact: &str) -> bool {
     let q = Query { text, compact };
     match name {
+        // 「指定 PID」只說明範圍。再依資源與量測方式區分限制、累計和速率。
+        "process_limits" => {
+            q.any("開檔|檔案描述元|檔案控制代碼|open files|open file|file descriptors|nofile|ファイル記述子|파일디스크립터")
+                && q.any("上限|限制|limit|limits|maximum|上限値|制限|제한")
+                && q.any("pid|程序|行程|process|プロセス|프로세스")
+                && !q.any("全系統|系統開檔|systemwide|system wide|file-max")
+        }
+        "process_status" => {
+            q.any("缺頁|分頁錯誤|page faults|page fault|minor faults|major faults|minflt|majflt|ページフォールト|페이지폴트")
+                && q.any("累計|累積|總數|total|cumulative|lifetime|since startup|累計値|누적")
+                && !q.any("每秒|缺頁率|排行|速率|rate|rates|per second|ranking|top|毎秒|초당")
+        }
         "host_archive_list" | "host_archive_search" | "host_archive_preview" | "host_archive_verify" => {
             q.archive_tool() == Some(name)
         }
@@ -192,11 +216,12 @@ pub(super) fn matches(name: &str, text: &str, compact: &str) -> bool {
                 && (q.any("隱藏項目|隱藏檔|hidden items|hidden files|dotfiles|隠し項目|숨김항목|符號連結|symbolic links|symlinks|シンボリックリンク|심볼릭링크")
                     || q.any(FILES) && q.any("今天修改|昨天修改|本週修改|modified this week|今週更新|이번주수정|上週修改|modified last week|先週更新|지난주수정|本月修改|modified this month|今月更新|이번달수정|上月修改|modified last month|先月更新|지난달수정|今日修改|昨日修改|modified today|modified yesterday|今日更新|昨日更新|오늘수정|어제수정|空檔|零位元組|無副檔名|沒有副檔名|empty|zero byte|extensionless|without extensions|空ファイル|拡張子のない|빈파일|확장자없는"))
         }
-        "host_filtered_search" | "host_filtered_text_search" => q.filtered_search() == Some(name),
         "host_rename_preview" => {
-            q.any(FILES)
-                && q.any("前綴|後綴|副檔名|字首|字尾|prefix|suffix|extension|extensions|先頭|末尾|拡張子|접두사|접미사|확장자")
-                && (q.any(REMOVE) || q.any("加上|加入|新增|add|append|prepend|追加|추가"))
+            let add = q.any("加上|加入|新增|add|append|prepend|追加|추가");
+            let affix = q.any("前綴|後綴|副檔名|字首|字尾|prefix|suffix|extension|extensions|先頭|末尾|拡張子|접두사|접미사|확장자");
+            let date = add && q.any("檔名|文件名|filename|filenames|file name|file names|ファイル名|파일이름")
+                && q.any("日期|修改時間|建立時間|date|timestamp|作成日|更新日|日付|생성일|수정일|날짜");
+            date || (q.any(FILES) && affix && (q.any(REMOVE) || add))
         }
         "uninstall_app" => {
             q.any("應用程式|應用程序|軟體套件|app|apps|application|package|アプリ|앱")
@@ -205,7 +230,9 @@ pub(super) fn matches(name: &str, text: &str, compact: &str) -> bool {
         }
         "host_git_history_filter" => {
             q.any(GIT)
-                && (q.any("no-merges|first-parent|max-parents=0|--merges|--merges-only")
+                && (q.any("--grep|--author|no-merges|first-parent|max-parents=0|--merges|--merges-only")
+                    || (q.any("作者|訊息|提交說明|author|message|メッセージ|작성자|메시지")
+                        && q.any("搜尋|篩選|查詢|search|filter|検索|검색"))
                     || q.any("最早|起點|根提交|root|roots|initial|最初|起点|루트|최초")
                     || (q.any("合併|merge|merges|マージ|병합")
                         && q.any("排除|略過|僅列|只看|exclude|excluding|skip|without|only|除外|제외")))
@@ -220,12 +247,20 @@ pub(super) fn matches(name: &str, text: &str, compact: &str) -> bool {
 }
 
 // 一次判定整個查詢的檔案類型與寫入意圖，避免操作關鍵字蓋過「預覽」或「另存」。
+// 只解析一次，讓名稱、內文與勾選共用同一組判斷。
+pub(super) fn file_query(text: &str, compact: &str) -> (Option<&'static str>, bool) {
+    let q = Query { text, compact };
+    let criteria = q.has_file_filter();
+    (q.filtered_search(criteria), criteria)
+}
+
 pub(super) fn preferred_tool(text: &str, compact: &str) -> Option<&'static str> {
     let q = Query { text, compact };
     q.tab_tool()
         .or_else(|| q.rename_inspection())
         .or_else(|| q.data_tool())
         .or_else(|| document_tool(text, compact))
+
 }
 
 fn document_tool(text: &str, compact: &str) -> Option<&'static str> {

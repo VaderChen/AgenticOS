@@ -116,11 +116,54 @@ footer{flex-wrap:wrap}#status{flex:1;min-width:6em;overflow-wrap:anywhere}
 #free-days button,.break-days button{min-width:0;padding:3px 0;font-size:.85em}
 #free-days [aria-pressed=true],.break-days [aria-pressed=true]{background:var(--tint);color:var(--accent);border-color:var(--accent)}
 #free-note{font-size:.88em;overflow-wrap:anywhere}
+#ics-import{width:min(532px,96%);max-height:94vh;max-height:94dvh;overflow:auto;overscroll-behavior:contain;padding:16px}
+#import-fields{padding:0;border:0;margin:0;min-width:0}
+.import-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#import-help,#import-status,#import-rows small{color:var(--dim);font-size:.88rem}
+#import-help,#import-status{margin-block:8px}
+#import-status:empty{margin:0}
+#import-source summary{color:var(--accent);cursor:pointer;font-size:.92rem}
+#import-text{display:block;resize:vertical;min-height:4em;width:100%;margin-top:6px;padding:8px;font:13px/1.4 ui-monospace,monospace;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:7px}
+#import-rows{overflow:auto;max-height:min(36vh,320px);border:1px solid var(--line);border-radius:8px}
+#import-rows label{display:flex;align-items:center;margin:0;padding:9px;gap:10px;overflow-wrap:anywhere}
+#import-rows label+label{border-top:1px solid var(--line)}
+#import-rows label:has(:checked){background:var(--tint)}
+#import-rows small{display:block;font-variant-numeric:tabular-nums}
+#import-rows .warning,#import-status.warning{color:var(--aos-danger-text,#a53034)}
+#ics-import input[type=checkbox]{flex:none}
+#ics-import button:disabled{cursor:default;opacity:.55}
+@media(max-width:490px){#ics-import{padding:12px}#ics-import .controls button{flex:auto}footer #status{flex-basis:100%}footer{gap:4px}footer button{flex:auto;padding-inline:5px}}
 </style>
 <div class="app"><header><h1 id="title"></h1><div class="controls"><nav class="nav"><button id="prev">‹</button><strong id="period"></strong><button id="next">›</button><button class="outline" id="today"></button></nav><div class="segment" id="views"></div><input type="search" id="search" maxlength="120"><button class="primary" id="add"></button></div></header>
 <div class="layout"><aside><section class="mini-area"><h2 id="mini-title"></h2><div class="mini" id="mini"></div></section><section class="filters" id="filters"><h3 id="filter-title"></h3></section><section class="summary"><h3 id="summary-title"></h3><ul id="summary" class="agenda"></ul></section></aside>
 <main class="work"><div id="weekdays" class="weekdays"></div><div id="grid" class="grid"></div><section id="detail" class="content" hidden></section></main></div>
-<footer><span id="status" role="status"></span><button id="agenda-open" type="button" class="outline" hidden></button><button id="find-free" type="button" class="outline"></button><button id="refresh" type="button" class="outline"></button></footer></div>
+<footer><span id="status" role="status"></span><button type="button" class="outline" id="import-open" hidden></button><button id="agenda-open" type="button" class="outline" hidden></button><button id="find-free" type="button" class="outline"></button><button id="refresh" type="button" class="outline"></button></footer></div>
+<dialog id="ics-import" aria-labelledby="import-title" aria-describedby="import-help">
+  <form id="import-form">
+    <fieldset id="import-fields">
+      <div class="import-head"><h2 id="import-title"></h2><button class="outline" type="button" id="import-file" autofocus></button></div>
+      <p id="import-help"></p>
+      <details id="import-source" open>
+        <summary id="import-label"></summary>
+        <textarea id="import-text" rows="4" maxlength="65536" aria-labelledby="import-label" spellcheck="false" placeholder="BEGIN:VCALENDAR"></textarea>
+      </details>
+      <div class="free-pair">
+        <label for="import-zone"><span id="import-zone-label"></span><input id="import-zone" list="zone-list" autocomplete="off" maxlength="128" spellcheck="false" required></label>
+        <label for="import-category"><span id="import-category-label"></span><select id="import-category"></select></label>
+      </div>
+      <div id="import-review" hidden>
+        <label class="all-day" for="import-all"><input type="checkbox" id="import-all"><span id="import-all-label"></span></label>
+        <div id="import-rows" role="group" aria-labelledby="import-all-label"></div>
+      </div>
+      <p id="import-status" role="status"></p>
+      <div class="controls">
+        <button type="button" class="outline" id="import-cancel"></button>
+        <button type="button" class="outline" id="import-preview"></button>
+        <button type="submit" class="primary" id="import-apply" disabled></button>
+      </div>
+    </fieldset>
+  </form>
+</dialog>
 <dialog id="availability" aria-labelledby="free-title"><form id="free-form">
 <h2 id="free-title"></h2>
 <fieldset id="free-fields">

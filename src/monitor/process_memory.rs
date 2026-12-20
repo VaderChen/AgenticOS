@@ -154,14 +154,19 @@ fn read_status(dir: &File, kib: &mut BTreeMap<&'static str, u64>) -> std::io::Re
     Ok(())
 }
 
-fn read_directory(pid: u32, start_ticks: u64, dir: &File) -> Result<Breakdown> {
+/// 從已開啟的程序目錄讀取映射。大量取樣時省去與常駐量無關的 status。
+pub fn read_mappings(dir: &File) -> Result<(&'static str, BTreeMap<&'static str, u64>)> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC;
     let (source, file) = match openat(dir, c"smaps_rollup", flags, Mode::empty()) {
         Ok(file) => ("smaps_rollup", file),
         Err(rustix::io::Errno::NOENT) => ("smaps", openat(dir, c"smaps", flags, Mode::empty())?),
         Err(e) => return Err(e.into()),
     };
-    let mut kib = totals(BufReader::new(File::from(file)))?;
+    Ok((source, totals(BufReader::new(File::from(file)))?))
+}
+
+fn read_directory(pid: u32, start_ticks: u64, dir: &File) -> Result<Breakdown> {
+    let (source, mut kib) = read_mappings(dir)?;
     // 缺少額外計數時仍保留可用的映射統計。
     let _ = read_status(dir, &mut kib);
     Ok(Breakdown {
@@ -233,12 +238,19 @@ mod tests {
     fn resident_requires_both_counts_and_preserves_zero() -> Result<()> {
         let missing = totals(&b"Rss: 9 kB\nPrivate_Clean: 3 kB\n"[..])?;
         assert!(!missing.contains_key("private_rss"));
-        let zero = totals(&b"Rss: 9 kB\nPrivate_Clean: 0 kB\nPrivate_Dirty: 0 kB\nPrivate_Hugetlb: 20 kB\n"[..])?;
+        let zero = totals(
+            &b"Rss: 9 kB\nPrivate_Clean: 0 kB\nPrivate_Dirty: 0 kB\nPrivate_Hugetlb: 20 kB\n"[..],
+        )?;
         assert_eq!(zero["private_rss"], 0);
         assert!(!zero.contains_key("shared_rss"));
-        let shared = totals(&b"Rss: 9 kB\nShared_Clean: 4 kB\nShared_Dirty: 2 kB\nShared_Hugetlb: 8 kB\n"[..])?;
+        let shared = totals(
+            &b"Rss: 9 kB\nShared_Clean: 4 kB\nShared_Dirty: 2 kB\nShared_Hugetlb: 8 kB\n"[..],
+        )?;
         assert_eq!(shared["shared_rss"], 6);
-        let large = format!("Rss: 1 kB\nPrivate_Clean: {} kB\nPrivate_Dirty: 1 kB\n", u64::MAX);
+        let large = format!(
+            "Rss: 1 kB\nPrivate_Clean: {} kB\nPrivate_Dirty: 1 kB\n",
+            u64::MAX
+        );
         assert!(totals(large.as_bytes()).is_err());
         Ok(())
     }

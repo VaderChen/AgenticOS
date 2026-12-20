@@ -1,7 +1,7 @@
 /* 卡片讀取現有服務的快照，更新完成後由桌面事件迴圈重畫。 */
 enum { WIDGET_AGENDA_ROWS=5, WIDGET_FOCUS_LENGTH=25*60, WIDGET_SAMPLES=16 };
 static struct {
-  char date[11], active_date[11], recent[224], next_event[196], city[160], rate_date[11], events[WIDGET_AGENDA_ROWS][196];
+  char date[11], active_date[11], recent[224], task_summary[180], next_event[196], city[160], rate_date[11], events[WIDGET_AGENDA_ROWS][196];
   unsigned count;
   int temperature, aqi, weather_code;
   bool have_weather, flip_rate;
@@ -58,8 +58,11 @@ static void widget_job_result(void) {
     if (!strncmp(line,"recent\t",7)) {
       snprintf(widget_data.recent,sizeof widget_data.recent,"%s",line+7);
       widget_data.count=0;
+      widget_data.task_summary[0]=0;
       widget_data.next_event[0]=0;
       has_day=true;
+    } else if (!strncmp(line,"tasks\t",6) && has_day) {
+      snprintf(widget_data.task_summary,sizeof widget_data.task_summary,"%s",line+6);
     } else if (!strncmp(line,"next\t",5) && has_day) {
       snprintf(widget_data.next_event,sizeof widget_data.next_event,"%s",line+5);
     } else if (!strncmp(line,"event\t",6) && has_day && widget_data.count<WIDGET_AGENDA_ROWS) {
@@ -115,7 +118,8 @@ static void widget_data_poll(uint64_t now) {
     if (widget_job.pid>0) return;
   }
   bool weather=widget_visible(THEME_WIDGET_WEATHER) && now>=widget_job.weather_at;
-  bool daily=widget_visible(THEME_WIDGET_CALENDAR) || widget_visible(THEME_WIDGET_CLOCK) ||
+  bool tasks=widget_visible(THEME_WIDGET_TODO);
+  bool daily=tasks || widget_visible(THEME_WIDGET_CALENDAR) || widget_visible(THEME_WIDGET_CLOCK) ||
              widget_visible(THEME_WIDGET_RECENT);
   bool exchange=widget_visible(THEME_WIDGET_EXCHANGE) && now>=widget_job.fx_at;
   char date[11];
@@ -126,7 +130,7 @@ static void widget_data_poll(uint64_t now) {
   bool rate_job=exchange && !weather;
   memcpy(widget_data.active_date,date,sizeof date);
   char *args[]={"agenticos",rate_job ? "--widget-fx" : "--widget-daily",
-                rate_job ? NULL : date,weather ? (char *)languages[desktop_locale()%4] : "",NULL};
+                rate_job ? NULL : date,weather ? (char *)languages[desktop_locale()%4] : "",tasks ? "tasks" : NULL,NULL};
   widget_job.bytes=0;
   widget_job.deadline=now+19000;
   widget_job.pid=desktop_start_helper("/opt/agenticos/agenticos",args,&widget_job.fd,false);
@@ -744,6 +748,12 @@ static void widget_draw_network(struct ControlRect box,struct DesktopIndicators 
     } else widget_message(box,7,value,INK);
   } else widget_message(box,7,tr(status.connected ? T_monitor_loading : T_disconnected),DIM);
 }
+/* 保留文字清單的編輯與勾選，底部獨立顯示待辦程式的到期摘要。 */
+static struct ControlRect widget_tasks_link(struct ControlRect box) {
+  struct ControlRect link=widget_button(box,1);
+  link.w=box.w-50;
+  return link;
+}
 static void widget_draw_file(enum ThemeWidget id,struct ControlRect box) {
   char rows[24][160];
   size_t count=widget_read_rows(id,rows,DS_LEN(rows));
@@ -781,7 +791,15 @@ static void widget_draw_file(enum ThemeWidget id,struct ControlRect box) {
     }
     widget_label(r,rows[i]+(marked ? 4 : 0),checked ? DIM : INK,linux_font_pixels(15),false,false);
   }
-  if (!count) widget_message(box,box.h>=105 ? 30 : 5,tr(id==THEME_WIDGET_TEAM ? T_widget_team_empty : T_widget_show_notes),DIM);
+  if (id==THEME_WIDGET_TODO && box.h>=105) {
+    struct ControlRect link=widget_tasks_link(box);
+    widget_icon_button(box,1,IC_CHECK,T_widget_todo);
+    link.x+=29; link.w-=29;
+    if (link.w>12) widget_label(link,widget_data.task_summary[0] ? widget_data.task_summary : tr(T_widget_todo),
+                                ACCENT,linux_font_pixels(13),false,false);
+  }
+  if (!count) widget_message(box,box.h>=105 ? 30 : 5,tr(id==THEME_WIDGET_TEAM ? T_widget_team_empty :
+                              id==THEME_WIDGET_TODO ? T_widget_edit_todo : T_widget_show_notes),DIM);
   if (box.h>=105 && (id!=THEME_WIDGET_TEAM || count))
     widget_icon_button(box,0,IC_FILE_PLUS,id==THEME_WIDGET_TODO ? T_widget_edit_todo :
                        id==THEME_WIDGET_TEAM ? T_widget_team_edit : T_widget_edit_notes);
@@ -1070,6 +1088,10 @@ static void widget_action(enum ThemeWidget id,struct ControlRect box,int x,int y
     widget_edit_file(id);
     break;
   case THEME_WIDGET_TODO: {
+    if (box.h>=105 && control_contains(widget_tasks_link(box),x,y)) {
+      shell_launch_app("office.tasks");
+      break;
+    }
     char rows[24][160];
     size_t count=widget_read_rows(id,rows,DS_LEN(rows));
     int start=box.h>=111 ? 1 : 0;

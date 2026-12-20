@@ -138,6 +138,7 @@ impl Step {
                     super::InvalidSetting("action", "不支援此表格操作".into())
                 );
             }
+            TableMask { policy } => setting("policy", policy.validate())?,
             TableQuery { from, to, .. } => {
                 setting("from", table_format(from))?;
                 setting("to", table_format(to))?;

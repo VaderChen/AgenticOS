@@ -1,0 +1,63 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AgenticOS</title><script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.45 system-ui,sans-serif;color:var(--aos-text,#1e2935);--line:var(--aos-border,#ccd9df);--accent:var(--aos-accent,#206acc);--paper:var(--aos-surface,#fff)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--aos-canvas,#f6f9fc);font-variant-numeric:tabular-nums}
+main{padding:16px;max-width:920px;margin:auto}
+header,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1{font-size:1.25rem;margin:0 auto 0 0}
+input,button,select,section{font:inherit;color:inherit;border:1px solid var(--line);background:var(--paper);border-radius:8px}
+button,input,select{padding:7px 10px;min-height:36px}
+button,select{cursor:pointer}
+button:hover,input:focus,select:focus{border-color:var(--accent)}
+button:disabled{opacity:.55}
+#copy{background:var(--accent);color:var(--aos-on-accent,white)}
+section{padding:14px;margin-top:12px}
+label,small,th,footer{font-size:.88rem}
+input,select{display:block;width:100%;margin-top:4px}
+.fields,.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.fields{grid-template-columns:repeat(5,1fr)}
+input{font-size:1rem}
+input[aria-invalid=true]{border-color:#cb503d}
+.metrics{padding-bottom:16px;border-bottom:1px solid var(--line)}
+.metrics div+div{border-inline-start:1px solid var(--line);padding-left:14px}
+b{display:block;font-size:1.5rem;overflow-wrap:anywhere;color:var(--accent)}
+#profit[data-loss=true],#error{color:var(--aos-danger,#ba4537)}
+#profit[data-loss=false]{color:var(--aos-success,#138066)}
+.line{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:14px 0 6px}
+.track{background:color-mix(in srgb,var(--line) 42%,transparent);height:14px;border-radius:5px;overflow:hidden}
+.track i{display:block;height:100%;background:var(--accent)}
+#expenses{background:#d99638}
+footer{margin:12px 0;opacity:.8}
+nav{margin-top:14px}
+nav span{margin-right:auto}
+@media(max-width:700px){.fields{grid-template-columns:repeat(2,1fr)}.fields label:last-child{grid-column:1/-1}}
+@media(max-width:520px){main{padding:10px}h1{width:100%}.metrics{grid-template-columns:1fr;gap:8px}.metrics div{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}.metrics div+div{border:0;padding:0}b{font-size:1.15rem}}
+</style></head>
+<body><main>
+<header><h1 data-t="0"></h1><button id="reset" data-t="1"></button><button id="copy" data-t="2"></button></header>
+<section class="fields">
+<label><span data-t="3"></span><input id="fixed" inputmode="decimal" value="30000"></label>
+<label><span data-t="4"></span><input id="price" inputmode="decimal" value="250"></label>
+<label><span data-t="5"></span><input id="variable" inputmode="decimal" value="150"></label>
+<label><span data-t="6"></span><input id="units" inputmode="numeric" value="420"></label>
+<label><span data-t="7"></span><input id="target" inputmode="decimal" value="20000"></label>
+</section>
+<p id="error" role="alert" hidden data-t="16"></p>
+<section id="result" aria-live="polite">
+<div class="metrics">
+<div><small data-t="8"></small><b id="threshold"></b></div>
+<div><small data-t="9"></small><b id="goal"></b></div>
+<div><small data-t="10"></small><b id="profit"></b></div>
+</div>
+<div class="line"><span data-t="11"></span><strong id="revenue"></strong></div>
+<div class="track"><i id="sales"></i></div>
+<div class="line"><span data-t="12"></span><strong id="cost"></strong></div>
+<div class="track"><i id="expenses"></i></div>
+<div class="line"><span data-t="13"></span><strong id="margin"></strong></div>
+<nav><span data-t="17"></span><button id="atBreak" data-t="8"></button><button id="atTarget" data-t="9"></button></nav>
+</section>
+<footer data-t="14"></footer>
+</main></body></html>

@@ -2,6 +2,8 @@
 import AppKit
 import Foundation
 import Metal
+import QuartzCore
+import SwiftUI
 import WebKit
 
 @MainActor
@@ -22,13 +24,24 @@ final class NativeDesktopSmoke {
         let error: String?
     }
 
+    // 測試必須使用獨立帳號目錄和虛擬控制器，即使環境變數遺漏也不連到實際裝置。
+    nonisolated static var matterTestHome: URL? {
+        guard let path = ProcessInfo.processInfo.environment["AGENTICOS_SMOKE_MATTER_HOME"] else { return nil }
+        let url = URL(filePath: path, directoryHint: .isDirectory).resolvingSymlinksInPath()
+        let temporary = URL(filePath: "/tmp", directoryHint: .isDirectory).resolvingSymlinksInPath()
+        guard url.deletingLastPathComponent().path == temporary.path,
+              url.lastPathComponent.hasPrefix("aos-matter-"),
+              FileManager.default.fileExists(atPath: url.appending(path: "fixture").path) else { return nil }
+        return url
+    }
+
     init?() {
         let environment = ProcessInfo.processInfo.environment
         guard let folder = environment["AGENTICOS_NATIVE_SMOKE_ROOT"],
               let phase = environment["AGENTICOS_NATIVE_SMOKE_PHASE"],
               ["write-a", "write-b", "read-a", "read-b", "return-a", "apple-services-a",
-               "desktop-folder-a", "daily-workspace-a", "assistant-workspace-a", "theme-components-a", "theme-widgets-restore-a", "themes-a", "theme-restore-a", "theme-effects-a", "wallpaper-video-a",
-               "wallpaper-themes-a", "theme-workbench-a", "window-locker-a"].contains(phase) else { return nil }
+               "desktop-folder-a", "daily-workspace-a", "assistant-workspace-a", "theme-components-a", "theme-widgets-restore-a", "themes-a", "theme-restore-a", "theme-effects-a", "wallpaper-video-a", "wallpaper-glass-a",
+               "wallpaper-themes-a", "theme-workbench-a", "window-locker-a", "display-monitor-a","web-visibility-a","conversation-usage-a", "daybook-a","matter-a","habits-a","lending-a","inventory-a","tasks-batch-a","contacts-merge-a","expense-claim-a","sales-quote-a","team-plan-a","shift-plan-a","purchase-plan-a","subscriptions-a","env-compare-a","junit-report-a","har-report-a","sheet-special-a","coverage-report-a","schema-migration-a","window-swap-a","process-views-a","web-idle-a","web-rectangles-a","calendar-import-a","flow-retry-a","flow-conditions-a"].contains(phase) else { return nil }
         root = URL(filePath: folder, directoryHint: .isDirectory)
         self.phase = phase
     }
@@ -40,12 +53,13 @@ final class NativeDesktopSmoke {
             await state.install()
             await state.install()
         }
-        if ["theme-components-a","assistant-workspace-a","daily-workspace-a"].contains(phase), state.environments.isEmpty {
+        let standalone = ["theme-components-a","assistant-workspace-a","daily-workspace-a","display-monitor-a","web-visibility-a","conversation-usage-a","daybook-a","matter-a","habits-a","lending-a","inventory-a","tasks-batch-a","contacts-merge-a","expense-claim-a","sales-quote-a","team-plan-a","shift-plan-a","purchase-plan-a","subscriptions-a","env-compare-a","junit-report-a","har-report-a","sheet-special-a","coverage-report-a","schema-migration-a","window-swap-a","process-views-a","web-idle-a","web-rectangles-a","calendar-import-a","flow-retry-a","flow-conditions-a"].contains(phase)
+        if standalone, state.environments.isEmpty {
             await state.install()
         }
         let index = phase.hasSuffix("-a") ? 0 : 1
-        let expectedEnvironments = ["desktop-folder-a", "daily-workspace-a", "assistant-workspace-a", "theme-components-a", "theme-widgets-restore-a", "themes-a", "theme-restore-a", "theme-effects-a",
-                                    "wallpaper-video-a", "wallpaper-themes-a", "theme-workbench-a",
+        let expectedEnvironments = standalone || ["desktop-folder-a", "theme-widgets-restore-a", "themes-a", "theme-restore-a", "theme-effects-a",
+                                    "wallpaper-video-a", "wallpaper-glass-a", "wallpaper-themes-a", "theme-workbench-a",
                                     "window-locker-a"].contains(phase) ? 1 : 2
         guard state.environments.count == expectedEnvironments, state.environments.allSatisfy(\.canStart) else {
             writeReport(state, error: state.notice ?? "預期安裝兩套獨立的 AgenticOS。")
@@ -55,11 +69,15 @@ final class NativeDesktopSmoke {
             writeReport(state, error: "這項 smoke 測試需使用正式 ARM64 Linux 發行套件。")
             return
         }
-        if ["theme-components-a","assistant-workspace-a","daily-workspace-a"].contains(phase) {
+        if standalone {
             let marker = state.environments[index].installation.guestRoot.appending(path: "etc/agenticos/wifi-onboarded")
             try? Data().write(to: marker)
         }
-        await state.start(state.environments[index], displayMode: displayMode, tracksWindow: tracksWindow)
+        // 主控台最小寬度為 590，窄螢幕自動解析度不一定容得下兩個等寬視窗。
+        let fixedPair = phase == "window-swap-a" || phase == "process-views-a"
+        await state.start(state.environments[index],
+                          displayMode: fixedPair ? DesktopDisplayMode(width: 1280, height: 720) : displayMode,
+                          tracksWindow: !fixedPair && tracksWindow)
         if !state.started { writeReport(state, error: state.notice ?? "所選環境無法啟動。") }
     }
 
@@ -74,22 +92,272 @@ final class NativeDesktopSmoke {
         let writing = phase.hasPrefix("write-")
         let expected = writing ? "OK" : label
         var failure: String?
+        var stage = "建立桌面視窗"
         do {
             try await wait { canvas.window != nil && canvas.panelRect.width > 0 }
             guard let window = canvas.window else { throw SmokeError.noWindow }
             // 從命令列啟動測試副本時，先讓測試視窗真正可見，才能驗證 Metal 與輸入。
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
-            try await wait { state.ready && window.occlusionState.contains(.visible) }
+            stage = "等候桌面啟動"
+            try await wait { state.ready }
+            stage = "等候視窗顯示"
+            let daily = ["daily-workspace-a", "daybook-a","matter-a","habits-a","lending-a","inventory-a","tasks-batch-a","contacts-merge-a", "expense-claim-a","sales-quote-a","team-plan-a","shift-plan-a","purchase-plan-a","subscriptions-a", "env-compare-a","junit-report-a","har-report-a","sheet-special-a","coverage-report-a","schema-migration-a", "web-idle-a", "web-rectangles-a", "calendar-import-a", "flow-retry-a","flow-conditions-a"].contains(phase)
+            let animatedWallpaper = phase == "wallpaper-video-a" || phase == "wallpaper-glass-a"
+            if daily || animatedWallpaper || phase == "process-views-a" || phase == "window-swap-a" || phase == "web-visibility-a" || phase == "assistant-workspace-a" || phase == "conversation-usage-a" {
+                // 這些測試直接讀取客體畫格或 WebKit 快照。測試視窗被遮住時仍需更新客體。
+                try await wait { window.isVisible && !window.isMiniaturized }
+                state.linuxDesktop?.setDisplayVisible(true)
+            } else {
+                try await wait { window.occlusionState.contains(.visible) }
+            }
+            stage = "操作桌面"
             try await Task.sleep(for: .milliseconds(300))
+            if phase == "process-views-a" {
+                stage = "檢查活動監視器的程序欄位切換"
+                try await verifyProcessViews(state: state, window: window, canvas: canvas)
+                writeReport(state, error: nil)
+                return
+            }
+            if phase == "window-swap-a" {
+                stage = "檢查日曆與主控台的視窗交換、多步復原和重做"
+                try await verifyWindowSwap(state: state, window: window, canvas: canvas)
+                writeReport(state, error: nil)
+                return
+            }
+            if phase == "conversation-usage-a" {
+                stage = "檢查桌面最近回覆與對話累計"
+                guard let desktop = state.linuxDesktop, let usage = state.conversation?.usage,
+                      usage.replies > 1, usage.latest != nil else { throw SmokeError.event }
+                if ProcessInfo.processInfo.environment["AGENTICOS_REVIEW_REOPEN"] == "1" {
+                    stage = "核對意外中斷後的派送紀錄"
+                    guard let conversation = state.conversation, !conversation.sending,
+                          conversation.showToolReview, usage.attempt == nil, usage.reviews.saved,
+                          usage.reviews.records.map({ $0.attempt.status }) == [.interrupted, .failed, .cancelled]
+                    else { throw SmokeError.event }
+                    func captureReviews(_ name: String, pending: Bool = false) throws {
+                        let log = conversation.usage.reviews
+                        let list = DesktopReviewList(log: log, pendingOnly: pending) { _ in }
+                            .environment(\.locale, Locale(identifier: "zh-Hant")).frame(width: pending ? 340 : 520)
+                            .foregroundStyle(.black).background(Color.white)
+                        let renderer = ImageRenderer(content: list)
+                        renderer.scale = 2
+                        guard let image = renderer.cgImage,
+                              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+                        else { throw SmokeError.noWindow }
+                        try png.write(to: root.appending(path: name + ".png"), options: .atomic)
+                    }
+                    try captureReviews("review-history")
+                    try await wait { FileManager.default.fileExists(atPath: root.appending(path: "mark-reviewed").path) }
+                    stage = "核對使用者標記、篩選及只清除已核對項目"
+                    try conversation.editReviews(.setReviewed(index: 0, value: true), matching: usage.reviews.records)
+                    guard !conversation.showToolReview, conversation.usage.reviews.pendingCount == 2,
+                          conversation.usage.reviews.records.first?.attempt.unconfirmedWrites == 1
+                    else { throw SmokeError.event }
+                    try captureReviews("review-pending", pending: true)
+                    try captureReviews("review-marked")
+                    try await wait { FileManager.default.fileExists(atPath: root.appending(path: "remove-reviewed").path) }
+                    try conversation.editReviews(.removeReviewed, matching: conversation.usage.reviews.records)
+                    guard conversation.usage.reviews.records == Array(usage.reviews.records.dropFirst()) else {
+                        throw SmokeError.event
+                    }
+                    try Data().write(to: root.appending(path: "removed-reviewed"))
+                    try await wait { FileManager.default.fileExists(atPath: root.appending(path: "clear-reviews").path) }
+                    try conversation.clearReviews(matching: conversation.usage.reviews.records)
+                    guard !conversation.showToolReview, conversation.usage.reviews.records.isEmpty else { throw SmokeError.event }
+                    try Data().write(to: root.appending(path: "cleared"))
+                    try await wait { FileManager.default.fileExists(atPath: root.appending(path: "verified").path) }
+                    writeReport(state, error: nil)
+                    return
+                }
+                func press(_ code: Int, _ down: Int) throws {
+                    guard desktop.send(["key", code, down]) else { throw SmokeError.event }
+                }
+                func capture(_ name: String) async throws -> Data {
+                    try await Task.sleep(for: .milliseconds(750))
+                    guard let bytes = screenshot(state)?.representation(using: .png, properties: [:]) else {
+                        throw SmokeError.noWindow
+                    }
+                    try bytes.write(to: root.appending(path: name + ".png"), options: .atomic)
+                    return bytes
+                }
+                state.post(71, "zh-TW")
+                try await Task.sleep(for: .seconds(1))
+                try press(56, 1)
+                try press(57, 1)
+                try press(57, 0)
+                try press(56, 0)
+                try await Task.sleep(for: .milliseconds(500))
+                // V 封包在快速啟動期間送到背景草稿，這裡要直接輸入搜尋欄。
+                for code in [22,31,30,34,18,28] { // usage、Enter
+                    try press(code, 1)
+                    try press(code, 0)
+                }
+                try await Task.sleep(for: .milliseconds(700))
+                let latest = try await capture("usage-latest")
+                try press(106, 1)
+                try press(106, 0)
+                let total = try await capture("usage-total")
+                guard total != latest else { throw SmokeError.event }
+                if let raw = ProcessInfo.processInfo.environment["AGENTICOS_TOOL_TEST_PORT"], let port = UInt16(raw),
+                   let conversation = state.conversation {
+                    stage = "驗證同批工具、重用與結束清除"
+                    try press(1, 1)
+                    try press(1, 0)
+                    state.post(64, "simple")
+                    state.post(80, "1")
+                    var pending: [(String, String)] = []
+                    var bridge: GuestAgentTools!
+                    // 使用獨立的測試偏好與模擬桌面，寫入僅做為排程分界。
+                    let suite = "agenticos.test.batch." + UUID().uuidString
+                    guard let defaults = UserDefaults(suiteName: suite) else { throw SmokeError.event }
+                    defer { defaults.removePersistentDomain(forName: suite) }
+                    defaults.set(true, forKey: GuestAgentTools.workspacePermission)
+                    bridge = GuestAgentTools(display: AppleDisplayTools(defaults: defaults)) { request in
+                        let fields = request.components(separatedBy: "\t")
+                        let name = fields[1] == "workspace" ? fields[2] : fields[1]
+                        if name == "list-v2" {
+                            bridge.receive(fields[0] + "\t" + #"{"tools":[{"type":"function","name":"desktop_workspaces"},{"type":"function","name":"desktop_open_background"},{"type":"function","name":"desktop_open_group"}]}"#)
+                        } else if name == "list" {
+                            bridge.receive(fields[0] + "\t" + #"{"tools":[{"type":"function","name":"text_stats"},{"type":"function","name":"calculate"}]}"#)
+                        } else {
+                            pending.append((fields[0], name))
+                        }
+                        return true
+                    }
+                    defer { bridge.close(); bridge = nil }
+                    let settings = ProviderSettings(baseURL: "http://127.0.0.1:\(port)/v1", model: "test", apiKey: "")
+                    let send = Task { [bridge] in
+                        await conversation.send("測試工具", settings: settings, guest: bridge,
+                                                onActivity: { state.showToolActivity($0) })
+                    }
+                    defer { send.cancel() }
+                    try await wait { pending.contains { $0.1 == "calculate" } }
+                    // 擷取的是客體共用緩衝區。主機若已被遮住，仍需等待新畫格發布。
+                    let initial = desktop.frameSample().published
+                    try await wait { desktop.frameSample().published > initial }
+                    _ = try await capture("activity")
+                    try await wait { FileManager.default.fileExists(atPath: root.appending(path: "release").path) }
+                    for (index, name) in ["calculate", "text_stats", "desktop_open_background"].enumerated() {
+                        try await wait { pending.contains { $0.1 == name } }
+                        guard let position = pending.firstIndex(where: { $0.1 == name }),
+                              index == 2 || !pending.contains(where: { $0.1 == "desktop_open_background" }) else {
+                            throw SmokeError.event
+                        }
+                        let (id, _) = pending.remove(at: position)
+                        bridge.receive(id + "\t" + (name == "calculate" ? #"{"error":"私密測試錯誤"}"# : "42"))
+                        if index == 0 {
+                            try await wait { conversation.usage.batch?.completed == 1 && !pending.isEmpty }
+                            _ = try await capture("activity-partial")
+                            try await wait { FileManager.default.fileExists(atPath: root.appending(path: "finish").path) }
+                        }
+                    }
+                    guard await send.value, conversation.usage.runningTools == 0,
+                          conversation.usage.batch == nil, pending.isEmpty else { throw SmokeError.event }
+                    stage = "檢查已提交回覆的逐輪用量、篩選與展開明細"
+                    func turns(_ filter: ConversationTurns.Filter) -> ConversationTurns.Page? {
+                        conversation.turnPage(filter: filter, cursor: nil, limit: 8)
+                    }
+                    guard let page = turns(.all), page.items.map(\.id) == [4, 3, 2, 1],
+                          turns(.failed)?.items.map(\.id) == [4], turns(.reused)?.items.map(\.id) == [4],
+                          turns(.tools)?.items.map(\.id) == [4, 3], turns(.incomplete)?.items.map(\.id) == [4, 1],
+                          page.items[0].toolCalls == 4, page.items[1].tools.untracked == 1,
+                          page.items[1].usage?.input.detailBase == 100, page.items[3].usage == nil
+                    else { throw SmokeError.event }
+                    for width in [360, 660] {
+                        let list = DesktopTurnList(page: page, expanded: .constant(width == 360 ? 4 : 3))
+                            .environment(\.locale, Locale(identifier: "zh-Hant")).frame(width: CGFloat(width))
+                            .foregroundStyle(.black).background(Color.white)
+                        let renderer = ImageRenderer(content: list)
+                        renderer.scale = 2
+                        guard let image = renderer.cgImage,
+                              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+                        else { throw SmokeError.noWindow }
+                        try png.write(to: root.appending(path: "turns-\(width).png"), options: .atomic)
+                    }
+                    state.post(80, "0")
+                    _ = try await capture("activity-done")
+                    try await wait { FileManager.default.fileExists(atPath: root.appending(path: "review").path) }
+                    stage = "核對中止回覆後的工具摘要"
+                    let saved = conversation.entries
+                    func saveReview(_ name: String, _ expected: ToolAttempt.Status) throws {
+                        guard let summary = conversation.usage.attempt, summary.status == expected,
+                              conversation.showToolReview, conversation.entries == saved, !conversation.sending,
+                              conversation.usage.batch == nil, conversation.usage.runningTools == 0,
+                              conversation.pendingPrompt == nil, conversation.pendingReply.isEmpty,
+                              pending.isEmpty else { throw SmokeError.event }
+                        for width in [360, 720] {
+                            let panel = DesktopToolReview(attempt: summary) {}
+                                .environment(\.locale, Locale(identifier: "zh-Hant")).frame(width: CGFloat(width))
+                                .foregroundStyle(.black).background(Color.white)
+                            let renderer = ImageRenderer(content: panel)
+                            renderer.scale = 2
+                            guard let image = renderer.cgImage,
+                                  let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+                            else { throw SmokeError.noWindow }
+                            try png.write(to: root.appending(path: "\(name)-\(width).png"), options: .atomic)
+                        }
+                    }
+                    func startReview(_ model: String) -> Task<Bool, Never> {
+                        let route = ProviderSettings(baseURL: settings.baseURL, model: model, apiKey: "")
+                        return Task { [bridge] in await conversation.send("私密測試", settings: route, guest: bridge) }
+                    }
+                    let interrupted = startReview("cancel")
+                    defer { interrupted.cancel() }
+                    try await wait { pending.first?.1 == "text_stats" }
+                    bridge.receive(pending.removeFirst().0 + "\t" + #"{"error":"私密錯誤"}"#)
+                    try await wait { pending.first?.1 == "desktop_open_background" }
+                    let late = pending.removeFirst()
+                    interrupted.cancel()
+                    guard await !interrupted.value, conversation.error == nil else { throw SmokeError.event }
+                    bridge.receive(late.0 + "\t42")
+                    try saveReview("cancelled", .cancelled)
+                    try await wait { FileManager.default.fileExists(atPath: root.appending(path: "next-review").path) }
+                    let failed = startReview("failure")
+                    defer { failed.cancel() }
+                    try await wait { pending.first?.1 == "desktop_open_background" }
+                    guard !conversation.showToolReview else { throw SmokeError.event }
+                    do {
+                        try conversation.editReviews(.setReviewed(index: 0, value: true), matching: conversation.usage.reviews.records)
+                        throw SmokeError.event
+                    } catch let error as CocoaError where error.code == .fileWriteNoPermission {}
+                    bridge.receive(pending.removeFirst().0 + "\t42")
+                    try await wait { pending.first?.1 == "calculate" }
+                    bridge.receive(pending.removeFirst().0 + "\t42")
+                    guard await !failed.value, conversation.error != nil else { throw SmokeError.event }
+                    try saveReview("failed", .failed)
+                    try await wait { FileManager.default.fileExists(atPath: root.appending(path: "finish-review").path) }
+                    if ProcessInfo.processInfo.environment["AGENTICOS_REVIEW_STOP"] == "1" {
+                        // 只在隔離測試副本以模擬通道重現派送後遭外部終止。
+                        let active = startReview("cancel")
+                        defer { active.cancel() }
+                        try await wait { pending.first?.1 == "text_stats" }
+                        bridge.receive(pending.removeFirst().0 + "\t42")
+                        try await wait { pending.first?.1 == "desktop_open_background" }
+                        try Data().write(to: root.appending(path: "in-flight"))
+                        try await Task.sleep(for: .seconds(12))
+                        throw SmokeError.event
+                    }
+
+                }
+                try await Task.sleep(for: .seconds(3))
+                writeReport(state, error: nil)
+                return
+            }
+            if phase == "display-monitor-a" || phase == "web-visibility-a" {
+                stage = phase == "web-visibility-a" ? "核對客體視窗可見通知" : "核對桌面效能浮窗與本機查詢"
+                try await verifyDisplayMonitor(state: state, window: window)
+                writeReport(state, error: nil)
+                return
+            }
             let logical = state.linuxDesktop?.displayMode.logicalSize ?? canvas.panelSize
             // 關閉首次啟動的網路視窗，再由 Linux F9 鍵開啟原生主控台。
-            if !phase.hasPrefix("theme") && phase != "wallpaper-themes-a" && phase != "assistant-workspace-a" && phase != "daily-workspace-a" {
+            if !phase.hasPrefix("theme") && phase != "wallpaper-themes-a" && phase != "assistant-workspace-a" && !daily {
                 try click(logical.width - 30, 53, canvas: canvas, window: window)
             }
             try await Task.sleep(for: .milliseconds(150))
-            if phase == "daily-workspace-a" {
-                try await verifyDailyWorkspace(state: state)
+            if daily {
+                try await verifyDailyWorkspace(canvas: canvas, state: state, window: window)
                 writeReport(state, error: nil)
                 return
             }
@@ -118,7 +386,7 @@ final class NativeDesktopSmoke {
                 writeReport(state, error: nil)
                 return
             }
-            if phase == "wallpaper-video-a" {
+            if animatedWallpaper {
                 try await verifyAnimatedWallpaper(window: window, state: state)
                 writeReport(state, error: nil)
                 return
@@ -167,6 +435,7 @@ final class NativeDesktopSmoke {
                 writeReport(state, error: nil)
                 return
             }
+            stage = "開啟主控台並執行指令"
             try key("", code: 101, window: window)
             try await Task.sleep(for: .milliseconds(220))
             let command = writing ? "write /resume.txt \(label)" : "cat /resume.txt"
@@ -180,6 +449,7 @@ final class NativeDesktopSmoke {
             try await wait { state.consoleOutput != nil }
             guard state.consoleOutput == expected else { throw SmokeError.consoleOutput }
             if phase == "return-a" {
+                stage = "返回啟動選單"
                 try click(24, 13, canvas: canvas, window: window)
                 try await Task.sleep(for: .milliseconds(150))
                 try key("", code: 119, window: window) // End 選取最後的電源項目。
@@ -193,14 +463,290 @@ final class NativeDesktopSmoke {
                 return
             }
             try await Task.sleep(for: .milliseconds(160))
-            if let bitmap = canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds) {
-                canvas.cacheDisplay(in: canvas.bounds, to: bitmap)
-                try bitmap.representation(using: .png, properties: [:])?.write(to: root.appending(path: "\(phase).png"))
-            }
+            // 畫布由 Metal 呈現，AppKit 的視圖快取不包含獨立圖層。
+            guard let png = screenshot(state)?.representation(using: .png, properties: [:])
+            else { throw SmokeError.noWindow }
+            try png.write(to: root.appending(path: "\(phase).png"))
         } catch {
-            failure = error.localizedDescription
+            failure = "\(stage)時發生錯誤，\(error.localizedDescription)"
+            try? screenshot(state)?.representation(using: .png, properties: [:])?
+                .write(to: root.appending(path: "\(phase)-failure.png"))
         }
         writeReport(state, error: failure)
+    }
+
+    private func verifyIdleWebViews(state: DesktopWorkspaceState, desktop: LinuxDesktopProcess) async throws {
+        func sample(_ name: String, buffers: Int) async throws {
+            try await wait { desktop.frameSample().webview_buffers == buffers }
+            try JSONEncoder().encode(desktop.frameSample())
+                .write(to: root.appending(path: "web-" + name + ".json"), options: .atomic)
+        }
+        try await sample("active", buffers: 4)
+        try await Task.sleep(for: .seconds(2))
+        try await sample("idle", buffers: 3)
+        guard let frame = screenshot(state), let png = frame.representation(using: .png, properties: [:])
+        else { throw SmokeError.noWindow }
+        try png.write(to: root.appending(path: "web-idle.png"))
+        desktop.setDisplayVisible(false)
+        defer { desktop.setDisplayVisible(true) }
+        try await sample("hidden", buffers: 0)
+        desktop.setDisplayVisible(true)
+        try await Task.sleep(for: .seconds(2))
+        try await sample("restored", buffers: 3)
+    }
+
+    private func verifyProcessViews(state: DesktopWorkspaceState, window: NSWindow, canvas: DesktopCanvas) async throws {
+        guard window.makeFirstResponder(canvas) else { throw SmokeError.event }
+        try key("", code: 53, modifiers: [.control, .shift], window: window)
+        try await Task.sleep(for: .milliseconds(800))
+        try key("", code: 126, modifiers: [.control, .command], window: window)
+        try await Task.sleep(for: .seconds(2))
+        var strips: [Data] = []
+        for name in ["resources", "time", "faults", "restored"] {
+            if !strips.isEmpty {
+                try key("", code: 97, modifiers: .shift, window: window)
+                try await Task.sleep(for: .milliseconds(550))
+            }
+            guard let frame = screenshot(state),
+                  let png = frame.representation(using: .png, properties: [:]) else { throw SmokeError.noWindow }
+            try png.write(to: root.appending(path: "process-" + name + ".png"))
+            // 比較表頭，排除每輪變動的 CPU 和時間讀值。
+            guard let header = frame.cgImage?.cropping(to: CGRect(x: 280, y: 107, width: 930, height: 45)),
+                  let data = NSBitmapImageRep(cgImage: header).representation(using: .png, properties: [:])
+            else { throw SmokeError.event }
+            strips.append(data)
+        }
+        guard Set(strips.prefix(3)).count == 3, strips.first == strips.last else { throw SmokeError.event }
+    }
+
+    private func verifyWindowSwap(state: DesktopWorkspaceState, window: NSWindow, canvas: DesktopCanvas) async throws {
+        guard let desktop = state.linuxDesktop else { throw SmokeError.noWindow }
+        func capture(_ name: String) async throws -> NSBitmapImageRep {
+            try await Task.sleep(for: .milliseconds(600))
+            guard let frame = screenshot(state),
+                  let png = frame.representation(using: .png, properties: [:]) else { throw SmokeError.noWindow }
+            try png.write(to: root.appending(path: "swap-" + name + ".png"))
+            return frame
+        }
+        guard window.makeFirstResponder(canvas) else { throw SmokeError.event }
+        let idle = desktop.frameSample().webview_buffers ?? 0
+        guard desktop.send(["app-library", 76, "office.calendar", "zh-TW"]) else { throw SmokeError.event }
+        try await wait { (desktop.frameSample().webview_buffers ?? 0) >= idle + 2 }
+        try key("", code: 124, modifiers: [.control, .command], window: window)
+        try await Task.sleep(for: .milliseconds(300))
+        try key("", code: 101, window: window)
+        try await Task.sleep(for: .milliseconds(300))
+        try key("", code: 123, modifiers: [.control, .command], window: window)
+        let before = try await capture("before")
+        try key("x", code: 7, modifiers: [.control, .command], window: window)
+        _ = try await capture("picker")
+        try key("", code: 36, window: window)
+        let after = try await capture("after")
+        try key("", code: 126, modifiers: [.control, .command], window: window)
+        let maximized = try await capture("maximized")
+        try key("z", code: 6, modifiers: [.control, .command], window: window)
+        let tiled = try await capture("tiled")
+        try key("z", code: 6, modifiers: [.control, .command], window: window)
+        let restored = try await capture("undo")
+        try key("y", code: 16, modifiers: [.control, .command], window: window)
+        let redone = try await capture("redo")
+        try key("z", code: 6, modifiers: [.control, .command, .shift], window: window)
+        let again = try await capture("redo-maximized")
+        // 比對左右兩側內部的顏色，略過標題、陰影、分隔線及游標。
+        func sample(_ image: NSBitmapImageRep, _ side: Int) throws -> [CGFloat] {
+            var values = [CGFloat]()
+            for y in 3...7 {
+                for x in 2...7 {
+                    guard let c = image.colorAt(x: (side * 10 + x) * image.pixelsWide / 20,
+                                                y: y * image.pixelsHigh / 10)?.usingColorSpace(.deviceRGB)
+                    else { throw SmokeError.event }
+                    values += [c.redComponent, c.greenComponent, c.blueComponent]
+                }
+            }
+            return values
+        }
+        for side in 0...1 {
+            let old = try sample(before, side)
+            let same = try sample(after, side)
+            let other = try sample(after, 1 - side)
+            let distance = { (a: [CGFloat]) in zip(old, a).reduce(CGFloat.zero) { $0 + abs($1.0 - $1.1) } }
+            let undo = try sample(restored, side)
+            guard distance(other) < distance(same), distance(undo) < distance(same) else { throw SmokeError.event }
+            let mismatch = { (a: [CGFloat], b: [CGFloat]) in zip(a, b).reduce(CGFloat.zero) { $0 + abs($1.0 - $1.1) } }
+            let full = try sample(maximized, side)
+            guard try mismatch(same, sample(tiled, side)) < distance(same) / 4,
+                  try mismatch(same, sample(redone, side)) < distance(same) / 4,
+                  try mismatch(full, sample(again, side)) < distance(same) / 4,
+                  side != 0 || mismatch(full, same) > distance(same) / 2 else { throw SmokeError.event }
+        }
+    }
+
+    private func verifyDisplayMonitor(state: DesktopWorkspaceState, window: NSWindow) async throws {
+        guard let desktop = state.linuxDesktop else { throw SmokeError.noWindow }
+        let counter = desktop.frameCounter
+        let guestOnly = phase == "web-visibility-a"
+        func advanced(_ current: DesktopFrameSample, since last: DesktopFrameSample) -> Bool {
+            guestOnly ? current.published > last.published : current.presented > last.presented
+        }
+        try await wait {
+            let sample = desktop.frameSample()
+            return (guestOnly ? sample.published : sample.presented) > 0
+        }
+        // 小桌面即使最大化也達不到 GPU 比對門檻，改用快照緩衝區驗證釋放與重新配置。
+        let mode = desktop.displayMode
+        let expectsGPU = mode.width * mode.height >= WebSnapshotUsage.minimumMetalPixels
+        func snapshotsReady(_ sample: DesktopFrameSample, after count: UInt64) -> Bool {
+            (sample.webview_buffers ?? 0) >= 2 && (!expectsGPU || (sample.webview_metal_frames ?? 0) > count)
+        }
+        func verifyGuestWindows() async throws {
+            // 客體顯示與遮蔽依據 WebView 通知，不依賴主機螢幕是否正在上屏。
+            try key("d", code: 2, modifiers: [.control, .command], window: window)
+            try await wait { counter.displayVisible && desktop.frameSample().webview_buffers == 0 }
+            let hidden = desktop.frameSample()
+            try JSONEncoder().encode(hidden).write(to: root.appending(path: "guest-hidden.json"), options: .atomic)
+            try key("d", code: 2, modifiers: [.control, .command], window: window)
+            try await wait { snapshotsReady(desktop.frameSample(), after: hidden.webview_metal_frames ?? 0) }
+            let restored = desktop.frameSample()
+            try JSONEncoder().encode(restored)
+                .write(to: root.appending(path: "guest-restored.json"), options: .atomic)
+            // 靠左排列會預留 Dock 空間，讓日曆內容完整落在最大化天氣視窗的不透明範圍內。
+            try key("", code: 123, modifiers: [.control, .command], window: window)
+            try await wait { advanced(desktop.frameSample(), since: restored) }
+            guard desktop.send(["app-library", 76, "utilities.weather", "zh-TW"]) else { throw SmokeError.event }
+            try await wait { desktop.frameSample().webview_buffers == 4 }
+            let both = desktop.frameSample()
+            try JSONEncoder().encode(both).write(to: root.appending(path: "guest-both.json"), options: .atomic)
+            try key("", code: 126, modifiers: [.control, .command], window: window)
+            try await wait {
+                let current = desktop.frameSample()
+                return current.webview_buffers == 2 && snapshotsReady(current, after: both.webview_metal_frames ?? 0)
+            }
+            try JSONEncoder().encode(desktop.frameSample())
+                .write(to: root.appending(path: "guest-covered.json"), options: .atomic)
+            try key("", code: 125, modifiers: [.control, .command], window: window)
+            try await wait { desktop.frameSample().webview_buffers == 4 }
+            try JSONEncoder().encode(desktop.frameSample())
+                .write(to: root.appending(path: "guest-uncovered.json"), options: .atomic)
+        }
+        let idleBuffers = desktop.frameSample().webview_buffers ?? 0
+        guard desktop.send(["app-library", 76, "office.calendar", "zh-TW"]) else { throw SmokeError.event }
+        try await wait { (desktop.frameSample().webview_buffers ?? 0) >= idleBuffers + 2 }
+        let initial = desktop.frameSample()
+        try key("", code: 126, modifiers: [.control, .command], window: window)
+        try await wait {
+            let current = desktop.frameSample()
+            return advanced(current, since: initial) && snapshotsReady(current, after: 0)
+        }
+        if guestOnly {
+            try await verifyGuestWindows()
+            try await verifyHiddenLayout(video: desktop.video)
+            return
+        }
+        // 由外部腳本在浮窗關閉時呼叫 CLI 及同一條 MCP 連線。
+        try JSONEncoder().encode(desktop.frameSample())
+            .write(to: root.appending(path: "display-active.json"), options: .atomic)
+        try await wait { FileManager.default.fileExists(atPath: root.appending(path: "queried").path) }
+        guard !counter.visible, counter.points.isEmpty else { throw SmokeError.event }
+        // 短暫切走後恢復，等原本的縮減期限過去，確認取消的工作不會縮小可見畫面。
+        let active = desktop.frameSample()
+        guard let trims = active.drawable_trims else { throw SmokeError.event }
+        window.orderOut(nil)
+        try await wait { !counter.displayVisible }
+        try await Task.sleep(for: .milliseconds(100))
+        window.makeKeyAndOrderFront(nil)
+        try await wait { counter.displayVisible }
+        try await Task.sleep(for: .milliseconds(1050))
+        let quick = desktop.frameSample()
+        guard quick.drawable_trims == trims, quick.drawable_width == active.drawable_width,
+              quick.drawable_height == active.drawable_height else { throw SmokeError.event }
+        window.orderOut(nil)
+        try await wait {
+            let current = desktop.frameSample()
+            return !counter.displayVisible && current.webview_buffers == 0 && current.drawable_trims == trims + 1
+        }
+        let hidden = desktop.frameSample()
+        try JSONEncoder().encode(hidden)
+            .write(to: root.appending(path: "display-hidden.json"), options: .atomic)
+        try await wait { FileManager.default.fileExists(atPath: root.appending(path: "queried-hidden").path) }
+        let conversions = desktop.frameSample().webview_metal_frames ?? 0
+        window.makeKeyAndOrderFront(nil)
+        try await wait {
+            let current = desktop.frameSample()
+            return counter.displayVisible &&
+                current.drawable_width == active.drawable_width && current.drawable_height == active.drawable_height &&
+                snapshotsReady(current, after: conversions)
+        }
+        // 重畫同一序號不會增加上屏計數。改變日曆尺寸，確認新內容確實上屏後再還原。
+        let lastPresentation = desktop.frameSample().presented
+        try key("", code: 125, modifiers: [.control, .command], window: window)
+        try await wait { desktop.frameSample().presented > lastPresentation }
+        let resized = desktop.frameSample()
+        try key("", code: 126, modifiers: [.control, .command], window: window)
+        try await wait {
+            let current = desktop.frameSample()
+            return current.presented > resized.presented &&
+                snapshotsReady(current, after: resized.webview_metal_frames ?? 0)
+        }
+        try key("f", code: 3, modifiers: [.control, .option, .shift], window: window)
+        try await wait { counter.visible && !counter.points.isEmpty }
+        try await wait { counter.points.count >= 4 }
+        // 靜止時取樣可為零。觸發真實桌面重畫，讓浮窗與對話測試都能核對 GPU 時間。
+        let before = desktop.frameSample().presented
+        try key("", code: 125, modifiers: [.control, .command], window: window)
+        try await wait { desktop.frameSample().presented > before }
+        let changed = desktop.frameSample()
+        try key("", code: 126, modifiers: [.control, .command], window: window)
+        try await wait {
+            let current = desktop.frameSample()
+            return current.presented > changed.presented &&
+                snapshotsReady(current, after: changed.webview_metal_frames ?? 0)
+        }
+        try await wait {
+            guard let sample = counter.points.last?.sample else { return false }
+            return sample.presented > before && (sample.gpu_samples_1s ?? 0) > 0 &&
+                (!expectsGPU || (sample.webview_gpu_samples_1s ?? 0) > 0)
+        }
+        let result = await desktop.agentTools.call(AppleDisplayTools.read, arguments: "{}")
+        guard let result else { throw SmokeError.event }
+        try Data(result.utf8).write(to: root.appending(path: "display-chat.json"), options: .atomic)
+        let panel = DesktopFramePanel(points: counter.points)
+            .environment(\.locale, Locale(identifier: "zh-Hant")).padding().background(Color.white)
+        let renderer = ImageRenderer(content: panel)
+        renderer.scale = 2
+        guard let image = renderer.cgImage,
+              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw SmokeError.noWindow
+        }
+        try png.write(to: root.appending(path: "display-monitor.png"), options: .atomic)
+        try key("f", code: 3, modifiers: [.control, .option, .shift], window: window)
+        try await wait { !counter.visible && counter.points.isEmpty }
+        if ProcessInfo.processInfo.environment["AGENTICOS_CHECK_GUEST_VISIBILITY"] == "1" {
+            try await verifyGuestWindows()
+        }
+        try await verifyHiddenLayout(video: desktop.video)
+    }
+
+    private func verifyHiddenLayout(video: AppleMetalFrames) async throws {
+        // 隔離測試圖層，不改變使用者視窗大小，也不向客體佇列取畫格。
+        let layer = CAMetalLayer()
+        layer.device = video.device
+        let renderer = AppleDesktopPresenter(video: video, layer: layer, canPresent: { false }, firstFrame: { _ in })
+        func layout(_ width: Int) {
+            renderer.layout(in: CGRect(x: 0, y: 0, width: width, height: width * 9 / 16),
+                            scale: 1, fillsScreen: false)
+        }
+        layout(640)
+        renderer.resume()
+        guard renderer.drawableSize == CGSize(width: 640, height: 360) else { throw SmokeError.event }
+        layout(800)
+        renderer.suspend()
+        renderer.suspend()
+        try await wait { renderer.drawableTrims == 1 }
+        layout(960)
+        try await Task.sleep(for: .milliseconds(200))
+        guard renderer.drawableSize == CGSize(width: 1, height: 1) else { throw SmokeError.event }
+        renderer.resume()
+        guard renderer.drawableSize == CGSize(width: 960, height: 540) else { throw SmokeError.event }
     }
 
     private func verifyDesktopFolder(state: DesktopWorkspaceState) async throws {
@@ -239,20 +785,18 @@ final class NativeDesktopSmoke {
         try await wait { hasChanged(from: populated) }
     }
 
-    private func verifyDailyWorkspace(state: DesktopWorkspaceState) async throws {
+    private func verifyDailyWorkspace(canvas: DesktopCanvas, state: DesktopWorkspaceState, window: NSWindow) async throws {
         guard let guest = state.current?.installation.guestRoot else { throw SmokeError.noWindow }
         try await wait { state.linuxDesktop != nil && screenshot(state) != nil }
         state.post(71, "zh-TW")
-        func page(in view: NSView) -> WKWebView? {
-            if let web = view as? WKWebView, web.url?.scheme == "agentic-app" { return web }
-            for child in view.subviews { if let web = page(in: child) { return web } }
-            return nil
+        func pages(in view: NSView) -> [WKWebView] {
+            if let web = view as? WKWebView, web.url?.scheme == "agentic-app" { return [web] }
+            return view.subviews.flatMap { pages(in: $0) }
         }
-        func waitFor(_ expression: String, _ label: String) async throws -> WKWebView {
+        func waitFor(_ expression: String, _ label: String, excluding background: WKWebView? = nil) async throws -> WKWebView {
             var diagnostic = ""
             for _ in 0..<180 {
-                for window in NSApp.windows {
-                    guard let content = window.contentView, let web = page(in: content) else { continue }
+                for web in NSApp.windows.compactMap(\.contentView).flatMap({ pages(in: $0) }) where web !== background {
                     if (try? await web.evaluateJavaScript(expression)) as? Bool == true { return web }
                     diagnostic = (try? await web.evaluateJavaScript("JSON.stringify([innerWidth, document.documentElement.scrollWidth, document.querySelector('#metrics')?.getBoundingClientRect().top, document.querySelector('#days')?.getBoundingClientRect().bottom]) + document.body.innerText.slice(0, 240)")) as? String ?? ""
                 }
@@ -266,8 +810,878 @@ final class NativeDesktopSmoke {
                   let data = bitmap.representation(using: .png, properties: [:]) else { throw SmokeError.noWindow }
             try data.write(to: root.appending(path: name + ".png"))
         }
+        func verifyTableSave(_ web: WKWebView) async throws {
+            for (button, ext) in [("export","tsv"),("save","json")] {
+                _ = try await web.evaluateJavaScript("document.getElementById('\(button)').click()")
+                try await Task.sleep(for: .seconds(2))
+                if let image = screenshot(state) {
+                    try image.representation(using: .png, properties: [:])?.write(to: root.appending(path: "picker-\(ext).png"))
+                }
+                // 上面直接呼叫網頁按鈕，補上實際點擊桌面時 mouseDown 會取得的鍵盤焦點。
+                guard window.makeFirstResponder(canvas) else { throw SmokeError.event }
+                try key("\r", code: 36, window: window)
+                _ = try await waitFor("document.getElementById('status')?.textContent.includes('.\(ext)')",
+                                      "驗證表單另存 \(ext)")
+            }
+        }
         func launch(_ id: String) throws {
             guard state.linuxDesktop?.send(["app-library",76,id,"zh-TW"]) == true else { throw SmokeError.event }
+        }
+        if phase == "flow-retry-a" || phase == "flow-conditions-a" {
+            let id = "development.flow-studio"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let web = try await waitFor("!!document.querySelector('#retryRows')", "開啟流程工作台")
+            if phase == "flow-conditions-a" {
+                _ = try await web.evaluateJavaScript("""
+                    (()=>{const el=id=>document.getElementById(id);
+                    el('example').value='trace';el('load').click();el('check').click()})()
+                    """)
+                _ = try await waitFor("document.querySelector('#steps li:last-child small').textContent.includes('符合條件時')", "預檢條件步驟")
+                _ = try await web.evaluateJavaScript("document.getElementById('run').click()")
+                _ = try await waitFor("""
+                    (()=>{const out=JSON.parse(document.getElementById('json').textContent);
+                    return out['首筆單號']==='B' && out['未配對明細'].length===2 &&
+                        document.querySelectorAll('#batchTable tbody tr').length===2})()
+                    """, "追查首筆未配對明細")
+                try await capture(web, "flow-trace")
+                _ = try await web.evaluateJavaScript("""
+                    (()=>{const el=id=>document.getElementById(id);
+                    el('field1').value=el('field0').value;el('field1').dispatchEvent(new Event('input',{bubbles:true}));
+                    el('run').click()})()
+                    """)
+                _ = try await waitFor("""
+                    (()=>{const out=JSON.parse(document.getElementById('json').textContent);
+                    return out['待核對']===0 && out['未配對明細'].length===0 &&
+                        document.querySelector('#steps [data-state=skipped] small').textContent.includes('0 次呼叫') &&
+                        document.querySelector('#batchTable').hidden})()
+                    """, "核對相符時略過明細查詢")
+                try await capture(web, "flow-skipped")
+                return
+            }
+            _ = try await web.evaluateJavaScript("""
+                (()=>{const el=id=>document.getElementById(id);
+                el('example').value='quotes';el('load').click();el('continueRows').click();
+                const price=el('entry2-1');price.value='x';price.dispatchEvent(new Event('input',{bubbles:true}));
+                el('run').click()})()
+                """)
+            _ = try await waitFor("!!document.querySelector('tr[data-error=true] button')", "取得部分結果")
+            _ = try await web.evaluateJavaScript("""
+                (()=>{const el=id=>document.getElementById(id);
+                document.querySelector('tr[data-error=true] button').click();
+                const price=el('entry2-1');price.value='100';price.dispatchEvent(new Event('input',{bubbles:true}));
+                el('retryRows').click();el('check').click()})()
+                """)
+            _ = try await waitFor("document.querySelector('#resultNote').textContent.includes('最多呼叫 2 次')", "檢查單筆呼叫上限")
+            _ = try await web.evaluateJavaScript("document.getElementById('run').click()")
+            _ = try await waitFor("""
+                (()=>{const rows=JSON.parse(document.getElementById('json').textContent);
+                return rows.length===1 && rows[0].index===2 && rows[0].result['含稅金額']==='89.25'})()
+                """, "檢查原始索引及修正後的含稅金額")
+            try await capture(web, "flow-retry")
+            return
+        }
+        if phase == "calendar-import-a" {
+            let source = guest.appending(path: "home/agenticos/zz-calendar.ics")
+            try """
+                BEGIN:VCALENDAR
+                VERSION:2.0
+                BEGIN:VEVENT
+                UID:milestone-2028@smoke
+                SUMMARY:專案里程碑
+                DTSTART:20280229T010000Z
+                DTEND:20280229T020000Z
+                END:VEVENT
+                BEGIN:VEVENT
+                SUMMARY:文件校對
+                DTSTART;TZID=Asia/Tokyo:20280229T104500
+                DTEND;TZID=Asia/Tokyo:20280229T111500
+                END:VEVENT
+                BEGIN:VEVENT
+                SUMMARY:產品發表日
+                DTSTART;VALUE=DATE:20280301
+                END:VEVENT
+                BEGIN:VEVENT
+                SUMMARY:產品發表日
+                DTSTART;VALUE=DATE:20280301
+                END:VEVENT
+                END:VCALENDAR
+                """.write(to: source, atomically: true, encoding: .utf8)
+            defer { try? FileManager.default.removeItem(at: source) }
+            try launch("office.calendar")
+            let web = try await waitFor("document.querySelector('#import-open')?.hidden===false", "日曆匯入入口")
+            _ = try await web.evaluateJavaScript("""
+                (()=>{
+                    document.getElementById('import-open').click();
+                    document.getElementById('import-category').value='2';
+                    document.getElementById('import-zone').value='Asia/Taipei';
+                    document.getElementById('import-file').click();
+                })()
+                """)
+            guard let desktop = state.linuxDesktop else { throw SmokeError.noWindow }
+            func press(_ code: Int) throws {
+                guard desktop.send(["key", code, 1]), desktop.send(["key", code, 0]) else { throw SmokeError.event }
+            }
+            try await Task.sleep(for: .seconds(2))
+            try press(107) // End
+            try await Task.sleep(for: .milliseconds(500))
+            if let image = screenshot(state) {
+                try image.representation(using: .png, properties: [:])?.write(to: root.appending(path: "calendar-picker.png"))
+            }
+            try press(28) // Enter
+            _ = try await waitFor("""
+                document.querySelector('#import-rows')?.textContent.includes('09:00 – 10:00') &&
+                document.querySelectorAll('#import-rows input:disabled').length === 1 &&
+                document.querySelectorAll('#import-rows input:checked').length === 1
+                """, "檢查日曆選檔、時區、重複與重疊")
+            _ = try await web.evaluateJavaScript("document.getElementById('import-row-1').click()")
+            try await capture(web, "calendar-preview")
+            _ = try await web.evaluateJavaScript("document.getElementById('import-apply').click()")
+            _ = try await waitFor("""
+                !document.getElementById('ics-import').open &&
+                document.querySelector('#summary')?.textContent.includes('專案里程碑') &&
+                document.querySelector('#grid')?.textContent.includes('產品發表日') &&
+                !document.querySelector('#grid').textContent.includes('文件校對')
+                """, "確認只匯入勾選的兩筆")
+            try await capture(web, "calendar-result")
+            return
+        }
+        if phase == "web-rectangles-a" {
+            guard let desktop = state.linuxDesktop else { throw SmokeError.noWindow }
+            try launch("office.calendar")
+            let web = try await waitFor("document.querySelector('#grid .cell') != null", "開啟日曆")
+            try key("", code: 126, modifiers: [.control, .command], window: window)
+            try await wait { (desktop.frameSample().webview_frames ?? 0) > 0 }
+            try await Task.sleep(for: .seconds(1))
+            let initial = desktop.frameSample()
+            func change(_ script: String) async throws {
+                let prior = desktop.frameSample().webview_row_frames ?? 0
+                _ = try await web.evaluateJavaScript(script)
+                try await wait { (desktop.frameSample().webview_row_frames ?? 0) > prior }
+            }
+            try await change("""
+                (() => {
+                    const strip = document.createElement('div');
+                    strip.id = 'smoke-strip';
+                    strip.style.cssText = 'position:fixed;left:24px;top:20px;width:20px;height:70vh;background:#d72944;z-index:2147483647';
+                    document.body.appendChild(strip);
+                })()
+                """)
+            try await change("document.getElementById('smoke-strip').style.left='75vw'")
+            try await change("document.getElementById('smoke-strip').remove()")
+            let result = desktop.frameSample()
+            guard let start = initial.webview_payload_bytes, let end = result.webview_payload_bytes,
+                  let rawStart = initial.webview_full_bytes, let rawEnd = result.webview_full_bytes,
+                  end > start, rawEnd > rawStart, end - start < (rawEnd - rawStart) / 2 else {
+                throw SmokeError.event
+            }
+            try JSONEncoder().encode([initial, result])
+                .write(to: root.appending(path: "web-transfer.json"), options: .atomic)
+            // 在日曆上依序增刪兩條高度不同的色帶及五條細軌跡，驗證來回傳輸量。
+            var samples = [result]
+            for tracks in [false, true] {
+                let script = """
+                    (() => {
+                        const box = document.createElement('div');
+                        box.id = 'smoke-columns';
+                        function mark(x,y,w,h) {
+                            const node = document.createElement('div');
+                            Object.assign(node.style, {position:'fixed',left:x+'px',top:y+'px',
+                                width:w+'px',height:h+'px',background:'#ec4b3a',zIndex:2147483647});
+                            box.appendChild(node);
+                        }
+                        if (\(tracks)) {
+                            for(let row=0;row<36;row++) for(let col=0;col<5;col++)
+                                mark(100+col*180+(row%2)*3,32+16*row,8,16);
+                        } else {
+                            mark(160,40,12,320);
+                            mark(460,80,12,240);
+                        }
+                        document.body.appendChild(box);
+                    })()
+                    """
+                for command in [script, "document.getElementById('smoke-columns').remove()"] {
+                    try await change(command)
+                    let sample = desktop.frameSample()
+                    guard let before = samples.last?.webview_payload_bytes, let after = sample.webview_payload_bytes,
+                          after > before, after - before < (tracks ? 192 : 48) * 1024 else { throw SmokeError.event }
+                    samples.append(sample)
+                }
+            }
+            try JSONEncoder().encode(samples)
+                .write(to: root.appending(path: "web-columns.json"), options: .atomic)
+            try await Task.sleep(for: .seconds(3))
+            return
+        }
+        if phase == "env-compare-a" {
+            let id = "development.env-compare"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let web = try await waitFor("""
+                document.querySelectorAll('tbody tr').length === 5 &&
+                document.querySelector('[data-filter=duplicates] strong')?.textContent === '1' &&
+                document.querySelector('tr[data-key=PORT] td:last-child')?.textContent === '2 · 3'
+                """, "檢查環境設定比對")
+            try await capture(web, "env-compare")
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-filter=missing]').click()")
+            _ = try await waitFor("""
+                document.querySelectorAll('tbody tr').length === 1 && !!document.querySelector('tr[data-key=REGION]')
+                """, "檢查缺少的變數")
+            _ = try await web.evaluateJavaScript("document.querySelector('tbody button').click()")
+            _ = try await waitFor("""
+                (()=>{const e=document.getElementById('base');return e.value.slice(e.selectionStart,e.selectionEnd)==='REGION'})()
+                """, "定位設定名稱")
+            _ = try await web.evaluateJavaScript("document.getElementById('swap').click()")
+            _ = try await waitFor("""
+                document.querySelector('[data-filter=all]').getAttribute('aria-pressed')==='true' &&
+                document.querySelector('tr[data-key=REGION]')?.dataset.state==='extra'
+                """, "檢查對調後的環境差異")
+            return
+        }
+        if phase == "web-idle-a" {
+            try launch("office.calendar")
+            _ = try await waitFor("document.querySelector('#grid .cell') != null", "開啟日曆")
+            try key("", code: 123, modifiers: [.control, .command], window: window)
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        if phase == "sheet-special-a" {
+            let id = "office.spreadsheet"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let ready = "!!document.querySelector('#paste-special:enabled') && "
+            let web = try await waitFor(ready + "!!document.querySelector('#rows td')", "啟動試算表")
+            _ = try await web.evaluateJavaScript("""
+                (()=>{const cell=(r,c)=>document.querySelector('td[data-row="'+r+'"][data-column="'+c+'"]');
+                  document.querySelector('#home-tab').click();
+                  const rows=[['文具採購','單價','數量','小計','調整倍率'],['筆記本','120','4','=B2*C2','1.05'],
+                    ['資料夾','60','10','=B3*C3'],['便利貼','40','8','=B4*C4'],['合計','','','=SUM(D2:D4)']];
+                  rows.forEach((row,r)=>row.forEach((value,c)=>{
+                    cell(r,c).click();document.querySelector('#input').value=value;
+                  }));
+                  document.querySelector('#apply').click();
+                })()
+                """)
+            _ = try await waitFor(ready + "document.querySelector('td[data-row=\"4\"][data-column=\"3\"]').textContent==='1400'", "計算採購小計")
+            _ = try await web.evaluateJavaScript("""
+                document.querySelector('td[data-row="1"][data-column="4"]').click();
+                document.querySelector('#copy').click()
+                """)
+            _ = try await waitFor(ready + "document.querySelector('#address').value==='E2'", "複製調整倍率")
+            _ = try await web.evaluateJavaScript("""
+                document.querySelector('td[data-row="1"][data-column="1"]').click();
+                document.querySelector('td[data-row="3"][data-column="1"]').dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:true}));
+                document.querySelector('#paste-special').click();
+                const op=document.querySelector('#special-operation');
+                op.value='multiply';op.dispatchEvent(new Event('change',{bubbles:true}));void 0
+                """)
+            _ = try await waitFor("""
+                !!document.querySelector('#special-apply:enabled') &&
+                document.querySelector('#special-list').innerText.includes('126') &&
+                document.querySelector('#special-list').children.length===3
+                """, "核對三格運算預覽")
+            try await capture(web,"sheet-preview")
+            _ = try await web.evaluateJavaScript("document.querySelector('#special-apply').click()")
+            let total = "document.querySelector('td[data-row=\"4\"][data-column=\"3\"]').textContent"
+            _ = try await waitFor(ready + total + "==='1470'", "核對採購單重算")
+            try await capture(web,"sheet-result")
+            _ = try await web.evaluateJavaScript("document.querySelector('#undo').click()")
+            _ = try await waitFor(ready + total + "==='1400'", "整批復原")
+            _ = try await web.evaluateJavaScript("document.querySelector('#redo').click()")
+            _ = try await waitFor(ready + total + "==='1470'", "整批重做")
+            return
+        }
+        if phase == "har-report-a" {
+            let id = "development.har-report"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let ready = "document.querySelector('#copy:enabled') && "
+            let web = try await waitFor(ready + """
+                document.querySelectorAll('tbody tr').length===8 && document.querySelector('#p95').textContent.includes('1,480')
+                """, "核對網路請求及 P95")
+            try await capture(web, "har-waterfall")
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-filter=failed]').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('tbody tr').length===1 && document.querySelector('tbody').innerText.includes('429')", "找出失敗請求")
+            _ = try await web.evaluateJavaScript("document.querySelector('tbody button').click()")
+            _ = try await waitFor("!!document.querySelector('tbody dl')", "核對分段耗時")
+            try await capture(web, "har-timings")
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-filter=regressed]').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('tbody tr').length===1 && document.querySelector('tbody td:last-child').textContent==='+660 ms'", "比較端點 P95")
+            try await capture(web, "har-compare")
+            _ = try await web.evaluateJavaScript("document.querySelector('tbody button').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('tbody tr').length===2 && !document.querySelector('#scope').hidden", "深入端點的兩次請求")
+            return
+        }
+        if phase == "coverage-report-a" {
+            let id = "development.coverage-report"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let web = try await waitFor("""
+                document.querySelectorAll('tbody tr').length === 5 &&
+                document.querySelector('#score')?.textContent === '70.00%' &&
+                ['regressed','gained','new_uncovered'].every(k =>
+                    document.querySelector('[data-key='+k+'] strong')?.textContent === '1')
+                """, "核對檔案與行覆蓋率")
+            try await capture(web, "coverage-report")
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-key=regressed]').click()")
+            _ = try await waitFor("document.querySelectorAll('tbody tr').length===1 && document.querySelector('tbody button')?.textContent==='src/cart.ts'", "找出失去覆蓋的檔案")
+            _ = try await web.evaluateJavaScript("document.querySelector('tbody button').click()")
+            _ = try await waitFor("document.querySelector('tbody [data-change=regressed] button')?.textContent==='8'","核對失去覆蓋的行號")
+            _ = try await web.evaluateJavaScript("document.querySelector('tbody button').click()")
+            _ = try await waitFor("(()=>{const e=document.getElementById('current');return e.value.slice(e.selectionStart,e.selectionEnd)==='DA:8,0'})()", "定位逐行紀錄")
+            try await capture(web, "coverage-line")
+            _ = try await web.evaluateJavaScript("document.querySelector('#swap').click()")
+            _ = try await waitFor("document.querySelector('#score')?.textContent==='77.78%' && document.querySelectorAll('tbody tr').length===10 && !document.querySelector('#next').disabled", "對調基準與本次")
+            return
+        }
+        if phase == "junit-report-a" {
+            let id = "development.junit-report"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let web = try await waitFor("""
+                document.querySelectorAll('tbody tr').length === 6 &&
+                ['regressed','fixed','missing','slower'].every(k =>
+                    document.querySelector('[data-key='+k+'] strong')?.textContent === '1')
+                """, "核對測試結果與基準差異")
+            try await capture(web, "junit-report")
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-key=regressed]').click()")
+            _ = try await waitFor("""
+                document.querySelectorAll('tbody tr').length === 1 &&
+                document.querySelector('tbody button')?.textContent === 'checkout'
+                """, "篩出新失敗")
+            _ = try await web.evaluateJavaScript("document.querySelector('tbody button').click()")
+            _ = try await waitFor("""
+                (()=>{const e=document.getElementById('current');return e.value.slice(e.selectionStart,e.selectionEnd).includes('<failure')})()
+                """, "定位失敗案例")
+            _ = try await web.evaluateJavaScript("document.querySelector('#swap').click()")
+            _ = try await waitFor("""
+                !document.querySelector('#copy').disabled &&
+                document.querySelector('tbody tr[data-change=regressed] button')?.textContent === 'cart'
+                """, "對調兩份報告")
+            try await capture(web, "junit-swapped")
+            return
+        }
+        if phase == "schema-migration-a" || phase == "web-idle-a" {
+            let id = "development.schema-migration"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let web = try await waitFor("""
+                document.querySelectorAll('tbody tr').length === 6 &&
+                document.querySelector('tbody tr:nth-child(2) code')?.textContent === '/qty' &&
+                document.querySelector('[data-state=regressed] strong')?.textContent === '1'
+                """, "檢查遷移範例")
+            if phase == "web-idle-a" {
+                guard let desktop = state.linuxDesktop else { throw SmokeError.noWindow }
+                try key("", code: 124, modifiers: [.control, .command], window: window)
+                try await verifyIdleWebViews(state: state, desktop: desktop)
+                return
+            }
+            try await capture(web, "schema-migration")
+            _ = try await web.evaluateJavaScript("document.querySelector('button[data-state=regressed]').click()")
+            _ = try await waitFor("""
+                document.querySelectorAll('tbody tr').length === 1 &&
+                document.querySelector('tbody button')?.textContent === '2'
+                """, "檢查新拒絕篩選")
+            _ = try await web.evaluateJavaScript("document.querySelector('tbody button').click()")
+            guard try await web.evaluateJavaScript("""
+                (()=>{const box=document.querySelector('#samples');
+                return JSON.parse(box.value.slice(box.selectionStart,box.selectionEnd)).qty===0})()
+                """) as? Bool == true else { throw SmokeError.event }
+            _ = try await web.evaluateJavaScript("document.querySelector('#swap').click()")
+            _ = try await waitFor("""
+                document.querySelectorAll('tbody tr').length === 6 &&
+                document.querySelector('tbody tr:nth-child(2) [data-state=accepted]') !== null
+                """, "檢查對調後的遷移結果")
+            return
+        }
+        if phase == "expense-claim-a" || phase == "sales-quote-a" {
+            let claim = phase == "expense-claim-a"
+            let id = claim ? "office.expense-claim" : "office.sales-quote"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let web: WKWebView
+            if claim {
+                web = try await waitFor("""
+                    document.querySelectorAll('#rows tr').length === 3 &&
+                    document.getElementById('due').textContent === '150.00' &&
+                    document.getElementById('pending').textContent === '180.00'
+                    """, "核對代墊款與缺憑證金額")
+                try await capture(web, "expense-claim")
+                _ = try await web.evaluateJavaScript("""
+                    (()=>{const receipt=document.querySelector('#rows tr:last-child input[name=receipt]')
+                    document.getElementById('missing').click()
+                    if(document.activeElement!==receipt)throw Error('沒有移至待補憑證')
+                    receipt.value='T-008'
+                    receipt.dispatchEvent(new Event('input',{bubbles:true}))
+                    if(!document.getElementById('export').disabled)throw Error('仍可匯出舊金額')
+                    document.getElementById('run').click()})()
+                    """)
+                _ = try await waitFor("""
+                    document.getElementById('due').textContent === '330.00' &&
+                    document.getElementById('pending').textContent === '0.00'
+                    """, "補齊報銷憑證")
+                try await capture(web, "claim-ready")
+            } else {
+                web = try await waitFor("""
+                    document.querySelectorAll('#rows tr').length === 3 &&
+                    document.getElementById('total').textContent === '2646.00' &&
+                    document.getElementById('discount').textContent === '200.00'
+                    """, "核對報價折扣和外加稅")
+                try await capture(web, "sales-quote")
+                _ = try await web.evaluateJavaScript("""
+                    (()=>{document.getElementById('inclusive').click()
+                    if(!document.getElementById('export').disabled)throw Error('仍可匯出過期報價')
+                    document.getElementById('run').click()})()
+                    """)
+                _ = try await waitFor("""
+                    document.getElementById('total').textContent === '2520.00' &&
+                    document.getElementById('tax').textContent === '120.00' &&
+                    document.getElementById('net').textContent === '2400.00'
+                    """, "核對含稅單價")
+                try await capture(web, "quote-included")
+            }
+            try await verifyTableSave(web)
+            return
+        }
+        if phase == "team-plan-a" {
+            let id = "office.team-plan"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let web = try await waitFor("""
+                document.querySelectorAll('#teams article').length === 4 &&
+                Array.from(document.querySelectorAll('#teams article')).every(a =>
+                    new Set(Array.from(a.querySelectorAll('li span'), s => s.textContent)).size === 3)
+                """, "四組均有設計、研發與行銷成員")
+            try await capture(web, "team-plan")
+            _ = try await web.evaluateJavaScript("document.querySelector('#roster input').click()")
+            _ = try await waitFor("""
+                document.querySelectorAll('#teams article').length === 5 &&
+                document.querySelector('#teams article:last-child').textContent.includes('宜庭')
+                """, "取消出席後保留缺席名單")
+            _ = try await web.evaluateJavaScript("""
+                (() => {
+                  document.getElementById('importer').open = true
+                  const rows = Array.from({length:103}, (_,i) => '成員'+(i+1)+'\\t類別'+i%5)
+                  document.getElementById('paste').value = JSON.stringify({size:21, mode:'capacity', rows:rows.join('\\n')})
+                  document.getElementById('replace').click()
+                })()
+                """)
+            _ = try await waitFor("""
+                document.querySelectorAll('#teams li').length === 103 &&
+                Array.from(document.querySelectorAll('#teams ul'),u=>u.childElementCount).join(',') === '21,21,21,20,20'
+                """, "跨頁匯入並依每組人數上限分配")
+            _ = try await web.evaluateJavaScript("""
+                (() => {
+                  const q = document.getElementById('search')
+                  q.value = '成員103'
+                  q.dispatchEvent(new Event('input'))
+                })()
+                """)
+            _ = try await waitFor("""
+                document.querySelectorAll('#teams article').length === 1 &&
+                document.getElementById('teams').textContent.includes('成員103')
+                """, "依姓名尋找整組")
+            try await capture(web, "team-search")
+            try await verifyTableSave(web)
+            return
+        }
+        if phase == "shift-plan-a" {
+            let id = "office.shift-plan"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let web = try await waitFor("""
+                document.querySelectorAll('#segments tr').length === 5 &&
+                document.getElementById('work').textContent === '14:00' &&
+                document.getElementById('short').textContent === '2:00' &&
+                document.getElementById('clashes').textContent === '1:00'
+                """, "核對跨夜缺班和重疊時段")
+            try await capture(web, "shift-plan")
+            _ = try await web.evaluateJavaScript("document.getElementById('start').click()")
+            _ = try await waitFor("document.activeElement.matches('dialog[data-aos-clock][open] input')",
+                                  "開啟桌面日期時間編輯器")
+            try await capture(web, "shift-clock")
+            _ = try await web.evaluateJavaScript("document.querySelector('dialog[data-aos-clock] button').click()")
+            _ = try await waitFor("!document.querySelector('dialog[data-aos-clock]') && !document.getElementById('report').hidden",
+                                  "取消後保留檢查結果")
+            _ = try await web.evaluateJavaScript("""
+                (()=>{document.querySelector('#jump').click()
+                document.querySelector('#segments button').click()
+                const name=document.querySelector('#roster tr:last-child input')
+                name.value='嘉玲'
+                name.dispatchEvent(new Event('input',{bubbles:true}))
+                document.querySelector('#run').click()})()
+                """)
+            _ = try await waitFor("""
+                document.querySelectorAll('#segments tr').length === 1 &&
+                document.querySelectorAll('#roster tr').length === 6 &&
+                document.getElementById('short').textContent === '1:00' &&
+                document.getElementById('gap').textContent === '1:00' &&
+                document.querySelector('#segments tr').textContent.includes('1, 3')
+                """, "補足午夜一班並保留另一時段的衝突")
+            _ = try await web.evaluateJavaScript("document.querySelector('#report').scrollIntoView({block:'end'})")
+            try await Task.sleep(for: .milliseconds(200))
+            try await capture(web, "shift-filled")
+            try await verifyTableSave(web)
+            return
+        }
+        if phase == "purchase-plan-a" {
+            let id = "office.purchase-plan"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let web = try await waitFor("""
+                document.querySelectorAll('#lines tr').length === 4 &&
+                document.getElementById('amount').textContent === '320.40'
+                """, "開啟採購清單")
+            try await capture(web, "purchase-plan")
+            _ = try await web.evaluateJavaScript("""
+                (()=>{const select=document.getElementById('supplier');
+                select.value=document.querySelector('#rows input').value;
+                select.dispatchEvent(new Event('change'));
+                document.getElementById('only').click()})()
+                """)
+            _ = try await waitFor("""
+                document.querySelectorAll('#lines tr').length === 1 &&
+                document.getElementById('amount').textContent === '30.00' &&
+                document.querySelector('#lines td').textContent === 'A4-80'
+                """, "確認供應商與最低箱數")
+            try await capture(web, "purchase-supplier")
+            for (button, ext) in [("export","tsv"),("backup","json")] {
+                _ = try await web.evaluateJavaScript("document.getElementById('\(button)').click()")
+                try await Task.sleep(for: .seconds(2))
+                if let image = screenshot(state) {
+                    try image.representation(using: .png, properties: [:])?.write(to: root.appending(path: "picker-\(ext).png"))
+                }
+                try key("\r", code: 36, window: window)
+                _ = try await waitFor("document.getElementById('status')?.textContent.includes('.\(ext)')",
+                                      "驗證採購清單另存 \(ext)")
+            }
+            return
+        }
+        if phase == "subscriptions-a" {
+            let id = "utilities.subscriptions"
+            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+            try launch(id)
+            let web = try await waitFor("""
+                document.querySelectorAll('#months button').length === 12 &&
+                document.querySelector('#events time') && document.getElementById('annual').textContent === '4,148.00'
+                """, "開啟訂閱行事曆")
+            try await capture(web, "subscriptions")
+            _ = try await web.evaluateJavaScript("""
+                document.querySelector('details').open=true;
+                document.getElementById('json').value=JSON.stringify({year:2028,items:[
+                    {name:'月繳',start:'2028-01-31',through:'2028-03-31',cycle:'monthly',amount:'0.10'},
+                    {name:'年繳',start:'2024-02-29',cycle:'yearly',amount:'0.20'}
+                ]});
+                document.getElementById('load').click();
+                """)
+            _ = try await waitFor("document.getElementById('annual').textContent === '0.50'", "核對全年扣款")
+            _ = try await web.evaluateJavaScript("document.querySelectorAll('#months button')[1].click()")
+            _ = try await waitFor("""
+                document.getElementById('subtotal').textContent === '0.30' &&
+                Array.from(document.querySelectorAll('#events time'), t=>t.textContent).join() === '2028-02-29,2028-02-29'
+                """, "核對閏年二月的訂閱明細")
+            try await capture(web, "subscriptions-month")
+            return
+        }
+        if phase == "daybook-a" {
+            try launch("office.daybook")
+            let ready = "!!document.querySelector('main:not([aria-busy]) #today[datetime]') && "
+            let web = try await waitFor(ready + "!!document.querySelector('#empty:not([hidden])')", "開啟今日總覽")
+            guard let dates = try await web.evaluateJavaScript("""
+                [-5,-1,0,1,2,3,5].map(n=>{const d=new Date(document.getElementById('today').dateTime+'T00:00:00Z');
+                    d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)})
+                """) as? [String], dates.count == 7 else { throw SmokeError.event }
+            // 僅使用獨立的空白測試環境，依客體今天的日期準備四種日常記錄。
+            let dir = guest.appending(path: "home/agenticos/.local/share/agenticos")
+            guard dir.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/") else { throw SmokeError.event }
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            func seed(_ name: String, _ items: [[String:Any]]) throws {
+                let values = items.map { $0.merging(["id": UUID().uuidString]) { _, new in new } }
+                let doc: Any = name == "calendar" ? values as Any : ["revision": UUID().uuidString, "items": values] as Any
+                try JSONSerialization.data(withJSONObject: doc).write(to: dir.appending(path: name+".json"), options: .withoutOverwriting)
+            }
+            try seed("calendar", [
+                ["date":dates[2],"time":"09:30","end":"10:30","title":"產品設計週會","category":1],
+                ["date":dates[2],"time":"10:00","end":"10:45","title":"新進同事導覽","category":2],
+                ["date":dates[5],"time":"13:00","end":"14:00","title":"專案進度回顧","category":1]])
+            try seed("tasks", [
+                ["title":"寄出修訂版簡報","list":"季度發表","due":dates[2],"important":true,"note":"私人備註"],
+                ["title":"整理報價單","list":"採購","due":dates[1],"important":false,"note":""],
+                ["title":"確認出席名單","list":"季度發表","due":dates[3],"important":false,"note":""],
+                ["title":"預約會議室","list":"行政","due":dates[6],"important":true,"note":""]])
+            try seed("inventory", [["name":"濾掛咖啡","location":"茶水間","lot":"A15","expires":dates[4],"quantity":8,"unit":"包"]])
+            try seed("lending", [["direction":"lent","name":"攝影腳架","person":"攝影社","unit":"支",
+                "start":dates[0],"due":dates[1],"quantity":3,"note":"","returns":[["date":dates[1],"amount":1]]]])
+            _ = try await web.evaluateJavaScript("document.getElementById('refresh').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('#items li').length===8 && document.querySelectorAll('.conflict').length===2 && document.querySelector('#next:enabled')!==null", "行程重疊與四個來源")
+            try await capture(web, "daybook")
+            _ = try await web.evaluateJavaScript("document.getElementById('next').click()")
+            _ = try await waitFor(ready + "document.querySelector('#items')?.textContent.includes('預約會議室')", "續頁")
+            _ = try await web.evaluateJavaScript("document.querySelector('[data-view=overdue]').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('#items li').length===2 && document.querySelector('#items').textContent.includes('2 支')", "逾期借還與部分歸還")
+            try await capture(web, "daybook-overdue")
+            _ = try await web.evaluateJavaScript("document.querySelectorAll('#week button')[2].click()")
+            _ = try await waitFor(ready + "document.querySelector('#items')?.textContent.includes('濾掛咖啡') && document.querySelectorAll('#items li').length===1", "指定日期的庫存")
+            try await capture(web, "daybook-date")
+            _ = try await web.evaluateJavaScript("document.querySelector('#items .open').click()")
+            _ = try await waitFor("!!document.querySelector('#add:enabled') && !!document.querySelector('#items li') && document.body.innerText.includes('濾掛咖啡')", "從總覽開啟物品庫存")
+            return
+        }
+        if phase == "matter-a" {
+            guard let home = Self.matterTestHome else { throw SmokeError.wallpaper("找不到獨立的 Matter 測試環境") }
+            let code = try String(contentsOf: home.appending(path: "fixture"), encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard code.count == 11 && code.allSatisfy({ $0.isNumber }) else { throw SmokeError.event }
+            try launch("utilities.matter")
+            let ready = "document.querySelector('main')?.getAttribute('aria-busy')==='false' && "
+            let web = try await waitFor(ready + "document.querySelector('#add:enabled') && !document.getElementById('empty').hidden", "智慧家庭連線")
+            try await capture(web, "matter-start")
+            _ = try await web.evaluateJavaScript("document.getElementById('add').click();document.getElementById('discover').click()")
+            _ = try await waitFor("!!document.querySelector('#nearby li')", "找到虛擬燈具")
+            try await capture(web, "matter-pair")
+            _ = try await web.callAsyncJavaScript("""
+                const field=document.getElementById('code');
+                field.value=pairing;
+                field.dispatchEvent(new Event('input',{bubbles:true}));
+                document.getElementById('pairButton').click();
+                """, arguments: ["pairing": code], in: nil, contentWorld: .page)
+            let control = "document.querySelector('#devices input[switch]:enabled')"
+            _ = try await waitFor(ready + control + "?.checked===false", "載入已配對的端點")
+            _ = try await web.evaluateJavaScript(control + ".click()")
+            _ = try await waitFor(ready + control + "?.checked===true", "訂閱確認開燈")
+            try await capture(web, "matter-on")
+            _ = try await web.evaluateJavaScript(control + ".click()")
+            _ = try await waitFor(ready + control + "?.checked===false", "訂閱確認關燈")
+            _ = try await web.evaluateJavaScript("document.querySelector('.remove').click()")
+            _ = try await waitFor("document.querySelector('#forget[open]') && document.activeElement.id==='keep'", "解除配對前預設取消")
+            try await capture(web, "matter-remove")
+            _ = try await web.evaluateJavaScript("document.getElementById('removeButton').click()")
+            _ = try await waitFor(ready + "document.querySelector('#add:enabled') && !document.getElementById('empty').hidden && !document.querySelector('#devices article')","解除虛擬燈具配對")
+            return
+        }
+        if phase == "habits-a" {
+            try launch("office.habits")
+            let ready = "!!document.querySelector('main:not([aria-busy])') && "
+            let web = try await waitFor(ready + "!!document.querySelector('#add:enabled') && !document.getElementById('empty').hidden", "開啟習慣追蹤")
+            for (i, title) in ["晨間散步","閱讀二十分鐘","整理工作桌","記錄今日開支"].enumerated() {
+                _ = try await web.evaluateJavaScript("""
+                (()=>{
+                    const f=id=>document.getElementById(id), n=\(i);
+                    f('add').click();
+                    const start=new Date(f('today').dateTime+'T00:00:00Z');
+                    start.setUTCDate(start.getUTCDate()-14);
+                    f('since').value=start.toISOString().slice(0,10);
+                    f('name').value='\(title)';
+                    f('daybook').checked=n===0;
+                    if(n===2)for(const b of document.querySelectorAll('#days input'))b.checked=b.value%2===1;
+                    f('save').click();
+                })()
+                """)
+                _ = try await waitFor(ready + "document.querySelectorAll('#items .row').length===\(i+1)", "新增習慣第 \(i+1) 筆")
+            }
+            for (index, row) in [1, 3].enumerated() {
+                _ = try await web.evaluateJavaScript("document.querySelector('#items .row:nth-child(\(row+1)) .current .tick').click()")
+                _ = try await waitFor(ready + "document.querySelectorAll('#items .current .done').length===\(index+1)", "記錄今天完成")
+            }
+            _ = try await web.evaluateJavaScript("document.getElementById('earlier').click()")
+            _ = try await waitFor(ready + "!document.querySelector('#items .current')", "翻到上週")
+            for (i, column) in [0, 1, 2, 4].enumerated() {
+                _ = try await web.evaluateJavaScript("document.querySelectorAll('#items .row:first-child .tick')[\(column)].click()")
+                _ = try await waitFor(ready + "document.querySelectorAll('#items .done').length===\(i+1)", "補登上週")
+            }
+            try await capture(web, "habits-week")
+            _ = try await web.evaluateJavaScript("document.getElementById('now').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('#items .current .done').length===2", "回本週對照打卡")
+            try await capture(web, "habits")
+            _ = try await web.evaluateJavaScript("document.querySelector('#items .edit').click()")
+            _ = try await waitFor("!!document.querySelector('#editor[open] #daybook:checked')", "查看習慣排程")
+            try await capture(web, "habits-editor")
+            _ = try await web.evaluateJavaScript("document.getElementById('cancel').click()")
+            try launch("office.daybook")
+            let overview = try await waitFor(ready + "!!document.querySelector('option[value=habits]')", "開啟今日總覽")
+            _ = try await overview.evaluateJavaScript("""
+                (()=>{const select=document.querySelector('#source');select.value='habits';select.dispatchEvent(new Event('change'))})()
+                """)
+            _ = try await waitFor(ready + "document.querySelectorAll('[data-source=habits]').length===7 && document.querySelector('[data-source=habits]').innerText.includes('晨間散步')", "核對總覽只顯示指定習慣")
+            try await capture(overview, "habits-daybook")
+            _ = try await overview.evaluateJavaScript("document.querySelector('[data-source=habits] .open').click()")
+            // 原本的習慣視窗仍可能在背景顯示同一份資料。只操作從總覽開啟的頁面。
+            let reopened = try await waitFor(ready + "document.querySelectorAll('#items .current .done').length===2", "從總覽重開習慣追蹤", excluding: web)
+            _ = try await reopened.evaluateJavaScript("document.querySelector('#items .row .current .tick').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('#items .current .done').length===3", "完成總覽內的習慣")
+            try launch("office.daybook")
+            _ = try await waitFor(ready + "document.querySelectorAll('[data-source=habits]').length===6", "確認今日打卡後總覽只剩接下來六天")
+            return
+        }
+        if phase == "lending-a" {
+            try launch("office.lending")
+            let ready = "!!document.querySelector('main:not([aria-busy])') && "
+            let web = try await waitFor(ready + "!!document.querySelector('#add:enabled') && !document.getElementById('empty').hidden", "開啟物品借還")
+            for (index, name) in ["相機腳架","行動投影機","錄音筆","USB-C 轉接頭"].enumerated() {
+                _ = try await web.evaluateJavaScript("""
+                (()=>{
+                    const f=id=>document.getElementById(id), n=\(index);
+                    f('add').click();
+                    const day=days=>{const d=new Date(f('today').dateTime+'T00:00:00Z');
+                        d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10)};
+                    f('name').value='\(name)';
+                    f('person').value=['林怡君','攝影社','設計組','陳柏宇'][n];
+                    f('side').value=n===1?'borrowed':'lent';
+                    f('quantity').value=[3,1,2,6][n];f('unit').value=['支','台','支','個'][n];
+                    f('note').value=['附收納袋','活動結束後歸還','訪談錄音','會議室備用'][n];
+                    f('begin').value=day(-8);
+                    f('begin').dispatchEvent(new Event('input',{bubbles:true}));
+                    f('due').value=n===3?'':day([-1,0,4][n]);
+                    f('save').click();
+                })()
+                """)
+                _ = try await waitFor(ready + "document.querySelectorAll('#items tr').length===\(index+1)", "新增借還第 \(index+1) 筆")
+            }
+            _ = try await web.evaluateJavaScript("document.querySelector('#items td button').click();document.getElementById('amount').value=1;document.getElementById('record').click()")
+            _ = try await waitFor(ready + "document.querySelector('#items tr').innerText.includes('2 / 3')", "部分歸還後核對餘量")
+            try await capture(web, "lending")
+            _ = try await web.evaluateJavaScript("document.querySelector('#items .link').click()")
+            _ = try await waitFor(ready + "!!document.querySelector('#details[open]') && document.querySelector('#log li').innerText.includes('1 支')", "展開歸還紀錄")
+            try await capture(web, "lending-history")
+            _ = try await web.evaluateJavaScript("document.getElementById('undo').click();document.getElementById('proceed').click()")
+            _ = try await waitFor(ready + "document.querySelector('#items tr').innerText.includes('3 / 3')", "撤回歸還後恢復未還數量")
+            _ = try await web.evaluateJavaScript("document.querySelector('#items td button').click();document.getElementById('record').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('#items tr').length===1 && document.querySelector('#items tr').innerText.includes('0 / 3')", "全部歸還後確認已還清分類")
+            try await capture(web, "lending-closed")
+            return
+        }
+        if phase == "inventory-a" {
+            try launch("office.inventory")
+            let ready = "document.querySelector('main:not([aria-busy])') !== null && "
+            let web = try await waitFor(ready + "!!document.querySelector('#add:enabled') && !document.getElementById('empty').hidden", "開啟物品庫存")
+            for (index, lot) in ["未標效期", "B02", "A01", "舊批"].enumerated() {
+                _ = try await web.evaluateJavaScript("""
+                    (()=>{
+                        const field = id => document.getElementById(id);
+                        field('add').click();
+                        const day = new Date(field('date').dateTime+'T00:00:00Z');
+                        day.setUTCDate(day.getUTCDate()+[0,14,2,-1][\(index)]);
+                        field('name').value='濾掛咖啡';
+                        field('lot').value='\(lot)';
+                        field('place').value='茶水間';
+                        field('unit').value='包';
+                        field('quantity').value=[10,8,2,1][\(index)];
+                        if (\(index)) field('expires').value=day.toISOString().slice(0,10);
+                        field('save').click()
+                    })()
+                    """)
+                _ = try await waitFor(ready + "document.querySelectorAll('#items li').length === \(index+1)", "入庫第 \(index+1) 批")
+            }
+            _ = try await web.evaluateJavaScript("""
+                document.querySelector('#items .pick').click();
+                document.getElementById('amount').value=5;
+                document.getElementById('preview').click()
+                """)
+            _ = try await waitFor(ready + "document.querySelectorAll('#plan li').length===2 && document.querySelector('#plan li').innerText.includes('A01') && !!document.querySelector('#withdraw:enabled')", "依效期預覽領用")
+            try await capture(web, "inventory-pick")
+            _ = try await web.evaluateJavaScript("document.getElementById('withdraw').click()")
+            _ = try await waitFor(ready + "Array.from(document.querySelectorAll('#items .quantity'),q=>q.innerText).join(',')==='1 包,5 包,10 包,0 包'", "領用後核對四批數量")
+            try await capture(web, "inventory")
+            return
+        }
+        if phase == "contacts-merge-a" {
+            try launch("office.contacts")
+            let ready = "document.querySelector('main:not([aria-busy])') !== null && "
+            let web = try await waitFor(ready + "!!document.getElementById('noRows')", "開啟空白通訊錄")
+            for (index, name) in ["林若晴", "林若晴 Sunny"].enumerated() {
+                _ = try await web.evaluateJavaScript("""
+                    (()=>{
+                        const el=id=>document.getElementById(id);
+                        el('add').click();
+                        const f=el('form').elements;
+                        f.name.value='\(name)';
+                        f.phone.value=\(index) ? '02 2345 6789' : '(02)2345-6789';
+                        f.organization.value=\(index) ? '日和設計工作室' : '日和設計';
+                        f.email.value=\(index) ? 'sunny@example.test' : '';
+                        f.note.value=\(index) ? '週五遠端工作。' : '平日下午方便聯絡。';
+                        f.favorite.checked=\(index)===0;
+                        el('save').click();
+                    })()
+                    """)
+                _ = try await waitFor(ready + "document.querySelectorAll('.rowButton').length === \(index + 1) && document.getElementById('who').textContent === '\(name)'", "新增第 \(index + 1) 位聯絡人")
+            }
+            _ = try await web.evaluateJavaScript("document.getElementById('compare').click()")
+            _ = try await waitFor(ready + "!!document.querySelector('#merge[open] #merge-name-other')", "比較重複聯絡人")
+            _ = try await web.evaluateJavaScript("""
+                document.getElementById('merge-name-other').click();
+                document.getElementById('merge-organization-keep').click()
+                """)
+            try await capture(web, "contacts-compare")
+            _ = try await web.evaluateJavaScript("document.getElementById('mergeReview').click()")
+            _ = try await waitFor(ready + "!!document.querySelector('#merge[open] #mergeSave:not([hidden])') && document.getElementById('mergeResult').textContent.includes('平日下午')", "核對合併預覽")
+            try await capture(web, "contacts-preview")
+            _ = try await web.evaluateJavaScript("document.getElementById('mergeSave').click()")
+            _ = try await waitFor(ready + """
+                document.querySelectorAll('.rowButton').length===1 && !document.getElementById('merge').open &&
+                document.getElementById('who').textContent==='林若晴' && document.getElementById('notice').hidden &&
+                document.getElementById('org').textContent==='日和設計工作室' &&
+                document.getElementById('star').getAttribute('aria-pressed')==='true' &&
+                ['Sunny','平日下午','週五遠端','sunny@example.test'].every(t=>document.getElementById('fields').textContent.includes(t))
+                """, "確認合併後只留一筆並保留兩筆內容")
+            try await capture(web, "contacts-merged")
+            return
+        }
+        if phase == "tasks-batch-a" {
+            try launch("office.tasks")
+            let ready = "document.querySelector('main:not([aria-busy])') !== null && "
+            let tasks = try await waitFor(ready + "document.querySelector('#add:enabled') && !document.getElementById('empty').hidden", "開啟空白待辦清單")
+            _ = try await tasks.evaluateJavaScript("""
+                document.getElementById('add').click();
+                document.getElementById('titles').value = ['核對需求','排定訪談','彙整文件','設計版面','確認時程','檢查翻譯','測試同步','準備簡報','交接紀錄'].join('\\n');
+                document.getElementById('save').click()
+                """)
+            _ = try await waitFor(ready + "document.querySelectorAll('#items li').length === 8", "新增待辦")
+            _ = try await tasks.evaluateJavaScript("""
+                document.getElementById('select').click();
+                document.querySelector('#items label').click();
+                document.getElementById('next').click()
+                """)
+            _ = try await waitFor(ready + "document.querySelectorAll('#items li').length === 1", "跨頁選取")
+            _ = try await tasks.evaluateJavaScript("""
+                document.getElementById('selectPage').click();
+                document.getElementById('editBatch').click();
+                for (const id of ['priority','completion']) {
+                    const field = document.getElementById(id);
+                    field.value = 'yes'; field.dispatchEvent(new Event('change', {bubbles:true}));
+                }
+                """)
+            _ = try await waitFor("document.querySelectorAll('#review li').length === 2", "核對跨頁選取內容")
+            try await capture(tasks, "tasks-batch")
+            _ = try await tasks.evaluateJavaScript("document.getElementById('saveBatch').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('#items li').length === 7", "批次完成")
+            _ = try await tasks.evaluateJavaScript("document.querySelector('[data-view=done]').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('#items li.finished .star[aria-pressed=true]').length === 2", "核對完成和重要標記")
+            try await capture(tasks, "tasks-result")
+            _ = try await tasks.evaluateJavaScript("""
+                document.querySelector('[data-view=recurring]').click()
+                """)
+            _ = try await waitFor(ready + "document.getElementById('empty').hidden===false", "開啟重複清單")
+            _ = try await tasks.evaluateJavaScript("""
+                document.getElementById('add').click();
+                document.getElementById('titles').value = '月底盤點';
+                document.getElementById('group').value = '工作';
+                document.getElementById('due').value = '2096-01-31';
+                document.getElementById('repeat').value = 'monthly';
+                document.getElementById('repeat').dispatchEvent(new Event('change'));
+                """)
+            try await capture(tasks, "tasks-repeat-edit")
+            _ = try await tasks.evaluateJavaScript("document.getElementById('save').click()")
+            _ = try await waitFor(ready + "document.querySelector('#items').innerText.includes('2096-01-31')", "新增每月待辦")
+            _ = try await tasks.evaluateJavaScript("document.querySelector('[data-view=recurring]').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('#items li').length===1 && document.querySelector('#items').innerText.includes('2096-01-31')", "僅列重複待辦")
+            for date in ["2096-02-29","2096-03-31"] {
+                _ = try await tasks.evaluateJavaScript("document.querySelector('#items input').click()")
+                _ = try await waitFor(ready + "document.querySelectorAll('#items li').length===1 && document.querySelector('#items').innerText.includes('\(date)') && document.querySelector('#status').innerText.includes('\(date)')", "核對下一期到期日 " + date)
+            }
+            try await capture(tasks, "tasks-repeat")
+            _ = try await tasks.evaluateJavaScript("document.querySelector('[data-view=all]').click()")
+            _ = try await waitFor(ready + "document.querySelectorAll('#items li.finished').length===2 && document.querySelectorAll('#items li:not(.finished)').length===1", "每個已完成日期各留一筆紀錄")
+            try await capture(tasks, "tasks-series")
+            return
         }
         try launch("office.calendar")
         let calendar = try await waitFor("document.querySelector('#grid .cell') != null && document.getElementById('status').textContent === t[24]", "開啟本機日曆")
@@ -277,13 +1691,19 @@ final class NativeDesktopSmoke {
                 document.getElementById('add').click();
                 const f = document.getElementById('form');
                 document.getElementById('name').value = title;
-                const date = new Date(); date.setDate(date.getDate() + offset);
-                document.getElementById('date').value = key(date);
-                document.getElementById('time').value = time;
+                const date = today(); date.setDate(date.getDate() + offset);
+                const allDay = document.getElementById('all-day');
+                if (allDay.checked) allDay.click();
+                const when = document.getElementById('when');
+                when.value = key(date) + 'T' + time;
+                when.dispatchEvent(new Event('input', {bubbles:true}));
                 document.getElementById('category').value = category;
                 f.requestSubmit();
                 """,arguments: ["title":title,"time":time,"category":category,"offset":offset], in: nil, contentWorld: .page)
-            _ = try await waitFor("!document.getElementById('editor').open && events.some(e=>e.title==='\(title)')","儲存日曆行程")
+            _ = try await waitFor("""
+                !document.getElementById('editor').open &&
+                events.some(e=>e.title==='\(title)' && e.time==='\(time)' && e.category===\(category))
+                """, "儲存日曆行程與時間")
         }
         _ = try await calendar.evaluateJavaScript("document.getElementById('today').click(); document.querySelector('#filters input').click();")
         guard (try await calendar.evaluateJavaScript("!document.querySelector('#grid').innerText.includes('專案進度同步')")) as? Bool == true else { throw SmokeError.event }
@@ -381,21 +1801,27 @@ final class NativeDesktopSmoke {
         guard state.postFrames([(117,"請幫我整理交接文件，並列出需要確認的事項。"),
                                 (97,"## 交接摘要\n目前的資料可分為三部分：\n\n- 專案目標與目前進度\n- 已完成的工作與待辦事項\n- 負責人和相關文件\n\n請提供本週的進度，我可以協助整理成一份清單。"),
                                 (117,"先從這週的進度開始。")]) else { throw SmokeError.event }
-        let transcript = CGRect(x: size.width*0.35,y: 120,width: size.width*0.59,height: size.height*0.4)
+        // 排除工具列、側邊欄和輸入框。否則工具列按鈕先出現時會誤認對話已畫完。
+        let transcript = CGRect(x: size.width*0.35,y: 155,width: size.width*0.55,height: size.height*0.32)
         try await wait { changed(empty,in: transcript) }
+        try await Task.sleep(for: .milliseconds(400))
         let populated = try await capture("assistant-workspace")
-        let dockHeight: CGFloat = 70
+        // 預設 Dock 圖示 44、格距加 10，兩側各留邊距 8 和內距 5。
+        let dockHeight: CGFloat = 44+10+2*(8+5)
         let availableH = size.height-28-dockHeight
         let framed = size.width >= 1000 && availableH >= 560
         let frameLeft = framed ? floor((size.width-min(1520,floor(size.width*0.91)))/2) : 0
         let frameTop = framed ? min(38,max(16,floor(availableH/30))) : 0
-        try click(frameLeft+58,28+frameTop+(framed ? 32 : 0)+80,canvas: canvas,window: window)
-        try await wait { changed(populated,in: transcript) }
+        let toolbarY = 28+frameTop+(framed ? 32 : 0)+28
+        try click(frameLeft+58,toolbarY,canvas: canvas,window: window)
+        let search = CGRect(x: frameLeft+16,y: toolbarY-18,width: 205,height: 88)
+        try await wait { changed(populated,in: search) }
         _ = try await capture("assistant-search")
         try key("",code: 53,window: window)
         try await Task.sleep(for: .milliseconds(400))
-        let input = CGRect(x: size.width*0.26,y: size.height-150,width: size.width*0.50,height: 94)
-        try click(size.width*0.48,size.height-108-frameTop,canvas: canvas,window: window)
+        let panelBottom = size.height-dockHeight-frameTop
+        let input = CGRect(x: size.width*0.26,y: panelBottom-154,width: size.width*0.50,height: 62)
+        try click(input.midX,input.midY,canvas: canvas,window: window)
         try await Task.sleep(for: .milliseconds(300))
         guard let focused = screenshot(state) else { throw SmokeError.noWindow }
         for character in "draft" {
@@ -425,16 +1851,21 @@ final class NativeDesktopSmoke {
         try await wait { changed(desktop,in: transcript) }
         try await Task.sleep(for: .seconds(2))
         let files = try await capture("files-explorer")
-        try click(size.width*0.245,size.height*0.41,canvas: canvas,window: window,secondary: true)
+        // 沿用 desktop_policy/windows.rs 的置中工作區，點擊第一個資料夾而非側欄。
+        let fileWidth = min(1180, max(720, floor(size.width*5/6)))
+        let fileHeight = min(820, max(470, floor(availableH*5/6)))
+        let fileLeft = floor((size.width-fileWidth)/2)
+        let fileTop = 28+floor((availableH-fileHeight)/2)
+        let viewRight = fileLeft+fileWidth-14
+        let viewY = fileTop+36+38+66
+        let folderPoint = CGPoint(x: fileLeft+192+78, y: viewY+68)
+        try click(folderPoint.x,folderPoint.y,canvas: canvas,window: window,secondary: true)
         try await wait { changed(files,in: transcript) }
         _ = try await capture("files-menu")
         try key("",code: 53,window: window)
         try await Task.sleep(for: .milliseconds(350))
-        let fileWidth = min(1180, max(720, floor(size.width*5/6)))
-        let viewRight = 44 + fileWidth - 14
-        let viewY: CGFloat = 28 + 24 + 36 + 38 + 66
         let segment: CGFloat = fileWidth - 196 >= 610 ? 88 : 37
-        let gridArea = CGRect(x: size.width*0.25,y: 237,width: size.width*0.45,height: 120)
+        let gridArea = CGRect(x: fileLeft+196,y: viewY+24,width: fileWidth-220,height: 120)
         try click(viewRight-1.5*segment,viewY,canvas: canvas,window: window)
         try await wait { changed(files,in: gridArea) }
         let small = try await capture("files-small-icons")
@@ -444,13 +1875,18 @@ final class NativeDesktopSmoke {
         try click(viewRight-2.5*segment,viewY,canvas: canvas,window: window)
         try await wait { changed(list,in: gridArea) }
         let wide = try await capture("files-wide")
-        try key("",code: 123,modifiers: [.control,.command],window: window)
-        let sidebar = CGRect(x: 64,y: 120,width: 132,height: 220)
+        // 視窗至少需要 540 點寬，半幅放不下時以 Ctrl+Super+9 靠左佔三分之二。
+        if size.width/2-6 < 540 {
+            try key("9",code: 25,modifiers: [.control,.command],window: window)
+        } else {
+            try key("",code: 123,modifiers: [.control,.command],window: window)
+        }
+        let sidebar = CGRect(x: fileLeft+12,y: fileTop+80,width: 132,height: 220)
         try await wait { changed(wide,in: sidebar) }
         let compact = try await capture("files-compact")
         try key("",code: 125,modifiers: [.control,.command],window: window)
         try await wait { changed(compact,in: sidebar) }
-        try click(size.width*0.245,size.height*0.41,canvas: canvas,window: window)
+        try click(folderPoint.x,folderPoint.y,canvas: canvas,window: window)
         try key("\r",code: 36,window: window)
         let cards = CGRect(x: size.width*0.33,y: size.height*0.34,width: size.width*0.43,height: size.height*0.22)
         try await wait { changed(files,in: cards) }
@@ -483,8 +1919,12 @@ final class NativeDesktopSmoke {
         try key("",code: 53,window: window)
         try await wait { changed(detail,in: networkArea) }
         let back = try await capture("network-return")
-        // 狀態列高 28，視窗在工作區上緣留 8。底部 Dock 預留約 70 點。
-        let networkHeight = min(548,max(432,floor((size.height-98)*2/3)))
+        // 客體只提供虛擬乙太網路。測完有線頁面才在隔離目錄登記測試介面，
+        // 讓網路設定頁顯示掃描快取，不操作 Mac 的網路介面或發出連線要求。
+        let interface = wifi.appending(path: "interface")
+        try "eth0\n".write(to: interface,atomically: true,encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: interface) }
+        let networkHeight = min(548,max(432,floor(availableH*2/3)))
         try click(size.width*0.58,networkHeight-37,canvas: canvas,window: window)
         try await wait { changed(back,in: networkArea) }
         try await Task.sleep(for: .milliseconds(1400))
@@ -920,6 +2360,16 @@ final class NativeDesktopSmoke {
             }
         }
         state.post(64, "desktop")
+        if phase == "wallpaper-glass-a" {
+            // SVG 的首格停留超過一般影片的十秒逾時。半透明視窗仍應顯示後續動畫。
+            try await wait { sample() == 1 }
+            try key("", code: 101, window: window)
+            try await Task.sleep(for: .milliseconds(10_500))
+            try await detectLoop()
+            try screenshot(state)?.representation(using: .png, properties: [:])?
+                .write(to: root.appending(path: "wallpaper-glass.png"))
+            return
+        }
         try await detectLoop()
         try screenshot(state)?.representation(using: .png, properties: [:])?
             .write(to: root.appending(path: "wallpaper-playing.png"))
@@ -980,23 +2430,23 @@ final class NativeDesktopSmoke {
         NSApp.terminate(nil)
     }
 
-    private func wait(_ condition: () -> Bool) async throws {
+    private func wait(line: Int = #line, _ condition: () -> Bool) async throws {
         for _ in 0..<250 {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(40))
         }
-        throw SmokeError.timeout
+        throw SmokeError.timeout(line)
     }
 
     private enum SmokeError: LocalizedError {
-        case noWindow, event, consoleOutput, timeout, wallpaper(String)
+        case noWindow, event, consoleOutput, timeout(Int), wallpaper(String)
 
         var errorDescription: String? {
             switch self {
             case .noWindow: "原生桌面沒有視窗。"
             case .event: "無法建立 AppKit 輸入事件。"
             case .consoleOutput: "原生主控台結果與預期不符。"
-            case .timeout: "等候原生桌面或主控台回報逾時。"
+            case .timeout(let line): "等候原生桌面或主控台回報逾時（測試第 \(line) 行）。"
             case .wallpaper(let message): message
             }
         }

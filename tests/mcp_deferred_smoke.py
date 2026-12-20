@@ -102,6 +102,51 @@ assert capped[0]["structuredContent"]["tools"] == all_brief["tools"][:2]
 assert capped[0]["structuredContent"]["next_offset"] == 2
 print("摘要查詢四次合併為一次，結果位元組", sum(map(size, replies[:4])), "降至", size(replies_wide[0]))
 print(f"四頁搜尋結果由 {size(pages)} 降至 {size(previews[:4])} 位元組，按名稱載入及調用通過")
+
+# 僅查完整 ID，不載入說明或參數。權限、順序與多用途位置沿用摘要結果。
+ids = [t["id"] for t in all_brief["tools"]]
+wide_ids = (search, dict(query="ids:", limit=128))
+task_query = "ids:multi:cli.json_tools|cli.calculate|cli.text_stats|cli.json_tools"
+_, _, found = session(["--defer-tools"], [
+    wide_ids, (search, dict(query=task_query)), (search, dict(query="ｉｄｓ：ｃｌｉ．ｔｅｘｔ＿ｓｔａｔｓ")),
+    (search, dict(query="ids:cli.calculate")), (search, dict(query="ids:", offset=len(ids))),
+    (search, dict(query="ids:", names=["json_tools"])),
+])
+assert found[0]["structuredContent"] == dict(tools=ids, next_offset=None)
+assert found[1]["structuredContent"] == dict(tools=["cli.json_tools", "cli.text_stats"],
+                                             next_offset=None, task_offsets=[0, None, 1, 0])
+assert found[2]["structuredContent"]["tools"] == ["cli.text_stats"]
+for item in found[3:5]:
+    assert item["structuredContent"] == dict(tools=[], next_offset=None)
+assert found[5]["isError"]
+assert size(found[0]) < size(replies_wide[0])
+_, _, limited = session(["--defer-tools", "--page-size", "2"], [
+    wide_ids, (search, dict(query="ids:", offset=2, limit=128)),
+    (search, dict(query="schema:", names=found[1]["structuredContent"]["tools"])),
+])
+for i, reply in enumerate(limited[:2]):
+    assert reply["structuredContent"] == dict(tools=ids[i*2:i*2+2], next_offset=i*2+2)
+assert [t["name"] for t in limited[2]["structuredContent"]["tools"]] == ["json_tools","text_stats"]
+cli_args = [binary, "--find-tools", "ids:first:cli.json_tools|cli.text_stats"]
+pair = ["cli.json_tools", "cli.text_stats"]
+assert json.loads(subprocess.check_output(cli_args + ["--json"]))["matches"] == pair
+plain = subprocess.check_output(cli_args, text=True).splitlines()
+assert plain[-2:] == pair, plain
+old_policy = policy
+try:
+    policy = ["--allow", "desktop.find_tools,desktop.list_tools,text_stats,json_tools"]
+    _, _, standard = session([], [
+        ("desktop.find_tools", {"query":task_query}),
+        ("desktop.list_tools", {"query":task_query, "offset":"1"}),
+    ])
+finally:
+    policy = old_policy
+assert standard[0]["structuredContent"]["matches"] == pair
+assert standard[1]["structuredContent"]["tools"] == pair[1:]
+assert "mcp_names" not in standard[1]["structuredContent"]
+print("完整 ID、全形查詢、權限與跨頁規格回查通過。12 個工具的 MCP 結果由",
+      size(replies_wide[0]), "降至", size(found[0]), "位元組")
+
 cli = json.loads(subprocess.check_output([binary, "--find-tools", query.replace("cli.calculate","cli.not_found"), "--json"]))
 assert cli["task_offsets"] == previews[4]["task_offsets"]
 assert cli["matches"] == [dict(id=t["id"], params=t["params"]) for t in previews[4]["tools"]]
@@ -313,3 +358,126 @@ assert [batch["tools"][i] for i in batch["indexes"]] == [
 original = sum(map(size,results[:-1]))
 assert size(results[-1]) < original
 print(f"五步三工具的 MCP 搜尋結果由 {original} 降至 {size(results[-1])} 位元組")
+
+# 說明按需讀取，不能混用查詢或改變連線的工具授權。
+assert compact < 3000
+_, _, docs = session(["--defer-tools"], [(search, {"query":"", "help":key})
+    for key in ("search","steps","unknown",False)] + [(search, dict(query="",help="steps",**extra))
+    for extra in ({"names":["json_tools"]},{"offset":0},{"limit":1})] + [(search,dict(query="text",help="search"))])
+assert "multi:" in docs[0]["structuredContent"]["description"]
+assert "group_count" in docs[1]["structuredContent"]["description"]
+assert all(doc["isError"] for doc in docs[2:])
+
+# 按需模式只核對本機試算結果，不傳回原文、路徑、目標值或實際值。
+probe = dict(name="text_stats", arguments={"text":"資料"*1000}, check_only=True,
+             expect=[dict(pointer="/bytes",lte=6000),dict(pointer="/characters",gt=1999)])
+bad = dict(probe, expect=[dict(pointer="/bytes",lt=5999),dict(pointer="/private-marker",gte=0)])
+transformed = dict(probe, steps=[{"op":"select","pointer":"/characters"}],
+                   expect=[dict(pointer="/bytes",gte=4)])
+checks = [probe,bad,transformed,dict(probe,expect=[dict(pointer="",lt="private-marker")]),
+          dict(probe,name="calculate"),dict(probe,check_only=False)]
+_, wrappers, answers = session(["--defer-tools"], [(call,item) for item in checks])
+assert wrappers[1]["inputSchema"]["properties"]["expect"]["maxItems"]==16
+for reply in answers:
+    assert all(s not in json.dumps(reply,ensure_ascii=False) for s in ("資料","private-marker","5999","6000"))
+for i in (0,1,2):
+    row=answers[i]["structuredContent"]
+    assert not row["dispatched"] and row["execution_state"]=="not_dispatched"
+    assert row["value_check"]["status"]==("expectation_failed" if i==1 else "valid"),row
+assert answers[1]["structuredContent"]["value_check"]["failures"]==[
+    {"index":0,"reason":"upper_bound_failed"},{"index":1,"reason":"missing"}]
+assert all(reply["isError"] for reply in answers[3:])
+print("按需試算、轉換後檢查、隱私與拒絕未授權工具通過")
+
+# 實際量測同一份大報表只要判斷門檻時，按需 MCP 的回覆大小。
+# 省略工具長說明仍保留完整輸入結構，允許清單和頁面上限不變。
+schema_calls = [(search,dict(query="schema:",offset=i,limit=128)) for i in range(0,12,3)]
+schema_calls.extend([
+    (search,dict(query="ｓｃｈｅｍａ：first:cli.json_tools|cli.calculate|cli.text_stats")),
+    (search,dict(query="schema:",names=specific)),
+    (search,dict(query="schema:cli.text_stats",names=["json_tools"])),
+])
+_,_,schema_replies = session(["--defer-tools"],schema_calls)
+def without_description(item):
+    return {k:v for k,v in item.items() if k!="description"}
+for reference,reply in zip(pages,schema_replies[:4]):
+    assert reply["structuredContent"]==dict(reference,tools=list(map(without_description,reference["tools"])))
+selected=schema_replies[4]["structuredContent"]
+assert selected["task_offsets"]==[0,None,1]
+assert selected["tools"]==[without_description(by_name[k]) for k in ["json_tools","text_stats"]]
+named=schema_replies[5]["structuredContent"]
+assert named["indexes"]==[0,0,None] and named["next_offset"]==3
+assert named["tools"]==[without_description(by_name["json_tools"])]
+assert schema_replies[6]["isError"]
+base=size(pages)
+reduced=size([r["structuredContent"] for r in schema_replies[:4]])
+assert reduced<base
+print(f"12 項工具四頁結構化資料由 {base} 降至 {reduced} 位元組，完整輸入規格一致")
+
+# 只保留必填字串欄名與原始選項，不展開說明，也不能越過權限。
+def compact_options(t):
+    schema=t["inputSchema"]
+    assert set(schema["required"])==set(schema["properties"])
+    assert all(v["type"]=="string" for v in schema["properties"].values())
+    return dict(id="cli."+t["name"], name=t["name"],
+                options={k:v.get("enum",[]) for k,v in schema["properties"].items()})
+
+option_calls=[(k,dict(v,query=v["query"].replace("schema:","options:").replace("ｓｃｈｅｍａ：","ｏｐｔｉｏｎｓ："))) for k,v in schema_calls]
+_,_,short=session(["--defer-tools"],option_calls)
+for reference,reply in zip(schema_replies[:6],short[:6]):
+    ref=reference["structuredContent"]
+    assert reply["structuredContent"]==dict(ref,tools=list(map(compact_options,ref["tools"])))
+assert short[6]["isError"] and "private-test" not in json.dumps(short)
+option_size=size([r["structuredContent"] for r in short[:4]])
+assert option_size<reduced
+print(f"12 項工具四頁選項共 {option_size} 位元組，與完整規格的參數和列舉一致")
+opt_query="options:first:cli.json_tools|cli.text_stats"
+opt_cli=json.loads(subprocess.check_output([binary,"--find-tools",opt_query,"--json"]))
+items=[compact_options(by_name[n]) for n in ("json_tools","text_stats")]
+assert opt_cli["matches"]==[dict(id=t["id"],options=t["options"]) for t in items]
+plain=subprocess.check_output([binary,"--find-tools","options:cli.json_tools"],text=True).splitlines()
+assert plain[0]=="cli.json_tools" and json.loads(plain[1])==items[0]["options"]
+previous=policy
+try:
+    policy=["--allow", "desktop.find_tools,desktop.list_tools,text_stats,json_tools"]
+    _,_,direct=session([],[
+        ("desktop.find_tools",dict(query=opt_query)),
+        ("desktop.list_tools",dict(query=opt_query,offset="1"))])
+finally:
+    policy=previous
+assert direct[0]["structuredContent"]["matches"]==[dict(id=t["id"],options=t["options"],mcp_name=t["name"]) for t in items]
+page=direct[1]["structuredContent"]
+assert page["tools"]==["cli.text_stats"] and page["options"]==[items[1]["options"]]
+assert page["mcp_names"]==["text_stats"] and page["next_offset"] is None
+
+policy = ["--allow","frame_report"]
+sample = dict(source="webview_interval", refresh_millihertz=60000,
+              samples_us=[16000,16500,16666,17200]*512)
+frame = dict(name="frame_report", arguments=dict(request=json.dumps(sample)))
+guarded = dict(frame, check_only=True, expect=[
+    dict(pointer="/p95_us",lte=17200),dict(pointer="/period_counts/3",equals=0)])
+_, _, (full_frame, verdict) = session(["--defer-tools"],[(call,frame),(call,guarded)])
+assert full_frame["structuredContent"]["p95_us"] == 17200
+assert verdict["structuredContent"]["value_check"] == dict(status="valid", expectations_checked=2)
+assert "samples_us" not in str(verdict) and size(verdict)<size(full_frame)
+print(f"2048 筆畫格報告，MCP 結果由 {size(full_frame)} 降至 {size(verdict)} 位元組")
+
+# 以本站可用的 CLI 目錄比對整頁，平台不同時工具數也會不同。
+catalog_ids = []
+for offset in range(0, 128, 32):
+    chunk = json.loads(subprocess.check_output(
+        [binary, "--find-tools", "ids:cli:", "--limit", "32", "--offset", str(offset), "--json"],
+        timeout=15))
+    catalog_ids.extend(chunk["matches"])
+    if chunk["next_offset"] is None:
+        break
+    assert chunk["next_offset"] == offset + 32
+assert 0 < len(catalog_ids) == len(set(catalog_ids)) <= 128
+policy = ["--allow", ",".join(catalog_ids)]
+_, _, (summary, identifiers) = session(["--defer-tools"], [
+    (search, dict(query=prefix+"cli:", limit=128)) for prefix in ("brief:", "ids:")
+])
+assert [t["id"] for t in summary["structuredContent"]["tools"]] == catalog_ids
+assert identifiers["structuredContent"] == dict(tools=catalog_ids, next_offset=None)
+assert size(identifiers) < size(summary)
+print(len(catalog_ids), "項 CLI 工具與 MCP 順序一致，摘要及 ID 結果位元組", size(summary), size(identifiers))

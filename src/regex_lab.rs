@@ -5,6 +5,7 @@ use regex::RegexBuilder;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    fmt::Write,
     io::{self, Read},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -42,6 +43,8 @@ struct Request {
     context: usize,
     before_context: Option<usize>,
     after_context: Option<usize>,
+    #[serde(default)]
+    line_numbers: bool,
     #[serde(default)]
     offset: usize,
 }
@@ -82,11 +85,8 @@ fn filter_lines(
             };
         starts[line % starts.len()] = start;
         let text = &req.text[start..end];
-        if re.is_match(text) == matches!(mode, LineMode::Keep) {
-            let before = line.saturating_sub(req.before_context.unwrap_or(req.context));
-            let from = starts[before % starts.len()].max(copied);
-            preview.push_str(&req.text[from..cursor]);
-            copied = cursor;
+        let selected = re.is_match(text) == matches!(mode, LineMode::Keep);
+        if selected {
             through = line + req.after_context.unwrap_or(req.context) + 1;
             if !indices.is_empty() && count >= req.offset && matches.len() < PAGE {
                 matches.push(
@@ -94,9 +94,26 @@ fn filter_lines(
                 );
             }
             count += 1;
-        } else if line < through {
-            preview.push_str(&req.text[start..cursor]);
-            copied = cursor;
+        }
+        if line < through {
+            // copied 是第一個尚未輸出的行索引。只從環形緩衝區補上缺少的前文。
+            let first = if selected {
+                line.saturating_sub(req.before_context.unwrap_or(req.context)).max(copied)
+            } else {
+                line
+            };
+            if req.line_numbers {
+                for i in first..=line {
+                    let last = i == line;
+                    let stop = if last { cursor } else { starts[(i + 1) % starts.len()] };
+                    let separator = if selected && last { ':' } else { '-' };
+                    write!(preview, "{}{separator}{}", i + 1, &req.text[starts[i % starts.len()]..stop])?;
+                    ensure!(preview.len() <= 65536, "含行號的篩選結果超過 64 KiB");
+                }
+            } else {
+                preview.push_str(&req.text[starts[first % starts.len()]..cursor]);
+            }
+            copied = line + 1;
         }
         line += 1;
     }
@@ -170,6 +187,7 @@ fn compile(req: &Request) -> Result<Compiled> {
             <= 1,
         "統計、篩行、擷取、切分與取代只能選一種"
     );
+    ensure!(!req.line_numbers || req.lines.is_some(), "僅篩行可加上原文行號");
     ensure!(
         req.context <= MAX_CONTEXT
             && req.before_context.into_iter().chain(req.after_context).all(|n| n <= MAX_CONTEXT)
@@ -391,7 +409,7 @@ pub(crate) enum Transform {
     Split,
     Format(String),
     Replace(String, Option<String>),
-    Lines(LineMode, usize, Option<usize>, Option<usize>),
+    Lines(LineMode, usize, Option<usize>, Option<usize>, bool),
 }
 
 pub(crate) struct Prepared {
@@ -435,8 +453,9 @@ pub(crate) fn prepare(
             request.split = true;
             "parts"
         }
-        Transform::Lines(mode, context, before, after) => {
+        Transform::Lines(mode, context, before, after, line_numbers) => {
             request.lines = Some(mode);
+            request.line_numbers = line_numbers;
             request.context = context;
             request.before_context = before;
             request.after_context = after;
@@ -489,7 +508,7 @@ fn input() -> Result<String> {
 pub fn cli(args: &[String]) -> Result<()> {
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "agenticos --regex 模式 [--flags imsl] [--replace 取代範本 [--only 2,4-6] | --format 擷取範本 | --values 群組 | --unique 群組 | --frequency 群組 | --records | --csv | --split | --lines keep|exclude] [--context 行數] [--before-context 行數] [--after-context 行數] [--offset 起始筆數]\n從標準輸入讀取 UTF-8 文字，輸出 JSON。省略全部參數時從標準輸入讀取 JSON 要求。\ni 忽略大小寫，m 多行，s 讓點號比對換行，l 以純文字搜尋和取代（--format 仍展開範本）。--values 依序擷取群組至 values，--unique 僅保留首次出現的值。--frequency 用 0 統計完整比對或指定群組編號、名稱，依次數遞減回傳 frequencies。--records 將所有比對的捕獲群組輸出為 records 物件陣列。--csv 將群組依模式順序輸出為含欄名的 CSV，結果在 preview。--split 依比對切分為 parts 字串陣列，保留空欄。--lines keep 保留符合行，可加 --context 設定前後行數，--before-context 與 --after-context 分別覆寫前文、後文，各限 0 至 20。--lines exclude 排除符合行。逐行比對，preview 保留原換行。--only 依全文比對順序指定筆次，從 1 起算。--format 僅輸出各筆符合的範本展開結果，以換行分隔。範本可用 $1、${{name}}、$$。"
+            "agenticos --regex 模式 [--flags imsl] [--replace 取代範本 [--only 2,4-6] | --format 擷取範本 | --values 群組 | --unique 群組 | --frequency 群組 | --records | --csv | --split | --lines keep|exclude] [--context 行數] [--line-numbers] [--before-context 行數] [--after-context 行數] [--offset 起始筆數]\n從標準輸入讀取 UTF-8 文字，輸出 JSON。省略全部參數時從標準輸入讀取 JSON 要求。\ni 忽略大小寫，m 多行，s 讓點號比對換行，l 以純文字搜尋和取代（--format 仍展開範本）。--values 依序擷取群組至 values，--unique 僅保留首次出現的值。--frequency 用 0 統計完整比對或指定群組編號、名稱，依次數遞減回傳 frequencies。--records 將所有比對的捕獲群組輸出為 records 物件陣列。--csv 將群組依模式順序輸出為含欄名的 CSV，結果在 preview。--split 依比對切分為 parts 字串陣列，保留空欄。--lines keep 保留符合行，可加 --context 設定前後行數，--before-context 與 --after-context 分別覆寫前文、後文，各限 0 至 20。--lines exclude 排除符合行。兩者皆可加 --line-numbers，選取行以原行號和冒號開頭，前後文使用連字號。逐行比對，preview 保留原換行。--only 依全文比對順序指定筆次，從 1 起算。--format 僅輸出各筆符合的範本展開結果，以換行分隔。範本可用 $1、${{name}}、$$。"
         );
         return Ok(());
     }
@@ -500,6 +519,11 @@ pub fn cli(args: &[String]) -> Result<()> {
         };
         let mut options = options.iter();
         while let Some(key) = options.next() {
+            if key == "--line-numbers" {
+                ensure!(!req.line_numbers, "不可重複指定 --line-numbers");
+                req.line_numbers = true;
+                continue;
+            }
             if key == "--split" {
                 req.split = true;
                 continue;

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     io::{self, Write},
 };
@@ -60,14 +60,45 @@ fn aliases(name: &str) -> &'static str {
         "bmc_listener_status" => "本機ipmi監聽 本機redfish監聽 本機bmc服務 管理服務監聽 監聽連接埠 無法監聽 管理介面是否啟動 ipmi redfish own host inbound listener health requested bound port address in use",
         "firewall_status" => "防火牆 防火牆狀態 入站防護 是否啟用防火牆 攔截封包 封鎖封包 被擋封包 暫停規則 服務放行 手動規則 放行規則 nftables iptables inbound firewall enabled rule exceptions dropped packets blocked traffic ファイアウォール 방화벽",
         "data_pipeline" => "JSON 分組平均值|JSON 分組數值統計|average by group JSON|JSON グループ別平均|JSON 그룹별 평균|JSON 分組保留明細|group JSON with rows|JSON グループ明細|JSON 그룹별 상세|JSON 備選欄位|coalesce JSON fields|JSON の代替フィールド|JSON 대체 필드|彙整 JSON 欄位|collect JSON fields|JSON フィールド集約|JSON 필드 모으기|JSON 依欄位去重|保留每組最後一筆|dedup JSON rows|JSON 重複行の削除|JSON 중복 행 제거|JSON 單欄陣列|JSON 逐行清單|pluck JSON column|JSON 列抽出|JSON 열 추출|多步資料轉換|JSON 分組計數|group JSON rows by fields|JSON グループ集計|JSON 그룹별 집계|串接資料處理|篩選排序轉 CSV|多步轉換|data pipeline|chain transformations|多段データ変換|단계별 데이터 변환",
-        "table_join" => "跨表查找 合併表格 vlookup xlookup|雙向對帳|兩表未配對列|full outer join|right join|reconcile CSV|合併 CSV|join tables|join CSV|表の結合|표 병합",
-        "table_query" => "移動全距 移動價差 rolling range moving_range 移動範囲 이동 범위 移動空白數 移動非空白數 最近缺值 moving_nonblank moving_blank rolling blank count 直近の空白数 최근 빈칸 수 分區合計 分區平均 分區最小值 分區最大值 分區全距 每組最高價 每組最低價 各組價差 partition_min partition_max partition_range partition minimum partition maximum partition range 区分最小値 区分最大値 区分範囲差 그룹 최솟값 그룹 최댓값 그룹 범위 保留明細加總 区分合計 区分平均 表格出現次數 表格欄位出現次數 欄位出現次數 同值總次數 第幾次出現 標記重複 occurrence 出現回数 移動最小值 移動最大值 滾動最低價 滾動最高價 moving_min moving_max rolling minimum rolling maximum 移動最小値 移動最大値 이동 최솟값 이동 최댓값 分組排名 並列名次 密集排名 排行榜 rank dense_rank 升冪排名 最低價排名 rank_asc dense_rank_asc ascending rank 昇順順位 오름차순 순위 前一列 後一列 上一筆 下一筆 跨列取值 lag lead previous row next row 前の行 次の行 이전 행 다음 행 順位 순위 移動加總 滾動加總 moving_sum rolling sum 移動合計 이동 합계 移動平均 滾動平均 moving_avg 移動平均線 이동평균 前筆差額 逐筆差值 分組增減 讀數變化 delta 前回差 前回比 증감 累計加總 分組累計 流水帳 餘額 running_sum 累積和 누적합계 空白筆數 缺漏值 重複筆數 資料品質 blank duplicates 四分位數 四分位距 quartile iqr 四分位範囲 사분위수 分組全距 每組首筆 每組末筆 首筆非空白 末筆非空白 期初期末 眾數 最常出現 最頻値 최빈값 中位數 median 中央値 중앙값 樞紐分析表 表格分頁 CSV分頁 不重複計數 非空白筆數 篩選表格 表格篩選 分組計數 分組加總 表格加總 分組平均 表格平均 分組統計 統計筆數 篩選csv csv篩選 csv排序 選取欄位 表格排序|partition sum|partition average|그룹 합계|그룹 평균|dense rank|moving average|rolling mean|previous row difference|running total|cumulative sum|누적 합계|CSV 全距|CSV range|CSV 範囲差|CSV 범위 차이|first nonblank by group|last nonblank by group|CSV mode|most frequent value|count distinct|count nonblank|重複なしの件数|고유값 개수|CSV 清單篩選|CSV 排除名單|CSV 多值篩選|filter CSV by list|CSV リスト抽出|CSV 목록 필터|CSV 開頭篩選|CSV 結尾篩選|CSV 排除文字|filter CSV by prefix|filter CSV by suffix|CSV 前方一致|CSV 後方一致|CSV 접두사 필터|CSV 접미사 필터|CSV 依欄去重|表格找重複|CSV 重複資料|remove duplicates by column|find duplicate rows|CSV 重複抽出|CSV 중복 제거|CSV 空白欄位|CSV 非空白|filter blank cells|CSV 空白セル|CSV 빈 셀|CSV 前幾名|top rows CSV|paginate CSV|CSV 上位|CSV 상위|CSV 樞紐分析|欄轉列|寬表轉長表|unpivot|wide to long|ピボット解除|피벗 해제|pivot table|cross tabulation|ピボットテーブル|피벗 테이블|CSV 多條件篩選|CSV 多欄排序|multi-column sort|filter CSV by multiple conditions|CSV 複数条件|CSV 다중 정렬|CSV 數值篩選|filter CSV by number|CSV 数値フィルター|CSV 숫자 필터|CSV 平均|CSV 最小值|CSV 最大值|CSV 出現次數|column frequency|count duplicates by column|occurrence number|列の出現回数|열별 출현 순서|average by group|CSV average|CSV minimum|CSV maximum|列の平均|그룹별 평균|sum CSV columns|sum by group|CSV 加總|列の合計|그룹별 합계|group by count|count rows by column|CSV 分組計數|グループ別件数|그룹별 개수|filter CSV rows|sort table by column|select CSV columns|CSV 絞り込み|표 필터",
+        "table_join" => "跨表查找 合併表格 vlookup xlookup|雙向對帳|兩表未配對列|full outer join|right join|reconcile CSV|合併 CSV|join tables|join CSV|表の結合|표 병합|JSONL 跨表查找|join JSONL|JSONL 結合|JSONL 조인",
+        "table_query" => "移動相異值數 移動重複筆數 最近不重複人數 moving_distinct moving_duplicates rolling distinct duplicates 直近の異なる値 최근 중복 수 移動全距 移動價差 rolling range moving_range 移動範囲 이동 범위 移動空白數 移動非空白數 最近缺值 moving_nonblank moving_blank rolling blank count 直近の空白数 최근 빈칸 수 分區合計 分區平均 分區最小值 分區最大值 分區全距 每組最高價 每組最低價 各組價差 partition_min partition_max partition_range 分區中位數 分區四分位距 分區眾數 各組缺值 各組重複筆數 partition median partition quartiles partition_median partition_q1 partition_q3 partition_iqr partition_nonblank partition_distinct partition_blank partition_duplicates partition_mode partition_first_nonblank partition_last_nonblank partition minimum partition maximum partition range 区分最小値 区分最大値 区分範囲差 그룹 최솟값 그룹 최댓값 그룹 범위 保留明細加總 区分合計 区分平均 表格出現次數 表格欄位出現次數 欄位出現次數 同值總次數 第幾次出現 標記重複 occurrence 出現回数 移動最小值 移動最大值 滾動最低價 滾動最高價 moving_min moving_max rolling minimum rolling maximum 移動最小値 移動最大値 이동 최솟값 이동 최댓값 分組排名 並列名次 密集排名 排行榜 rank dense_rank 升冪排名 最低價排名 rank_asc dense_rank_asc ascending rank 昇順順位 오름차순 순위 前一列 後一列 上一筆 下一筆 跨列取值 lag lead previous row next row 前の行 次の行 이전 행 다음 행 順位 순위 移動加總 滾動加總 moving_sum rolling sum 移動合計 이동 합계 移動平均 滾動平均 moving_avg 移動平均線 이동평균 前筆差額 逐筆差值 分組增減 讀數變化 delta 前回差 前回比 증감 累計加總 分組累計 流水帳 餘額 running_sum 累積和 누적합계 空白筆數 缺漏值 重複筆數 資料品質 blank duplicates 四分位數 四分位距 quartile iqr 四分位範囲 사분위수 分組全距 每組首筆 每組末筆 首筆非空白 末筆非空白 期初期末 眾數 最常出現 最頻値 최빈값 中位數 median 中央値 중앙값 多指標樞紐分析表 multi-metric pivot 表格分頁 CSV分頁 不重複計數 非空白筆數 篩選表格 表格篩選 分組計數 分組加總 表格加總 分組平均 表格平均 分組統計 統計筆數 篩選csv csv篩選 csv排序 選取欄位 表格排序|partition sum|partition average|그룹 합계|그룹 평균|dense rank|moving average|rolling mean|previous row difference|running total|cumulative sum|누적 합계|CSV 全距|CSV range|CSV 範囲差|CSV 범위 차이|first nonblank by group|last nonblank by group|CSV mode|most frequent value|count distinct|count nonblank|重複なしの件数|고유값 개수|CSV 清單篩選|CSV 排除名單|CSV 多值篩選|filter CSV by list|CSV リスト抽出|CSV 목록 필터|CSV 開頭篩選|CSV 結尾篩選|CSV 排除文字|filter CSV by prefix|filter CSV by suffix|CSV 前方一致|CSV 後方一致|CSV 접두사 필터|CSV 접미사 필터|CSV 依欄去重|表格找重複|CSV 重複資料|remove duplicates by column|find duplicate rows|CSV 重複抽出|CSV 중복 제거|CSV 空白欄位|CSV 非空白|filter blank cells|CSV 空白セル|CSV 빈 셀|CSV 前幾名|top rows CSV|paginate CSV|CSV 上位|CSV 상위|CSV 樞紐分析|樞紐列總計|樞紐分析總計|pivot row totals|pivot_totals|ピボット行総計|피벗 행 총계|欄轉列|寬表轉長表|unpivot|wide to long|ピボット解除|피벗 해제|pivot table|cross tabulation|ピボットテーブル|피벗 테이블|CSV 多條件篩選|CSV 多欄排序|multi-column sort|filter CSV by multiple conditions|CSV 複数条件|CSV 다중 정렬|CSV 數值篩選|filter CSV by number|CSV 数値フィルター|CSV 숫자 필터|CSV 平均|CSV 最小值|CSV 最大值|CSV 出現次數|column frequency|count duplicates by column|occurrence number|列の出現回数|열별 출현 순서|average by group|CSV average|CSV minimum|CSV maximum|列の平均|그룹별 평균|sum CSV columns|sum by group|CSV 加總|列の合計|그룹별 합계|group by count|count rows by column|CSV 分組計數|グループ別件数|그룹별 개수|filter CSV rows|sort table by column|select CSV columns|CSV 絞り込み|표 필터|篩選 JSONL|統計 JSONL|filter JSONL|JSONL の絞り込み|JSONL 필터",
         "spatial_elevation" => "聲場高度|空間音訊高度|喇叭高低|HRTF elevation|音源の高さ|음원 높이",
         "mail_draft_link" => "建立郵件連結|create mailto link|メールリンク作成|메일 링크 만들기",
         "mail_draft_parse" => "解析郵件連結|parse mailto link|メールリンク解析|메일 링크 분석",
         "desktop_mail_compose" => "開啟郵件草稿 撰寫郵件|compose email draft|メール下書き|메일 초안",
+        "daybook_query" => "今日總覽|今日摘要|今日行程與待辦|本週到期|跨應用查詢|day overview|daily brief|upcoming deadlines|今日の予定|오늘의 일정",
+        "habit_query" => "習慣追蹤|查詢習慣|打卡紀錄|連續完成|habit tracker|habit streak|習慣トラッカー|습관 추적",
+        "habit_create" => "新增習慣|建立習慣|create habit|add habit|習慣登録|습관 추가",
+        "habit_mark" => "習慣打卡|補登習慣|取消打卡|mark habit|habit check in|達成記録|습관 체크",
+        "habit_update" => "修改習慣|暫停習慣|恢復習慣|edit habit|pause habit|習慣変更|습관 수정",
+        "habit_delete" => "刪除習慣|delete habit|習慣削除|습관 삭제",
+        "lending_query" => "物品借還|查詢借用紀錄|逾期未還|借出清單|借入清單|item lending|overdue loans|物品貸借|물품 대여",
+        "lending_history" => "歸還明細|歸還紀錄|return history|返却履歴|반납 기록",
+        "lending_create" => "登記借出|登記借入|借用物品|lend item|borrow item|貸出登録|대여 등록",
+        "lending_update" => "物品續借|延長借期|修改借還|renew loan|貸出延長|대여 연장",
+        "lending_return" => "物品歸還|登記歸還|部分歸還|return item|partial return|物品返却|물품 반납",
+        "lending_undo_return" => "撤回歸還|取消歸還|undo return|返却取消|반납 취소",
+        "lending_delete" => "刪除借還紀錄|delete lending record|貸出削除|대여 삭제",
+        "inventory_query" => "庫存清單|查看庫存|物品效期|即將到期|inventory list|expiring supplies|在庫一覧|재고 목록",
+        "inventory_create" => "庫存入庫|新增物品|新增庫存|stock in|receive supplies|入庫|입고",
+        "inventory_update" => "修改庫存|盤點數量|adjust stock|在庫修正|재고 수정",
+        "inventory_pick" => "預覽領用|庫存揀貨|preview withdrawal|出庫予定|출고 미리보기",
+        "inventory_withdraw" => "庫存領用|扣除庫存|物品出庫|withdraw stock|出庫|출고",
+        "inventory_delete" => "刪除庫存批次|delete stock lot|在庫削除|재고 삭제",
+        "task_query" => "待辦清單 重複待辦 週期待辦|列出重複待辦|recurring tasks|繰り返しタスク|반복 할 일|今天的待辦事項|列出待辦|逾期待辦|購物清單|todo list|list tasks|overdue tasks|タスク一覧|할 일 목록",
+        "task_create" => "新增待辦事項 新增重複待辦|建立重複待辦|create recurring task|繰り返しタスクを追加|반복 할 일 추가|建立待辦|加入購物清單|add todo|create task|タスクを追加|할 일 추가",
+        "task_update" => "勾選待辦 取消待辦重複|停止重複待辦|stop repeating task|繰り返しを停止|반복 중지|完成待辦事項|修改待辦|重開待辦|批次修改待辦|批次完成待辦|移動待辦清單|待辦改期|complete task|reopen task|bulk edit tasks|reschedule tasks|タスクを完了|タスクを一括編集|할 일 완료|할 일 일괄 수정",
+        "task_delete" => "刪除待辦事項|delete task|タスクを削除|할 일 삭제",
+        "contacts_query" => "查詢聯絡人|通訊錄|電話簿|尋找聯絡人|重複聯絡人|聯絡人信箱|address book|find contacts|連絡先を検索|연락처 검색",
+        "contacts_create" => "新增聯絡人|建立聯絡人|create contact|連絡先を追加|연락처 추가",
+        "contacts_update" => "編輯聯絡人|修改聯絡人|更新聯絡人|update contact|連絡先を編集|연락처 수정",
+        "contacts_merge_preview" => "預覽合併聯絡人|比較重複聯絡人|compare contacts|preview contact merge|連絡先の統合を確認|연락처 병합 미리보기",
+        "contacts_merge" => "合併聯絡人|合併重複聯絡人|通訊錄去重|merge contacts|merge duplicate contacts|連絡先を統合|연락처 병합",
+        "contacts_delete" => "刪除聯絡人|移除聯絡人|delete contact|連絡先を削除|연락처 삭제",
         "calendar_availability" => "找時間改期 改期空檔 改期時段 重新安排會議 排除每週固定時段|改期找空檔|find a new time|reschedule meeting|reschedule availability|変更先の空き時間を探す|日程変更の候補|일정 변경 시간 찾기|指定星期排除午休|weekly recurring breaks|曜日別の除外時間|요일별 제외 시간|列出每個可用起點|重疊候選時段|每隔十五分鐘找空檔|all available start times|overlapping meeting slots|開始時刻の候補|가능한 시작 시간|排除休假日找空檔|指定日期排除時段|會前準備時間|會後緩衝|會議前後緩衝|buffer before meetings|buffer after meetings|会議前後の余裕|회의 전후 여유|exclude vacation dates|skip dates when scheduling|休暇を除外して空き時間を検索|휴가일 제외 빈 시간|空檔分段|等長預約時段|fixed appointment slots|予約枠を分割|예약 시간 나누기|跨時區會議|跨國會議|跨時區空檔|各地上班時間|time zone meeting|cross timezone meeting|overlapping working hours|時差会議|海外との会議|시차 회의|해외 회의|會議候選時段|邀約草稿|propose meeting times|日程調整メール|회의 일정 조율|找空檔|共同空檔|各日共同時段|固定開會時間|common free time|recurring meeting time|共通の空き時間|공통 빈 시간|指定星期找空檔|週末空檔|weekend availability|availability by weekday|曜日別の空き時間|요일별 빈 시간|避開午休|排除時段|exclude lunch break|昼休みを除く|점심시간 제외|會議緩衝|平日空檔|meeting buffer|weekday availability|查詢日曆空檔|會議空閒時段|find free time|calendar availability|free slots|空き時間を検索|빈 시간 찾기",
         "calendar_query" => "行程摘要|匯出日曆|匯出行程|跨時區匯出|匯出 UTC 行程|iCalendar|export calendar ICS|export events in UTC|予定をエクスポート|일정 내보내기|複製議程|行程郵件|agenda email|予定一覧|일정 요약|查詢日曆|查詢行程|行事曆|list calendar events|search calendar|予定を検索|일정 검색",
+        "calendar_import_preview" => "預覽日曆匯入|檢查日曆檔|匯入前檢查行程|preview calendar ICS|check duplicate iCalendar events|予定の取り込みを確認|일정 가져오기 미리보기",
+        "calendar_import" => "匯入日曆|匯入行程|讀入日曆檔|import calendar ICS|import iCalendar events|予定を取り込む|일정 가져오기",
         "calendar_create" => "新增行程|新增日曆活動|新增重複行程|每週新增行程|create recurring calendar events|繰り返し予定を追加|반복 일정 추가|create calendar event|予定を追加|일정 추가",
         "calendar_update" => "修改行程|行程改期|update calendar event|予定を変更|일정 변경",
         "calendar_delete" => "刪除行程|刪除日曆活動|delete calendar event|予定を削除|일정 삭제",
@@ -85,15 +116,54 @@ fn aliases(name: &str) -> &'static str {
         "text_diff_ranges" => "變更行號|差異行號|只列變更位置|changed line numbers|diff line ranges|変更行番号|변경된 줄 번호",
         "text_diff_select" => "按變更類型篩選 按行號選取變更 依行號篩選差異 搜尋變更行 選取差異區塊 排除差異區塊 差異區塊範圍|篩選替換區塊|filter diff by change type|変更種類で絞り込み|변경 유형 필터|select changes by line number|行番号で差分を選択|줄 번호로 변경 선택|篩選差異區塊|搜尋新增行|搜尋刪除行|search changed lines|filter diff hunks|変更行を検索|변경 줄 검색|exclude diff hunks|select hunk ranges|差分の範囲を選択|차이 범위 선택|只匯出部分變更|select diff hunks|partial patch|差分の一部を選択|차이 블록 선택",
         "text_diff" => "文字比對|比較兩段文字|文字差異|text diff|compare two strings|テキスト比較|텍스트 비교",
+        "cron_windows" => "排程執行期間重疊|排程時長|cron duration overlap|重複実行時間|실행 시간 중복",
+        "cron_overlap" => "排程衝突|比對排程|同時啟動|cron overlap|schedule collision|同時実行|예약 중복",
         "cron_preview" => "排程預覽 下次執行 排程運算式|回推排程時間|上次排程時間|previous cron runs|前回の実行予定|이전 예약 시각|cron schedule preview|next cron runs|crontab|実行予定|실행 일정",
         "compare_lists" => "清單核對|清單比對|多欄核對|複合鍵比對|compare composite keys|兩份名單|名單比對|找出缺漏|重複次數|對帳差異|核對未配對筆數|數量差額|compare list counts|unmatched entries|件数の差|수량 차이|compare lists|reconcile lists|list duplicates|リスト照合|목록 대조",
         "recipe_scale" => "食譜份量換算 調整食譜 食材用量|食材採買清單|食材採買預算|recipe shopping budget|食材の購入費|식재료 구매 비용|食材採買包數|recipe pack count|食材の購入袋数|식재료 구매 봉지 수|食材庫存|recipe shopping list|pantry servings|食材の買い物リスト|식재료 구매 목록|換算食譜份量|scale recipe|recipe scaler|recipe servings|レシピの分量調整|레시피 분량 조절",
         "percentage_calc" => "百分比試算|百分比計算|反推原價|折扣試算|增減幅|百分比變化|成長率|占比|percentage calculator|percent change|reverse percentage|割合計算|増減率|백분율 계산|증감률",
         "weighted_average" => "加權平均|預估總分|成績試算|projected grade|成績予測|예상 성적|學分成績|期末考要幾分|目標分數|weighted average|grade calculator|required score|加重平均|必要な点数|가중 평균|목표 점수",
         "url_inspect" => "網址檢視器|解析網址|相對網址|resolve relative URL|相対URL|상대 URL|移除追蹤參數|新增網址參數|新增查詢參數|append query parameters|add URL parameters|クエリパラメータを追加|쿼리 매개변수 추가|修改網址參數|移除網址片段|edit query parameters|remove URL fragment|クエリ値を編集|쿼리 값 편집|URL Inspector|inspect URL query parameters|remove utm|URL インスペクター|URL 검사기",
+        "table_mask" => "欄位遮蔽|表格遮蔽|名單去識別|代號化|遮蔽姓名|移除個資|column masking|table mask|redact columns|列のマスキング|열 마스킹",
+        "meeting_windows" => "跨時區排程|跨時區班表|跨夜共同時段|自訂上班時間|跨國工作時段|time zone planner|meeting windows|shift overlap|時差スケジュール|시간대별 일정",
+        "meeting_poll" => "時段投票|會議投票|統計出席意願|聚餐時間投票|Meeting Poll|schedule poll|日程投票|일정 투표",
+        "xml_inspect" => "XML 檢視器|XML檢視器|解析 XML|XML 轉 JSON|XML Inspector|inspect XML|XML to JSON|XML インスペクター|XML 검사기",
+        "batch_plan" => "行李分裝|會議議程分場|備份分卷|模型上下文分批|token budget|context window|packing|meeting agenda|backup volumes",
         "energy_cost" => "家電用電估算 待機耗電 電費試算 用電量 每度電價 家電電費|分時電價|尖峰電費|時間帯別料金|시간대별 요금|time of use|off peak electricity|electricity cost|appliance energy|standby power|家電の電気代|待機電力|가전 전기 요금|대기 전력",
-        "compare_versions" => "版本比較|語意化版本|版本排序|最新穩定版|先行版|semver|compare versions|semantic version|バージョン比較|버전 비교",
-        "raid_capacity" => "raid 磁碟陣列容量 陣列容量 硬碟容量 熱備援|RAID 50|RAID 60|raid50|raid60|混合容量 RAID|mixed drive sizes|異容量 RAID|혼합 용량 RAID|raid capacity|disk array capacity|raid 容量|raid 용량",
+        "disk_allocation" => "磁碟空間估算|配置單位|磁碟配置|比較配置單位|尾端空間|disk slack|disk allocation|cluster size|ディスク使用量試算|디스크 할당량",
+        "print_plan" => "列印用紙估算|指定頁碼列印|奇數頁|偶數頁|print page ranges|雙面列印張數|紙張用量|合併列印頁數|print plan|estimate paper usage|duplex printing sheets|印刷用紙の見積もり|인쇄 용지 계산",
+        "expense_claim" => "費用報銷|差旅報銷|費用核銷|代墊款|預支款|憑證核對|expense claim|reimbursement|経費精算|경비 정산",
+        "sales_quote" => "報價單|報價試算|商品報價|折扣報價|含稅報價|sales quote|quotation|見積書|見積もり|견적서",
+        "team_plan" => "活動分組|名單分組|隨機分組|分隊|均衡分組|team builder|split teams|group generator|グループ分け|チーム分け|팀 나누기|조 편성",
+        "shift_plan" => "團隊排班表|排班衝突|跨夜值班|人力缺口|shift planner|staffing gaps|shift overlap|シフト管理|人員不足|근무표|교대 근무",
+        "purchase_plan" => "採購清單|供應商彙總|採購金額|最低訂購量|庫存預留|purchase planner|supplier order list|仕入計画|仕入先別発注|구매 계획|공급업체별 주문",
+        "restock" => "整箱補貨|補貨試算|採購件數|庫存缺口|restock|inventory replenishment|発注計算|재고 보충",
+        "project_schedule" => "專案甘特圖|專案排程|任務相依性|關鍵路徑|總浮時|預計完工日|critical path|project schedule|gantt chart|プロジェクト工程表|ガントチャート|프로젝트 일정|간트 차트",
+        "frame_report" => "畫格分析|畫格基準比較|P95 差異|frame baseline|動畫更新間隔|連續超時|frame timing|frame pacing|フレーム分析|프레임 분석",
+        "reconcile_report" => "雙表對帳|帳款核對|銀行對帳單|單號差額|分批付款|重複入帳|statement reconciliation|ledger comparison|bank reconciliation|入出金照合|거래 대조",
+        "budget_report" => "預算執行分析|預算餘額|超支項目|預算使用率|budget variance|budget review|overspending",
+        "aging_report" => "帳齡分析|帳款帳齡|應收帳款|應付帳款|逾期帳單|未結清|invoice aging|overdue invoices|accounts receivable|accounts payable|債権年齢|채권 연령",
+        "output_eval" => "Agent 回歸測試|模型評測|輸出回歸|批次驗證|基準比對|agent regression tests|model evaluation|compare outputs|eval suite|回帰テスト|회귀 테스트",
+        "env_compare" => "環境設定比對|環境變數比對|環境變數差異|重複變數|缺少設定|dotenv|.env|compare .env files|environment variable diff|環境設定の比較|환경 설정 비교",
+        "har_report" => "網路效能分析|HAR 瀑布圖|網路請求耗時|HTTP Archive|Network Performance|HTTP waterfall|HAR report|慢請求|P95 latency|LocalAI Codex 請求延遲|ネットワーク性能分析|네트워크 성능 분석",
+        "coverage_report" => "測試覆蓋率|行覆蓋率|測試涵蓋率|程式碼覆蓋率|LCOV|Code Coverage|uncovered lines|coverage regression|コードカバレッジ|コード網羅率|코드 커버리지",
+        "junit_report" => "測試報告|測試回歸比對|JUnit XML|測試變慢|測試新失敗|JUnit Test Report|test suite failures|JUnit テストレポート|JUnit 테스트 보고서",
+        "schema_migration" => "規格遷移測試|新舊規格比對|比較 JSON Schema|結構變更測試|schema migration test|compare schemas|schema regression|スキーマ移行テスト|스키마 이전 테스트",
+        "output_check" => "依樣本檢查輸出|驗證輸出與範例|check output against examples|結構化輸出檢查|JSON 規格|結構驗證|驗證模型輸出|JSON Schema|structured output|validate output|構造化出力の検証|구조화 출력 검사",
+        "table_profile" => "表格資料品質|表格問題明細|查重複列號|table validation issues|檢查缺值|重複欄值|檢查表格格式|table quality|profile csv|表データの品質|표 데이터 품질",
+        "subscription_calendar" => "訂閱行事曆|訂閱費用|續訂日期|固定支出|扣款日|subscription calendar|recurring expenses|renewal dates|サブスクカレンダー|구독 달력",
+        "cashflow_report" => "收支報表|收支明細|支出分類|月收支|cash flow|expense report|収支レポート|수지 보고서",
+        "storage_report" => "檔案容量分布|按檔案類別統計容量|模型檔案容量|依類別查看檔案排行|storage by category|disk usage by file type|比較容量變化|目錄容量增減|資料夾容量變化|compare storage snapshots|disk usage change|フォルダ容量の増減|폴더 용량 변화|檔案大小區間統計|大型檔案容量報表|file size range report|ファイルサイズ別集計|파일 크기 범위 보고서|檔案清單大小排行|資料夾樹狀容量|storage tree|file inventory ranking|フォルダ容量ツリー|폴더 용량 트리|檔案類型大小|副檔名統計|資料夾容量分布|storage breakdown|file size by extension|ファイル容量の内訳|파일 용량 분포",
+        "mail_merge" => "批次套版|合併列印|郵件合併|套印通知|批次產生標籤|批次提示詞|mail merge|batch template|差し込み作成|일괄 문서 작성",
+        "table_compare" => "表格比對|比對清單|欄位差異|CSV diff|compare tables|TSV|表の比較|표 비교",
+        "inference_report" => "推論效能報表|推論效能門檻|推論延遲檢查|inference performance limits|推論基準比較|比較模型測速|推論速度比較|比較推論後端|inference baseline comparison|end-to-end tokens per second|首段文字延遲|模型測速報表|推論速度統計|inference performance report|P95 latency|推論パフォーマンス|추론 성능",
+        "local_ai_benchmark" => "執行本地模型測速|本地推論測速|量測模型生成速度|run local AI benchmark",
+        "tool_profile" => "工具效能|工具耗時排行|工具延遲|最慢的工具|工具失敗次數|工具失敗排行|工具呼叫排行|tool failure ranking|工具呼叫分析|tool latency|tool performance|slowest tools|tool profile|Codex MCP|Codex JSONL|LocalAI SSE|工具串流分析|串流工具呼叫|tool stream profile|LocalAI tool calls|ツールの性能|도구 성능",
+        "usage_report" => "模型用量報表|模型費用試算|推論成本|Token 預算試算|token cost estimate|model inference cost|トークン料金見積もり|토큰 비용 추정|上下文餘量|context headroom|模型用量排名|按模型分組|usage by model|モデル別使用量|모델별 사용량|Token 用量|快取命中率|推理用量|推理占比|輸出 token|reasoning tokens|token usage|usage report|codex usage|localai usage|トークン使用量|토큰 사용량",
+        "calculate_flow" => "多步純計算 條件式計算流程|依條件執行工具|條件式流程|conditional calculation flow|conditional workflow|条件付きフロー|조건부 흐름|流程工作台|可重用流程|流程範本|flow studio|reusable flow|串接工具|串接計算|多步計算|計算流程|多步工具|工具串接|串接前次結果|calculation flow|chain tools|chain calculations|multi-step calculation|複数ステップの計算|다단계 계산",
+        "log_query" => "日誌檢視器|Unix 時間戳日誌|日誌時間戳|unix_unit|unix timestamp logs|epoch logs|ログのUnix時刻|유닉스 타임스탬프 로그|日誌時區換算|日誌夏令時間|log daylight saving|log time zone|ログ時差変換|로그 시간대 변환|日誌時段|每小時錯誤|日誌時間分布|跨午夜日誌|hourly logs|log histogram|log time range|日誌分組|分組日誌|分組延遲|group logs|grouped log statistics|多欄位篩選|慢請求|組合條件|field_mode|multiple log filters|最新錯誤|排除日誌|latest errors|exclude log|日誌分析|記錄篩選|錯誤日誌|前後文|log viewer|log filter|jsonl|ログビューア|로그 뷰어",
+        "compare_versions" => "版本比較|語意化版本|版本排序|版本範圍|相依版本篩選|semver range|version requirement|最新穩定版|先行版|semver|compare versions|semantic version|バージョン比較|버전 비교",
+        "raid_capacity" => "raid 磁碟陣列容量 陣列容量 硬碟容量 熱備援|RAID 擴充試算|磁碟擴充規劃|raid expansion|RAID 50|RAID 60|raid50|raid60|混合容量 RAID|mixed drive sizes|異容量 RAID|혼합 용량 RAID|raid capacity|disk array capacity|raid 容量|raid 용량",
         "trip_cost" => "里程表讀數 租車費用 租車比價 超里程費用 行車費用 油錢 油耗 電動車 電費 車資分攤 過路費 停車費|大眾運輸比價|車票與油錢|public transit fare|公共交通機関の運賃|대중교통 요금|分段里程|多段行程|trip segments|区間距離|구간 거리|里程表油錢|odometer readings|走行距離計|주행 거리계|trip cost|car rental cost|rental mileage|レンタカー料金|렌터카 비용|fuel cost|ev charging cost|充電損耗|電動車充電費|EV charging loss|充電ロス|충전 손실|ドライブ費用|주행 비용",
         "compare_unit_prices" => "第二件半價 買一送一 買二送一 末件折扣 多件優惠|buy one get one free|second item half price|2点目半額|두 번째 상품 반값|單價比較 預算內最多能買多少 比價 剛好買足 不多買 混搭最省 混搭比價 混買最省 折後單價 哪個划算 買足需求 每公斤 每百克 每毫升|maximum quantity within budget|予算内で最大|예산 내 최대 수량|exact pack combination|過不足なく購入|정확한수량구매|cheapest pack combination|mix and match packs|まとめ買い最安|최저가조합|unit price comparison|price per 100g|compare pack prices|単価比較|まとめ買い|단가 비교|묶음 가격",
         "split_bill" => "分帳已轉帳 分帳 分攤 代墊 聚餐均分 個人消費 共同費用 割り勘 더치페이 統收統付|分帳匯出試算表|split bill tsv|割り勘表をコピー|정산표 복사|個人分帳明細|個人對帳單|split bill personal statement|割り勘の個人明細|개인 정산 내역|分帳指定收付人|split bill via coordinator|幹事が一括精算|총무 정산|指定負擔人|個人代買|代墊個人消費|split bill paid for someone|個人の立替|개인 대납|分組代墊|group expense payer|グループ立替|그룹 결제자|逐筆代墊|多筆代墊分帳|split bill by expense|立替明細|항목별 더치페이|部分還款|split bill partial payments|送金済み|송금 완료|分組費用|分組分帳|split subgroup expenses|グループ別精算|그룹별 정산|分帳減少轉帳|最少轉帳|reduce bill transfers|送金回数を減らす|송금 횟수 줄이기|split bill|split expenses|bill splitter|費用分攤|多人分帳|割り勘計算|비용 정산",
@@ -106,9 +176,11 @@ fn aliases(name: &str) -> &'static str {
         "starlight_hint" => "星光迴路提示|starlight circuit hint|星の回路 ヒント|별빛 회로 힌트",
         "workday_calc" => "工作日計算機|每季工作日|年度工作日|季末最後工作日|quarterly workdays|annual workdays|四半期の営業日|年間営業日|분기별 영업일|연간 영업일|按星期統計工作日|星期別排班|週末上班天數|workdays by weekday|曜日別勤務日数|요일별 근무일|請假攻略|連休排除日期|避開值班日|exclude dates from leave|連休の除外日|연휴 제외 날짜|指定日期連休|連假安排|plan leave around a date|指定日の連休|지정일 연휴|連休規劃|請假日期|leave planner|long weekend|連休計画|연휴 계획|最長連班|最長連休|連續上班|longest work streak|consecutive days off|連続勤務|連休|연속 근무|輪班週期|做二休二|輪班工作日|rotating shift schedule|交替勤務|교대 근무|每週工作日|每週排班統計|weekly workdays|週別営業日|주별 영업일|每月工作日|按月統計工作天數|monthly workdays|月別営業日|월별 영업일|工作天數|推算到期日|補班日|business days|workday calculator|working days|営業日計算|영업일 계산기",
         "timesheet_total" => "連續出勤 連續上班 連勤 跨夜班拆分 班間休息 班次間隔 工時計算機 工時 班次 週報 月報|工時 CSV|CSV 班次|timesheet CSV|CSV shifts|勤務 CSV|근무 CSV|consecutive working days|work streaks|連続勤務|연속 근무|夜班工時|split overnight shifts|夜勤の集計|야간 근무|rest between shifts|shift gaps|勤務間インターバル|근무 간 휴식|雙週工時|工時結算週期|週報起始日|biweekly timesheet|pay period hours|隔週の勤務時間|격주 근무 시간|目標工時|工時差額|超時工時|工時不足|overtime hours|timesheet shortfall|目標超過|목표 미달|timesheet target|目標勤務時間|목표 근무 시간|匯入班次|貼上工時表|timesheet TSV|勤務表の取り込み|근무표 가져오기|統計工時|工時週報|工時月報|工時日報|weekly timesheet|monthly timesheet|勤務時間の集計|근무 시간 집계|工時表|合計工時|跨日班次|timesheet|shift hours|勤務時間計算|근무 시간 계산기|工時季報|工時年報|季度工時|年度工時|quarterly timesheet|annual timesheet|yearly timesheet|勤務時間の年次集計|勤務時間の四半期集計|근무 시간 연간 보고서|근무 시간 분기 보고서",
-        "provider_profile" => "目前模型|目前供應商|目前使用的 Agent|Provider Manager|active model|AI provider|使用中のモデル|현재 모델",
+        "provider_profile" => "切換模型|替代模型|switch model|目前模型|目前供應商|目前使用的 Agent|Provider Manager|active model|AI provider|使用中のモデル|현재 모델",
         "online_agent_status" => "線上 Agent|線上代理程式|Claude Code|OpenAI Codex|Google Antigravity|online agents|オンラインエージェント|온라인 에이전트",
         "image_print_size" => "圖片列印尺寸|列印解析度|相片沖印|紙張尺寸|print size|print resolution|ppi|印刷サイズ|印刷解像度|인쇄 크기|인쇄 해상도",
+        "break_even" => "損益兩平試算 損益兩平 損益平衡 回本銷量 目標利潤 單位貢獻 毛利試算 損益分岐点計算 損益分岐点 손익분기점|break even|break-even calculator|target profit|contribution margin|손익분기점 계산기",
+        "frame_memory" => "畫格記憶體估算器|畫格記憶體|顯存估算|影像緩衝區大小|列對齊|frame memory|framebuffer size|pixel stride|NV12|P010|フレームメモリ計算|프레임 메모리 계산기",
         "image_size_calc" => "圖片尺寸計算器|圖片裁切|等比例縮放|長寬比|圖片留白|image size calculator|aspect ratio|image crop|画像サイズ計算機|画像の切り抜き|이미지 크기 계산기|화면 비율",
         "subnet_calc" => "子網計算器|網段計算|網段重疊|排除網段|網段差集|CIDR subtraction|exclude subnet|サブネット除外|서브넷 제외|網段合併|subnet overlap|CIDR aggregation|子網路遮罩|CIDR|subnet calculator|netmask|サブネット計算機|서브넷 계산기",
         "permission_compare" => "比較權限|權限差異|chmod 預覽|chmod preview|chmod プレビュー|chmod 미리보기|compare permissions|permission diff|権限の比較|권한 비교",
@@ -123,7 +195,7 @@ fn aliases(name: &str) -> &'static str {
         "convert_world_time" => "跨時區換算|城市時間換算|夏令時間|convert local time|time zone conversion|daylight saving|時差変換|시간대 변환",
         "timestamp_zoned" => "時間戳轉當地時間|時間戳時區換算|Unix timestamp to local time|timestamp time zone|タイムスタンプ時差変換|타임스탬프 시간대 변환",
         "timestamp_convert" => "Unix 時間戳 年序日 奈秒時間戳 微秒時間戳 納秒時間戳|nanosecond timestamp|microsecond timestamp|ISO 週日期|ISO week date|ordinal date|週日付|주차 날짜|時間戳轉換|epoch converter|Unix timestamp|タイムスタンプ|타임스탬프",
-        "table_tools" => "CSV 轉大寫 轉小寫 合併多餘空白 uppercase lowercase 大文字 小文字 대문자 소문자 全形轉半形 半形轉全形 英數轉全形 英數轉半形 全半形轉換 英数字を半角に 英数字を全角に 全角から半角 半角から全角 영숫자반각 영숫자전각 fullwidth halfwidth csv轉json json轉csv tsv轉csv csv轉tsv tsv轉json json轉tsv 表格轉置 移除重複列 補空白格 csv向上填滿 csv向下填滿 csv向左填滿 csv向右填滿 tsv向上填滿 tsv向下填滿 tsv向左填滿 tsv向右填滿 表格向上填滿 表格向下填滿 表格向左填滿 表格向右填滿|collapse spaces|向上填滿|向下填滿|向右填滿|向左填滿|fill down|fill up|fill right|fill left|右方向にコピー|左方向にコピー|오른쪽 채우기|왼쪽 채우기|CSV 右方向にコピー|CSV 左方向にコピー|CSV 오른쪽 채우기|CSV 왼쪽 채우기|清理 CSV|移除空白列|移除空白欄|修剪儲存格空白|clean CSV|trim cells|remove blank rows|remove blank columns|空白行を削除|빈 행 제거|JSON 物件陣列轉 CSV|JSON records to CSV|JSON オブジェクト配列を CSV に変換|JSON 객체 배열을 CSV로 변환|CSV 轉 JSON|JSON 轉 CSV|表格轉置|移除重複列|TSV 轉 CSV|transpose table|convert CSV to JSON|deduplicate rows|CSV 変換|表の転置|표 변환|중복 행 제거",
+        "table_tools" => "CSV 轉大寫 轉小寫 合併多餘空白 uppercase lowercase 大文字 小文字 대문자 소문자 全形轉半形 半形轉全形 英數轉全形 英數轉半形 全半形轉換 英数字を半角に 英数字を全角に 全角から半角 半角から全角 영숫자반각 영숫자전각 fullwidth halfwidth csv轉json json轉csv tsv轉csv csv轉tsv tsv轉json json轉tsv 表格轉置 移除重複列 補空白格 csv向上填滿 csv向下填滿 csv向左填滿 csv向右填滿 tsv向上填滿 tsv向下填滿 tsv向左填滿 tsv向右填滿 表格向上填滿 表格向下填滿 表格向左填滿 表格向右填滿|collapse spaces|向上填滿|向下填滿|向右填滿|向左填滿|fill down|fill up|fill right|fill left|右方向にコピー|左方向にコピー|오른쪽 채우기|왼쪽 채우기|CSV 右方向にコピー|CSV 左方向にコピー|CSV 오른쪽 채우기|CSV 왼쪽 채우기|清理 CSV|移除空白列|移除空白欄|修剪儲存格空白|clean CSV|trim cells|remove blank rows|remove blank columns|空白行を削除|빈 행 제거|JSON 物件陣列轉 CSV|JSON records to CSV|JSON オブジェクト配列を CSV に変換|JSON 객체 배열을 CSV로 변환|CSV 轉 JSON|JSON 轉 CSV|表格轉置|移除重複列|TSV 轉 CSV|transpose table|convert CSV to JSON|deduplicate rows|CSV 変換|表の転置|표 변환|중복 행 제거|JSONL 轉 CSV|CSV 轉 JSONL|NDJSON to CSV|JSONL to CSV|CSV to JSONL|JSONL を CSV に変換|JSONL을 CSV로 변환",
         "data_codec" => "解碼郵件主旨 UTF-16 UTF16LE UTF16BE utf16le-hex utf16be-hex 大端序 小端序 base58 base58btc ascii85 base85 z85 ZeroMQ quoted-printable 郵件本文解碼 郵件編碼 hexdump 十六進位傾印 十六進位檢視 バイナリダンプ 換行格式轉換 統一換行 crlf 二進位位元組 八進位位元組 位元組陣列 十六進位陣列 十六進位跳脫 文字轉碼位 碼位轉文字 unicode碼位轉換|郵件主旨編碼|mime-subject|decode email subject|RFC 2047|メール件名デコード|メール本文デコード|메일 제목 디코딩|quoted printable|decode email body|hex dump|16진수 덤프|convert line endings|normalize newlines|改行コード変換|줄바꿈 변환|JSON 位元組陣列|binary bytes|hex array|hex escape|byte array|バイト配列|바이트 배열|Unicode 碼位|Unicode 跳脫|Unicode code points|Unicode escape|コードポイント|유니코드 코드 포인트|Base32 解碼|Base32hex|base32 encode|decode base32|Base32 デコード|Base32 디코딩|表單欄位編碼|表單解碼|XML 跳脫|XML 實體解碼|XML 字元參照|XML escape|XML unescape|XML エスケープ|XML 이스케이프|JSON 字串跳脫|JSON 字串反跳脫|JSON string escape|form urlencoded|JSON 文字列エスケープ|폼 디코딩|Base64 編碼|解碼 Base64|網址編碼|URL 解碼|十六進位轉文字|Base64URL|base64 encode|decode base64|URL percent encoding|hex to UTF-8|Base64 デコード|URL エンコード|Base64 디코딩|URL 인코딩|Base32 編碼|메일 본문 디코딩|Adobe ASCII85|Git Base85",
         "json_compare_records" => "依鍵比對 JSON 陣列|複合鍵比對 JSON|compare JSON by composite key|依 ID 比對 JSON|compare JSON records by key|JSON 配列をキーで比較|JSON 배열 키 비교",
         "json_set" => "集合運算|JSON 陣列交集|JSON 陣列聯集|JSON 陣列差集|JSON 對稱差集|JSON array intersection|JSON array union|JSON array difference|JSON 配列の積集合|JSON 配列の差集合|JSON 배열 교집합|JSON 배열 차집합",
@@ -138,7 +210,7 @@ fn aliases(name: &str) -> &'static str {
         "json_rank" => "json排名 json陣列排名 jsonl排名 依欄位排名|rank JSON records|top JSON rows|JSON 配列のランキング|JSON 순위",
         "json_keys" => "列出 JSON 鍵名|JSON 欄位清單|JSON 陣列索引|list JSON keys|JSON array indices|JSON キー一覧|JSON 키 목록",
         "json_pointer" => "JSON Pointer|JSON 取值|擷取 JSON 欄位|extract JSON field|JSON 値の抽出|JSON 값 추출",
-        "json_tools" => "JSON 百分位數|JSON 延遲分布|JSON percentiles|JSON p95|JSON パーセンタイル|JSON 백분위수|展平 JSON 陣列|JSON 數值範圍|JSON 陣列最大值最小值|JSON array min max|JSON 配列の最大値と最小値|JSON 배열 최댓값 최솟값|JSON 排序索引|JSON argsort|JSON sort indices|JSON ソートのインデックス|JSON 정렬 인덱스|JSON 陣列排序|JSON 數值排序|sort JSON array|JSON 配列の並べ替え|JSON 배열 정렬|攤平巢狀陣列|flatten JSON arrays|JSON 配列を平坦化|JSON 배열 평탄화|移除 JSON null 欄位|JSON 鍵名轉駝峰|JSON 鍵名轉蛇形|JSON 鍵名轉大駝峰|JSON 鍵名轉連字號|JSON 鍵名轉常數|JSON PascalCase|JSON kebab-case|JSON SCREAMING_SNAKE_CASE|JSON キーをパスカルケースに変換|JSON 키 케밥 케이스|JSON camelCase keys|JSON snake_case keys|JSON キーをキャメルケースに変換|JSON 키 스네이크 케이스|strip JSON null fields|JSON null 項目削除|JSON null 필드 제거|JSON 物件陣列轉欄陣列|JSON 列轉欄|JSON 欄轉列|JSON 欄轉列|JSON records to columns|JSON columns to records|JSON 列指向|JSON 열 변환|JSON 鍵值對|JSON 鍵值對轉物件|JSON object entries|JSON from entries|JSON キーと値のペア|JSON 키 값 쌍|JSON 陣列反轉|JSON 出現次數|JSONL 次數統計|JSON frequency|JSONL frequency|JSON 出現回数|JSON 빈도|JSONL 反轉順序|reverse JSON array|reverse JSONL records|JSON 逆順|JSON 역순|JSON 陣列去重|JSONL 去重|JSON 移除重複資料|deduplicate JSON records|JSONL unique|JSON 重複削除|JSON 중복 제거|jsonc jsonc轉json 格式化|JSONC 轉 JSON|移除 JSON 註解|JSON 尾端逗號|strip JSON comments|convert JSONC to JSON|JSON コメント削除|JSON 주석 제거|JSON 格式化|JSON 欄位分析|JSONL 欄位分析|JSONL 缺漏欄位|JSON field profile|JSONL field types|JSON フィールド分析|JSON 필드 분석|JSONL 重複鍵|JSONL duplicate keys|JSONL 重複キー|JSONL 중복 키|展開 JSONL 路徑|flatten JSONL|JSONL パス展開|JSONL 경로 펼치기|JSONL 摘要|JSONL summary|JSONL 概要|JSONL 요약|JSON 結構摘要|JSON summary|JSON 構造の概要|JSON 구조 요약|展開 JSON 路徑|JSON 展開路徑|flatten JSON|JSON パス展開|JSON 경로 펼치기|JSON 重複鍵|找重複鍵|duplicate JSON keys|JSON 重複キー|JSON 중복 키|JSON 鍵名排序|依鍵名排序 JSON|sort JSON keys|JSON キーを並べ替え|JSON 키 정렬|驗證 JSONL|JSONL 轉陣列|陣列轉 JSONL|validate JSONL|JSONL to array|array to JSONL|JSONL 検証|JSONL 검증|驗證 JSON|壓縮 JSON|JSON 縮排|pretty print JSON|validate JSON|minify JSON|JSON 整形|JSON 검증",
+        "json_tools" => "推導 JSON Schema|從範例產生 JSON Schema|infer JSON schema|JSON Schema を推論|JSON 스키마 추론|JSON 百分位數|JSON 延遲分布|JSON percentiles|JSON p95|JSON パーセンタイル|JSON 백분위수|展平 JSON 陣列|JSON 數值範圍|JSON 陣列最大值最小值|JSON array min max|JSON 配列の最大値と最小値|JSON 배열 최댓값 최솟값|JSON 排序索引|JSON argsort|JSON sort indices|JSON ソートのインデックス|JSON 정렬 인덱스|JSON 陣列排序|JSON 數值排序|sort JSON array|JSON 配列の並べ替え|JSON 배열 정렬|攤平巢狀陣列|flatten JSON arrays|JSON 配列を平坦化|JSON 배열 평탄화|移除 JSON null 欄位|JSON 鍵名轉駝峰|JSON 鍵名轉蛇形|JSON 鍵名轉大駝峰|JSON 鍵名轉連字號|JSON 鍵名轉常數|JSON PascalCase|JSON kebab-case|JSON SCREAMING_SNAKE_CASE|JSON キーをパスカルケースに変換|JSON 키 케밥 케이스|JSON camelCase keys|JSON snake_case keys|JSON キーをキャメルケースに変換|JSON 키 스네이크 케이스|strip JSON null fields|JSON null 項目削除|JSON null 필드 제거|JSON 物件陣列轉欄陣列|JSON 列轉欄|JSON 欄轉列|列轉欄|欄轉列|JSON records to columns|JSON columns to records|JSON 列指向|JSON 열 변환|JSON 鍵值對|JSON 鍵值對轉物件|JSON object entries|JSON from entries|JSON キーと値のペア|JSON 키 값 쌍|JSON 陣列反轉|JSON 出現次數|JSONL 次數統計|JSON frequency|JSONL frequency|JSON 出現回数|JSON 빈도|JSONL 反轉順序|reverse JSON array|reverse JSONL records|JSON 逆順|JSON 역순|JSON 陣列去重|JSONL 去重|JSON 移除重複資料|deduplicate JSON records|JSONL unique|JSON 重複削除|JSON 중복 제거|jsonc jsonc轉json 格式化|JSONC 轉 JSON|移除 JSON 註解|JSON 尾端逗號|strip JSON comments|convert JSONC to JSON|JSON コメント削除|JSON 주석 제거|JSON 格式化|JSON 欄位分析|JSONL 欄位分析|JSONL 缺漏欄位|JSON field profile|JSONL field types|JSON フィールド分析|JSON 필드 분석|JSONL 重複鍵|JSONL duplicate keys|JSONL 重複キー|JSONL 중복 키|展開 JSONL 路徑|flatten JSONL|JSONL パス展開|JSONL 경로 펼치기|JSONL 摘要|JSONL summary|JSONL 概要|JSONL 요약|JSON 結構摘要|JSON summary|JSON 構造の概要|JSON 구조 요약|展開 JSON 路徑|JSON 展開路徑|flatten JSON|JSON パス展開|JSON 경로 펼치기|JSON 重複鍵|找重複鍵|duplicate JSON keys|JSON 重複キー|JSON 중복 키|JSON 鍵名排序|依鍵名排序 JSON|sort JSON keys|JSON キーを並べ替え|JSON 키 정렬|驗證 JSONL|JSONL 轉陣列|陣列轉 JSONL|validate JSONL|JSONL to array|array to JSONL|JSONL 検証|JSONL 검증|驗證 JSON|壓縮 JSON|JSON 縮排|pretty print JSON|validate JSON|minify JSON|JSON 整形|JSON 검증",
         "estimate_transfer" => "傳輸估算|下載時間|上傳時間|所需頻寬|檔案傳輸時間|estimate transfer|download time|required bandwidth|転送時間|必要な帯域幅|전송 시간|다운로드 시간",
         "convert_all_units" => "全部單位 同時換算 多單位換算 一次換算 unit conversion all units multiple units",
         "calculate_integer" => "程式設計計算機 整數運算 位元運算 二補數 位移 十六進位 二進位 進位轉換 programmer calculator bitwise shift hexadecimal binary ビット演算 비트 연산",
@@ -228,9 +300,9 @@ fn aliases(name: &str) -> &'static str {
         }
         "host_text_search" => "本機檔案 主機檔案 檔案內容搜尋 文字內容 搜尋文件 行號 host text search local file content grep",
         "host_pattern_search" => "區分大小寫 擴充文字搜尋 檔案內容 case sensitive content grep|正規表示式搜尋|用正規表示式找檔案|regex file search|grep regex|regular expression file search|全字比對搜尋檔案內容|whole word file search|単語単位でファイル検索|파일 전체 단어 검색|本機檔案正規表示式搜尋|區分大小寫找檔案內容|regex search files|正規表現でファイル検索|정규 표현식 파일 검색",
-        "host_filtered_text_search" => "搜尋唯讀檔案內容 搜尋可執行檔文字 perm:readonly perm:executable 硬連結 稀疏檔案 實佔較小 storage:linked storage:compact hard links sparse files 檔案內容副檔名 篩選檔案後搜尋內容 指定子資料夾搜尋文字 限定檔案類型搜尋文字 限定深度文字搜尋 文字內容加檔案條件 search text by file extension filtered text search text with file filters grep with criteria 依類別搜尋內容|search text by file category|種類で内容検索|분류별 내용 검색|搜尋內容排除資料夾|search text excluding directories|限定副檔名搜尋檔案內容|篩選檔案後搜尋內容|find text only in log files|search text with file filters|拡張子で絞り込みテキスト検索|확장자로 필터링하여 내용 검색",
+        "host_filtered_text_search" => "搜尋唯讀檔案內容 搜尋可執行檔文字 perm:readonly perm:executable 硬連結 稀疏檔案 實佔較小 storage:linked storage:compact 檔案內容副檔名 篩選檔案後搜尋內容 指定子資料夾搜尋文字 限定檔案類型搜尋文字 限定深度文字搜尋 文字內容加檔案條件 依類別搜尋內容|hard links|sparse files|search text by file extension|filtered text search|text with file filters|grep with criteria|按建立日期搜尋內文|search text by creation date|作成日で本文検索|생성일로 본문 검색|依標籤搜尋內文|search text by tag|タグで本文検索|태그로 본문 검색|search text by file category|種類で内容検索|분류별 내용 검색|搜尋內容排除資料夾|search text excluding directories|限定副檔名搜尋檔案內容|篩選檔案後搜尋內容|find text only in log files|search text with file filters|拡張子で絞り込みテキスト検索|확장자로 필터링하여 내용 검색",
         "host_name_search" => "搜尋檔名 尋找檔名 按檔名找檔案 本機檔案名稱 本機資料夾名稱 本機目錄 快速搜尋 個人資料夾 find local filename search file names find directories quick launch home folder",
-        "host_filtered_search" => "尋找唯讀檔案 搜尋可執行檔 perm:readonly perm:executable 硬連結 稀疏檔案 實佔較小 storage:linked storage:compact hard links sparse files find read-only files executable files 実行可能ファイル 실행 파일 검색 依存取日期找檔案 副檔名 檔案類型 條件搜尋 檔名篩選 搜尋深度 檔案大小 修改日期 filename extension file type size modified date xdev maxdepth 按類別找檔案|依存取時間搜尋|找出久未使用的檔案|search files by access date|last accessed files|アクセス日時で検索|접근 시간으로 검색|search by file category|種類でファイル検索|파일 분류 검색|指定子資料夾搜尋|search inside named folders|指定フォルダー内検索|지정 폴더 안에서 검색|萬用字元搜尋|檔名萬用字元|filename wildcard|glob search|ワイルドカード検索|와일드카드 검색|排除資料夾|搜尋略過目錄|exclude directories|フォルダを除外|폴더 제외|空檔案|大型檔案|檔案大於|empty files|files larger than|files smaller than|空のファイル|大きなファイル|빈 파일|대용량 파일|本週修改的檔案|上週修改的檔案|本月修改的檔案|上月修改的檔案|本季修改的檔案|上季修改的檔案|今年修改的檔案|去年修改的檔案|files modified this quarter|files modified last quarter|files modified this year|files modified last year|今四半期に変更したファイル|昨年変更したファイル|이번 분기 수정한 파일|작년에 수정한 파일|files modified this week|files modified last week|files modified this month|files modified last month|今月変更したファイル|先週変更したファイル|이번 달 수정한 파일|지난주 수정한 파일|今天修改的檔案|昨天修改的檔案|最近七天修改的檔案|files modified today|files modified yesterday|files modified in the last week|今日変更したファイル|오늘 수정한 파일|多副檔名搜尋|排除副檔名|search multiple extensions|exclude file extension|複数の拡張子を検索|여러 확장자 검색|按副檔名搜尋|依副檔名找檔案|只在同一掛載搜尋|按檔案大小搜尋|依修改日期找檔案|search files by size|search by modification date|limit file search depth|filter files by extension|拡張子で検索|확장자로 파일 검색",
+        "host_filtered_search" => "尋找唯讀檔案 搜尋可執行檔 perm:readonly perm:executable 硬連結 稀疏檔案 實佔較小 storage:linked storage:compact 依存取日期找檔案 副檔名 檔案類型 條件搜尋 檔名篩選 搜尋深度 檔案大小 修改日期 建立日期 xdev maxdepth 按類別找檔案|hard links|sparse files|find read-only files|executable files|実行可能ファイル|실행 파일 검색|filename extension|file type|modified date|依建立日期搜尋檔案|找今天建立的檔案|find files by creation date|作成日でファイルを検索|생성일로 파일 검색|created:today|尋找未標記檔案|依標籤篩選檔案|find untagged files|タグなしファイルを検索|태그 없는 파일 찾기|依存取時間搜尋|找出久未使用的檔案|search files by access date|last accessed files|アクセス日時で検索|접근 시간으로 검색|search by file category|種類でファイル検索|파일 분류 검색|指定子資料夾搜尋|search inside named folders|指定フォルダー内検索|지정 폴더 안에서 검색|萬用字元搜尋|檔名萬用字元|filename wildcard|glob search|ワイルドカード検索|와일드카드 검색|排除資料夾|搜尋略過目錄|exclude directories|フォルダを除外|폴더 제외|空檔案|大型檔案|檔案大於|empty files|files larger than|files smaller than|空のファイル|大きなファイル|빈 파일|대용량 파일|本週修改的檔案|上週修改的檔案|本月修改的檔案|上月修改的檔案|本季修改的檔案|上季修改的檔案|今年修改的檔案|去年修改的檔案|files modified this quarter|files modified last quarter|files modified this year|files modified last year|今四半期に変更したファイル|昨年変更したファイル|이번 분기 수정한 파일|작년에 수정한 파일|files modified this week|files modified last week|files modified this month|files modified last month|今月変更したファイル|先週変更したファイル|이번 달 수정한 파일|지난주 수정한 파일|今天修改的檔案|昨天修改的檔案|最近七天修改的檔案|files modified today|files modified yesterday|files modified in the last week|今日変更したファイル|오늘 수정한 파일|多副檔名搜尋|排除副檔名|search multiple extensions|exclude file extension|複数の拡張子を検索|여러 확장자 검색|按副檔名搜尋|依副檔名找檔案|只在同一掛載搜尋|按檔案大小搜尋|依修改日期找檔案|search files by size|search by modification date|limit file search depth|filter files by extension|拡張子で検索|확장자로 파일 검색",
         "cut" => "擷取欄位 取出欄位 欄位擷取 分隔文字 分隔欄位 分割欄位 tabular delimiter columns",
         "lsmod" => "核心模組 已載入模組 核心模組清單 核心模組列表 模組使用次數 loaded modules",
         "lsusb" => "USB裝置 USB周邊 USB裝置清單 USB主機周邊 usb peripherals",
@@ -292,7 +364,7 @@ fn aliases(name: &str) -> &'static str {
         }
         "host_git_blame" => "Git 逐行追溯|查 Git 行號作者|這行程式碼是誰改的|git blame|who changed this line|Git 行の変更者|Git 줄별 작성자",
         "host_git_file_history" => "Git 單一檔案版本紀錄 更名歷程|查 Git 檔案歷史|git file history|git log --follow|Git ファイル履歴|Git 파일 기록",
-        "host_git_history_filter" => "主線歷史 第一父提交 僅合併提交 領先上游 目前分支 上游分支|落後上游|尚未推送的提交|git ahead|git behind|上流との差分|업스트림 비교|遠端追蹤分支|git branch -r|git remote branches|リモート追跡ブランチ|원격 추적 브랜치|Git 擱置紀錄|Git 暫存堆疊|git stash list|list git stashes|スタッシュ一覧|스태시 목록|篩選 Git 合併提交|查看 Git 主線歷史|git log --first-parent|git log --merges|git log --no-merges|git log --max-parents=0|列出 Git 本機分支|git branch -vv|list local git branches|ローカルブランチ一覧|로컬 브랜치 목록|列出 Git 版本標籤|git tag --list|list git tags|Git タグ一覧|Git 태그 목록|Git 遠端分支|Git 主線歷史|merge commits|first-parent history",
+        "host_git_history_filter" => "搜尋 Git 提交訊息|依作者搜尋 Git 提交|git log --grep|git log --author|search git commits by author|Git コミットメッセージ検索|Git 커밋 메시지 검색|主線歷史 第一父提交 僅合併提交 領先上游 目前分支 上游分支|落後上游|尚未推送的提交|git ahead|git behind|上流との差分|업스트림 비교|遠端追蹤分支|git branch -r|git remote branches|リモート追跡ブランチ|원격 추적 브랜치|Git 擱置紀錄|Git 暫存堆疊|git stash list|list git stashes|スタッシュ一覧|스태시 목록|篩選 Git 合併提交|查看 Git 主線歷史|git log --first-parent|git log --merges|git log --no-merges|git log --max-parents=0|列出 Git 本機分支|git branch -vv|list local git branches|ローカルブランチ一覧|로컬 브랜치 목록|列出 Git 版本標籤|git tag --list|list git tags|Git タグ一覧|Git 태그 목록|Git 遠端分支|Git 主線歷史|merge commits|first-parent history",
         "host_git_history_page" => "Git 續讀提交紀錄 下一頁 較早提交 anchor next_start|續讀 Git 提交紀錄|Git 提交紀錄下一頁|next page of git commits|Git コミット履歴の次のページ|Git 커밋 기록 다음 페이지",
         "host_git_history" => "Git 提交紀錄 Git 提交歷史 最近提交 作者 雜湊 提交時間 repository commit history git log|查 Git 提交紀錄|最近有哪些提交|Git commit history|git log|Git コミット履歴|Git 커밋 기록",
         "host_git_diff" => "Git 檔案差異 逐行比較 檢視暫存差異 查看未暫存差異 變更行 git diff patch diff hunks|查看 Git 檔案差異|查看暫存差異|show staged diff|git diff|Git のファイル差分|Git 파일 변경 내용|查差異行來源|git diff line origin|差分行の出所|차이 줄 출처",
@@ -300,6 +372,8 @@ fn aliases(name: &str) -> &'static str {
         "host_text_diff" => {
             "文字檔差異 逐行比對 逐行差異 行數增刪 新增刪除幾行 差異區段 文字差異摘要 diff -u text diff changed lines line comparison テキスト差分 텍스트 차이"
         }
+        "host_archive_volume_plan" => "分卷預檢|預估 ZIP 分卷|plan zip volumes|分割見積もり|분할 계획",
+        "host_archive_volumes" => "建立 ZIP 分卷備份|建立分卷|create backup volumes|分割バックアップ|분할 백업",
         "host_archive_preview" => "預覽壓縮檔內文字 讀取 ZIP TAR UTF-8 preview archive member text アーカイブ内プレビュー 압축파일 미리보기",
         "host_archive_search" => "搜尋壓縮檔內容 封存檔內找檔名 ZIP TAR search archive entries by name アーカイブ内検索 압축 파일 검색",
         "host_archive_list" => {
@@ -309,9 +383,9 @@ fn aliases(name: &str) -> &'static str {
         "android_apk_info" => "檢查 APK|安卓套件架構|APK 原生函式庫|inspect Android package ABI|APK の確認|APK 정보",
         "android_open" => "開啟 APK|執行 Android 應用程式|啟動安卓程式|launch Android app|open APK|APK を開く|APK 실행",
         "host_table_preview" => "CSV 表格預覽 TSV 表格預覽 讀取 CSV 表頭 表格欄位|preview csv table|preview tsv rows|read csv cells|CSV テーブルのプレビュー|CSV 표 미리 보기",
-        "spreadsheet_read" => "Excel XLSX 試算表 活頁簿 公式 讀取 儲存格 全部取代|試算表全部取代|試算表資料邊界|Excel data edge|データの端|데이터 경계|試算表範圍統計|計算空白格|試算表空白格|COUNTBLANK|試算表正負數統計|試算表收支小計|Excel SUMIF|Excel COUNTIF|Excel positive and negative totals|Excel count blank cells|Excel 空白セルの数|Excel 빈 셀 개수|試算表中位數|試算表四分位數|Excel median|Excel quartiles|Excel 中央値|Excel 四分位数|Excel 중앙값|Excel 사분위수|試算表百分位數|Excel percentile|Excel パーセンタイル|Excel 백분위수|試算表變異數|Excel variance|Excel 分散|Excel 분산|試算表標準差|Excel standard deviation|Excel 標準偏差|Excel 표준편차|Excel range statistics|範囲の合計|범위 합계|命名範圍|Excel named ranges|名前付き範囲|이름이 지정된 범위|移至儲存格|go to Excel cell|セルに移動|셀로 이동|取代儲存格文字|replace all in Excel|replace Excel cells|セルを置換|셀 바꾸기|spreadsheet Excel workbook formulas read cells|複製試算表範圍|copy Excel range|セル範囲をコピー|셀 범위 복사|搜尋活頁簿|尋找儲存格|搜尋工作表公式|find cells in workbook|search Excel formulas|ワークブック内を検索|통합 문서 검색",
+        "spreadsheet_read" => "試算表選擇性貼上預覽|preview Excel paste special|形式を選択して貼り付けのプレビュー|선택하여 붙여넣기 미리 보기|Excel XLSX 試算表 活頁簿 公式 讀取 儲存格 全部取代|試算表全部取代|試算表資料邊界|Excel data edge|データの端|데이터 경계|試算表範圍統計|計算空白格|試算表空白格|COUNTBLANK|試算表正負數統計|試算表收支小計|Excel SUMIF|Excel COUNTIF|Excel positive and negative totals|Excel count blank cells|Excel 空白セルの数|Excel 빈 셀 개수|試算表中位數|試算表四分位數|Excel median|Excel quartiles|Excel 中央値|Excel 四分位数|Excel 중앙값|Excel 사분위수|試算表百分位數|Excel percentile|Excel パーセンタイル|Excel 백분위수|試算表變異數|Excel variance|Excel 分散|Excel 분산|試算表標準差|Excel standard deviation|Excel 標準偏差|Excel 표준편차|Excel range statistics|範囲の合計|범위 합계|命名範圍|Excel named ranges|名前付き範囲|이름이 지정된 범위|移至儲存格|go to Excel cell|セルに移動|셀로 이동|取代儲存格文字|replace all in Excel|replace Excel cells|セルを置換|셀 바꾸기|spreadsheet Excel workbook formulas read cells|複製試算表範圍|copy Excel range|セル範囲をコピー|셀 범위 복사|搜尋活頁簿|尋找儲存格|搜尋工作表公式|find cells in workbook|search Excel formulas|ワークブック内を検索|통합 문서 검색",
         "spreadsheet_save" => "Excel XLSX 試算表 活頁簿 公式 編輯 儲存 另存|spreadsheet Excel workbook edit save create XLSX",
-        "spreadsheet_update" => "循環填滿 重複週期 班表填滿 試算表線性內插 Excel XLSX 試算表 儲存原檔 原活頁簿 向上填滿 向下填滿 向右填滿 向左填滿|就近填滿空白|fill blanks from nearest|最も近い値で空白を埋める|가장 가까운 값으로 빈 셀 채우기|線性內插|線性趨勢|線性預測|linear trend fill|線形トレンド|선형 추세|interpolate spreadsheet gaps|線形補間|선형 보간|等比數列|等比填滿|geometric series|growth fill|等比数列|등비수열|試算表日期填滿|月初填滿|月初平日|季初填滿|季末填滿|first weekday|quarter end fill|quarter start fill|月初の平日|분기 말|月底填滿|每季填滿|年度日期|月末平日|quarterly dates|month end fill|last weekday|月末日|월말 날짜|工作日填滿|按月填滿|fill weekdays|fill monthly dates|日付の連続入力|날짜 채우기|試算表編號遞增|流水號填滿|fill serial numbers|連番入力|일련번호 채우기|repeat pattern fill|試算表略過空白貼上|Excel paste skip blanks|Excel 空白セルを無視|Excel 빈 셀 건너뛰기|update spreadsheet workbook in place|複製公式並調整相對參照|paste formulas with relative references|建立命名範圍|修改命名範圍|刪除命名範圍|create Excel named range|update Excel named range|delete Excel named range|名前付き範囲を作成|이름이 지정된 범위 만들기|向下填滿公式|Excel fill up|Excel fill left|上方向へコピー|左方向へコピー|위쪽 채우기|왼쪽 채우기|Excel fill down|Excel fill right|下方向へコピー|오른쪽 채우기|貼上試算表範圍|paste TSV into Excel|表を貼り付け|셀 범위 붙여넣기|新增工作表|重新命名工作表|rename Excel worksheet|add worksheet to workbook|シート名を変更|워크시트 이름 바꾸기",
+        "spreadsheet_update" => "試算表選擇性貼上|試算表重複貼上|試算表貼上乘法|Excel paste special|multiply Excel cells|形式を選択して貼り付け|선택하여 붙여넣기|循環填滿 重複週期 班表填滿 試算表線性內插 Excel XLSX 試算表 儲存原檔 原活頁簿 向上填滿 向下填滿 向右填滿 向左填滿|就近填滿空白|fill blanks from nearest|最も近い値で空白を埋める|가장 가까운 값으로 빈 셀 채우기|線性內插|線性趨勢|線性預測|linear trend fill|線形トレンド|선형 추세|interpolate spreadsheet gaps|線形補間|선형 보간|等比數列|等比填滿|geometric series|growth fill|等比数列|등비수열|試算表日期填滿|月初填滿|月初平日|季初填滿|季末填滿|first weekday|quarter end fill|quarter start fill|月初の平日|분기 말|月底填滿|每季填滿|年度日期|月末平日|quarterly dates|month end fill|last weekday|月末日|월말 날짜|工作日填滿|按月填滿|fill weekdays|fill monthly dates|日付の連続入力|날짜 채우기|試算表編號遞增|流水號填滿|fill serial numbers|連番入力|일련번호 채우기|repeat pattern fill|試算表略過空白貼上|Excel paste skip blanks|Excel 空白セルを無視|Excel 빈 셀 건너뛰기|update spreadsheet workbook in place|複製公式並調整相對參照|paste formulas with relative references|建立命名範圍|修改命名範圍|刪除命名範圍|create Excel named range|update Excel named range|delete Excel named range|名前付き範囲を作成|이름이 지정된 범위 만들기|向下填滿公式|Excel fill up|Excel fill left|上方向へコピー|左方向へコピー|위쪽 채우기|왼쪽 채우기|Excel fill down|Excel fill right|下方向へコピー|오른쪽 채우기|貼上試算表範圍|paste TSV into Excel|表を貼り付け|셀 범위 붙여넣기|新增工作表|重新命名工作表|rename Excel worksheet|add worksheet to workbook|シート名を変更|워크시트 이름 바꾸기",
         "office_update" => "簡報整組對齊投影片|投影片物件靠右下角|align objects to slide|スライドの隅に配置|슬라이드 모서리에 맞춤|簡報整頁等距|投影片水平等距|投影片垂直等距|distribute objects across slide|スライド全体に均等配置|슬라이드 전체에 균등 배치|更新Word段落排序|反轉投影片順序|更新簡報標題排序|Word 段前分頁|與下段同頁|段落不分頁|孤行控制|Word keep with next|page break before|widow control|sort slides by title in place|sort Word paragraphs in place|倒排簡報|reverse slide order|スライドを逆順にする|슬라이드 순서 뒤집기|Word PowerPoint DOCX PPTX 字級 字體大小 font size フォントサイズ 글자크기 文件 簡報 儲存原檔|螢光筆標示文字|highlight Word text|highlight PowerPoint text|文字に蛍光ペン|텍스트 강조 색|設定文件文字顏色|變更簡報字體顏色|change Word font color|change PowerPoint text color|文字色を変更|글자 색 변경|設定文件字級|調整簡報字體大小|change Word font size|change PowerPoint font size|文書のフォントサイズを変更|슬라이드 글꼴 크기 변경|段落對齊|段落置中|align paragraph|段落を中央揃え|단락 가운데 맞춤|update Word PowerPoint document slides in place|取代文件文字|取代簡報文字|replace text in Word|replace PowerPoint text|文書の文字を置換|문서 텍스트 바꾸기|在文件末端新增段落|新增投影片|設定文件粗體|設定投影片斜體|設定文件底線|設定文件刪除線|設定文件上標|設定文件下標|superscript Word text|subscript PowerPoint text|上付き文字|下付き文字|위 첨자|아래 첨자|strikethrough Word text|取り消し線|취소선|underline Word text|文書に下線を引く|문서에 밑줄 긋기|format Word text bold|italicize slide text|文書の文字を太字にする|슬라이드 텍스트를 기울임꼴로 설정|append slides to presentation|append paragraphs to document|文書の末尾に段落を追加|프레젠테이션에 슬라이드 추가",
         "office_pdf" => "Word PowerPoint DOCX PPTX PDF|文件匯出 PDF|簡報匯出 PDF|export Word to PDF|export PowerPoint to PDF|文書をPDFに変換|문서 PDF로 내보내기",
         "spreadsheet_pdf" => "Excel XLSX PDF|試算表匯出 PDF|export Excel to PDF|表をPDFに変換|엑셀 PDF로 내보내기",
@@ -326,7 +400,7 @@ fn aliases(name: &str) -> &'static str {
         "host_font_info" => {
             "查字型檔資訊 字型名稱 字型樣式 TTF OTF TTC 字型集合 字形數量 字體資料 font file information font metadata inspect typeface fc-scan フォント情報 글꼴 정보"
         }
-        "local_image_generate" => "文生圖 chroma uncanny ernie|UnCanny Chroma|ERNIE-Image-Turbo|圖生圖|橫式生圖|直式生圖|本機生圖|generate image|image to image|画像生成|이미지 생성",
+        "local_image_generate" => "切換生圖模型|縮小生圖尺寸|smaller image model|文生圖 chroma uncanny ernie|UnCanny Chroma|ERNIE-Image-Turbo|圖生圖|橫式生圖|直式生圖|本機生圖|generate image|image to image|画像生成|이미지 생성",
         "host_image_export" => "調整圖片亮度 小畫家 圖片轉檔 旋轉照片 裁切圖片 縮小圖片 鏡射 灰階圖片 復古棕 負片效果 crop resize rotate flip export image png jpeg webp|照片對比|照片飽和度|adjust image brightness|photo contrast|image saturation|画像の明るさ|이미지 밝기|等比例裁切|依比例裁切|裁成正方形|crop to aspect ratio|縦横比で切り抜き|비율 자르기|grayscale image|sepia photo|invert colors|画像をグレースケールに変換|사진 흑백 변환|画像を回転|이미지 자르기",
         "host_image_neighbors" => "上一張圖片|下一張圖片|相鄰圖片|上一張照片|下一張照片|這張照片是第幾張|資料夾有幾張圖片|previous image|next image|adjacent photos|image position|前の画像|次の画像|이전 사진|다음 사진",
         "host_image_info" => {
@@ -338,10 +412,12 @@ fn aliases(name: &str) -> &'static str {
         "host_default_app" => {
             "預設開啟程式|副檔名要用哪個程式開啟|檔案關聯|查詢可用開啟程式|default app for file extension|file association|compatible apps for file extension|拡張子の既定のアプリ|확장자 기본 앱"
         }
+        "host_log_tail" => "日誌末尾|讀取日誌檔|最新日誌|tail log file|ログ末尾|로그 끝",
         "host_file_open_info" => "檔案的開啟方式 檔案可用程式|這個檔案可以用什麼開啟|compatible apps for this file|which app opens this file|このファイルを開けるアプリ|이 파일을 열 수 있는 앱",
         "host_file_present" => "開啟本機檔案 在檔案管理員顯示 定位檔案 定位檔案位置|在檔案管理員選取這個檔案|reveal in file manager|open local file in desktop|ファイルマネージャーで表示|파일 관리자에서 표시",
         "host_file_open_at" => "開啟檔案指定行 跳到指定行 跳到行號 檔案行欄定位 搜尋結果行號 指定行を開く 지정 줄 열기|選取檔案指定行範圍|select line range in file|行範囲を選択|파일 줄 범위 선택|go to line in file|open file at line|show this line in editor",
         "selected_files" => "列出已選檔案|目前選取的檔案|選了哪些檔案|list selected files|選択中のファイル|선택한 파일 목록",
+        "desktop_file_select_filter" => "依建立日期勾選檔案|選取今天建立的檔案|select files by creation date|作成日でファイルを選択|생성일로 파일 선택|選取未標記檔案|依標籤選取檔案|select untagged files|タグでファイルを選択|태그로 파일 선택|依條件勾選檔案|選取符合條件的檔案|select files by filter|条件でファイルを選択|조건으로 파일 선택",
         "desktop_file_selection" => "選取空檔案 選取無副檔名檔案 選取符號連結 選取今天修改的檔案|選取昨天修改的檔案|選取本週修改的檔案|select files modified this week|今週更新したファイルを選択|이번 주 수정한 파일 선택|選取上週修改的檔案|select files modified last week|先週更新したファイルを選択|지난주 수정한 파일 선택|選取本月修改的檔案|select files modified this month|今月更新したファイルを選択|이번 달 수정한 파일 선택|選取上月修改的檔案|select files modified last month|先月更新したファイルを選択|지난달 수정한 파일 선택|select files modified today|select files modified yesterday|今日更新したファイルを選択|昨日更新したファイルを選択|오늘 수정한 파일 선택|어제 수정한 파일 선택|選取隱藏項目|選取隱藏檔案|select hidden items|select dotfiles|隠し項目を選択|숨김 항목 선택|選取較新的檔案|選取較舊的檔案|select newer files|select older files|更新日時が新しいファイルを選択|更新日時が古いファイルを選択|더 최근에 수정한 파일 선택|더 오래전에 수정한 파일 선택|選取較大的檔案|選取較小的檔案|select larger files|select smaller files|より大きいファイルを選択|より小さいファイルを選択|더 큰 파일 선택|더 작은 파일 선택|選取同日修改的檔案|選取相同修改日期|select files modified on the same day|同じ更新日のファイルを選択|같은 날짜에 수정한 파일 선택|選取相同大小|選取同樣大小的檔案|select same size files|同じサイズのファイルを選択|같은 크기 파일 선택|選取同類檔案|選取相同類別|select same file category|同種のファイルを選択|같은 종류 파일 선택|選取相同副檔名|選取相同主檔名|只選檔案|只選資料夾|select empty files|select files without extensions|select symbolic links|空ファイルを選択|拡張子のないファイルを選択|シンボリックリンクを選択|빈 파일 선택|확장자 없는 파일 선택|심볼릭 링크 선택|select same stem|select files only|select folders only|同じファイル名を選択|같은 기본 이름 선택|檔案全選|反向選取|檔案勾選模式|select same extension|invert file selection|同じ拡張子を選択|같은 확장자 선택",
         "desktop_yourdesk_site_search" => "YourDesk 搜尋站台|查找遠端桌面|search saved sites|接続先を検索|사이트 검색",
         "desktop_yourdesk_sites" => "YourDesk 常用站台|list saved sites|接続先一覧|저장된 사이트",
@@ -364,18 +440,23 @@ fn aliases(name: &str) -> &'static str {
             "依標籤搜尋 依顏色找檔案 找紅色標籤的檔案 搜尋彩色標籤 find files by color tag タグでファイルを検索 색상 태그 파일 검색"
         }
         "host_rename_preview" => {
-            "批次更名預覽 批次修改副檔名 移除副檔名 change file extensions 拡張子を変更 확장자 변경 預覽重新命名 檔名衝突 加前綴 加後綴 連續編號 保留原檔名編號 自訂分隔符號 batch rename preview filename conflicts prefix suffix sequential numbering"
+            "批次更名預覽 批次修改副檔名 移除副檔名 change file extensions 拡張子を変更 확장자 변경 預覽重新命名 檔名衝突 加前綴 加後綴 連續編號 保留原檔名編號 自訂分隔符號 依修改日期更名 依建立日期更名 檔名加日期 rename files by date date modified creation date 更新日でリネーム 作成日でリネーム 수정일로파일이름변경 생성일로파일이름변경 batch rename preview filename conflicts prefix suffix sequential numbering"
         }
         "host_rename_apply" => "套用批次更名|確認重新命名|apply batch rename|execute rename plan",
         "host_rename_undo" => "執行更名復原|復原上次更名|還原檔名|restore last rename|undo last batch rename",
+        "host_rename_redo" => "執行更名重做|重做更名|重做上次更名|重做批次更名|redo last rename|redo last batch rename|名前の変更をやり直す|이름 변경 다시 실행",
+        "host_rename_redo_status" => {
+            "查更名重做狀態 能否重做更名 查看更名重做紀錄 redo rename status check if I can redo the last rename 名前の変更をやり直せるか 이름 변경 다시 실행 상태"
+        }
         "host_rename_undo_status" => {
             "查更名復原狀態 批次更名復原 撤銷重新命名 查詢原檔名是否被占用 undo rename status restore original filenames 名前の変更を取り消せるか 이름 변경 취소 상태"
         }
         "host_directory_compare" => {
             "資料夾差異 比較資料夾 比較目錄 比對兩個資料夾 目錄比較 遞迴比較 compare directories folders recursive diff diff -qr フォルダー比較 폴더 비교"
         }
+        "desktop_frame_report" => "桌面畫格分析|最近畫格|桌面連續超時|desktop frame history|frame timing samples",
         "desktop_display" => {
-            "螢幕輸出 顯示資訊 桌面解析度 目前解析度 合成器 繪圖後端 Vulkan 硬體加速 軟體合成 旋轉 輸出色深 畫格傳輸量 重繪像素 更新區域 Vulkan 請求 framebuffer compositor display resolution GPU rendering backend desktop display rotation|compositor transfer bytes|updated pixels|Vulkan frame work|画面解像度|ディスプレイの描画範囲|디스플레이 해상도|다시 그린 픽셀"
+            "桌面卡頓 合成耗時 重繪延遲 超過更新週期 P95 螢幕輸出 顯示資訊 桌面解析度 目前解析度 合成器 繪圖後端 Vulkan 硬體加速 軟體合成 旋轉 輸出色深 畫格傳輸量 重繪像素 更新區域 Vulkan 請求 framebuffer compositor display resolution GPU rendering backend desktop display rotation|compositor transfer bytes|updated pixels|Vulkan frame work|画面解像度|ディスプレイの描画範囲|디스플레이 해상도|다시 그린 픽셀"
         }
         "desktop_device_levels" => {
             "音量與亮度 目前音量 目前的音量 螢幕亮度 目前亮度 背光亮度 喇叭音量 是否靜音 靜音狀態 音量百分比 亮度百分比 音量と画面の明るさ 볼륨과 화면 밝기|volume and brightness|current volume|screen brightness|muted"
@@ -438,10 +519,14 @@ fn aliases(name: &str) -> &'static str {
             "播放列表|播放佇列|正在播放哪一首|下一首歌|播放器清單|media queue|music playlist|now playing|再生キュー|再生リスト|재생 목록"
         }
         "desktop_browser_wait" => "等待瀏覽器啟動|等候 Chrome 首張畫面|wait for browser frame|ブラウザの起動を待つ|브라우저 시작 대기",
-        "desktop_browser_performance" => "Chrome 效能|瀏覽器捲動卡頓|瀏覽器畫面更新率|browser frame rate|Chrome performance|ブラウザの描画速度|브라우저 성능",
+        "desktop_gpu_clients" => "桌面 GPU 節點|Chrome 顯存|瀏覽器顯存|WebView 顯存|本機對話顯存|GPU 常駐緩衝區|Chrome VRAM|WebView VRAM|DRM buffer memory|Chrome GPU 引擎時間|每秒引擎時間|WebView GPU 負載|Chrome GPU 負載|GPU engine rate|WebView GPU 引擎時間|瀏覽器繪圖累計時間|GPU engine time|Chrome 記憶體使用量|WebView 常駐記憶體|本機對話記憶體|browser RSS|Chrome 使用哪張顯示卡|WebView 使用哪張顯示卡|本機對話顯卡|瀏覽器繪圖裝置|DRM render node|browser gpu clients|WebView GPU device",
+        "desktop_render_performance" => "同步量測 Chrome 和 WebView|繪圖傳輸比較|畫格傳輸診斷|Chrome WebView render performance|ブラウザ描画比較|브라우저 렌더링 비교|背景畫布回收|隱藏視窗記憶體|hidden canvas memory",
+        "desktop_webview_performance" => "WebView 效能|WebView 畫面卡頓|WebView 繪圖加速|DMA-BUF 匯入|WebView performance|WebView buffer memory|WebView 描画速度|WebView 성능|WebView 背景回收|WebView 隱藏畫布|WebView reclaimed memory",
+        "desktop_browser_performance" => "Chrome 效能|Chrome 畫面記憶體|browser buffer memory|瀏覽器捲動卡頓|瀏覽器畫面更新率|browser frame rate|Chrome performance|ブラウザの描画速度|브라우저 성능|Chrome 背景回收|瀏覽器隱藏畫布|Chrome reclaimed memory",
         "desktop_browser_status" => "Chrome 啟動了嗎|瀏覽器狀態|Chrome 畫面尺寸|browser status|is Chrome running|ブラウザの状態|브라우저 상태",
         "desktop_browser_open_tabs" => "用 Chrome 開啟多個分頁|批次開啟網址|open multiple URLs in Chrome|open browser tabs|複数のタブを開く|여러 탭 열기",
         "desktop_browser_open" => "用 Chrome 開啟網址|瀏覽器開網頁|開啟網頁分頁|open URL in browser|open link in Chrome|ブラウザで開く|브라우저에서 열기",
+        "desktop_prepare_clipboard_merge" => "合併剪貼簿記錄|設定剪貼簿分隔方式|剪貼簿合併格式|prepare clipboard merge|join clipboard history|クリップボード履歴を結合|클립보드 기록 합치기",
         "desktop_open_clipboard_history" => "開啟剪貼簿記錄|顯示已釘選剪貼簿|未釘選剪貼簿|未釘選的剪貼簿|show unpinned clipboard items|ピン留めしていないクリップボード|고정하지 않은 클립보드|開啟剪貼簿歷史|open clipboard history|show pinned clipboard items|クリップボード履歴を開く|클립보드 기록 열기",
         "desktop_airdrop_status" => "AirDrop 診斷|隔空投送狀態|附近分享狀態|AirDrop status|AirDrop diagnostics|AWDL|Owly|AirDropの状態|AirDrop 상태",
         "desktop_clipboard_history_status" => {
@@ -506,6 +591,10 @@ fn aliases(name: &str) -> &'static str {
         }
         "compare_world_clocks" => "世界時鐘換算 跨時區會議 指定時刻 時差比較 世界時計の時差 비교 세계 시계|compare world clocks|time zone meeting planner|convert meeting time",
         "desktop_world_clocks" => "世界時鐘清單 已儲存的世界時鐘 常用時區 世界時計の一覧 세계 시계 목록|list world clocks|saved time zones|my world clocks",
+        "matter_status" => "Matter 控制器|智慧家庭服務|matter controller status|コントローラー|컨트롤러",
+        "matter_devices" => "智慧家庭|配對裝置清單|開關狀態|matter devices|スマートホーム|스마트홈",
+        "matter_discover" => "搜尋 Matter 裝置|探索智慧家電|discover matter devices|デバイス検出|기기 검색",
+        "matter_set_power" => "控制智慧插座|開燈|關燈|turn on|turn off|matter power|照明操作|조명 제어",
         "world_time" => "當地時間 城市現在時間 當地日期 另一個城市幾點 世界時間 都市の現在時刻 현지 시간|current time in a city|local time in another city|time by time zone",
         "find_world_time_zones" => "搜尋時區 查找城市時區 IANA 時區名 タイムゾーン検索 시간대 검색|search time zones|find a city time zone|IANA zone identifier",
         "desktop_create_workspace" => "新增背景桌面 建立虛擬桌面|create background desktop|new workspace",
@@ -516,10 +605,12 @@ fn aliases(name: &str) -> &'static str {
         "desktop_open_background" => "背景桌面開啟程式 在新桌面啟動 終端機 檔案 活動監視器 硬體 計算機 時鐘 文字編輯器 開發工具|open app in background workspace|open text editor in background|open developer tools in background|launch on new desktop",
         "desktop_move_group" => "將多個已開啟視窗一起移到背景桌面 整組搬移視窗|move multiple windows together to another workspace",
         "desktop_move_window" => "移至新桌面 移到背景桌面 移動視窗到虛擬桌面|move window to desktop",
+        "desktop_layout_history" => "視窗排列紀錄|視窗排列歷史|可復原的視窗|可重做的視窗|window layout history|ウィンドウ配置の履歴|창 배치 기록",
         "desktop_window_geometry" => "視窗位置 視窗尺寸 視窗座標|window geometry|window size|window position",
-        "desktop_window_action" => "最小化其他視窗 還原其他視窗 切換視窗 聚焦視窗 還原最小化視窗 最小化視窗 帶到最前方|minimize other windows|restore other windows|他のウィンドウを最小化|다른 창 최소화|視窗置頂|置頂視窗|取消置頂|pin window|unpin window|always on top|ウィンドウを最前面に固定|창 항상 위에 표시|focus window|bring window to front|minimize window|ウィンドウを最小化|창 최소화",
+        "desktop_window_action" => "復原視窗排列 還原視窗排列 最小化其他視窗 還原其他視窗 切換視窗 聚焦視窗 還原最小化視窗 最小化視窗 帶到最前方|重做視窗排列|重做排列|redo window layout|redo tiling|ウィンドウ配置をやり直す|창 배치 다시 실행|undo window layout|undo tiling|ウィンドウ配置を元に戻す|창 배치 실행 취소|minimize other windows|restore other windows|他のウィンドウを最小化|다른 창 최소화|視窗置頂|置頂視窗|取消置頂|pin window|unpin window|always on top|ウィンドウを最前面に固定|창 항상 위에 표시|focus window|bring window to front|minimize window|ウィンドウを最小化|창 최소화",
         "desktop_place_window" => "貼齊上方三分之一 貼齊中間列 上方三分之二 下方三分之二 視窗三欄 三欄貼齊 視窗三等分 三分之一 三分之二 視窗置中 視窗貼齊 最大化視窗 還原視窗 視窗靠左 視窗靠右 背景視窗置中 背景視窗貼齊 背景視窗最大化|top third of screen|bottom two thirds|left two thirds|right two thirds|左側三分之二|右側三分之二|左3分の2|오른쪽 3분의 2|left third|middle third|right third|snap to thirds|ウィンドウを3分割|창 3분할|tile background window|バックグラウンドのウィンドウ配置|백그라운드 창 정렬|center window|snap window|tile window|中央に配置|창 가운데 정렬",
         "desktop_arrange_group" => "雙窗一大一小 雙窗二比一 雙窗三分之二 三窗上下排列 三列排列 背景三列排列 三窗排列 四窗排列 三窗並排 四格排列 視窗群組排列 左主右雙窗 右主左雙窗 上主下雙窗 下主上雙窗 右側主窗 上方主窗 下方主窗 背景三欄排列|two windows 2:1|tile two windows in thirds|ウィンドウを2対1に分割|두 창을 2대1로 배치|tile three rows|stack three windows|3 行に並べる|세 행으로 배치|right-stack|top-stack|bottom-stack|main window on the right|右にメインウィンドウ|오른쪽 주 창|tile three windows|tile four windows|window grid|3つのウィンドウを並べる|창 4개 배치",
+        "desktop_swap_windows" => "交換視窗位置 對調視窗|swap windows|exchange window positions|ウィンドウを入れ替える|창 위치 바꾸기",
         "desktop_pair_windows" => "視窗並排 並排視窗 左右分割 上下分割 背景桌面並排|tile background windows|side by side windows|pair windows|tile two windows",
         "desktop_pair_ratio" => "指定比例並排 背景並排比例 左右六四分 上下七三分|pair windows with ratio|background tiling ratio",
         "desktop_split_windows" => "調整分隔線 視窗比例 分割比例|resize split|split ratio|move window divider",
@@ -616,6 +707,9 @@ fn aliases(name: &str) -> &'static str {
         "directory_file_ages" => {
             "檔案修改時間用量 舊檔案佔用空間 超過一年未修改的檔案 修改日期分組 更新日時別の使用量 수정 날짜별 저장 공간|disk usage by modification date|storage by file age|disk space occupied by old files"
         }
+        "directory_duplicate_files_by_size" => {
+            "大型重複檔案 依大小找出副本 重複檔案大小範圍|find large duplicate files|duplicate files by size|サイズ別の重複ファイル|크기별 중복 파일"
+        }
         "directory_duplicate_files" => {
             "重複檔案 相同內容的副本 搜尋重複文件 重複副本 同內容檔案 重複ファイル 중복 파일|find duplicate files|find identical files|duplicate content in a folder"
         }
@@ -707,13 +801,18 @@ fn aliases(name: &str) -> &'static str {
         "top_cpu_processes" => {
             "程序cpu 行程cpu 處理器用量排行 程序占用cpu 程序佔用cpu 程式吃cpu busiest processes top cpu usage"
         }
+        "top_cpu_time_processes" => "累計CPU時間排行 累計處理器時間 累積CPU時間ランキング|累計 CPU 時間排行|哪個程序使用 CPU 時間最長|top processes by CPU time|total CPU time ranking|累積 CPU 時間ランキング|누적 CPU 시간 순위",
+        "oldest_processes" => "最早啟動的程序|運行最久的程序|執行最久的行程|oldest processes|longest running processes|起動が最も古いプロセス|가장 오래된 프로세스",
+        "newest_processes" => "最近啟動的程序|最新啟動的行程|剛啟動的程序|newest processes|recently started processes|最近起動したプロセス|최근 시작한 프로세스",
         "top_major_fault_processes" => "主要缺頁排行|重大缺頁排行|哪個程序主要缺頁最多|top processes by major page faults|most major faults|majflt ranking|メジャーページフォルトランキング|주요 페이지 폴트 순위",
         "top_minor_fault_processes" => "次要缺頁排行|輕微缺頁排行|哪個程序次要缺頁最多|top processes by minor page faults|most minor faults|minflt ranking|マイナーページフォルトランキング|경미한 페이지 폴트 순위",
         "top_virtual_processes" => "虛擬記憶體排行 虛擬位址空間排行|哪個程序的虛擬記憶體最大|top processes by virtual memory|largest virtual address space|virtual memory ranking|仮想メモリランキング|가상 메모리 순위",
         "top_thread_processes" => "執行緒數排行|哪個程序的執行緒最多|行程執行緒數量排行|top processes by thread count|most threads|スレッド数ランキング|스레드 수 순위",
+        "top_memory_changes" => "記憶體增減|常駐記憶體變化|記憶體成長最快|哪個程序記憶體增加最多|RSS 變動|process RSS growth|memory changes by process|メモリ増減|메모리 증감",
         "top_memory_processes" => {
             "程序記憶體 記憶體最多 記憶體排行 行程記憶體 memory rss processes"
         }
+        "process_tree_memory" => "程序樹記憶體|子程序記憶體合計|整棵程序樹分攤記憶體|Chrome 分攤記憶體|WebView PSS|process tree memory|PSS by process tree|プロセスツリーのメモリ|프로세스 트리 메모리",
         "process_memory" => {
             "程序記憶體分類 行程記憶體分類 記憶體分類 記憶體分攤 私有常駐記憶體 頁表用量 鎖定記憶體 虛擬記憶體 vmpte vmlck vmsize 私有髒頁 共享髒頁 私有頁 共享頁 匿名記憶體 分攤記憶體 pss smaps rollup dirty breakdown"
         }
@@ -729,7 +828,7 @@ fn aliases(name: &str) -> &'static str {
             "剩餘顯存 可用顯存 顯存剩餘 顯存可用 空きVRAM 남은VRAM 整機 GPU 主機 GPU 顯示卡清單 GPU 裝置 顯示卡型號 顯卡使用率 VRAM 顯存用量 GPU 溫度 顯示卡時脈 host GPU adapters system graphics cards device utilization dedicated memory VRAM GTT GPU temperature graphics driver GPU全体 그래픽 카드 목록|free VRAM|available VRAM|VRAM remaining|空き VRAM|남은 VRAM"
         }
         "process_search" => {
-            "依程序群組搜尋程序 依名稱搜尋程序 搜尋行程名稱 查詢直接子程序 父程序編號 依缺頁次數搜尋程序 主要缺頁次數 次要缺頁次數|依工作階段搜尋程序|processes by process group|processes by session ID|PGID SID|プロセスグループで検索|세션별 프로세스 검색|processes by page faults|major page faults|minor page faults|ページフォルトでプロセス検索|페이지 폴트로 프로세스 검색|依優先權搜尋程序|低優先權程序|高優先權程序|依 Nice 值篩選|processes by nice value|low priority processes|優先度でプロセス検索|우선순위로 프로세스 검색|最近啟動的程序|執行超過一小時的程序|記憶體超過 1 GiB 的程序|processes older than|依執行時間篩選程序|長時間執行的程序|process age|recently started processes|プロセス経過時間|프로세스 경과 시간|依資源篩選程序|依記憶體範圍搜尋程序|CPU 使用率上限|processes by memory range|process CPU threshold|常駐記憶體門檻|累計 CPU 時間|process resource thresholds|processes by RSS|CPU time filter|プロセスの負荷で検索|프로세스 자원 필터|find process by name|search processes by PID|ppid|プロセス名で検索|프로세스 이름 검색"
+            "依程序群組搜尋程序 依名稱搜尋程序 搜尋行程名稱 查詢直接子程序 父程序編號 依缺頁次數搜尋程序 主要缺頁次數 次要缺頁次數|依工作階段搜尋程序|processes by process group|processes by session ID|PGID SID|プロセスグループで検索|세션별 프로세스 검색|processes by page faults|major page faults|minor page faults|ページフォルトでプロセス検索|페이지 폴트로 프로세스 검색|依優先權搜尋程序|低優先權程序|高優先權程序|依 Nice 值篩選|processes by nice value|low priority processes|優先度でプロセス検索|우선순위로 프로세스 검색|依啟動時間搜尋程序|執行超過一小時的程序|記憶體超過 1 GiB 的程序|processes older than|依執行時間篩選程序|長時間執行的程序|process age|filter processes by age|プロセス経過時間|프로세스 경과 시간|依資源篩選程序|依記憶體範圍搜尋程序|CPU 使用率上限|processes by memory range|process CPU threshold|常駐記憶體門檻|累計 CPU 時間|process resource thresholds|processes by RSS|CPU time filter|プロセスの負荷で検索|프로세스 자원 필터|find process by name|search processes by PID|ppid|プロセス名で検索|프로세스 이름 검색"
         }
         "process_by_uid" => {
             "依使用者篩選程序 有效UID 程序擁有者|processes by user|processes by effective uid|ユーザー別プロセス|사용자별 프로세스"
@@ -763,7 +862,7 @@ fn aliases(name: &str) -> &'static str {
         "uart_open" => "UART 開啟串列埠工具|開啟 UART|授權連線|open UART|open serial monitor|シリアルモニターを開く|직렬 모니터 열기",
         "uart_selftest" => "UART 虛擬迴路測試|串列埠自測|UART 自測|serial loopback test|loopback|ループバックテスト|루프백 테스트",
         "uart_ports" => "UART 串列埠 串口 序列埠 USB 轉串列|串列埠權限|USB 串列埠識別|serial port permissions|serial ports|シリアルポート|직렬 포트",
-        "host_trash_search" => "搜尋垃圾桶 回收桶搜尋 在垃圾桶找 已刪除檔案 原始路徑 檔名|search trash|find in recycle bin|ゴミ箱を検索|휴지통 검색",
+        "host_trash_search" => "搜尋垃圾桶 回收桶搜尋 在垃圾桶找 已刪除檔案 原始路徑 檔名 刪除日期 移入日期 垃圾桶篩選|deleted date|search trash|find in recycle bin|ゴミ箱を検索|휴지통 검색",
         "host_trash_items" => "垃圾桶 清單 回收桶 資源回收筒 已刪除檔案 回收站 原始位置 ゴミ箱 ごみ箱 휴지통 trash recycle bin deleted files restore original path",
         "readlink" => "讀取符號連結 符號連結目標 讀取連結目標 symlink target",
         "realpath" => "解析實際路徑 標準絕對路徑 真實路徑 canonical path",
@@ -786,8 +885,9 @@ fn aliases(name: &str) -> &'static str {
         "vault_request" => "憑證金庫 請求憑證 輸入帳密 輸入密碼 輸入金鑰 請使用者輸入 需要登入 open credential vault request password key credentials",
         "local_time" => "date time 日期 時間 時鐘",
         "chat_web_status" => "網頁對話狀態|對話網頁網址|本站 HTTP HTTPS 開關|開機啟用|web chat service status|web chat URL|ウェブチャットの状態|웹 대화 상태",
-        "local_ai_pool_status" => "常駐模型|已載入模型|模型池狀態|推論忙碌|loaded models|model pool status|常駐モデル|로드된 모델",
-        "local_ai_pool_release" => "卸載閒置模型|釋放顯存|卸載模型|unload idle model|free VRAM|モデルをアンロード|모델 언로드",
+        "local_ai_pool_status" => "顯存不足|顯存調度|可用顯存|GPU 記憶體不足|low VRAM|GPU out of memory|常駐模型|已載入模型|模型池狀態|推論忙碌|loaded models|model pool status|常駐モデル|로드된 모델",
+        "local_ai_pool_release" => "顯存不足|釋放 GPU 記憶體|low VRAM|GPU out of memory|卸載閒置模型|釋放顯存|卸載模型|unload idle model|free VRAM|モデルをアンロード|모델 언로드",
+        "local_ai_tokens" => "本地模型分詞 切詞 還原文字 上下文預算 對話模板 工具規格 chat template prompt budget token數量 tokenizer tokenize detokenize count tokens context window",
         "local_ai_api_load" => "對外API忙碌 本地模型負載 推論請求耗時 推論失敗次數 API忙碌拒絕 gateway busy inference metrics provider load 429 API負載",
         "local_ai_status" => "本地AI 本地模型 推論服務 推論後端 顯示卡加速 cuda vulkan rocm cpu 로컬 추론 ローカル推論|inference backend|本地 AI 使用|local AI backend",
         "local_ai_performance" => "本地AI 推論效能 推論速度 首段文字延遲 生成速度 每秒token tokens per second ローカル推論速度 로컬 추론 속도",
@@ -813,6 +913,63 @@ fn aliases(name: &str) -> &'static str {
         "ls" | "cat" => "檔案 目錄 檔案系統",
         _ => "",
     }
+}
+
+// 每個工具只記錄別名前綴，不保存查詢、分數或權限。碰撞時仍走完整比對。
+// 以 UTF-8 前三個位元組涵蓋常見中日韓字，短別名則使用全部位元組。
+#[derive(Clone, Default)]
+pub(super) struct AliasFilter([u64; 4]);
+
+impl AliasFilter {
+    fn add(&mut self, text: &[u8]) {
+        let code = match text {
+            [a, b, c, ..] => (*a as u32) << 16 | (*b as u32) << 8 | *c as u32,
+            [a, b] => (*a as u32) << 8 | *b as u32,
+            [a] => *a as u32,
+            [] => return,
+        };
+        let bit = (code.wrapping_mul(0x9e37_79b1) >> 24) as usize;
+        self.0[bit / 64] |= 1 << (bit % 64);
+    }
+
+    fn query(text: &str, compact: Option<&str>) -> Self {
+        let mut filter = Self::default();
+        // 詞組按原有空白比對，混合語言的獨立關鍵字則可能跨過空白。
+        let joined = compact.filter(|&value| value != text);
+        for input in std::iter::once(text).chain(joined) {
+            for (at, _) in input.char_indices() {
+                let bytes = &input.as_bytes()[at..];
+                filter.add(bytes);
+                // 短於三個位元組的別名必須結束在字元邊界。
+                for n in 1..bytes.len().min(3) {
+                    if input.is_char_boundary(at + n) {
+                        filter.add(&bytes[..n]);
+                    }
+                }
+            }
+        }
+        filter
+    }
+
+    fn intersects(&self, other: &Self) -> bool {
+        self.0.iter().zip(&other.0).any(|(a, b)| a & b != 0)
+    }
+}
+
+// 首次評分同時建立索引，後續查詢只讀取已完整建立的位元表。
+fn normalized_alias<'a>(text: &'a str, buffer: &'a mut String, building: &mut Option<AliasFilter>) -> &'a str {
+    let normalized = if text.bytes().any(|b| b.is_ascii_uppercase()) {
+        buffer.clear();
+        buffer.push_str(text);
+        buffer.make_ascii_lowercase();
+        buffer.as_str()
+    } else {
+        text
+    };
+    if let Some(filter) = building {
+        filter.add(normalized.as_bytes());
+    }
+    normalized
 }
 
 fn is_keyword(word: &str) -> bool {
@@ -939,11 +1096,15 @@ pub(super) fn search<'a>(
         .filter(|w| is_keyword(w))
         .collect();
     let phrases = description_phrases(&q);
-    let intent = context::preferred_tool(&q, compact.as_deref().unwrap_or(&q));
+    let compact_query = compact.as_deref().unwrap_or(&q);
+    let (file_tool, has_filter) = context::file_query(&q, compact_query);
+    // 複合條件已指明檔案查詢語法，優先於 grep 或 sort 等單一指令名。
+    let intent = context::preferred_tool(&q, compact_query).or(if has_filter { file_tool } else { None });
     let mut scores = Vec::new();
     let mut spans = Vec::new();
     let mut matched_ascii = Vec::new();
     let mut alias_buffer = String::new();
+    let prefixes = AliasFilter::query(&q, compact.as_deref());
     for t in tools {
         if scope.is_some_and(|ns| t.namespace != ns) {
             continue;
@@ -957,7 +1118,7 @@ pub(super) fn search<'a>(
         if !named && !explicit_id {
             match intent {
                 Some("file_manager_tabs" | "file_closed_tabs" | "terminal_tabs" | "terminal_reopen_status"
-                    | "office_read" | "spreadsheet_read" | "host_rename_preview" | "host_rename_undo_status")
+                    | "office_read" | "spreadsheet_read" | "host_rename_preview" | "host_rename_undo_status" | "host_rename_redo_status")
                     if t.namespace != "cli" || intent != Some(t.name.as_str()) => continue,
                 Some("file_reopen_tab") if t.namespace == "cli" && t.name == "file_close_tab" => continue,
                 _ => {}
@@ -975,17 +1136,17 @@ pub(super) fn search<'a>(
         spans.clear();
         matched_ascii.clear();
         // 詞組用「|」區隔，保留完整語意。只計一次最具體的詞組命中。
-        let mut entries = aliases(&t.name).split('|');
+        let index = t.alias_filter.get();
+        let mut building = index.is_none().then(AliasFilter::default);
+        let mut entries = if index.is_some_and(|known| !known.intersects(&prefixes)) {
+            ""
+        } else {
+            aliases(&t.name)
+        }
+        .split('|');
         for alias in entries.next().unwrap_or_default().split_whitespace() {
             // 英文關鍵字和中英混合別名均與查詢使用相同的大小寫規則。
-            let alias = if alias.bytes().any(|b| b.is_ascii_uppercase()) {
-                alias_buffer.clear();
-                alias_buffer.push_str(alias);
-                alias_buffer.make_ascii_lowercase();
-                alias_buffer.as_str()
-            } else {
-                alias
-            };
+            let alias = normalized_alias(alias, &mut alias_buffer, &mut building);
             if alias.is_ascii() {
                 // 借用查詢中的詞，避免儲存重複使用的別名緩衝區。
                 if let Some(&matched) = words.get(alias).or_else(|| names.get(alias))
@@ -1012,14 +1173,8 @@ pub(super) fn search<'a>(
         }
         if let Some(phrase) = entries
             .filter(|phrase| {
-                if phrase.bytes().any(|b| b.is_ascii_uppercase()) {
-                    alias_buffer.clear();
-                    alias_buffer.push_str(phrase);
-                    alias_buffer.make_ascii_lowercase();
-                    contains_phrase(&q, &alias_buffer)
-                } else {
-                    contains_phrase(&q, phrase)
-                }
+                let phrase = normalized_alias(phrase, &mut alias_buffer, &mut building);
+                !phrase.is_empty() && contains_phrase(&q, phrase)
             })
             .max_by_key(|phrase| phrase.len())
         {
@@ -1031,9 +1186,12 @@ pub(super) fn search<'a>(
             score += 10 * terms;
             longest_alias = longest_alias.max(phrase.len());
         }
+        if let Some(filter) = building {
+            let _ = t.alias_filter.set(filter);
+        }
         score += 10 * spans.len();
         // 低於直接點名工具的 50 分，不影響完整識別碼或權限篩選。
-        if context::matches(&t.name, &q, compact.as_deref().unwrap_or(&q)) {
+        if file_tool == Some(t.name.as_str()) || context::matches(&t.name, &q, compact_query) {
             score += 40;
         }
         let description_matches = if keywords.is_empty() {
@@ -1069,6 +1227,7 @@ pub(super) fn search<'a>(
 pub(super) fn filter_query(text: &str) -> bool {
     text.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("is:"))
         || text.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("param:"))
+        || text.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("inputs:"))
         || text.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("exclude:"))
         || text.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("args:") || prefix.eq_ignore_ascii_case("name:"))
 }
@@ -1092,6 +1251,7 @@ struct CatalogFilters<'a> {
     excluded: Vec<&'a str>,
     fields: Vec<(&'a str, Option<&'a str>)>,
     exact_count: Option<usize>,
+    inputs: BTreeMap<&'a str, Option<&'a str>>,
 }
 
 fn name_matches(name: &str, patterns: &[&str]) -> bool {
@@ -1114,6 +1274,17 @@ impl CatalogFilters<'_> {
         // 在同一次目錄走訪中取聯集，重疊的名稱不會重複佔用分頁。
         if (!self.names.is_empty() && !name_matches(tool.name(), &self.names))
             || name_matches(tool.name(), &self.excluded)
+        {
+            return false;
+        }
+        // 只檢查工具實際需要的欄位，不讓無參數工具佔滿結果。
+        if !self.inputs.is_empty() && (tool.params.is_empty()
+            || tool.params.len() > self.inputs.len()
+            || !tool.params.iter().all(|(key, choices)| {
+                self.inputs.get(key.as_str()).is_some_and(|value| {
+                    value.is_none_or(|v| choices.iter().any(|choice| choice == v))
+                })
+            }))
         {
             return false;
         }
@@ -1183,21 +1354,30 @@ fn catalog_filters(mut text: &str) -> Option<(CatalogFilters<'_>, &str)> {
             continue;
         }
         let exact = prefix.eq_ignore_ascii_case("args");
-        if exact && filters.exact_count.is_some() {
+        let inputs = prefix.eq_ignore_ascii_case("inputs");
+        if (exact && filters.exact_count.is_some()) || (inputs && !filters.inputs.is_empty()) {
             return None;
         }
         let mut names = BTreeSet::new();
         if exact && field == "()" {
             filters.exact_count = Some(0);
         } else {
-            // param: 的值可含逗號，只有 args: 使用逗號分隔欄位。
-            for part in field.splitn(if exact { usize::MAX } else { 1 }, ',') {
+            // param: 的值可含逗號，args: 和 inputs: 使用逗號分隔欄位。
+            for part in field.splitn(if exact || inputs { usize::MAX } else { 1 }, ',') {
                 let (key, value) = part.split_once('=').map_or((part, None), |(k, v)| (k, Some(v)));
                 if key.is_empty() || value == Some("") || (key == "*" && value.is_none())
                     || (exact && (key == "*" || !names.insert(key))) {
                     return None;
                 }
-                filters.fields.push((key, value));
+                if inputs {
+                    if filters.inputs.len() >= 64 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                        || filters.inputs.insert(key, value).is_some()
+                    {
+                        return None;
+                    }
+                } else {
+                    filters.fields.push((key, value));
+                }
             }
             if exact {
                 filters.exact_count = Some(names.len());
@@ -1293,7 +1473,6 @@ impl TaskOffsets {
     }
 }
 
-#[cfg(test)]
 pub(super) fn search_catalog<'a>(
     catalog: &ToolCatalog<'a>,
     query: &str,
@@ -1445,7 +1624,7 @@ fn search_filtered<'a>(
         }
         return search(candidates, text, limit, available);
     }
-    if text.is_empty() && (params.kind.is_some() || !params.names.is_empty() || !params.excluded.is_empty() || params.exact_count.is_some() || !params.fields.is_empty()) {
+    if text.is_empty() && (params.kind.is_some() || !params.names.is_empty() || !params.excluded.is_empty() || params.exact_count.is_some() || !params.inputs.is_empty() || !params.fields.is_empty()) {
         return catalog.iter(filter)
             .filter(|tool| supports(tool) && available(tool))
             .take(limit)
@@ -1576,10 +1755,44 @@ pub(super) fn query_width(query: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-pub(super) fn brief_query(query: &str) -> (bool, &str) {
-    match query.trim_start().strip_prefix("brief:") {
-        Some(text) => (true, text.trim_start()),
-        None => (false, query),
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Detail {
+    Full,
+    Ids,
+    Brief,
+    Options,
+    Schema,
+}
+
+impl Detail {
+    pub(super) fn describe(self, tool: &Tool) -> serde_json::Value {
+        match self {
+            Self::Full => tool.lookup_schema(),
+            Self::Ids => serde_json::Value::String(format!("{}.{}", tool.namespace, tool.name())),
+            Self::Brief => signature(tool),
+            // Tool 的參數皆為必填字串，直接沿用原始列舉，不建立完整 JSON Schema。
+            Self::Options => json!({"id": format!("{}.{}", tool.namespace, tool.name()), "options":tool.params}),
+            Self::Schema => {
+                let mut item = json!({"id": format!("{}.{}", tool.namespace, tool.name())});
+                item["inputSchema"] = tool.input_schema();
+                item
+            }
+        }
+    }
+}
+
+pub(super) fn detail_query(query: &str) -> (Detail, &str) {
+    let trimmed = query.trim_start();
+    if let Some(text) = trimmed.strip_prefix("ids:") {
+        (Detail::Ids, text.trim_start())
+    } else if let Some(text) = trimmed.strip_prefix("brief:") {
+        (Detail::Brief, text.trim_start())
+    } else if let Some(text) = trimmed.strip_prefix("options:") {
+        (Detail::Options, text.trim_start())
+    } else if let Some(text) = trimmed.strip_prefix("schema:") {
+        (Detail::Schema, text.trim_start())
+    } else {
+        (Detail::Full, query)
     }
 }
 
@@ -1594,8 +1807,17 @@ pub(super) fn browse_page(
         "tools": page.iter().map(|t| format!("{}.{}", t.namespace, t.name())).collect::<Vec<_>>(),
         "next_offset": next,
     });
-    if brief_query(&query_width(query)).0 {
-        result["params"] = json!(page.iter().map(|t| t.params.keys().collect::<Vec<_>>()).collect::<Vec<_>>());
+    match detail_query(&query_width(query)).0 {
+        Detail::Brief => {
+            result["params"] = json!(page.iter().map(|t| t.params.keys().collect::<Vec<_>>()).collect::<Vec<_>>());
+        }
+        Detail::Options => {
+            result["options"] = serde_json::Value::Array(page.iter().map(|t| json!(t.params)).collect());
+        }
+        Detail::Schema => {
+            result["inputSchemas"] = serde_json::Value::Array(page.iter().map(|t| t.input_schema()).collect());
+        }
+        Detail::Full | Detail::Ids => {}
     }
     result
 }
@@ -1615,6 +1837,42 @@ fn parameter_lines(tool: &Tool) -> impl Iterator<Item = String> + '_ {
             format!("{name} [{}]", choices.join(" | "))
         }
     })
+}
+
+// 僅在桌面編輯識別碼時優先列出前綴。CLI 的精確查詢與工具執行仍要求完整名稱。
+fn desktop_matches<'a>(
+    catalog: &ToolCatalog<'a>,
+    query: &str,
+    offset: usize,
+    limit: usize,
+    available: &mut cli::Availability,
+) -> Vec<&'a Tool> {
+    let (scope, short) = match query.split_once('.') {
+        Some((ns, tail)) if namespace(ns).is_some() => (namespace(ns), tail),
+        _ => (None, query),
+    };
+    if (short.is_empty() && scope.is_none()) || short.len() >= 96
+        || !short.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return catalog_matches(catalog, query, offset, limit, available);
+    }
+    let prefix = short.to_ascii_lowercase();
+    let groups = || TOOL_NAMESPACES.into_iter().filter(|&ns| scope.is_none_or(|s| ns == s));
+    if groups().any(|ns| catalog.get(ns, &prefix).is_some()) {
+        return catalog_matches(catalog, query, offset, limit, available);
+    }
+    let end = offset + limit;
+    let mut hits: Vec<_> = groups()
+        .flat_map(|ns| catalog.prefix(ns, &prefix))
+        .filter(|tool| available.includes(tool))
+        .take(end)
+        .collect();
+    // 單字也可能是用途。保留原搜尋的其餘結果，先去重再分頁。
+    if scope.is_none() && hits.len() < end && !compound_id(query) {
+        hits.extend(catalog_matches(catalog, query, 0, end, available).into_iter()
+            .filter(|tool| !tool.name().starts_with(&prefix)));
+    }
+    hits.into_iter().skip(offset).take(limit).collect()
 }
 
 pub(crate) fn tool_catalog_frame(request: &str, kernel: &[Tool], linux: bool) -> Option<String> {
@@ -1637,7 +1895,7 @@ pub(crate) fn tool_catalog_frame(request: &str, kernel: &[Tool], linux: bool) ->
         return None;
     }
     let normalized = query_width(query);
-    let (_, query) = brief_query(&normalized);
+    let (_, query) = detail_query(&normalized);
     let catalog = tool_catalog(kernel, linux, false);
     let mut available = cli::Availability::default();
     match action {
@@ -1648,7 +1906,7 @@ pub(crate) fn tool_catalog_frame(request: &str, kernel: &[Tool], linux: bool) ->
             let tools = if action == "m" {
                 matches_with_tasks(&catalog, query, 0, limit + 1, &mut available, &mut tasks)
             } else {
-                catalog_matches(&catalog, query, offset - extra, limit + 1 + extra, &mut available)
+                desktop_matches(&catalog, query, offset - extra, limit + 1 + extra, &mut available)
             };
             if let Some(anchor) = anchor
                 && tools.first().map(|tool| tool.id()) != Some(anchor)
@@ -1702,7 +1960,7 @@ pub fn find_tools_cli(
     args: impl Iterator<Item = String>,
     read_system_manifest: impl FnOnce() -> Option<String>,
 ) -> Result<()> {
-    const USAGE: &str = "用法  agenticos --find-tools [查詢] [--limit 1-32] [--offset 筆數] [--json]\n  用 brief: 前綴只列工具 ID 與參數名稱，例如 brief:cli:，再以完整 ID 查規格。\n  用 first: 每項只列首選，共用工具合併顯示，例如 first:文字統計 | 計算機。\n  用 multi: 查詢最多六個用途，以 | 分隔並交錯列出不重複的結果，例如 'multi:文字統計 | 計算機'\n  可用 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*，查詢內建應用程式相關工具，可在名稱後接參數條件、用途或工具 ID，例如 app:development.json param:mode=sort。單一套件可省略工具族名，例如 app:development.json compare records。查詢可用完整識別碼或 cli:、desktop:、system: 前綴。可在用途前加 param:參數 或 param:參數=選項，不知道參數名稱時可用 param:*=選項，例如 cli:param:filter param:*=regex。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。is:checkable 篩選支援數值預檢的工具，is:transformable 篩選支援結果轉換的工具，is:core 篩選 Agent 核心工具。name:json_*,table_query 可用逗號列出最多 16 個短名稱條件，符合任一即列出，每項最多一個星號。exclude:json_tools,table_* 用相同規則排除已嘗試的工具。省略關鍵字可瀏覽目錄。";
+    const USAGE: &str = "用法  agenticos --find-tools [查詢] [--limit 1-32] [--offset 筆數] [--json]\n  用 ids: 只列完整工具 ID。用 options: 列必填字串參數與選項，空陣列表示沒有列舉。用 schema: 查必填欄位、格式和選項，省略工具說明。用 brief: 前綴只列工具 ID 與參數名稱，例如 brief:cli:，再以完整 ID 查規格。\n  用 first: 每項只列首選，共用工具合併顯示，例如 first:文字統計 | 計算機。\n  用 multi: 查詢最多六個用途，以 | 分隔並交錯列出不重複的結果，例如 'multi:文字統計 | 計算機'\n  可用 app:套件ID、app:完整顯示名稱或 app:前綴*，如 app:development.*，查詢內建應用程式相關工具，可在名稱後接參數條件、用途或工具 ID，例如 app:development.json param:mode=sort。單一套件可省略工具族名，例如 app:development.json compare records。查詢可用完整識別碼或 cli:、desktop:、system: 前綴。可在用途前加 param:參數 或 param:參數=選項，不知道參數名稱時可用 param:*=選項，例如 cli:param:filter param:*=regex。用 inputs:text,mode=sort 找出只需其中部分或全部欄位的工具（至少一欄）。用 args:text,mode=sort 精確指定全部參數，args:() 查無參數工具。is:checkable 篩選支援數值預檢的工具，is:transformable 篩選支援結果轉換的工具，is:core 篩選 Agent 核心工具。name:json_*,table_query 可用逗號列出最多 16 個短名稱條件，符合任一即列出，每項最多一個星號。exclude:json_tools,table_* 用相同規則排除已嘗試的工具。省略關鍵字可瀏覽目錄。";
     let mut args = args;
     let mut query = None;
     let mut limit = None;
@@ -1735,7 +1993,7 @@ pub fn find_tools_cli(
         }
     }
     let normalized = query_width(query.as_deref().unwrap_or_default());
-    let (brief, query) = brief_query(&normalized);
+    let (detail, query) = detail_query(&normalized);
     let limit = limit.unwrap_or(6);
     let offset = offset.unwrap_or(0);
     let (filter, text) = scope(query);
@@ -1754,7 +2012,7 @@ pub fn find_tools_cli(
     let mut out = io::stdout().lock();
     if json_output {
         serde_json::to_writer(&mut out, &tasks.attach(json!({
-            "matches": matches.iter().map(|tool| if brief { signature(tool) } else { tool.lookup_schema() }).collect::<Vec<_>>(),
+            "matches": matches.iter().map(|tool| detail.describe(tool)).collect::<Vec<_>>(),
             "more": more,
             "next_offset": next_offset,
             "system_catalog_available": system_catalog_available,
@@ -1780,12 +2038,23 @@ pub fn find_tools_cli(
         }
     } else {
         for tool in matches {
-            if brief {
+            if detail == Detail::Brief {
                 let params = tool.params.keys().map(String::as_str).collect::<Vec<_>>();
                 writeln!(out, "{}.{}({})", tool.namespace, tool.name(), params.join(", "))?;
                 continue;
             }
             writeln!(out, "{}.{}", tool.namespace, tool.name())?;
+            if detail == Detail::Ids {
+                continue;
+            }
+            if detail == Detail::Options {
+                writeln!(out, "  {}", serde_json::to_string(&tool.params)?)?;
+                continue;
+            }
+            if detail == Detail::Schema {
+                writeln!(out, "  {}", tool.input_schema())?;
+                continue;
+            }
             writeln!(out, "  {}", tool.description)?;
             for line in parameter_lines(tool) {
                 writeln!(out, "  {line}")?;
@@ -1839,6 +2108,26 @@ mod tests {
         for query in ["compare two JSON lists", "join two sheets", "還原瀏覽器分頁"] {
             assert!(context::preferred_tool(&query.to_lowercase(), query).is_none(), "{query}");
         }
+    }
+
+    #[test]
+    fn desktop_catalog_prefixes_keep_exact_lookup_and_page_order() {
+        let kernel: Vec<_> = (0..300)
+            .map(|i| Tool::new("system", &format!("fixture_{i:03}"), "Fixture", &[]))
+            .collect();
+        for query in ["text_st", "ｃｌｉ．ＴＥＸＴ＿ＳＴ", "cli.text_st"] {
+            let frame = tool_catalog_frame(&format!("c\t7\t{query}"), &[], false).unwrap();
+            assert_eq!(frame.lines().nth(1), Some("cli.text_stats"), "{query}");
+        }
+        let page = tool_catalog_frame("c\t1\tsystem.fix", &kernel, false).unwrap();
+        assert!(page.starts_with("c\t1\t256\t1\nsystem.fixture_000\n"));
+        let next = tool_catalog_frame("p\t2\t256\tsystem.fixture_255\tsystem.fix", &kernel, false).unwrap();
+        assert!(next.starts_with("p\t2\t44\t0\nsystem.fixture_256\n"));
+        assert_eq!(tool_catalog_frame("c\t3\tsystem.fixture_299", &kernel, false).unwrap(),
+                   "c\t3\t1\t0\nsystem.fixture_299\n");
+        assert_eq!(tool_catalog_frame("k\t4\tsystem.fix", &kernel, false).unwrap(), "k\t4\t!\n");
+        let catalog = tool_catalog(&kernel, false, false);
+        assert!(catalog_matches(&catalog, "system.fix", 0, 5, &mut cli::Availability::default()).is_empty());
     }
 
     #[test]
@@ -1936,6 +2225,10 @@ mod tests {
         for (query, expected) in [
             ("移除所有檔名共同的前綴", "host_rename_preview"),
             ("remove suffix from those files", "host_rename_preview"),
+            ("幫檔名加上修改日期", "host_rename_preview"),
+            ("prepend creation date to filenames", "host_rename_preview"),
+            ("ファイル名に作成日を追加", "host_rename_preview"),
+            ("파일 이름에 수정일 추가", "host_rename_preview"),
             ("移除這個應用程式", "uninstall_app"),
             ("東京與首爾一起開會", "find_meeting_time"),
             ("meeting for London and Tokyo", "find_meeting_time"),
@@ -2063,12 +2356,14 @@ mod tests {
     fn inspection_queries_exclude_write_actions_even_when_read_access_is_missing() {
         let catalog = [
             "host_rename_preview", "host_rename_apply", "host_rename_undo_status",
-            "host_rename_undo", "office_read", "office_save", "office_update", "swap", "sort",
+            "host_rename_undo", "host_rename_redo_status", "host_rename_redo", "office_read", "office_save", "office_update", "swap", "sort",
         ].map(|name| Tool::new("cli", name, "rename sort swap", &[]));
         for (query, expected) in [
             ("只預覽批次更名，不要套用批次更名", "host_rename_preview"),
             ("查看上次批次更名能否復原，不要執行更名復原", "host_rename_undo_status"),
             ("preview file rename", "host_rename_preview"),
+            ("只查能否重做更名，不要執行更名重做", "host_rename_redo_status"),
+            ("can I redo the last rename after undo", "host_rename_redo_status"),
             ("swap slides 1 and 3", "office_read"),
             ("preview sort slides by title", "office_read"),
         ] {
@@ -2183,6 +2478,27 @@ mod tests {
         ];
         for query in ["搜尋檔名", "find local filename", "cli.host_name_search"] {
             assert_eq!(search(&catalog, query, 1, |_| true)[0].name, "host_name_search");
+        }
+    }
+
+    #[test]
+    fn file_criteria_precede_unqualified_verbs() {
+        let catalog = [
+            Tool::new("cli", "grep", "", &[]),
+            Tool::new("cli", "sort", "", &[]),
+            Tool::new("cli", "desktop_file_select_filter", "", &["query"]),
+            Tool::new("cli", "host_filtered_search", "", &["path", "query"]),
+            Tool::new("cli", "host_filtered_text_search", "", &["path", "filter", "query"]),
+        ];
+        for (query, name) in [
+            ("grep created:last7d", "host_filtered_text_search"),
+            ("sort:size:desc", "host_filtered_search"),
+            ("select created:today", "desktop_file_select_filter"),
+            ("cli.grep created:today", "grep"),
+            ("grep", "grep"),
+            ("sort", "sort"),
+        ] {
+            assert_eq!(search(&catalog, query, 1, |_| true)[0].name, name, "{query}");
         }
     }
 
@@ -2443,13 +2759,36 @@ mod tests {
 
     #[test]
     fn process_queries_resolve_to_the_requested_metric() {
-        let catalog = ["lscpu", "ps", "top_cpu_processes", "top_memory_processes", "top_thread_processes"]
-            .map(|name| Tool::new("cli", name, "", &[]));
+        let catalog = [
+            "lscpu",
+            "ps",
+            "process_search",
+            "top_cpu_processes",
+            "top_memory_processes",
+            "top_memory_changes",
+            "top_thread_processes",
+            "top_cpu_time_processes",
+            "oldest_processes",
+            "newest_processes",
+        ]
+        .map(|name| Tool::new("cli", name, "", &[]));
         for (query, expected) in [
             ("處理器用量排行", "top_cpu_processes"),
             ("哪個程序占用 CPU？", "top_cpu_processes"),
             ("程序記憶體", "top_memory_processes"),
+            ("哪個程序記憶體增加最多", "top_memory_changes"),
+            ("process RSS growth", "top_memory_changes"),
             ("執行緒數排行", "top_thread_processes"),
+            ("最近啟動的程序", "newest_processes"),
+            ("recently started processes", "newest_processes"),
+            ("filter processes by age", "process_search"),
+            ("執行超過一小時的程序", "process_search"),
+            ("運行最久的程序", "oldest_processes"),
+            ("累計 CPU 時間排行", "top_cpu_time_processes"),
+            ("累計CPU時間排行", "top_cpu_time_processes"),
+            ("top processes by CPU time", "top_cpu_time_processes"),
+            ("累積 CPU 時間ランキング", "top_cpu_time_processes"),
+            ("누적 CPU 시간 순위", "top_cpu_time_processes"),
             ("處理器核心數", "lscpu"),
         ] {
             assert_eq!(
@@ -2490,7 +2829,7 @@ mod tests {
 
     #[test]
     fn table_tools_discovery() {
-        for query in ["分區合計","分區平均","partition average","区分合計","그룹 평균","表格 出現次數", "表格欄位出現次數", "第幾次出現", "column frequency", "列の出現回数", "열별 출현 순서"] {
+        for query in ["篩選 JSONL","分區合計","分區平均","partition average","区分合計","그룹 평균","表格 出現次數", "表格欄位出現次數", "第幾次出現", "column frequency", "列の出現回数", "열별 출현 순서"] {
             let found = search(super::super::cli::tools(), query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("table_query"), "{query}");
         }
@@ -2500,9 +2839,54 @@ mod tests {
             let found = search(super::super::cli::tools(), query, 1, available);
             assert_eq!(found.first().map(|tool| tool.name()), Some("table_tools"), "{query}");
         }
-        for query in ["全形轉半形", "英數轉全形", "CSV 向上填滿", "TSV 向下填滿", "表格向左填滿", "CSV 왼쪽 채우기", "CSV 轉 JSON", "TSV轉CSV", "convert CSV to JSON", "表の転置", "중복 행 제거"] {
+        for query in ["CSV 轉 JSONL", "JSONL 轉 CSV", "全形轉半形", "英數轉全形", "CSV 向上填滿", "TSV 向下填滿", "表格向左填滿", "CSV 왼쪽 채우기", "CSV 轉 JSON", "TSV轉CSV", "convert CSV to JSON", "表の転置", "중복 행 제거"] {
             let found = search(super::super::cli::tools(), query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("table_tools"), "{query}");
+        }
+    }
+
+    #[test]
+    fn alias_prefixes_cover_unicode_short_words_and_joined_queries() {
+        for (text, alias) in [
+            ("use a tool", "A"),
+            ("IP 位址", "IP"),
+            ("找出 é", "é"),
+            ("拿取 📂資料", "📂資料"),
+            ("顯示 IP 丟棄", "IP丟棄"),
+            ("a 字 查 詢", "A字查詢"),
+            ("查看 I/O", "I/O"),
+            ("GPU 使用率", "GPU 使用率"),
+            ("今日 天氣", "日天"),
+        ] {
+            let query = text.to_lowercase();
+            let joined = query.replace(' ', "");
+            let mut buffer = String::new();
+            let mut building = Some(AliasFilter::default());
+            normalized_alias(alias, &mut buffer, &mut building);
+            assert!(AliasFilter::query(&query, Some(&joined)).intersects(&building.unwrap()), "{alias}");
+        }
+    }
+
+    #[test]
+    fn warm_alias_search_keeps_order_and_rechecks_availability() {
+        let tools = ["network_ping", "timesheet_total", "trip_cost", "text_diff_select",
+                     "table_query", "table_tools", "usage_report", "json_tools"]
+            .map(|name| Tool::new("cli", name, "共用描述 shared fallback", &[]));
+        let find = |query: &str, denied: &str| {
+            search(&tools, query, 8, |tool| tool.name() != denied)
+                .into_iter().map(Tool::name).collect::<Vec<_>>()
+        };
+        for q in ["iCmP", "REST BETWEEN SHIFTS", "這趟的油錢", "依行號篩選差異",
+                  "근무 시간 연간 보고서", "ピボットテーブル", "pivot row totals",
+                  "共用描述", "shared fallback", "table_query 使用量"] {
+            // 以新的目錄比對未建立索引時的排名。
+            let fresh = tools.each_ref().map(|t| Tool::new(t.namespace, t.name(), &t.description, &[]));
+            let expected = search(&fresh, q, 8, |_| true).into_iter().map(Tool::name).collect::<Vec<_>>();
+            assert!(!expected.is_empty(), "{q}");
+            assert_eq!(find(q, ""), expected, "{q}");
+            let allowed = expected.iter().copied().skip(1).collect::<Vec<_>>();
+            assert_eq!(find(q, expected[0]), allowed, "{q}");
+            assert_eq!(find(q, ""), expected, "{q}");
         }
     }
 
@@ -2538,6 +2922,8 @@ mod tests {
             ("欄轉列", "table_query"),
             ("hexdump", "data_codec"),
             ("檔名篩選", "host_filtered_search"),
+            ("搜尋 Git 提交訊息", "host_git_history_filter"),
+            ("git log --author", "host_git_history_filter"),
             ("第一父提交", "host_git_history_filter"),
             ("向上填滿", "spreadsheet_update"),
             ("灰階圖片", "host_image_export"),
@@ -2624,6 +3010,8 @@ mod tests {
             ("この PID の CPU 割り当てとメモリ上限", "process_cgroup_limits"),
             ("이 PID의 CPU 할당량과 메모리 한도", "process_cgroup_limits"),
             ("查指定 PID 的開檔上限", "process_limits"),
+            ("open files limit for process 42", "process_limits"),
+            ("行程的檔案描述元限制", "process_limits"),
         ] {
             let found = search(super::super::cli::tools(), query, 1, |_| true);
             assert_eq!(
@@ -2697,6 +3085,8 @@ mod tests {
                 "process_status",
             ),
             ("how long did desktop startup take", "boot_status"),
+            ("cumulative major page faults", "process_status"),
+            ("processes by page faults", "process_search"),
             ("這個 PID 的每秒缺頁率", "pidstat"),
             ("sample the page fault rate for this PID", "pidstat"),
             ("disk latency by major:minor device number", "disk_latency"),
@@ -2759,7 +3149,7 @@ mod tests {
             let found = search(&catalog, query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("screen_idle"), "{query}");
         }
-        for query in ["查畫格傳輸量和重繪像素", "compositor transfer bytes", "ディスプレイの描画範囲"] {
+        for query in ["桌面卡頓 重繪延遲 P95", "查畫格傳輸量和重繪像素", "compositor transfer bytes", "ディスプレイの描画範囲"] {
             let found = search(&catalog, query, 1, |_| true);
             assert_eq!(found.first().map(|tool| tool.name()), Some("desktop_display"), "{query}");
         }

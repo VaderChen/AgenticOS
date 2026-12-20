@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "client.h"
 #include "damage.h"
+#include "layer-upload.h"
 #include "orb-raster.h"
 #include "pixels.h"
 #include "../media/video-frame.h"
@@ -539,6 +540,9 @@ void graphics_scanout_release(void) {
   if (send(connection,&request,sizeof request,MSG_NOSIGNAL) != sizeof request ||
       !receive(&status,sizeof status,4000) || status != GFX_OK) transfer_failed();
 }
+/* 只在圖形服務接受新 WebView DMA-BUF 後遞增。切換視窗或重建服務不重用舊幀號。 */
+static uint64_t dma_generation;
+uint64_t graphics_dma_generation(void) { return dma_generation; }
 bool graphics_import_dma(const struct DmaFrame *frame,int fd) {
   if (!graphics_supports_dma() || !dma_frame_valid(frame)) return false;
   struct { struct GraphicsRequest request; struct DmaFrame metadata; } packet = {
@@ -552,6 +556,7 @@ bool graphics_import_dma(const struct DmaFrame *frame,int fd) {
   }
   if (status != GFX_OK) return false;
   dma_active = true;
+  ++dma_generation;
   return true;
 }
 int graphics_allocate_video(struct VideoMemory *memory) {
@@ -673,129 +678,6 @@ bool graphics_event_poll(uint64_t now_ms, short events, bool active) {
   }
   return false;
 }
-static void copy_layer_border(const uint32_t *row, unsigned width, unsigned left,
-                              unsigned right, uint32_t *dest) {
-  if (left) memcpy(dest, row, left * sizeof *dest);
-  if (right < width) memcpy(dest + right, row + right, (width - right) * sizeof *dest);
-}
-
-static void copy_layer_span(const struct FrameSpec *f, const uint32_t *row, unsigned width,
-                            unsigned left, unsigned right, const uint32_t *colors, uint32_t *dest) {
-  copy_layer_border(row, width, left, right, dest);
-  if (f->layer_rgba & GFX_LAYER_RGBA) {
-    for (unsigned x = left; x < right; ++x) dest[x] = __builtin_bswap32(colors[x - left]) >> 8;
-  } else {
-    for (unsigned x = left; x < right; ++x) dest[x] = colors[x - left] & 0xffffffu;
-  }
-}
-
-static void copy_ordered_layer_span(const struct FrameSpec *f, const uint32_t *row, unsigned width,
-                                    unsigned left, unsigned right, const uint32_t *layer, uint32_t *dest) {
-  copy_layer_border(row, width, left, right, dest);
-  if (f->layer_rgba & GFX_LAYER_RGBA) {
-    for (unsigned x = left; x < right; ++x)
-      dest[x] = __builtin_bswap32(layer[row[x] - GFX_LAYER_TAG]) >> 8;
-  } else {
-    for (unsigned x = left; x < right; ++x)
-      dest[x] = layer[row[x] - GFX_LAYER_TAG] & 0xffffffu;
-  }
-}
-
-/* 重用變更比對已驗證的常見列，並裁掉目前圖層範圍外的索引。 */
-static bool copy_known_layer_row(const struct FrameSpec *f, const struct Region *tile,
-                                 const struct LayerRow *known, const uint32_t *row,
-                                 const uint32_t *layer, uint32_t *dest) {
-  unsigned end = tile->x + tile->w;
-  if (tile->x < known->right && end > known->left && known->first_index < f->layer_pixels) {
-    if (!known->ordered) return false;
-    unsigned left = tile->x > known->left ? tile->x : known->left;
-    unsigned right = end < known->right ? end : known->right;
-    if (known->sequential) {
-      unsigned valid = known->left + f->layer_pixels - known->first_index;
-      if (right > valid) right = valid;
-      if (left < right) {
-        unsigned index = known->first_index + left - known->left;
-        copy_layer_span(f, row, tile->w, left - tile->x, right - tile->x, layer + index, dest);
-        return true;
-      }
-    } else {
-      left -= tile->x;
-      right -= tile->x;
-      if (left < right && row[right - 1] - GFX_LAYER_TAG >= f->layer_pixels)
-        right = layer_lower_bound(row, left, right, f->layer_pixels);
-      if (left < right) {
-        copy_ordered_layer_span(f, row, tile->w, left, right, layer, dest);
-        return true;
-      }
-    }
-  }
-  memcpy(dest, row, tile->w * sizeof *dest);
-  return true;
-}
-
-/* 視窗中的相鄰畫素通常連續引用圖層。核對整列才可順序讀取及轉色。 */
-static void copy_layer_row(const struct FrameSpec *f, const uint32_t *row, unsigned width,
-                           const uint32_t *layer, uint32_t *dest) {
-  unsigned left = 0, right = width;
-  if (width >= 16) {
-    if (row[0] - GFX_LAYER_TAG >= f->layer_pixels)
-      left = layer_prefix(row, width, f->layer_pixels);
-    if (left == width) {
-      memcpy(dest, row, width * sizeof *dest);
-      return;
-    }
-    if (row[width - 1] - GFX_LAYER_TAG >= f->layer_pixels)
-      right = layer_end(row, left, width, f->layer_pixels);
-    uint32_t index = row[left] - GFX_LAYER_TAG;
-    unsigned span = right - left;
-    if (span >= 16 && span <= f->layer_pixels - index && sequential_layer_refs(row + left, span)) {
-      copy_layer_span(f, row, width, left, right, layer + index, dest);
-      return;
-    }
-    /* 兩端已確認不含圖層。混合索引只需逐像素解析中間的範圍。 */
-    if (left < 16) left = 0;
-    if (width - right < 16) right = width;
-    copy_layer_border(row, width, left, right, dest);
-  }
-  /* 避免為不足一個快取列的邊界額外呼叫 memcpy。交錯索引分組讀取。 */
-  const uint32_t limit = f->layer_pixels;
-  const bool rgba = (f->layer_rgba & GFX_LAYER_RGBA) != 0;
-#ifdef __clang__
-#pragma clang loop unroll_count(4)
-#endif
-  for (unsigned x = left; x < right; ++x) {
-    uint32_t pixel = row[x], index = pixel - GFX_LAYER_TAG;
-    if (index < limit) {
-      uint32_t color = layer[index];
-      pixel = rgba ? __builtin_bswap32(color) >> 8 : color & 0xffffffu;
-    }
-    dest[x] = pixel;
-  }
-}
-/* 狀態列保留帶透明度的原始值。其他列只解析有效圖層引用，並保留原生光球標記。 */
-static void copy_layer_tile(const struct FrameSpec *f, const struct Region *tile,
-                            const uint32_t *source, const uint32_t *layer,
-                            const struct LayerRow *rows, uint32_t *dest) {
-  unsigned y = tile->y, end = y + tile->h;
-  if (tile->w == f->sw && (!f->layer_pixels || y < f->bar_height)) {
-    /* 整寬且無須解析的連續列一次複製，包含跨越狀態列的區塊。 */
-    unsigned stop = f->layer_pixels && f->bar_height < end ? f->bar_height : end;
-    size_t count = (size_t)(stop - y) * tile->w;
-    memcpy(dest, source + (size_t)y * f->sw, count * sizeof *dest);
-    dest += count;
-    y = stop;
-  }
-  for (; y < end; ++y) {
-    const uint32_t *row = source + (size_t)y * f->sw + tile->x;
-    if (!f->layer_pixels || y < f->bar_height) {
-      memcpy(dest, row, tile->w * sizeof *dest);
-    } else if (!rows || !copy_known_layer_row(f, tile, &rows[y], row, layer, dest)) {
-      copy_layer_row(f, row, tile->w, layer, dest);
-    }
-    dest += tile->w;
-  }
-}
-
 static unsigned scanout_edge_limit(const struct FrameSpec *f,size_t input,GraphicsEdgeWriter edges) {
   unsigned sx,sy;
   if (!edges || !supports_edges || !graphics_edge_scale(f,&sx,&sy) || sx > 4 || sy > 4) return 0;
@@ -1229,7 +1111,7 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
   bool full_panel = panel && tile && !tile->x && !tile->y &&
                     tile->w == r.frame.sw && tile->h == r.frame.sh;
   bool dma = panel || r.op == GFX_DMA_COMPOSE;
-  size_t extra = dma ? 0 : (size_t)r.frame.layer_pixels * 4;
+  size_t extra = dma || packing == LAYER_RESOLVE ? 0 : (size_t)r.frame.layer_pixels * 4;
   size_t panel_bytes = panel ? 0 : (size_t)r.frame.dw * r.frame.dh * pixel_bytes;
   if ((extra && !layer) || connection < 0 || startup_memory >= 0 ||
       !graphics_extent(r.frame.dw, r.frame.dh) ||
@@ -1357,6 +1239,10 @@ static const uint32_t *frame(const struct FrameSpec *f, const uint32_t *src, con
     struct Region tile = partial ? graphics_source_tile(&r.frame) : (struct Region){0, 0, f->sw, f->sh};
     struct LayerTransfer transfer = layer_transfer_for_tile(f, tile, src, rows, partial && supports_layer_range);
     r.frame.layer_pixels = transfer.end;
+    if (!partial && compact_layer_upload(&r.frame, rows)) {
+      return submit(r, src, (size_t)tile.w * tile.h * sizeof *src, (struct SourceRows){0},
+                    layer, &tile, rows, LAYER_RESOLVE, edges, applied);
+    }
     if (partial) {
       size_t count = (size_t)tile.w * tile.h;
       size_t canvas_pixels = (size_t)f->sw * f->sh;
@@ -1366,6 +1252,12 @@ static const uint32_t *frame(const struct FrameSpec *f, const uint32_t *src, con
       /* 來源標記維持原值，支援範圍的工作程序用起點解索引。 */
       unsigned first_block = transfer.referenced && !resolve ? transfer.first >> GFX_LAYER_BLOCK_SHIFT : 0;
       unsigned layer_start = first_block << GFX_LAYER_BLOCK_SHIFT;
+      /* 大區塊可能同時涵蓋桌面和較小的瀏覽器視窗。列索引可驗證跨列的讀取成本。
+         寫入時仍使用原始圖層索引，不可套用工作程序的區段偏移。 */
+      if (!small && !resolve && compact_layer_region(&r.frame, rows, tile, layer_start)) {
+        resolve = true;
+        first_block = layer_start = 0;
+      }
       bool saves_quarter = count + transfer.end - layer_start <= (canvas_pixels + transfer.end) * 3 / 4;
       if (small || resolve || saves_quarter) {
         r.op = GFX_UI_TILE;

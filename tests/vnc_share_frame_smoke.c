@@ -13,7 +13,15 @@ static struct ScreenShare session={.channel=-1};
 
 struct ClipboardFiles clipboard_files;
 static char text[CLIPBOARD_CAPACITY];
-static bool locked;
+static bool locked,got_png;
+void clipboard_begin_files(void) { assert(false); }
+bool clipboard_take_image(char *data,size_t bytes) {
+  assert(bytes==65536 && !data[bytes]);
+  for (size_t i=0;i<bytes;++i) assert(data[i]==(i<32768?'A':'B'));
+  free(data);
+  got_png=true;
+  return true;
+}
 bool screen_guard_active(void) { return locked; }
 bool clipboard_copy(const char *value) {
   strcpy(text,value);
@@ -142,6 +150,17 @@ int main(void) {
   assert(clipboard_copy("lock"));
   assert(process_packet(&session,clip_request,true) && take_frame(channel[1])==8);
   locked=false;
+  // 兩段圖片之間穿插一次完整的畫面擷取，不可以提前覆蓋剪貼簿或中斷串流。
+  unsigned char piece[32768];
+  for (int i=0;i<2;i++) {
+    memset(piece,'A'+i,sizeof piece);
+    assert(process_packet(&session,(unsigned char[8]){'C',1,0,0,1,0,0,128},true));
+    assert(write(channel[1],piece,sizeof piece)==sizeof piece);
+    receive_events(&session,true);
+    assert(got_png==(i==1) && session.connected);
+    assert(screen_share_receiving_attachment()==(i==0));
+    assert(request_frame(channel[1],true,true)==full && received[0]=='F');
+  }
   assert(!apply_input(&session,(unsigned char[PACKET_BYTES]){'K',1,150}));
   assert(apply_input(&session,(unsigned char[PACKET_BYTES]){'K',1,194}));
   assert(screen_share_key_held(194));

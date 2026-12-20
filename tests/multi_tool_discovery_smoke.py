@@ -237,3 +237,12 @@ for deferred in (False, True):
                 page["query"] = wide(request)
         assert actual == ref, (request, actual)
 print("全形查詢、參數、清單、授權與原文分頁通過")
+
+preview = report("schema:cli.json_tools", 1)["matches"][0]
+assert preview["inputSchema"] == report("cli.json_tools", 1)["matches"][0]["tool"]["parameters"]
+assert "tool" not in preview and "description" not in preview
+preview, more = mcp(False, "schema:first:cli.json_tools|cli.table_query|cli.calculate|cli.data_codec")
+assert preview["task_offsets"] == [0,1,None,2]
+assert more["tools"] == ["cli.data_codec"]
+assert more["inputSchemas"] == [report("schema:cli.data_codec",1)["matches"][0]["inputSchema"]]
+print("CLI 和桌面工具參數預覽、跨頁對齊及拒絕清單通過")

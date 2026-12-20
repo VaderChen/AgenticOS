@@ -23,21 +23,15 @@ fn size(w: u64, h: u64) -> Value {
     }
     json!({"width":w,"height":h,"ratio":format!("{}:{}",w/a,h/a),"pixels":w*h})
 }
+pub(crate) const ANCHORS: [&str; 9] = [
+    "top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right",
+];
+
 pub fn calculate(source: &str, target: &str, anchor: &str) -> Result<Value> {
     let (w, h) = dimensions(source)?;
     let (tw, th) = dimensions(target)?;
-    let i: u64 = match anchor {
-        "top-left" => 0,
-        "top" => 1,
-        "top-right" => 2,
-        "left" => 3,
-        "center" => 4,
-        "right" => 5,
-        "bottom-left" => 6,
-        "bottom" => 7,
-        "bottom-right" => 8,
-        _ => bail!("請指定九宮格對齊位置，例如 center 或 top-left"),
-    };
+    let i = ANCHORS.iter().position(|&a| a == anchor)
+        .ok_or_else(|| anyhow::anyhow!("請指定九宮格對齊位置，例如 center 或 top-left"))? as u64;
     let rect = |outer_w: u64, outer_h: u64, rw: u64, rh: u64| {
         let x = (outer_w - rw) * (i % 3) / 2;
         let y = (outer_h - rh) * (i / 3) / 2;
@@ -81,6 +75,59 @@ pub fn print_size(source: &str, paper: &str, ppi: &str) -> Result<Value> {
         "required_px":{"width":pixels(a),"height":pixels(b)},
         "fit":mode(horizontal.max(vertical)), "fill":mode(horizontal.min(vertical))
     }))
+}
+
+pub(crate) const FRAME_ID: &str = "development.frame-memory";
+
+// 線性平面逐列對齊。4:2:0 的色度平面向上取整，包含奇數邊界的末端樣本。
+pub fn frame_memory(size: &str, format: &str, alignment: &str, buffers: &str, fps: &str) -> Result<Value> {
+    let (width, height) = dimensions(size)?;
+    let number = |s: &str, limit: u64| -> Result<u64> {
+        let s = s.trim();
+        let n = s.parse::<u64>().unwrap_or_default();
+        ensure!(s.bytes().all(|c| c.is_ascii_digit()) && (1..=limit).contains(&n),
+                "請輸入 1 至 {limit} 的整數");
+        Ok(n)
+    };
+    let alignment = number(alignment, 4096)?;
+    ensure!(alignment.is_power_of_two(), "列對齊須為 2 的冪次");
+    let buffers = number(buffers, 16)?;
+    let fps = number(fps, 1000)?;
+    let format = format.trim().to_ascii_lowercase();
+    let mut planes = Vec::with_capacity(2);
+    let (mut frame, mut payload) = (0u64, 0u64);
+    let mut plane = |name: &str, row: u64, rows: u64| {
+        let stride = row.next_multiple_of(alignment);
+        let bytes = stride * rows;
+        frame += bytes;
+        payload += row * rows;
+        planes.push(json!({"name":name,"row_bytes":row,"stride":stride,"rows":rows,"bytes":bytes}));
+    };
+    match format.as_str() {
+        "nv12" | "p010" => {
+            let sample = if format == "nv12" { 1 } else { 2 };
+            plane("Y", width * sample, height);
+            plane("UV", width.div_ceil(2) * 2 * sample, height.div_ceil(2));
+        }
+        "rgb565" => plane("RGB", width * 2, height),
+        "rgb8" => plane("RGB", width * 3, height),
+        "rgba8" => plane("RGBA", width * 4, height),
+        "rgba16f" => plane("RGBA", width * 8, height),
+        _ => bail!("格式須為 rgb565、rgb8、rgba8、rgba16f、nv12 或 p010"),
+    }
+    Ok(json!({"width":width,"height":height,"format":format,"alignment":alignment,
+        "buffers":buffers,"fps":fps,"planes":planes,"frame_bytes":frame,
+        "padding_bytes":frame-payload,"total_bytes":frame*buffers,"write_bytes_per_second":frame*fps}))
+}
+
+pub fn frame_cli(args: &[String]) -> Result<()> {
+    const HELP: &str = "agenticos --frame-memory 寬x高 格式 列對齊位元組 緩衝數 每秒幀數\n例如 agenticos --frame-memory 1920x1080 rgba8 256 3 60\n格式支援 rgb565、rgb8、rgba8、rgba16f、nv12 和 p010。";
+    match args {
+        [flag] if flag == "-h" || flag == "--help" => println!("{HELP}"),
+        [s, f, a, b, hz] => println!("{}", frame_memory(s, f, a, b, hz)?),
+        _ => bail!("{HELP}"),
+    }
+    Ok(())
 }
 
 pub fn cli(args: &[String]) -> Result<()> {

@@ -1,0 +1,90 @@
+body {
+  --ink:#302216; --sub:#503921; --trim:#a7783a; --rule:#77501c42;
+  --glass:#fff6e1ed; --button:#fff9eb; --active:#28574e; --base:#dfc79d;
+  --sky:linear-gradient(#ffeccc18 70%,#44260421); color-scheme:light;
+}
+body[data-game=gomoku] { --active:#863428; --timber:#e2ad68; }
+main>header { padding-inline:4px; }
+main>header h1 {
+  font-family:ui-serif,"Songti TC","Noto Serif CJK TC",serif;
+  letter-spacing:.12em; color:#241a14; background:#fff4dcf2;
+  padding:5px 14px 5px 9px; border-radius:8px; text-shadow:0 1px #fff;
+  box-shadow:0 1px 2px #48331745; font-weight:800;
+}
+main>header h1::before {
+  background:radial-gradient(circle at 64% 63%,#fffdf4 25%,#cebfa6 33%,#69421e 35%,transparent 38%),
+             radial-gradient(circle at 35% 36%,#303333 18%,#0c0c0b 32%,transparent 36%);
+}
+main #reset {
+  color:#fff7df; background:linear-gradient(#ffffff0f,transparent) var(--active);
+  box-shadow:0 2px 0 #301a0eaa; border-color:#fff2c08c;
+}
+main>header .control:disabled { color:#776651; }
+main>.controls { border-color:#fff6d2ce; box-shadow:0 2px 7px #33190520; }
+#review { color-scheme:var(--aos-color-scheme,light); }
+#review h1 { color:var(--aos-text,CanvasText); }
+#review::backdrop { background:#1e160c83; }
+.game-grid {
+  contain:layout paint;
+  --line:#673a19cc;
+  background:
+    repeating-linear-gradient(88deg,#ffe7ad20 1px,transparent 2px 5px,#955c2212 7px,transparent 8px 13px),
+    repeating-linear-gradient(91deg,#cc8b3d14 0 3px,#ffeca32b 4px 8px,transparent 10px 21px),
+    linear-gradient(125deg,#fff3bc52,transparent 62%,#94501623) var(--timber,#eabd79);
+  border:3px solid #845024; border-radius:9px; padding:clamp(3px,.9vw,8px);
+  box-shadow:inset 0 1px 0 1px #ffdf9c,inset 0 0 15px #7f451d4d,
+             0 3px 0 #56341b,0 6px 0 #402313,0 10px 15px #351c0e63;
+}
+.game-grid .point:hover, .game-grid .point:active { background:transparent; }
+.game-grid[aria-disabled="true"] .point,.game-grid .point[aria-disabled="true"] { cursor:default; }
+.game-grid [role=row] {
+  background: linear-gradient(var(--line),var(--line)) center / calc(100% - 100% / var(--cols)) 1px no-repeat;
+}
+.game-grid [role=gridcell] {
+  background: linear-gradient(var(--line),var(--line)) center / 1px 100% no-repeat;
+}
+.game-grid [role=row]:first-child [role=gridcell] { background-size: 1px 50%; background-position: center bottom; }
+.game-grid [role=row]:last-child [role=gridcell] { background-size: 1px 50%; background-position: center top; }
+.game-grid .point::before, .game-grid .point::after {
+  position: absolute; border-radius: 50%; pointer-events: none;
+}
+.game-grid .point::before {
+  inset: 5%;
+  background-clip: padding-box;
+}
+.game-grid .point[data-side="1"]::before, #status[data-turn="1"]::before {
+  content: "";
+  background: radial-gradient(circle at 32% 21%,#777b80 0%,#393d40 19%,#181a1e 48%,#090a0c 75%,#363534 98%) #15171a;
+  box-shadow: inset 0 0 0 1px #111419, 1px 2px 3px #41200878;
+}
+.game-grid .point[data-side="2"]::before, #status[data-turn="2"]::before {
+  content: "";
+  background: radial-gradient(circle at 33% 24%,#fff 13%,#fcfaef 46%,#e8dfcf 70%,#c8b89b 90%,#fff5de 100%) #fff;
+  border: 0; box-shadow: inset 0 0 0 1px #a9997e, 1px 2px 3px #41200878;
+}
+.game-grid .point[data-last="true"]::after {
+  content: "";
+  inset: 39%; background: #dc3425; box-shadow: 0 0 0 1px #ffffff70;
+}
+.game-grid .star[data-side="0"]::before {
+  content: ""; inset: 50% auto auto 50%;
+  width: clamp(4px, 18%, 8px); aspect-ratio: 1; border-radius: 50%;
+  background: #674a29; transform: translate(-50%,-50%);
+}
+@media (hover:hover) {
+  .game-grid:not([aria-disabled="true"]) .point[data-side="0"]:not([aria-disabled="true"]):hover::before {
+    content: "";
+    width: auto; aspect-ratio: auto; transform: none; inset: 19%; background: #fff5; box-shadow: inset 0 0 0 1px #80572299;
+  }
+}
+/* 固定回合標記的空間，思考期間只換顏色與文字，棋盤不隨動畫重排。 */
+.game-status { min-height: 1.75rem; gap: .8rem; text-align:start; font-variant-numeric: tabular-nums; }
+#status { display: flex; align-items: center; gap: .55rem; margin-inline-end: auto; }
+#status::before { flex: none; width: 1rem; height: 1rem; border-radius: 50%; }
+#move-summary, #capture-summary { color: var(--sub); font-size: .875rem; white-space: nowrap; }
+#capture-summary { border-inline-start: 1px solid var(--rule); padding-inline-start: .8rem; }
+@media (max-width: 37rem) { #capture-summary { display: none; } }
+@media (max-width: 24rem) { #move-summary { display: none; } }
+#status::before { background-clip:padding-box; }
+#detail { margin-top:3px; }
+/* 以紅點標示最後一手。棋子與陰影維持靜止，避免相鄰格在落子後再次重繪。 */

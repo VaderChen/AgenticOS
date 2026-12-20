@@ -131,6 +131,7 @@ enum { WINDOW_TITLE_DIVIDER = 34,
        SNAP_BOTTOM_INSET = 68, SPLIT_GAP = 3, SPLIT_SCALE = 65536 };
 enum { EDGE_LEFT = 1, EDGE_RIGHT = 2, EDGE_TOP = 4, EDGE_BOTTOM = 8 };
 enum SplitAxis { SPLIT_COLUMNS, SPLIT_ROWS, SPLIT_AXES };
+enum PartnerMode { PARTNER_COLUMNS, PARTNER_ROWS, PARTNER_SWAP };
 static const unsigned tile_edges[WINDOW_PLACEMENTS] = {
   [WINDOW_LEFT]=EDGE_LEFT, [WINDOW_RIGHT]=EDGE_RIGHT,
   [WINDOW_TOP_LEFT]=EDGE_LEFT|EDGE_TOP, [WINDOW_TOP_RIGHT]=EDGE_RIGHT|EDGE_TOP,
@@ -150,9 +151,15 @@ struct ChatLayer {
   bool behind[WIN_COUNT];
 };
 static bool chat_drag;
+enum { LAYOUT_HISTORY_LIMIT = 16 };
+struct LayoutHistory {
+  struct LayoutStep *steps[LAYOUT_HISTORY_LIMIT];
+  unsigned cursor, count;
+};
 struct VirtualDesktop {
   struct ChatLayer chat;
   int split_ratios[SPLIT_AXES];
+  struct LayoutHistory history;
   enum WinId fullscreen;
   enum DesktopReveal reveal;
 };
@@ -184,7 +191,7 @@ static struct {
   int count, selected, first;
   bool hold_alt;
   enum WinId pair_anchor;
-  enum SplitAxis pair_axis;
+  enum PartnerMode partner;
   struct ScrollBarInput scroll;
 } switcher = {.pair_anchor=WIN_NONE};
 
@@ -667,6 +674,214 @@ static void save_window_layout(enum WinId id) {
            floating.left,floating.top,floating.right-floating.left,floating.bottom-floating.top);
   write_layout(layout_key(id),record);
 }
+// 只保存每次操作涉及的視窗及分隔線，不複製內容或畫素。
+struct LayoutSlot {
+  int x,y,w,h,old_x,old_y,old_w,old_h;
+  enum WindowPlacement placement;
+};
+struct LayoutChange {
+  enum WinId id;
+  struct LayoutSlot before,after;
+};
+struct LayoutStep {
+  int before[SPLIT_AXES], after[SPLIT_AXES];
+  unsigned count;
+  struct LayoutChange changes[];
+};
+struct LayoutSnapshot {
+  struct LayoutSlot slots[WIN_COUNT];
+  int ratios[SPLIT_AXES];
+};
+static struct LayoutSlot drag_origin;
+
+static struct LayoutSlot layout_slot(const struct Window *p) {
+  return (struct LayoutSlot){p->x,p->y,p->w,p->h,p->old_x,p->old_y,p->old_w,p->old_h,p->placement};
+}
+static bool same_slot(struct LayoutSlot a,struct LayoutSlot b) {
+  return a.x==b.x && a.y==b.y && a.w==b.w && a.h==b.h && a.placement==b.placement &&
+         a.old_x==b.old_x && a.old_y==b.old_y && a.old_w==b.old_w && a.old_h==b.old_h;
+}
+static void layout_snapshot(unsigned desktop,struct LayoutSnapshot *start) {
+  for (int i=0;i<WIN_COUNT;++i) start->slots[i]=layout_slot(&windows[i]);
+  memcpy(start->ratios,desktops[desktop].split_ratios,sizeof start->ratios);
+}
+static void trim_history(struct LayoutHistory *history,unsigned first,unsigned end) {
+  for (unsigned i=0;i<first;++i) free(history->steps[i]);
+  for (unsigned i=end;i<history->count;++i) free(history->steps[i]);
+  unsigned keep=end-first;
+  if (first) memmove(history->steps,history->steps+first,keep*sizeof history->steps[0]);
+  memset(history->steps+keep,0,(history->count-keep)*sizeof history->steps[0]);
+  history->count=keep;
+  history->cursor=bound((int)history->cursor-(int)first,0,(int)keep);
+}
+static void forget_layout(unsigned desktop) {
+  trim_history(&desktops[desktop].history,0,0);
+}
+static bool layout_includes(const struct LayoutStep *step,enum WinId id) {
+  for (unsigned i=0;i<step->count;++i) if (step->changes[i].id==id) return true;
+  return false;
+}
+// 關閉、替換或移動視窗時，不能越過已失效的一步。保留與目前位置連續的其他操作。
+static void forget_window_history(enum WinId id) {
+  struct LayoutHistory *h=&desktops[window_desktops[id]].history;
+  unsigned first=h->cursor,end=h->cursor;
+  while (first && !layout_includes(h->steps[first-1],id)) --first;
+  while (end<h->count && !layout_includes(h->steps[end],id)) ++end;
+  if (first || end!=h->count) trim_history(h,first,end);
+}
+static struct LayoutStep *begin_layout_step(unsigned desktop,const int *ratios,unsigned count) {
+  struct VirtualDesktop *desk=&desktops[desktop];
+  struct LayoutHistory *h=&desk->history;
+  trim_history(h,h->cursor==LAYOUT_HISTORY_LIMIT ? 1 : 0,h->cursor);
+  struct LayoutStep *step=malloc(sizeof *step+count*sizeof step->changes[0]);
+  // 畫面已改變。若無法記錄此步，舊位置不再能當作連續歷史。
+  if (!step) { forget_layout(desktop); return NULL; }
+  memcpy(step->before,ratios,sizeof step->before);
+  memcpy(step->after,desk->split_ratios,sizeof step->after);
+  step->count=0;
+  h->steps[h->count++]=step;
+  h->cursor=h->count;
+  return step;
+}
+static void record_member(struct LayoutStep *step,enum WinId id,struct LayoutSlot previous) {
+  step->changes[step->count++]=(struct LayoutChange){id,previous,layout_slot(&windows[id])};
+}
+static void record_layout(unsigned desktop,const struct LayoutSnapshot *start,const enum WinId *ids,size_t count) {
+  // 並排可能一併移動共用分隔線的其他視窗，包含最小化中的視窗。
+  bool participants[WIN_COUNT]={0}, changed=false;
+  unsigned members=0;
+  for (size_t n=0;n<count;++n) participants[ids[n]]=true;
+  for (enum WinId i=0;i<WIN_COUNT;++i) {
+    if (!window_can_pin(i) || window_desktops[i]!=desktop) { participants[i]=false; continue; }
+    if (!same_slot(start->slots[i],layout_slot(&windows[i]))) participants[i]=changed=true;
+    members+=participants[i];
+  }
+  if (!changed) return;
+  struct LayoutStep *step=begin_layout_step(desktop,start->ratios,members);
+  if (!step) return;
+  for (enum WinId i=0;i<WIN_COUNT;++i)
+    if (participants[i]) record_member(step,i,start->slots[i]);
+}
+static void record_placement(enum WinId id,struct LayoutSlot previous) {
+  if (!window_can_pin(id) || same_slot(previous,layout_slot(&windows[id]))) return;
+  unsigned desktop=window_desktops[id];
+  struct LayoutStep *step=begin_layout_step(desktop,desktops[desktop].split_ratios,1);
+  if (step) record_member(step,id,previous);
+}
+static void save_split_ratios(unsigned desktop) {
+  if (desktop) return;
+  char record[40];
+  snprintf(record,sizeof record,"v1 %d %d",desktops[0].split_ratios[SPLIT_COLUMNS],desktops[0].split_ratios[SPLIT_ROWS]);
+  write_layout("splits",record);
+}
+static const struct LayoutStep *layout_step(const struct LayoutHistory *h,bool redo) {
+  if (redo) return h->cursor==h->count ? NULL : h->steps[h->cursor];
+  return h->cursor ? h->steps[h->cursor-1] : NULL;
+}
+static bool layout_ready(unsigned desktop,const struct LayoutStep *step,bool redo) {
+  if (!step || !windows_desktop_switch_available()) return false;
+  const struct VirtualDesktop *desk=&desktops[desktop];
+  if (desk->fullscreen!=WIN_NONE || desk->reveal ||
+      (desktop==current_desktop && (drag!=WIN_NONE || windows_adjusting() || windows_splitting()))) return false;
+  unsigned affected=0;
+  for (int a=0;a<SPLIT_AXES;++a) {
+    if ((redo ? step->before : step->after)[a]!=desk->split_ratios[a]) return false;
+    if (step->before[a]!=step->after[a])
+      affected |= a==SPLIT_COLUMNS ? EDGE_LEFT|EDGE_RIGHT : EDGE_TOP|EDGE_BOTTOM;
+  }
+  bool participants[WIN_COUNT]={0};
+  for (unsigned n=0;n<step->count;++n) {
+    const struct LayoutChange *item=&step->changes[n];
+    const struct Window *p=&windows[item->id];
+    const struct LayoutSlot target=redo ? item->after : item->before;
+    if (!window_can_pin(item->id) || !window_on_desktop(item->id,desktop) ||
+        !same_slot(layout_slot(p),redo ? item->before : item->after) ||
+        target.w<bound(p->min_w,1,workspace.w) || target.h<bound(p->min_h,1,workspace.h)) return false;
+    participants[item->id]=true;
+  }
+  if (affected) for (enum WinId i=0;i<WIN_COUNT;++i)
+    if (!participants[i] && windows[i].open && window_on_desktop(i,desktop) &&
+        (tile_edges[windows[i].placement]&affected)) return false;
+  return true;
+}
+static const struct LayoutStep *checked_layout_step(enum WinId id,bool redo) {
+  if (!window_can_pin(id)) return NULL;
+  unsigned desktop=window_desktops[id];
+  const struct LayoutStep *step=layout_step(&desktops[desktop].history,redo);
+  return step && layout_includes(step,id) && layout_ready(desktop,step,redo) ? step : NULL;
+}
+bool windows_can_undo_layout(enum WinId id) { return checked_layout_step(id,false)!=NULL; }
+bool windows_can_redo_layout(enum WinId id) { return checked_layout_step(id,true)!=NULL; }
+
+// 查詢整個桌面的相鄰兩步，讓呼叫端能先核對成員。僅回傳代號，不讀取視窗標題。
+static size_t layout_status(enum WinId id,char *reply,size_t capacity) {
+  unsigned desktop=window_desktops[id];
+  const struct LayoutHistory *h=&desktops[desktop].history;
+  int n=snprintf(reply,capacity,"history\t%u\t%d\n",desktop+1,LAYOUT_HISTORY_LIMIT);
+  if (n<0 || (size_t)n>=capacity) return 0;
+  size_t length=(size_t)n;
+  for (int redo=0;redo<=1;++redo) {
+    const struct LayoutStep *step=layout_step(h,redo);
+    n=snprintf(reply+length,capacity-length,"%s\t%u\t%d",redo ? "redo" : "undo",
+               redo ? h->count-h->cursor : h->cursor,layout_ready(desktop,step,redo));
+    if (n<0 || (size_t)n>=capacity-length) return 0;
+    length+=(size_t)n;
+    if (step) for (unsigned i=0;i<step->count;++i) {
+      n=snprintf(reply+length,capacity-length,"\t%s",window_key(step->changes[i].id));
+      if (n<0 || (size_t)n>=capacity-length) return 0;
+      length+=(size_t)n;
+    }
+    if (capacity-length<2) return 0;
+    reply[length++]='\n';
+    reply[length]=0;
+  }
+  return length;
+}
+
+// 先核對整組和回覆容量，避免只有部分視窗移動。保留目前焦點、置頂、堆疊和最小化狀態。
+static size_t replay_layout(enum WinId id,bool redo,char *reply,size_t capacity) {
+  const struct LayoutStep *step=checked_layout_step(id,redo);
+  if (!step) {
+    int n=reply ? snprintf(reply,capacity,"E\thistory\n") : 0;
+    return n>0 && (size_t)n<capacity ? (size_t)n : 0;
+  }
+  unsigned desktop=window_desktops[id];
+  struct VirtualDesktop *desk=&desktops[desktop];
+  size_t length=0;
+  if (reply) {
+    int n=snprintf(reply,capacity,"%s\t%u\t%u\n",redo ? "redo" : "undo",desktop+1,step->count);
+    if (n<0 || (size_t)n>=capacity) return 0;
+    length=(size_t)n;
+    for (unsigned i=0;i<step->count;++i) {
+      const struct LayoutChange *item=&step->changes[i];
+      struct LayoutSlot b=redo ? item->after : item->before;
+      n=snprintf(reply+length,capacity-length,"%s\t%s\t%d\t%d\t%d\t%d\n",
+                 window_key(item->id),placement_keys[b.placement],b.x,b.y,b.w,b.h);
+      if (n<0 || (size_t)n>=capacity-length) return 0;
+      length+=(size_t)n;
+    }
+  }
+  const int *ratios=redo ? step->after : step->before;
+  if (memcmp(desk->split_ratios,ratios,sizeof desk->split_ratios)) {
+    memcpy(desk->split_ratios,ratios,sizeof desk->split_ratios);
+    save_split_ratios(desktop);
+  }
+  for (unsigned i=0;i<step->count;++i) {
+    const struct LayoutChange *item=&step->changes[i];
+    struct Window *p=&windows[item->id];
+    struct LayoutSlot b=redo ? item->after : item->before;
+    p->x=b.x; p->y=b.y; p->w=b.w; p->h=b.h;
+    p->old_x=b.old_x; p->old_y=b.old_y; p->old_w=b.old_w; p->old_h=b.old_h;
+    p->placement=b.placement;
+    save_window_layout(item->id);
+  }
+  if (redo) ++desk->history.cursor;
+  else --desk->history.cursor;
+  desktop_message_publish(DESKTOP_WINDOW_CHANGED,UINT64_MAX);
+  desktop_invalidate();
+  return length;
+}
+
 static void reset_window_layout(enum WinId id) {
   struct Window *p = &windows[id];
   struct ControlRect area = {workspace.x,workspace.y,workspace.w,workspace.h};
@@ -740,6 +955,7 @@ void windows_size(int w, int h) {
   sw = w;
   sh = h;
   workspace = area;
+  for (unsigned i=0;i<desktop_count;++i) forget_layout(i);
   if (area.w<720 || area.h<440) {
     for (unsigned n=0;n<desktop_count;++n) desktops[n].chat=(struct ChatLayer){0};
   }
@@ -860,7 +1076,9 @@ bool window_place(enum WinId id,enum WindowPlacement placement) {
   window_fullscreen_set(id,false);
   windows_cancel_move();
   struct RectBounds restore = p->placement == WINDOW_FLOATING ? window_bounds(p) : restore_bounds(p);
+  struct LayoutSlot previous=layout_slot(p);
   if (place_window(p,placement,restore)) {
+    record_placement(id,previous);
     save_window_layout(id);
     window_changed(id);
   }
@@ -883,7 +1101,9 @@ bool windows_background_place(enum WinId id,enum WindowPlacement placement,bool 
     return placement == WINDOW_FLOATING || placement_bounds_on(p,placement,&rect,desktop);
   }
   struct RectBounds restore = p->placement == WINDOW_FLOATING ? window_bounds(p) : restore_bounds(p);
+  struct LayoutSlot previous=layout_slot(p);
   if (!place_window_on(p,placement,restore,desktop)) return false;
+  record_placement(id,previous);
   save_window_layout(id);
   window_changed(id);
   return true;
@@ -1113,7 +1333,84 @@ static size_t other_request(const char *request,enum WinId keep,bool restore,cha
   return length;
 }
 
+static const char *swap_problem(enum WinId first,enum WinId second) {
+  if ((unsigned)first >= WIN_COUNT || (unsigned)second >= WIN_COUNT) return "unknown";
+  if (first == second) return "pair";
+  const struct Window *a = &windows[first], *b = &windows[second];
+  if (!a->open || !b->open) return "closed";
+  unsigned desktop = window_desktops[first];
+  if (!window_can_pin(first) || !window_can_pin(second) || desktop >= desktop_count ||
+      desktop != window_desktops[second] || desktops[desktop].fullscreen != WIN_NONE ||
+      desktops[desktop].reveal || a->minimized || b->minimized ||
+      !windows_desktop_switch_available()) return "unavailable";
+  if (a->w < bound(b->min_w,1,workspace.w) || a->h < bound(b->min_h,1,workspace.h) ||
+      b->w < bound(a->min_w,1,workspace.w) || b->h < bound(a->min_h,1,workspace.h)) return "size";
+  return NULL;
+}
+
+static void apply_layout_slot(enum WinId id,enum WindowPlacement placement,struct RectBounds bounds) {
+  struct Window *p = &windows[id];
+  if (p->placement == WINDOW_FLOATING) {
+    p->old_x = p->x;
+    p->old_y = p->y;
+    p->old_w = p->w;
+    p->old_h = p->h;
+  }
+  p->placement = placement;
+  set_window_bounds(p,bounds);
+  // 置中重排依還原尺寸計算，保留視窗自己的還原座標。
+  if (p->placement == WINDOW_CENTER) {
+    p->old_w = p->w;
+    p->old_h = p->h;
+  }
+  save_window_layout(id);
+}
+
+static void commit_swap(enum WinId first,enum WinId second) {
+  const enum WinId ids[] = {first,second};
+  const struct RectBounds slots[] = {window_bounds(&windows[second]),window_bounds(&windows[first])};
+  const enum WindowPlacement modes[] = {windows[second].placement,windows[first].placement};
+  if (window_desktops[first] == current_desktop) windows_cancel_move();
+  struct LayoutSnapshot start;
+  layout_snapshot(window_desktops[first],&start);
+  for (int i=0;i<2;++i) {
+    apply_layout_slot(ids[i],modes[i],slots[i]);
+  }
+  record_layout(window_desktops[first],&start,ids,2);
+  desktop_message_publish(DESKTOP_WINDOW_CHANGED,UINT64_MAX);
+  desktop_invalidate();
+}
+
+static size_t swap_request(const char *request,char *reply,size_t capacity) {
+  const char *sep = strchr(request,'\t');
+  enum WinId first = sep ? window_id(request,(size_t)(sep-request)) : WIN_NONE;
+  enum WinId second = sep ? window_id(sep+1,strlen(sep+1)) : WIN_NONE;
+  const char *error = swap_problem(first,second);
+  int n = error ? snprintf(reply,capacity,"E\t%s\n",error) :
+                  snprintf(reply,capacity,"swap\t%u\n",window_desktop(first));
+  if (n < 0 || (size_t)n >= capacity) return 0;
+  if (error) return n;
+  size_t header = n, length = header;
+  for (int pass=0;pass<2;++pass) {
+    if (pass) {
+      // 位置對調後兩列總長度不變。先確認整份回覆放得下才修改視窗。
+      if (length-header >= capacity-length) return 0;
+      commit_swap(first,second);
+    }
+    for (int i=0;i<2;++i) {
+      enum WinId id = i ? second : first;
+      const struct Window *p = &windows[id];
+      n = snprintf(reply+length,capacity-length,"%s\t%s\t%d\t%d\t%d\t%d\n",
+                   window_key(id),placement_keys[p->placement],p->x,p->y,p->w,p->h);
+      if (n < 0 || (size_t)n >= capacity-length) return 0;
+      length += n;
+    }
+  }
+  return length;
+}
+
 size_t windows_request(const char *request,char *reply,size_t capacity) {
+  if (!strncmp(request,"swap\t",5)) return swap_request(request+5,reply,capacity);
   if (!strncmp(request,"desktop\t",8)) return desktop_request(request+8,reply,capacity);
   if (!strncmp(request,"split\t",6)) return split_request(request+6,reply,capacity);
   if (!strncmp(request,"arrange\t",8)) return layout_request(request+8,reply,capacity);
@@ -1132,6 +1429,12 @@ size_t windows_request(const char *request,char *reply,size_t capacity) {
     bool minimize = !tile && op_length == 8 && !memcmp(request,"minimize",8);
     if (id == WIN_NONE) error = "unknown";
     else if (!windows[id].open) error = "closed";
+    else if (!tile && !strncmp(request,"layout-history\t",15)) {
+      if (window_can_pin(id)) return layout_status(id,reply,capacity);
+      error = "unavailable";
+    }
+    else if (!tile && (!strncmp(request,"undo-layout\t",12) || !strncmp(request,"redo-layout\t",12)))
+      return replay_layout(id,request[0]=='r',reply,capacity);
     else if (!tile && !strncmp(request,"minimize-others\t",16))
       return other_request(request,id,false,reply,capacity);
     else if (!tile && !strncmp(request,"restore-others\t",15))
@@ -1323,6 +1626,7 @@ static const char *move_windows(const enum WinId *ids,size_t count,unsigned numb
     enum WinId id = ids[i];
     unsigned origin = window_desktops[id];
     if (origin == number-1) continue;
+    forget_window_history(id);
     if (desktops[origin].fullscreen == id) desktops[origin].fullscreen = WIN_NONE;
     hidden_by_group[id]=false;
     window_desktops[id] = (uint8_t)(number-1);
@@ -1352,6 +1656,8 @@ bool windows_desktop_close(unsigned number) {
     memcpy(order,merged,sizeof order);
   }
   unsigned destination = neighbor - (neighbor > removed);
+  forget_layout(removed);
+  forget_layout(neighbor);
   for (enum WinId id=0;id<WIN_COUNT;++id) {
     if (window_desktops[id] == removed) {
       hidden_by_group[id]=false;
@@ -1361,6 +1667,7 @@ bool windows_desktop_close(unsigned number) {
   }
   --desktop_count;
   memmove(desktops+removed,desktops+removed+1,(desktop_count-removed)*sizeof desktops[0]);
+  desktops[desktop_count]=(struct VirtualDesktop){0};
   if (current_desktop == removed) {
     current_desktop = destination;
     desktops[current_desktop].reveal = SHOW_WINDOWS;
@@ -1480,6 +1787,8 @@ void window_open(enum WinId id) {
 }
 void window_open_content(const char *app_id) {
   enum WinId id=app_view_owner();
+  // 同一個內容視窗可直接換成另一個應用程式，舊排列不能套到新內容。
+  forget_window_history(id);
   char *key=content_keys[content_slot(id)];
   size_t length=strspn(app_id,"abcdefghijklmnopqrstuvwxyz0123456789-_.");
   if (length && length<=48 && !app_id[length] && app_id[0]>='a' && app_id[0]<='z')
@@ -1539,6 +1848,7 @@ void window_close(enum WinId id) {
   for (unsigned desktop=0;desktop<desktop_count;++desktop)
     if (desktops[desktop].fullscreen == id) desktops[desktop].fullscreen = WIN_NONE;
   hidden_by_group[id]=false;
+  forget_window_history(id);
   windows[id].open = windows[id].minimized = false;
   open_windows[id/64] &= ~(UINT64_C(1) << (id%64));
   windows[id].pinned = false;
@@ -1660,11 +1970,7 @@ static void apply_split_on(enum SplitAxis axis,int position,unsigned desktop) {
   int next = bound(position,limits.first,limits.last);
   if (next == split_position_on(axis,desktop)) return;
   remember_split(axis,next,desktop);
-  if (!desktop) {
-    char record[40];
-    snprintf(record,sizeof record,"v1 %d %d",desktops[0].split_ratios[SPLIT_COLUMNS],desktops[0].split_ratios[SPLIT_ROWS]);
-    write_layout("splits",record);
-  }
+  save_split_ratios(desktop);
   for (int i=0;i<WIN_COUNT;i++) {
     struct Window *p = &windows[i];
     if (!p->open || (!window_specs[i].pinnable && desktop != current_desktop) || !window_on_desktop((enum WinId)i,desktop) || !tile_edges[p->placement]) continue;
@@ -1675,7 +1981,10 @@ static void apply_split_on(enum SplitAxis axis,int position,unsigned desktop) {
 }
 
 static void apply_split(enum SplitAxis axis,int position) {
+  struct LayoutSnapshot start;
+  layout_snapshot(current_desktop,&start);
   apply_split_on(axis,position,current_desktop);
+  record_layout(current_desktop,&start,NULL,0);
 }
 
 enum PairResult { PAIR_OK, PAIR_UNAVAILABLE, PAIR_SIZE };
@@ -1724,19 +2033,13 @@ static void commit_layout(unsigned desktop,const enum WinId *ids,size_t count,
     }
     windows_cancel_move();
   }
+  struct LayoutSnapshot start;
+  layout_snapshot(desktop,&start);
   for (size_t i=0;i<count;++i) {
-    struct Window *p = &windows[ids[i]];
-    if (p->placement == WINDOW_FLOATING) {
-      p->old_x = p->x;
-      p->old_y = p->y;
-      p->old_w = p->w;
-      p->old_h = p->h;
-    }
-    p->placement = placements[i];
-    set_window_bounds(p,bounds[i]);
-    save_window_layout(ids[i]);
+    apply_layout_slot(ids[i],placements[i],bounds[i]);
   }
   if (axis != SPLIT_AXES) apply_split_on(axis,divider,desktop);
+  record_layout(desktop,&start,ids,count);
   if (desktop == current_desktop) {
     for (size_t i=count;i>0;--i) window_open(ids[i-1]);
   } else {
@@ -1961,18 +2264,17 @@ static void grab_window(enum WinId id, const struct Window *p, int x, int y, uns
   dy = y;
   resize_edges = edges;
   grabbed = window_bounds(p);
+  drag_origin = layout_slot(p);
   drag_restore = p->placement == WINDOW_FLOATING ? grabbed : restore_bounds(p);
   title_dragged = false;
 }
 /* 內容矩形的四角都須落在同一個上層視窗完全不透明的視窗底色內。 */
-static bool content_covered(const enum WinId *layers,int index) {
-  const struct Window *p = &windows[layers[index]];
-  int x = p->x + 2, y = p->y + 36, w = p->w - 4, h = p->h - 40;
+static bool region_covered(const enum WinId *layers,int first,int x,int y,int w,int h,bool chat) {
   if (w <= 0 || h <= 0)
     return false;
-  for (int i = index + 1; i < WIN_COUNT; ++i) {
+  for (int i = first; i < WIN_COUNT; ++i) {
     const struct Window *front = &windows[layers[i]];
-    if (!window_visible(layers[i]))
+    if (!window_visible(layers[i]) || (chat && behind_chat(layers[i])))
       continue;
     int left = x - front->x, right = front->x + front->w - (x + w);
     int top = y - front->y, bottom = front->y + front->h - (y + h);
@@ -1986,6 +2288,13 @@ static bool content_covered(const enum WinId *layers,int index) {
       return true;
   }
   return false;
+}
+static bool content_covered(const enum WinId *layers,int index) {
+  const struct Window *p = &windows[layers[index]];
+  return region_covered(layers,index+1,p->x+2,p->y+36,p->w-4,p->h-40,false);
+}
+bool windows_chat_covered(int x,int y,int w,int h) {
+  return region_covered(window_layers(),0,x,y,w,h,true);
 }
 size_t windows_above(enum WinId id,const struct Window **front) {
   const enum WinId *layers = window_layers();
@@ -2524,9 +2833,10 @@ bool windows_press(int x, int y,
     window_activate(minimized);
     return true;
   }
+  // 與游標及繪製順序一致，先處理覆蓋在對話視窗上方的分隔線。
+  if (grab_split(x,y)) return true;
   enum WinId id = window_at(x,y);
   if (id==WIN_NONE && chat_at(x,y)) return press_chat(x,y);
-  if (grab_split(x,y)) return true;
   if (id != WIN_NONE) {
     const struct Window *p = &windows[id];
     int xx = x - p->x, yy = y - p->y;
@@ -2614,6 +2924,8 @@ void windows_cancel_move(void) {
 bool windows_adjusting(void) { return adjust.window != WIN_NONE; }
 bool windows_splitting(void) { return split_drag.axis != SPLIT_AXES; }
 
+static bool choose_partner(enum WinId first,enum PartnerMode mode,bool pick);
+
 void windows_title_action(enum WinId id, enum WindowAction action) {
   if (id == WIN_NONE || id != window_focus() || power_waiting() || screen_guard_active()) return;
   struct Window *p = &windows[id];
@@ -2631,12 +2943,18 @@ void windows_title_action(enum WinId id, enum WindowAction action) {
     desktop_invalidate();
     break;
   }
-  case WINDOW_ACTION_ZOOM:
+  case WINDOW_ACTION_UNDO: case WINDOW_ACTION_REDO:
+    replay_layout(id,action==WINDOW_ACTION_REDO,NULL,0);
+    break;
+  case WINDOW_ACTION_ZOOM: {
+    struct LayoutSlot previous=layout_slot(p);
     if (place_window(p,p->placement == WINDOW_FLOATING ? WINDOW_MAXIMIZED : WINDOW_FLOATING,window_bounds(p))) {
+      record_placement(id,previous);
       save_window_layout(id);
       desktop_invalidate();
     }
     break;
+  }
   case WINDOW_ACTION_MINIMIZE:
     window_minimize(id);
     break;
@@ -2647,6 +2965,9 @@ void windows_title_action(enum WinId id, enum WindowAction action) {
       desktop_discard_input();
       if (keyboard_visible()) keyboard_toggle();
     }
+    break;
+  case WINDOW_ACTION_SWAP:
+    if (choose_partner(id,PARTNER_SWAP,true)) keyboard_hide();
     break;
   case WINDOW_ACTION_TILE:
   case WINDOW_ACTION_COUNT: break;
@@ -2675,8 +2996,10 @@ void windows_adjust_key(unsigned key, bool down, bool fine) {
     struct RectBounds before = adjust.initial, after = adjust.preview;
     if (key != KEY_ESCAPE && (before.left != after.left || before.top != after.top ||
         before.right != after.right || before.bottom != after.bottom)) {
+      struct LayoutSlot previous=layout_slot(p);
       set_window_bounds(p,after);
       p->placement = WINDOW_FLOATING;
+      record_placement(adjust.window,previous);
       save_window_layout(adjust.window);
       window_changed(adjust.window);
     }
@@ -2800,6 +3123,7 @@ bool windows_move(int x, int y, bool down) {
   }
   if (!down) {
     if (!chat_drag && (title_dragged || resize_edges)) {
+      record_placement(drag,drag_origin);
       save_window_layout(drag);
       window_changed(drag);
     }
@@ -2826,28 +3150,35 @@ static void switcher_show(bool hold_alt,int selected) {
   desktop_invalidate();
 }
 
-bool windows_pair_available(enum WinId first,bool vertical) {
-  if (!window_can_pin(first) || sh < SWITCHER_HEADER+SWITCHER_ROW+30) return false;
-  enum SplitAxis axis = vertical ? SPLIT_ROWS : SPLIT_COLUMNS;
-  struct PairLayout layout;
-  for (enum WinId id=0;id<WIN_COUNT;++id)
-    if (pair_layout(current_desktop,-1,axis,first,id,&layout) == PAIR_OK) return true;
-  return false;
-}
-
-bool windows_pair_pick(enum WinId first,bool vertical) {
-  if (windows_switcher_active() || sh < SWITCHER_HEADER+SWITCHER_ROW+30) return false;
-  enum SplitAxis axis = vertical ? SPLIT_ROWS : SPLIT_COLUMNS;
+static bool choose_partner(enum WinId first,enum PartnerMode mode,bool pick) {
+  if (!window_can_pin(first) || window_desktops[first] != current_desktop ||
+      sh < SWITCHER_HEADER+SWITCHER_ROW+30 || (pick && windows_switcher_active())) return false;
+  enum SplitAxis axis = mode == PARTNER_ROWS ? SPLIT_ROWS : SPLIT_COLUMNS;
   struct PairLayout layout;
   for (int i=WIN_COUNT-1;i>=0;--i) {
     enum WinId id = order[i];
-    if (pair_layout(current_desktop,-1,axis,first,id,&layout) == PAIR_OK) switcher.ids[switcher.count++] = id;
+    if (mode == PARTNER_SWAP ? swap_problem(first,id) != NULL :
+                               pair_layout(current_desktop,-1,axis,first,id,&layout) != PAIR_OK) continue;
+    if (!pick) return true;
+    switcher.ids[switcher.count++] = id;
   }
   if (!switcher.count) return false;
   switcher.pair_anchor = first;
-  switcher.pair_axis = axis;
+  switcher.partner = mode;
   switcher_show(false,0);
   return true;
+}
+
+bool windows_swap_available(enum WinId first) {
+  return choose_partner(first,PARTNER_SWAP,false);
+}
+
+bool windows_pair_available(enum WinId first,bool vertical) {
+  return choose_partner(first,vertical ? PARTNER_ROWS : PARTNER_COLUMNS,false);
+}
+
+bool windows_pair_pick(enum WinId first,bool vertical) {
+  return choose_partner(first,vertical ? PARTNER_ROWS : PARTNER_COLUMNS,true);
 }
 
 void windows_switcher_open(bool hold_alt,bool reverse) {
@@ -2920,10 +3251,12 @@ static void switcher_choose(int index) {
 static void switcher_activate(int index) {
   const enum WinId id = switcher.ids[index];
   const enum WinId first = switcher.pair_anchor;
-  const enum SplitAxis axis = switcher.pair_axis;
+  const enum PartnerMode mode = switcher.partner;
   windows_switcher_cancel();
   if (first == WIN_NONE) window_activate(id);
-  else arrange_pair(axis,first,id,-1);
+  else if (mode == PARTNER_SWAP) {
+    if (first == window_focus() && !swap_problem(first,id)) commit_swap(first,id);
+  } else arrange_pair(mode == PARTNER_ROWS ? SPLIT_ROWS : SPLIT_COLUMNS,first,id,-1);
 }
 
 static enum Icon switcher_icon(enum WinId id) {
@@ -2961,7 +3294,8 @@ void windows_switcher_draw(void) {
   linux_protect_retained_regions();
   theme_panel_surface(box.x,box.y,box.w,box.h,(int)theme_drawing_spec(theme_drawing()).radius,LINE,MENU_SURFACE);
   unsigned title = switcher.pair_anchor == WIN_NONE ? T_window_switcher :
-                   switcher.pair_axis == SPLIT_ROWS ? T_window_pair_pick_bottom : T_window_pair_pick_right;
+                   switcher.partner == PARTNER_SWAP ? T_window_swap_pick :
+                   switcher.partner == PARTNER_ROWS ? T_window_pair_pick_bottom : T_window_pair_pick_right;
   int title_width = box.w-58;
   if (switcher.count > layout.list.rows && box.w >= 260) {
     char position[32];

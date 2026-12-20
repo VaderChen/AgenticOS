@@ -6,7 +6,8 @@ thread_pin	Pin conversation	釘選對話	会話をピン留め	대화 고정
 thread_unpin	Unpin conversation	取消釘選	会話のピン留めを解除	대화 고정 해제
 chat_image_failed	Image generation failed. Check the model and source image.	圖片生成失敗，請檢查模型與原圖。	画像生成に失敗しました。モデルと元画像を確認してください。	이미지 생성에 실패했습니다. 모델과 원본을 확인하세요.
 chat_generated	Your image is ready. Select the thumbnail to view it full size.	圖片已經生成好了，點選縮圖就能查看原圖。	画像を生成しました。サムネイルを選択すると原寸で表示できます。	이미지를 생성했습니다. 썸네일을 선택하면 원본을 볼 수 있습니다.
-chat_edited	Your image has been edited. Select the thumbnail to view it full size.	圖片已經修改好了，點選縮圖就能查看原圖。	画像を編集しました。サムネイルを選択すると原寸で表示できます。	이미지를 수정했습니다. 썸네일을 선택하면 원본을 볼 수 있습니다.
+chat_edited	Image preview ready. Select the thumbnail to check the edit.	已產生改圖預覽，請點選縮圖確認效果。	編集プレビューです。サムネイルを選択して結果を確認してください。	편집 미리 보기입니다. 썸네일을 선택해 결과를 확인하세요.
+chat_color_unconfirmed	No clear color change detected. Specify the area and try an instruction editing model.	未偵測到明顯改色。請指定要改色的部位，並試用指令編輯模型。	明確な色の変化を検出できませんでした。変更する部分を指定し、指示編集モデルをお試しください。	뚜렷한 색상 변화가 감지되지 않았습니다. 바꿀 부분을 지정하고 지시 기반 편집 모델을 사용해 보세요.
 chat_quick_rename	Rename	重新命名	名前を変更	이름 변경
 thread_rename	Rename conversation	重新命名對話	会話名を変更	대화 이름 변경
 thread_archive	Archive conversation	封存對話	会話をアーカイブ	대화 보관
@@ -1265,6 +1266,12 @@ git_branch_previous	Previous branches	上一頁分支	前のブランチ一覧	�
 git_branch_next	Next branches	下一頁分支	次のブランチ一覧	다음 브랜치 목록
 git_no_branches	No local branches	沒有本機分支	ローカルブランチなし	로컬 브랜치 없음
 git_no_merges	No merge commits.	沒有合併提交。	マージコミットはありません。	병합 커밋이 없습니다.
+git_unavailable	Git executable not found	找不到可執行的 Git	Git 実行ファイルが見つかりません	Git 실행 파일을 찾을 수 없습니다
+git_search	Search commits	搜尋提交	コミットを検索	커밋 검색
+git_search_message	Commit message	提交訊息	コミットメッセージ	커밋 메시지
+git_search_author	Author or email	作者或信箱	作者またはメール	작성자 또는 이메일
+git_search_empty	No matching commits	找不到符合的提交	一致するコミットがありません	일치하는 커밋이 없습니다
+git_search_close	Close search and clear terms	關閉搜尋並清除條件	検索を閉じて条件をクリア	검색 닫기 및 조건 지우기
 git_history	Commit history	提交紀錄	コミット履歴	커밋 기록
 git_history_loading	Reading Git commits…	正在讀取 Git 提交…	Git のコミットを読み取り中…	Git 커밋 읽는 중…
 git_history_failed	Could not read Git commits.	無法讀取 Git 提交紀錄。	Git のコミットを読み取れませんでした。	Git 커밋 기록을 읽지 못했습니다.
@@ -1693,6 +1700,12 @@ text_clipboard_limit	Select up to 16 KiB to copy or cut.	請選取 16 KiB 以下
 files_edit_unavailable	The text editor could not open the file.	文字編輯器無法開啟檔案。	テキストエディタでファイルを開けませんでした。	텍스트 편집기에서 파일을 열 수 없습니다.
 files_rename	Rename	更名	名前を変更	이름 변경
 files_batch_rename	Rename Items	批次更名	名前を一括変更	일괄 이름 변경
+files_redo_rename	Redo Rename	重做更名	名前の変更をやり直す	이름 변경 다시 실행
+files_redo_rename_prompt	Reapply the last rename to %u items?	要將最近復原的 %u 個項目再次更名嗎？	%u 項目の名前の変更をやり直しますか？	항목 %u개의 이름 변경을 다시 실행할까요?
+files_redo_rename_empty	No rename to redo in this folder.	這個資料夾目前沒有可重做的更名紀錄。	このフォルダにやり直せる名前の変更はありません。	이 폴더에는 다시 실행할 이름 변경 기록이 없습니다.
+files_redo_rename_unavailable	This file service does not offer rename redo.	目前的檔案服務尚未提供重做更名。	現在のファイルサービスは名前の変更のやり直しに対応していません。	현재 파일 서비스는 이름 변경 다시 실행을 지원하지 않습니다.
+files_redo_rename_conflict	A target name is already in use.	至少有一個目標名稱已被使用。	変更先の名前のいずれかが既に使われています。	변경할 이름 중 하나가 이미 사용 중입니다.
+files_redo_rename_result	Redone %u · Remaining %u	已重做 %u 項 · 剩餘 %u 項	再実行 %u 件 · 残り %u 件	다시 실행 %u개 · 남은 항목 %u개
 files_undo_rename	Undo Rename	復原更名	名前の変更を取り消す	이름 변경 실행 취소
 files_undo_rename_prompt	Restore the previous names of %u items?	要將 %u 個項目復原為原本的名稱嗎？	%u 項目を以前の名前に戻しますか？	항목 %u개의 이름을 이전 이름으로 되돌릴까요?
 files_undo_rename_empty	No recorded rename to undo in this folder.	這個資料夾目前沒有可復原的更名紀錄。	このフォルダに取り消せる名前の変更はありません。	이 폴더에는 취소할 수 있는 이름 변경 기록이 없습니다.
@@ -1835,6 +1848,13 @@ files_search_partial	Some locations could not be read.	部分位置無法讀取�
 files_search_limit	Showing the first 512 matches.	顯示前 512 筆結果。	最初の 512 件を表示しています。	처음 512개 결과를 표시합니다.
 files_search_timed_out	Search timed out. Showing partial results.	搜尋逾時，顯示部分結果。	検索がタイムアウトしました。一部の結果を表示します。	검색 시간이 초과되었습니다. 일부 결과를 표시합니다.
 files_tags	Color Tags	彩色標籤	カラータグ	색상 태그
+files_more_tags	More tags	更多標籤	他のタグ	다른 태그
+files_tag_status_hint	tag:none untagged · -tag:none tagged	tag:none 未標記 · -tag:none 已標記	tag:none タグなし · -tag:none タグあり	tag:none 태그 없음 · -tag:none 태그 있음
+files_tag_filters	Filter by Tag	依標籤篩選	タグで絞り込み	태그로 필터링
+files_tag_include	Include	包含標籤	含める	태그 포함
+files_tag_exclude	Exclude	排除標籤	除外	태그 제외
+files_untagged	Untagged	未標記	タグなし	태그 없음
+files_no_tag	None	無	なし	없음
 files_tag_search	Find by Tag	依標籤搜尋	タグで検索	태그로 검색
 files_tags_unsupported	Tags are unavailable on this item or file system.	此項目或檔案系統無法使用標籤。	この項目またはファイルシステムではタグを使用できません。	이 항목이나 파일 시스템에서는 태그를 사용할 수 없습니다.
 files_tags_changed	The item changed. Reopen its tags.	項目已變更，請重新開啟標籤。	項目が変更されました。タグを開き直してください。	항목이 변경되었습니다. 태그를 다시 여세요.
@@ -1888,6 +1908,8 @@ files_select_last_week	Select files modified last week	選取上週修改的檔�
 files_select_this_month	Select files modified this month	選取本月修改的檔案	今月更新したファイルを選択	이번 달 수정한 파일 선택
 files_select_last_month	Select files modified last month	選取上月修改的檔案	先月更新したファイルを選択	지난달 수정한 파일 선택
 files_select_empty_only	Select empty files	選取空檔案	空ファイルを選択	빈 파일 선택
+files_select_matches	Select	勾選	選択	선택
+files_select_criteria	Select matches in this folder	勾選目前資料夾中符合條件的項目	このフォルダの一致項目を選択	현재 폴더에서 조건에 맞는 항목 선택
 files_select_hidden_only	Select hidden items	選取隱藏項目	隠し項目を選択	숨김 항목 선택
 files_select_noext_only	Select files without extensions	選取無副檔名檔案	拡張子のないファイルを選択	확장자 없는 파일 선택
 files_select_links_only	Select symbolic links	選取符號連結	シンボリックリンクを選択	심볼릭 링크 선택
@@ -2252,6 +2274,15 @@ proc_memory_maps	Mapping totals · smaps	逐映射加總 · smaps	マッピン�
 proc_maps	Memory mappings	記憶體映射	メモリマッピング	메모리 매핑
 proc_maps_short	Mappings	映射	マップ	매핑
 proc_maps_anonymous	Anonymous region	匿名區段	匿名領域	익명 영역
+proc_columns	Cycle process columns	切換程序欄位	プロセス列の切り替え	프로세스 열 전환
+proc_resource_view	Usage	資源	使用量	사용량
+proc_time_view	Time	時間	時間	시간
+proc_fault_view	Faults	缺頁	フォールト	폴트
+proc_elapsed	Elapsed	經過時間	経過時間	경과 시간
+proc_minor_short	Minor	輕微缺頁	軽微	경미
+proc_major_short	Major	重大缺頁	重大	주요
+proc_faults_unavailable	Page fault counts unavailable	無缺頁資料	ページフォールト情報なし	페이지 폴트 정보 없음
+proc_rss_change	RSS change	記憶體增減	メモリ増減	메모리 증감
 proc_virtual	Virtual memory	虛擬記憶體	仮想メモリ	가상 메모리
 proc_time	CPU time	累計 CPU 時間	累積 CPU 時間	누적 CPU 시간
 proc_running	Running	執行中	実行中	실행 중
@@ -3179,6 +3210,8 @@ chat_new_short	New	新增	新規	새 대화
 clock_zone	Time zone	時區設定	タイムゾーン	시간대 설정
 clock_zone_auto	Use device time zone	跟隨裝置時區	端末のタイムゾーンを使用	기기 시간대 사용
 clock_zone_auto_hint	The desktop uses the device’s local time.	桌面時鐘會使用裝置的當地時間。	端末の現地時刻を表示します。	데스크톱에 기기의 현지 시간을 표시합니다.
+clock_zone_default_hint	Device zone unknown. Using the default city.	裝置未提供時區，自動模式使用預設城市。	端末の時刻情報がないため既定の都市を使用します。	기기 시간대가 없어 기본 도시를 사용합니다.
+clock_zone_network_hint	Estimated from this network’s public IP.	依網路對外 IP 推估，使用 VPN 可能有誤差。	接続先の公開 IP から推定しています。	공인 IP 주소로 추정한 시간대입니다.
 clock_zone_manual	Manual time zone	手動設定時區	手動で設定	시간대 직접 설정
 clock_zone_choose	Choose a city	選擇城市	都市を選択	도시 선택
 clock_zone_error	Could not save time settings.	無法儲存時間設定。	時刻設定を保存できません。	시간 설정을 저장할 수 없습니다.
@@ -3829,3 +3862,57 @@ pdf_zoom_mode	Zoom options	縮放模式	ズーム設定	확대/축소 설정
 reader_turn_left	Rotate left (L)	向左旋轉（L）	左に回転（L）	왼쪽 회전 (L)
 reader_turn_right	Rotate right (R)	向右旋轉（R）	右に回転（R）	오른쪽 회전 (R)
 reader_mirror	Flip horizontally (H)	水平鏡像（H）	左右反転（H）	좌우 반전 (H)
+display_submit_history	Composition to submit	合成至送出	合成から送信まで	합성부터 제출까지
+display_over_period	Over refresh interval	超過更新週期	更新周期超過	새로 고침 주기 초과
+display_webview	WebView · desktop totals	WebView · 桌面累計	WebView · デスクトップ累計	WebView · 데스크톱 누계
+display_webview_active	Visible / attached	可見／已連接	表示中／接続中	표시 중 / 연결됨
+display_webview_dma	DMA-BUF active	DMA-BUF 使用中	DMA-BUF 使用中	DMA-BUF 사용 중
+display_webview_memory	Decode buffers	解碼緩衝區	デコードバッファ	디코딩 버퍼
+display_webview_import	Imports / rejected	匯入／拒絕	取込／拒否	가져옴 / 거부
+display_webview_software	CPU frames / delta	軟體畫格／其中差分	CPU フレーム／うち差分	CPU 프레임 / 그중 차분
+display_browser_memory	Browser buffers	瀏覽器接收緩衝區	ブラウザ受信バッファ	브라우저 수신 버퍼
+display_browser_frame	Current frame	目前畫布	現在のフレーム	현재 프레임
+display_browser_previous	Previous frame	縮放前畫面	サイズ変更前の画面	크기 변경 전 화면
+display_browser_scratch	Decode scratch	解碼暫存	デコード作業領域	디코딩 임시 공간
+chat_source_access	Can't access the source image. Paste it again or select the file.	無法存取原圖，請重新貼上或選取檔案。	元画像にアクセスできません。貼り付け直すか、ファイルを選択してください。	원본 이미지에 접근할 수 없습니다. 다시 붙여넣거나 파일을 선택하세요.
+chat_source_invalid	Can't decode the image. Use a complete PNG, JPEG or WebP up to 32 MiB.	無法解碼原圖，請使用完整且不超過 32 MiB 的 PNG、JPEG 或 WebP。	元画像を読み取れません。32 MiB 以下の完全な PNG、JPEG、WebP を使用してください。	이미지를 해독할 수 없습니다. 32 MiB 이하의 온전한 PNG, JPEG 또는 WebP를 사용하세요.
+chat_receiving_attachment	Receiving attachment… Wait for it before sending.	正在接收附件，請等接收完成再送出。	添付ファイルを受信中です。完了してから送信してください。	첨부 파일을 받는 중입니다. 완료 후 전송하세요.
+chat_image_memory	Low GPU or system memory. Free memory and retry.	顯存或記憶體不足，請釋放空間後重試。	GPU またはシステムのメモリ不足です。空きを確保して再試行してください。	GPU 또는 시스템 메모리가 부족합니다. 메모리를 확보한 후 다시 시도하세요.
+chat_image_smaller	Use standard size	改用標準尺寸	標準サイズに変更	표준 크기로 변경
+chat_image_replace	Replace image	重新選圖	元画像を変更	원본 교체
+local_ai_idle_unload	Unload after %u s idle	閒置 %u 秒後卸載	アイドル %u 秒で解放	유휴 %u초 후 해제
+local_ai_no_manual	Manual unload unavailable	無法手動卸載	手動解放不可	수동 해제 불가
+local_ai_all_release	Unload all when idle	閒置時可全部卸載	待機時に一括解放可	유휴 시 전체 해제 가능
+local_ai_model_release	Unload by model when idle	閒置時可分別卸載	待機時に個別解放可	유휴 시 개별 해제 가능
+prompt_usage_output	Output tokens	輸出 token	出力トークン	출력 토큰
+prompt_usage_reasoning	Reasoning / covered output	推理／已回報的輸出	推論／対象出力	추론 / 보고된 출력
+window_swap	Swap windows	交換視窗位置	ウィンドウを入れ替える	창 위치 바꾸기
+window_swap_pick	Choose a window to swap with	選擇要交換位置的視窗	入れ替えるウィンドウを選択	위치를 바꿀 창 선택
+proc_family	Tree memory	程序樹記憶體	ツリーのメモリ	트리 메모리
+proc_family_short	Tree PSS	樹狀 PSS	ツリーPSS	트리 PSS
+proc_family_private	Private	私有常駐	専用メモリ	비공유
+proc_family_sampled	Sampled	已取樣	計測済み	측정됨
+proc_family_partial	Partial totals	部分資料小計	一部の小計	부분 합계
+proc_family_unknown	Index gaps	索引缺漏	索引欠落	색인 누락
+proc_family_limited	Over limit	超出上限	上限超過	한도 초과
+proc_family_other	Other processes	排行外程序	その他のプロセス	기타 프로세스
+proc_family_depth	Depth	深度	深さ	깊이
+tool_activity_batch	%u/%u done · %u queued · %s	已完成 %u/%u · 等候 %u · %s	完了 %u/%u · 待機 %u · %s	완료 %u/%u · 대기 %u · %s
+tool_activity_queue	%u/%u · %u queued	%u/%u · 等候 %u	%u/%u · 待機 %u	%u/%u · 대기 %u
+window_undo_layout	Undo window layout	復原視窗排列	配置を元に戻す	창 배치 실행 취소
+window_redo_layout	Redo window layout	重做視窗排列	ウィンドウ配置をやり直す	창 배치 다시 실행
+files_rename_date	Add Date	加入日期	日付を追加	날짜 추가
+files_rename_date_source	Date source	日期來源	日付の種類	날짜 기준
+files_rename_date_format	Format	顯示格式	表示形式	표시 형식
+files_rename_datetime	With time	含時分秒	時刻付き	시간 포함
+files_rename_date_position	Date position	日期位置	日付の位置	날짜 위치
+files_rename_date_hint	Files only · Local time · Matching dates are skipped	只處理一般檔案，使用本機時間。已有相同日期與分隔符號時會略過。	通常ファイルのみ。現地時間を使い、同じ日付と区切りは追加しません。	일반 파일만 처리합니다. 현지 시간을 사용하며 같은 날짜와 구분 기호는 건너뜁니다.
+files_rename_no_date	No date	無法取得日期	日付なし	날짜 없음
+clipboard_join_reverse	Reverse selection (Shift+F8)	反轉選取順序（Shift+F8）	選択順を逆にする（Shift+F8）	선택 순서 뒤집기 (Shift+F8)
+clipboard_separator_hint	Change separator (F9 / Shift+F9)	切換分隔方式（F9／Shift+F9）	区切りを変更（F9／Shift+F9）	구분 기호 변경 (F9 / Shift+F9)
+clipboard_separator_line	New line	換行	改行	줄 바꿈
+clipboard_separator_paragraph	Blank line	空行	空行	빈 줄
+clipboard_separator_tab	Tab	Tab	タブ	탭
+clipboard_separator_space	Space	空格	空白	공백
+clipboard_separator_comma	Comma	逗號	カンマ	쉼표
+clipboard_separator_none	None	相接	なし	없음

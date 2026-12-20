@@ -8,16 +8,20 @@ header,footer,#legend,#total{display:flex;gap:12px;align-items:center;flex-wrap:
 button,input,select,textarea{font:inherit;background:var(--paper);color:inherit;border:1px solid var(--line);border-radius:8px;padding:7px 10px}
 input,select,textarea{width:100%}button,select{cursor:pointer}button:hover{border-color:var(--blue)}:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
 section{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
+#inputs h2{grid-column:1/-1;margin:0 auto 0 0;font-size:16px}
 #inputs{display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr;gap:12px;align-items:end}
 label{display:grid;gap:4px}label,small,footer,#legend,#hint{color:var(--muted)}
 #total{justify-content:space-between;padding-bottom:12px}#total strong{font-size:17px}
-#legend span:before{content:"";display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:3px;background:var(--c)}
+#legend span:before{content:"";display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:50%;background:var(--c)}
 .data{--c:var(--blue)}.mirror{--c:#218878}.reserve{--c:#9daec2}
 article{border-top:1px solid var(--line);display:grid;grid-template-columns:85px 1fr minmax(130px,auto);gap:12px;align-items:center;padding:8px 0}
-article>div:last-child{text-align:right;overflow-wrap:anywhere}article small{display:block;font-size:13px}
-.track{display:flex;overflow:hidden;height:12px;border-radius:5px}.track span{background:var(--c)}
+article>.amount,article>.reason{text-align:right;overflow-wrap:anywhere}article small{display:block;font-size:13px}
+.track{display:flex;overflow:hidden;height:12px;border-radius:2px;
+ mask:repeating-linear-gradient(to right,#000 0 calc(2% - 2px),transparent calc(2% - 2px) 2%)}
+article>.amount,article>.reason{font-weight:650}article small{font-weight:400}
+@media(max-width:740px){.track{mask:repeating-linear-gradient(to right,#000 0 calc(4% - 2px),transparent calc(4% - 2px) 4%)}}.track span{background:var(--c)}
 .reason{grid-column:2/-1;text-align:right;color:var(--muted)}
-#hint{font-size:13px;border-top:1px solid var(--line);padding-top:9px}#copy{background:var(--blue);color:white;border-color:transparent;margin-left:auto}button:disabled{opacity:.5;cursor:default}
+#hint{font-size:13px;border-top:1px solid var(--line);padding-top:9px}#copy{background:var(--blue);color:var(--aos-on-accent,white);border-color:transparent;margin-left:auto}button:disabled{opacity:.5;cursor:default}
 [aria-invalid=true]{border-color:#ce5142}[hidden]{display:none}
 @media(min-width:581px) and (max-height:660px){section{padding:12px;margin:9px 0}article{padding:6px 0}}
 @media(max-width:580px){main{padding:10px}#inputs{grid-template-columns:1fr 1fr}article{grid-template-columns:72px 1fr;gap:6px}.track{grid-row:2;grid-column:1/-1}#legend{gap:7px;font-size:13px}}
@@ -32,9 +36,16 @@ article>div:last-child{text-align:right;overflow-wrap:anywhere}article small{dis
 }
 @media(min-width:581px) and (max-height:680px){main{padding:10px 14px}article{padding:4px 0}#inputs{row-gap:6px}#total{padding-bottom:5px}}
 #parity{width:auto;max-width:100%}
+.config{grid-column:1/-1;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#target{width:10em;padding:4px 8px}
+#goalUnit{color:var(--muted)}
+.plan{grid-column:2/-1;display:flex;justify-content:space-between;gap:4px 10px;flex-wrap:wrap;font-size:13px;color:var(--muted);margin-top:-4px}
+.plan b{color:light-dark(#a54818,#ffc18d)}
+.plan.met b{color:light-dark(#08745d,#78dfc2)}
+@media(max-width:580px){.config h2{flex-basis:100%}#target{flex:1;width:auto}.plan{grid-column:1/-1;margin:0}}
 </style></head>
 <body><main><header><h1></h1><select id="parity"></select><button id="add"></button><button id="reset"></button></header>
-<section id="inputs">
+<section id="inputs"><div class="config"><h2></h2><label for="target" id="goalTitle"></label><input inputmode="decimal" id="target" placeholder="—"><span id="goalUnit"></span></div>
 <label><span></span><input id="size" inputmode="decimal" value="4"></label>
 <label><span></span><select id="unit"><option>GB</option><option selected>TB</option><option>GiB</option><option>TiB</option></select></label>
 <label><span></span><input id="drives" inputmode="numeric" value="5"></label>

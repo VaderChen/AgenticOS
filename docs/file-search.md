@@ -1,4 +1,4 @@
-# 依檔案類別與權限搜尋
+# 依檔案類別、權限與標籤搜尋
 
 在檔案管理員開啟搜尋，選擇條件搜尋或內容搜尋，再按檔案圖示。視窗較窄時，用右側箭頭切換到下一組。再次點選同一條件即可取消，切換頁面會保留其他條件。
 
@@ -11,6 +11,49 @@
 | `perm:readonly` | 擁有者、群組及其他人都沒有寫入位元 |
 | `perm:executable` | 至少有一個執行位元 |
 | `type:code perm:readonly perm:executable` | 只列出同時符合上述兩項的程式碼與設定檔 |
+
+## 依建立、存取或修改日期搜尋
+
+在「條件」或「文字內容」模式按右上角的時間按鈕，在「修改時間」、「存取時間」、「建立時間」之間循環。切換只會變更接下來要設定的欄位。點選今天、昨天、近 7 天、近 30 天或其他日期範圍即可加入條件，重按同一範圍會移除該欄位。不同時間欄位須同時符合。
+
+| 需求 | 條件 |
+|---|---|
+| 今天建立的 CSV 檔案 | `kind:file ext:csv created:today` |
+| 本月建立但保留以前修改日期的文件 | `type:documents created:thismonth modified:<thismonth` |
+| 上一季建立的資料夾 | `kind:folder created:lastquarter` |
+| 指定日期區間建立且近七天存取的文字檔 | `ext:txt created:2026-01-01..2026-06-30 accessed:last7d` |
+
+三個欄位都以本地日曆日計算。日期區間包含首尾兩日，可留空其中一端。儲存後再執行時，`today`、`last7d` 等相對日期會重新計算。存取時間是否更新則取決於掛載設定。
+
+`created:` 使用檔案系統回報的建立時間。檔名搜尋可比對符號連結本身，內容搜尋只讀一般檔案。遇到無法取得建立時間的候選項目時，搜尋會將其計入 `skipped` 並繼續。勾選作業會停止，保留原本的選取，避免只選到部分項目。
+
+```sh
+agenticos --files search-filtered-json "$HOME" 'kind:file ext:csv created:today'
+agenticos --files search-content-json "$HOME" '摘要' --filter 'created:last7d ext:txt'
+agenticos --file-selection filter 'kind:file created:thisweek' --json
+```
+
+本機 MCP 的 `host_filtered_search` 與 `desktop_file_select_filter` 將日期條件放入 `query`。`host_filtered_text_search` 使用 `filter`，將搜尋文字放入 `query`。內容搜尋只回傳檔案路徑與首個符合的行號。若要限定當前資料夾並取代選取，用 `desktop_file_select_filter`。收到 `pending` 後以 `desktop_file_selection` 的 `info` 查詢進度。
+
+## 依標籤搜尋與勾選
+
+在「條件」或「文字內容」模式按標籤圖示，再選顏色。按右上角的「包含標籤」可切換成「排除標籤」。再按同一色即可取消，切換到另一種模式後點選同色會取代原條件。窄視窗用右箭頭換頁。「名稱」模式仍可直接依單色搜尋。
+
+| 需求 | 條件 |
+|---|---|
+| 紅色或藍色的 PDF，排除同時標灰色的檔案 | `tag:red tag:blue -tag:gray ext:pdf` |
+| 沒有標記的資料夾 | `kind:folder tag:none` |
+| 最近七天修改、有任一標籤的檔案 | `kind:file -tag:none modified:last7d` |
+
+可用顏色有 `red`、`orange`、`yellow`、`green`、`blue`、`purple`、`gray`。多個包含條件符合任一項即可，排除條件優先。手動輸入時，同一色不能同時包含與排除。符號連結一律略過。讀不到標籤時，搜尋會略過該項並計入無法讀取的數量，避免把它列為未標記。資料夾未符合標籤條件時，仍會搜尋其下的項目。
+
+```sh
+agenticos --files search-filtered-json "$HOME" 'tag:red tag:blue -tag:gray ext:pdf'
+agenticos --files search-content-json "$HOME" '會議' --filter 'tag:none ext:txt'
+agenticos --file-selection filter 'kind:file -tag:none' --json
+```
+
+本機 MCP 的 `host_filtered_search` 與 `desktop_file_select_filter` 將條件放在 `query`，`host_filtered_text_search` 則用 `filter`。在「條件」模式按「勾選」只會更新目前資料夾的選取，沿用隱藏檔設定。重新執行儲存的搜尋會讀取當下的標籤。
 
 ## 依副檔名有無搜尋
 
@@ -75,3 +118,30 @@ agenticos --files --sort allocated:asc search "$HOME" '報表'
 | Enter、空白鍵 | 開啟或預覽選取的檔案 |
 
 在文字預覽中，Home 和 End 會移到預覽內容的開頭或結尾。Page Up、Page Down 與畫面上的上下翻頁按鈕會依視窗高度調整翻頁距離，保留部分文字方便接續閱讀。若預覽只載入檔案的一部分，End 只會移到已載入內容的結尾。按 Esc 返回清單。
+
+## 在垃圾桶依移入日期、類型及原始路徑搜尋
+
+開啟檔案管理員的「垃圾桶」，按放大鏡或 Ctrl+F，在 Mac App 可用 ⌘F。選「近 7 天」和「檔案」，輸入欄保留條件，在後面加上「報表」再按搜尋。也可以先輸入檔名或路徑，再點選條件。再按同一項可移除，選別項可替換。視窗較窄時按日期列右箭頭換頁。
+
+| 要找的項目 | 搜尋內容 |
+|---|---|
+| 近七天移入，檔名或原位置含「報表」的檔案 | `kind:file deleted:last7d 報表` |
+| 上週移入的資料夾 | `deleted:lastweek kind:folder` |
+| 1 月到 3 月間移入的符號連結 | `kind:link deleted:2026-01-01..2026-03-31` |
+| 早於本月移入，原路徑含有空格 | `deleted:<thismonth 專案 A` |
+| 找不到移入日期的項目 | `deleted:unknown` |
+| 直接搜尋字面文字 kind:file | `text:kind:file` |
+
+`deleted:` 比對垃圾桶記錄的本地移入日期，沿用檔案搜尋的日曆條件與區間語法。日期不明時不會用檔案的修改日期代替。記錄遺失時可能只能以儲存名稱搜尋。`kind:` 支援 file、folder、link、other，符號連結以連結本身分類。日期和類型各限一個，順序不限。
+
+僅開頭的條件有特殊含義，以半形空格分開。第一段普通文字起，剩下的內容連同空格視為一個不分大小寫的片段。若原本要找的文字以 `deleted:`、`kind:` 或 `text:` 起頭，請在前方加 `text:`，例如 `kind:file text:deleted:today`。搜尋不會進入移入垃圾桶的資料夾內部。
+
+```sh
+agenticos --files trash-search 'kind:file deleted:last7d 報表' --json
+agenticos --local-tool host_trash_search '{"query":"kind:file deleted:last7d 報表","start":"0"}'
+agenticos --mcp --allow host_trash_search
+```
+
+MCP 呼叫 `host_trash_search` 時使用相同的 query 與 start 字串。每頁最多八筆 JSON，依 next_start 續查，null 表示到底。檔名可能重複，請以 id 區分。deleted_at_local 為 null 代表日期不明。此工具只查詢清單。
+
+桌面的全選、反選和 Shift 範圍選取只涵蓋符合項目。一次最多選 1,024 筆，超限不會套用部分結果。搜尋期間不能「清空垃圾桶」。按搜尋列的叉號可回到完整清單。

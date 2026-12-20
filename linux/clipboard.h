@@ -11,6 +11,8 @@ struct ClipboardFiles {
   char path[CLIPBOARD_PATH_CAPACITY], label[768];
   uint64_t revision;
   bool cut;
+  char *attachment;
+  size_t attachment_size;
 };
 extern struct ClipboardFiles clipboard_files;
 void clipboard_begin_files(void);
@@ -20,6 +22,8 @@ bool clipboard_take_image(char *encoded,size_t bytes);
 const char *clipboard_image(size_t *bytes);
 bool clipboard_guest_available(void);
 bool clipboard_host_has_image(void);
+size_t clipboard_png_size(void);
+bool clipboard_write_png(int fd);
 uint8_t *clipboard_read_png(size_t *length);
 bool clipboard_single_file(char *path,size_t capacity);
 void *clipboard_read_host_image(size_t *bytes);
@@ -44,8 +48,14 @@ size_t clipboard_history_pinned_count(void);
 const char *clipboard_history_text(size_t index);
 bool clipboard_history_set_pinned(size_t index,bool pinned);
 bool clipboard_history_restore(size_t index);
-bool clipboard_history_snapshot(const size_t *indices,size_t count,uint64_t revision,char out[CLIPBOARD_CAPACITY]);
-bool clipboard_history_join(const size_t *indices,size_t count,uint64_t revision);
+enum ClipboardSeparator {
+  CLIP_LINE, CLIP_PARAGRAPH, CLIP_TAB, CLIP_SPACE, CLIP_COMMA, CLIP_NONE, CLIP_SEPARATOR_COUNT
+};
+const char *clipboard_separator(enum ClipboardSeparator separator);
+const char *clipboard_separator_id(enum ClipboardSeparator separator);
+bool clipboard_history_snapshot(const size_t *indices,size_t count,uint64_t revision,
+                                enum ClipboardSeparator separator,char out[CLIPBOARD_CAPACITY]);
+bool clipboard_history_join(const size_t *indices,size_t count,uint64_t revision,enum ClipboardSeparator separator);
 void clipboard_history_remove(size_t index);
 void clipboard_history_clear(void);
 void clipboard_history_clear_unpinned(void);

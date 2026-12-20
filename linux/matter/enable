@@ -1,0 +1,27 @@
+#!/bin/sh
+# 由管理員在需要 Matter 的主機上啟用，正常開機不下載任何套件。
+set -eu
+cd /opt/agenticos/matter
+[ "$(id -u)" = 0 ] || { echo '需要管理員權限' >&2; exit 1; }
+[ -x /etc/init.d/agenticos-matter ] && command -v rc-service >/dev/null || {
+    echo '此啟用程序需要 OpenRC。' >&2; exit 1;
+}
+id agenticos >/dev/null
+if ! id agenticos-matter >/dev/null 2>&1; then
+    adduser -S -D -H -h /var/lib/agenticos-matter -s /sbin/nologin -G agenticos agenticos-matter
+fi
+apk add --no-cache nodejs npm
+node -e 'const [a,b] = process.versions.node.split(".").map(Number); if (a<22 || (a===22 && b<13)) process.exit(1)'
+stage=$(mktemp -d .install.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+cp package.json package-lock.json "$stage/"
+(cd "$stage" && npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund)
+if rc-service agenticos-matter status >/dev/null 2>&1; then rc-service agenticos-matter stop; fi
+if [ -d node_modules ]; then mv node_modules "$stage/previous"; fi
+mv "$stage/node_modules" .
+if ! rc-service agenticos-matter start; then
+    mv node_modules "$stage/failed"
+    if [ -d "$stage/previous" ]; then mv "$stage/previous" node_modules; fi
+    exit 1
+fi
+rc-update add agenticos-matter default

@@ -13,7 +13,7 @@ textarea,button,select,#patchPath,#hunks{font:inherit;border:1px solid var(--lin
 button,select{cursor:pointer}
 :focus-visible,button:enabled:hover{outline:2px solid var(--accent);outline-offset:1px}
 button:disabled{opacity:.5;cursor:default}
-#compare,#accept{background:var(--accent);color:white;border-color:transparent}
+#compare,#accept{background:var(--accent);color:var(--aos-on-accent,white);border-color:transparent}
 section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1em;margin:1em 0}
 textarea,article{font:14px/1.55 ui-monospace,monospace;tab-size:var(--diff-tab-size,4)}
 textarea{display:block;resize:vertical;width:100%;height:28vh;min-height:7em;margin-top:.35em;padding:.8em}
@@ -36,6 +36,10 @@ pre{margin:0;display:table;width:100%;font:inherit}
 .line span:first-child,.line span:nth-child(2){user-select:none;width:4em;text-align:right;opacity:.7;border-right:1px solid var(--line)}
 .add{background:#16b36b24}
 .remove{background:#e4505424}
+.line mark{color:inherit;border-radius:3px}
+.add mark{background:#16b36b52;box-shadow:inset 0 -2px #16a566}
+.remove mark{background:#e450544a;box-shadow:inset 0 -2px #dc444b}
+.line mark:empty{display:inline-block;height:1em;vertical-align:text-bottom;box-shadow:0 0 0 1px currentColor}
 #range{color:var(--accent);background:#3980d91a;padding:.4em .75em}
 footer{font-size:.9em}
 @media(max-width:35em){section{grid-template-columns:1fr}textarea{height:18vh}#status{width:100%}}

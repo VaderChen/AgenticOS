@@ -709,7 +709,7 @@ pub(super) fn print_cgroups(args: &[String]) -> Result<()> {
 pub(super) fn print(args: &[String]) -> Result<()> {
     let [pid, start, mode, flag, rest @ ..] = args else {
         bail!(
-            "用法：agenticos-monitor process-resources PID START_TICKS overview|files|deleted-files|sockets|sockets-detail|locations|threads|threads-cpu|threads-live|runtime|memory|maps|gpu|activity-counters|identity|cgroups --ui"
+            "用法：agenticos-monitor process-resources PID START_TICKS overview|files|deleted-files|sockets|sockets-detail|locations|threads|threads-cpu|threads-live|runtime|memory|tree-memory|maps|gpu|activity-counters|identity|cgroups --ui"
         );
     };
     ensure!(flag == "--ui", "無效的程序資源查詢參數");
@@ -742,6 +742,7 @@ pub(super) fn print(args: &[String]) -> Result<()> {
         "runtime" => write_runtime(pid, start, thread, &mut out),
         "locations" => write_locations(pid, start, &mut out),
         "memory" => write_memory(pid, start, &mut out),
+        "tree-memory" => super::process_tree::memory::write_ui(pid, start, &mut out),
         "maps" => write_maps(pid, start, &mut out),
         "gpu" => process_gpu::write_ui(pid, start, MAX_ROWS, &mut out),
         "activity-counters" => write_activity_counters(pid, start, &mut out),

@@ -19,15 +19,16 @@ pub(crate) const WEB_SCRIPT_LIMIT: usize = MANIFEST_LIMIT;
 
 pub(crate) fn builtin_manifests() -> Result<Vec<Manifest>> {
     let mut manifests = crate::games::bundled()?;
-    for id in crate::agent::local_tools::APPS {
+    for &id in crate::agent::local_tools::APPS {
         manifests.push(crate::agent::local_tools::manifest(id)?);
     }
     manifests.push(crate::table_tools::manifest()?);
     manifests.push(crate::codec::manifest()?);
     manifests.push(crate::json_tools::manifest()?);
     manifests.push(crate::document_editor::manifest()?);
-    for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL, crate::workbench_apps::CALENDAR,
-               crate::workbench_apps::WEATHER, crate::workbench_apps::SPATIAL_AUDIO,
+    for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL, crate::workbench_apps::CONTACTS, crate::workbench_apps::TASKS,
+               crate::workbench_apps::DAYBOOK, crate::workbench_apps::HABITS, crate::workbench_apps::LENDING, crate::workbench_apps::INVENTORY, crate::workbench_apps::CALENDAR,
+               crate::workbench_apps::WEATHER, crate::workbench_apps::MATTER, crate::workbench_apps::SPATIAL_AUDIO,
                crate::workbench_apps::SPREADSHEET, crate::workbench_apps::OFFICE,
                crate::workbench_apps::PRESENTATIONS, crate::workbench_apps::OFFICE_SUITE] {
         manifests.push(crate::workbench_apps::manifest(id)?);

@@ -5,7 +5,7 @@ const assert=require("node:assert/strict");
 const {execFileSync}=require("node:child_process");
 const packages=JSON.parse(execFileSync(process.argv[2],["--bundled-apps-json"],{encoding:"utf8",maxBuffer:16*1024*1024}));
 async function check(engine) {
-  const browser=await engine.launch();
+  const browser=await engine.launch(engine===webkit?{executablePath:process.env.GAMES_WEBKIT_BIN}:{});
   try {
     for(const [kind,locale,width] of [["go","zh-TW",720],["gomoku","en",360],["go","ja",380],["gomoku","ko",690]]) {
       const {view}=JSON.parse(packages.find(item=>item.id==="games."+kind).package);
@@ -91,6 +91,10 @@ async function check(engine) {
       assert.ok(await page.locator("#review").evaluate(d=>d.scrollWidth<=d.clientWidth+1));
       await page.keyboard.press("Control+z");
       await page.click("#review-close");
+      await page.waitForFunction(()=>{
+        const grid=document.getElementById("review-grid");
+        return !grid.childElementCount && grid.onkeydown===null;
+      });
       assert.equal(await page.textContent("#status"),saved);
       await page.click("#undo");
       await page.click("#review-open");

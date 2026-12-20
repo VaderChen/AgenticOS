@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>報價單</title>
+<script defer src="/app.js"></script>
+<style>
+:root{
+ color-scheme:var(--aos-color-scheme,light);
+ --paper:var(--aos-surface,#fff);--line:var(--aos-border,#d6e1e5);--accent:var(--aos-accent,#225daa);
+ --soft:var(--aos-selection,#e5effc);--muted:var(--aos-secondary,#506575);--radius:var(--aos-radius,.55rem);
+ --danger:var(--aos-danger,#ac3030);background:var(--aos-canvas,#f2f6f8);color:var(--aos-text,#1b3541);
+ font:1rem/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums
+}
+*{box-sizing:border-box}
+body{max-inline-size:70rem;margin:auto;padding:.9rem;container-type:inline-size}
+header,.bar{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
+header svg{inline-size:1.7rem;color:var(--accent)}
+h1,h2,p,dl,dd{margin:0}
+h1,h2{flex:auto;font-size:1.3rem}
+h2{font-size:1rem}
+button,input,select,textarea{font:inherit;background:var(--paper);color:inherit;border-radius:var(--radius);
+ border:1px solid var(--aos-control-boundary,#8b9da9);padding:.4rem .65rem;min-block-size:2.25rem;min-inline-size:0}
+button,select{cursor:pointer;font-size:.88rem;max-inline-size:100%}
+button{font-weight:550}
+select{max-inline-size:min(16rem,100%)}
+.primary{background:var(--accent);color:var(--aos-on-accent,white);border-color:transparent}
+button:enabled:hover{background:var(--soft);color:inherit;border-color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+section,details{background:var(--paper);border:1px solid var(--line);border-radius:calc(var(--radius) + .3rem);padding:.75rem;margin-block-start:.65rem}
+summary{cursor:pointer;font-weight:600}
+summary,textarea,p,label,#status{font-size:.86rem}
+textarea{inline-size:100%;min-block-size:7rem;white-space:pre;overflow:auto;resize:vertical;tab-size:12;margin-block:.4rem}
+p,dt,label,#status{color:var(--muted)}
+#status{overflow-wrap:anywhere;margin-block-start:.45rem;min-block-size:1.25rem}
+#status.bad{color:var(--danger)}
+.scroll{overflow:auto;max-block-size:min(41vh,22rem);margin-block-start:.5rem;border:1px solid var(--line);border-radius:var(--radius)}
+.settings{display:grid;grid-template-columns:1.6fr 1.1fr .7fr .75fr auto;gap:.6rem;align-items:end}
+label{min-inline-size:0}
+.settings input:not([type=checkbox]){display:block;inline-size:100%;margin-block-start:.25rem;color:var(--aos-text,#1b3541)}
+.check{display:flex;align-items:center;gap:.3rem;min-block-size:2.35rem;color:inherit}
+input[type=checkbox]{inline-size:1.1rem;min-block-size:1.1rem;accent-color:var(--accent)}
+.scroll{container-type:inline-size;scroll-padding-block:2.7rem}
+table{inline-size:100%;border-spacing:0;font-size:.9rem;text-align:end}
+thead{position:sticky;inset-block-start:0;z-index:2;background:var(--soft)}
+thead th:last-child{white-space:nowrap;text-align:center}
+td:last-child{text-align:center}
+thead th{padding:.45rem .65rem;background:var(--soft)}
+th,td{padding:.22rem .28rem;border-block-end:1px solid var(--line);font-weight:500}
+tr:last-child>*{border:0}
+tr>:first-child{position:sticky;inset-inline-start:0;text-align:start;inline-size:31%}
+tbody th{background:var(--paper)}
+table input{inline-size:100%;min-inline-size:5rem;min-block-size:2rem;padding:.25rem .35rem;text-align:end;border-color:transparent}
+th input{text-align:start}
+table input:hover{border-color:var(--line)}
+table input:focus-visible{outline-offset:-2px}
+tr:focus-within input{background:var(--soft)}
+td.amount{padding-inline:.65rem;min-inline-size:7rem;font-weight:600;white-space:nowrap}
+table button{font-size:1.15rem;padding:.1rem;inline-size:2rem;min-block-size:2rem;border-color:transparent;color:var(--muted)}
+table button:enabled:hover{color:var(--danger)}
+tbody tr:focus-within button{border-color:var(--line)}
+dl{display:grid;gap:.45rem;grid-template-columns:repeat(4,minmax(0,1fr));padding-block:.9rem}
+dt{font-size:.82rem}
+dd{font-weight:600;font-size:1.05rem;overflow-wrap:anywhere}
+.grand{background:var(--soft);border-radius:var(--radius);padding:.25rem .85rem;max-inline-size:100%;justify-content:space-between;font-weight:650}
+.grand strong{font-size:1.18rem;overflow-wrap:anywhere}
+#terms{margin-block-start:.5rem}
+#currency{text-transform:uppercase}
+#tools{justify-content:flex-end;margin-block-start:.65rem}
+.vh{position:absolute;clip-path:inset(50%);inline-size:1px;block-size:1px;overflow:hidden;white-space:nowrap}
+@container (width < 46rem){
+ .settings{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .check{grid-column:1/-1}
+ dl{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (width < 39rem){
+ table,tbody,tr{display:block}
+ thead{display:none}
+ tbody tr{border-block-end:2px solid var(--line);padding-block-end:.3rem}
+ tbody tr>:first-child{display:block;inline-size:100%;position:sticky;inset-block-start:0;z-index:1;background:var(--soft)}
+ tbody tr>:first-child input{font-weight:650}
+ td{display:grid;grid-template-columns:1fr minmax(0,1.15fr);align-items:center;white-space:normal;text-align:end;gap:.5rem;padding-inline:.55rem}
+ td:before{content:attr(data-label);color:var(--muted);text-align:start}
+ td.amount{white-space:normal;overflow-wrap:anywhere}
+ td:last-child{border:0;text-align:end}
+ td button{justify-self:end}
+ table input{min-inline-size:0}
+}
+@media (max-height:36rem) and (min-width:48rem){
+ body{padding:.6rem}
+ section,details{padding:.5rem .75rem;margin-block-start:.4rem}
+ #status{margin-block-start:.2rem}
+ dl{padding-block:.45rem}
+ #tools{margin-block-start:.25rem}
+ .scroll{max-block-size:38vh}
+}
+@media(pointer:coarse){button,table button,input,table input,summary,.check{min-block-size:2.75rem}table button{inline-size:2.75rem}}
+</style>
+</head>
+<body>
+<header>
+ <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 2h12l4 4v16l-4-2-4 2-4-2-4 2zM8 7h6m-6 5h8m-8 4h3m2 0h3"/></svg>
+ <h1 id="title"></h1>
+ <div class="bar grand"><span id="totalLabel"></span><strong><span id="code"></span> <span id="total"></span></strong></div>
+ <button id="save" disabled></button><button id="run" class="primary"></button>
+</header>
+<main>
+ <p id="status" role="status"></p>
+ <section id="editor">
+  <div class="settings">
+   <label for="customer"><span id="customerLabel"></span><input id="customer"></label>
+   <label for="reference"><span id="refLabel"></span><input id="reference"></label>
+   <label for="currency"><span id="currencyLabel"></span><input id="currency" spellcheck="false"></label>
+   <label for="rate"><span id="rateLabel"></span><input id="rate" inputmode="decimal" required></label>
+   <label class="check" for="inclusive"><input type="checkbox" id="inclusive"><span id="included"></span></label>
+  </div>
+ </section>
+ <details id="importer">
+  <summary id="importTitle"></summary>
+  <label id="format" for="paste"></label>
+  <textarea id="paste" spellcheck="false"></textarea>
+  <button id="load"></button>
+ </details>
+ <section>
+  <div class="bar"><h2 id="heading"></h2><button id="add"></button></div>
+  <div class="scroll" tabindex="0" role="region" aria-labelledby="heading">
+   <table>
+    <caption class="vh" id="caption"></caption>
+    <thead><tr id="columns"></tr></thead>
+    <tbody id="rows"></tbody>
+   </table>
+  </div>
+  <p id="terms"></p>
+  <dl id="totals">
+   <div><dt id="baseLabel"></dt><dd id="subtotal"></dd></div>
+   <div><dt id="discountLabel"></dt><dd id="discount"></dd></div>
+   <div><dt id="netLabel"></dt><dd id="net"></dd></div>
+   <div><dt id="taxLabel"></dt><dd id="tax"></dd></div>
+  </dl>
+  <div class="bar" id="tools"><button id="copy" disabled></button><button id="export" disabled></button></div>
+ </section>
+</main>
+</body>
+</html>

@@ -19,6 +19,15 @@ function makeGrid(container, columns, rows, name, activate) {
     container.replaceChildren();
     container.style.setProperty("--cols", columns);
     container.setAttribute("aria-label", name);
+    // 所有交叉點共用處理函式，避免為每格保留兩個閉包。
+    function focusPoint() {
+        const index = Number(this.dataset.position);
+        if (index === current) return;
+        buttons[current].tabIndex = -1;
+        current = index;
+        this.tabIndex = 0;
+    }
+    function playPoint() { activate(Number(this.dataset.position)); }
     for (let y = 0; y < rows; y++) {
         const row = document.createElement("div");
         row.setAttribute("role", "row");
@@ -31,12 +40,8 @@ function makeGrid(container, columns, rows, name, activate) {
             button.type = "button";
             button.tabIndex = position === current ? 0 : -1;
             button.dataset.position = position;
-            button.addEventListener("focus", () => {
-                buttons[current].tabIndex = -1;
-                current = position;
-                button.tabIndex = 0;
-            });
-            button.addEventListener("click", () => activate(position));
+            button.addEventListener("focus", focusPoint);
+            button.addEventListener("click", playPoint);
             buttons.push(button);
             cell.append(button);
             row.append(cell);

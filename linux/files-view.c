@@ -64,7 +64,7 @@ enum Request { LIST, REVEAL_ITEM, PREFIX_ITEM, RESOLVE_LINK_TARGET, TAG_READ, TA
                TRASH_LIST_FOR_EMPTY, TRASH_FILTER, TRASH_ITEM, TRASH_EMPTY, RESTORE_ITEM, SEARCH_FILES, INFO_ITEM, INFO_SELECTION, INFO_ACL, INFO_XATTRS, INFO_MODE_CHANGE, INFO_GROUP_CHOICES, INFO_GROUP_CHANGE, INFO_USAGE, INFO_DUPLICATES, INFO_CHECKSUM, INFO_COMPARE, INFO_TEXT_DIFF, INFO_USERS, INFO_VOLUME_USERS, ZIP_LIST, ZIP_PACK, ZIP_UNPACK, ZIP_MEMBER, ZIP_VERIFY,
                FAVORITES, RECENT_TOUCH, RECENT_CLEAR, SAVED_SEARCH_LIST, SAVED_SEARCH_ADD, SAVED_SEARCH_REMOVE,
                SELECT_NAMES, BATCH_COPY, BATCH_MOVE, BATCH_TRASH, BATCH_RESTORE, BATCH_DROP, BATCH_DUPLICATE, BATCH_SYMLINK, BATCH_GROUP,
-               RENAME_PLAN, BATCH_RENAME, RENAME_UNDO_STATUS, RENAME_UNDO, HEX_PAGE, EXPORT_IMAGE,
+               RENAME_PLAN, BATCH_RENAME, RENAME_HISTORY_STATUS, RENAME_HISTORY_APPLY, HEX_PAGE, EXPORT_IMAGE,
                DEFAULT_APP_QUERY, DEFAULT_APP_RESET, TABLE_PREVIEW, CREATE_MANIFEST };
 static bool folder_scan_request(enum Request request) {
   return request == INFO_USAGE || request == INFO_DUPLICATES;
@@ -99,7 +99,7 @@ struct ImageExportView {
   enum ImageExportChoice format, size, focus;
   uint64_t width, height;
 };
-enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT, CONFIRM_MOUNT, CONFIRM_RENAME_UNDO, CONFIRM_DROP_FILES, CONFIRM_DROP_CLIP };
+enum FileConfirmation { CONFIRM_NONE, CONFIRM_TRASH, CONFIRM_UNMOUNT, CONFIRM_MOUNT, CONFIRM_RENAME_HISTORY, CONFIRM_DROP_FILES, CONFIRM_DROP_CLIP };
 enum ConfirmationFocus { CONFIRM_CANCEL_BUTTON, CONFIRM_READ_ONLY, CONFIRM_ACCEPT_BUTTON };
 enum SearchAction { SEARCH_STAY, SEARCH_BACK, SEARCH_EDIT, SEARCH_EDIT_CONTENT, SEARCH_OPEN, SEARCH_OPEN_WITH, SEARCH_PEEK, SEARCH_LOCATE, SEARCH_INFO, SEARCH_LINK_TARGET };
 enum ScrollTarget { SCROLL_NONE, SCROLL_FILES, SCROLL_TREE };
@@ -110,12 +110,12 @@ enum NavigationButton { NAV_BACK, NAV_FORWARD, NAV_PARENT, NAV_BUTTONS };
 enum ListFormat { LIST_LEGACY, LIST_DETAILS, LIST_BADGES, LIST_TRASH };
 enum ListingAPI { LISTING_UNCHECKED, LISTING_LEGACY, LISTING_SORTED, LISTING_VISIBILITY, LISTING_TAGS };
 enum { TAG_COUNT = 7 };
-static const struct { const char *key; unsigned title; uint32_t color; } tag_colors[TAG_COUNT] = {
-  {"red",T_files_tag_red,0xe44554}, {"orange",T_files_tag_orange,0xe68218},
-  {"yellow",T_files_tag_yellow,0xd7a611}, {"green",T_files_tag_green,0x39a269},
-  {"blue",T_files_tag_blue,0x2b81de}, {"purple",T_files_tag_purple,0x8e66cb},
-  {"gray",T_files_tag_gray,0x767e8c}
+#define TAG_COLOR(name, rgb) {#name, T_files_tag_##name, rgb, "-tag:" #name}
+static const struct { const char *key; unsigned title; uint32_t color; const char *filter; } tag_colors[TAG_COUNT] = {
+  TAG_COLOR(red,0xe44554), TAG_COLOR(orange,0xe68218), TAG_COLOR(yellow,0xd7a611),
+  TAG_COLOR(green,0x39a269), TAG_COLOR(blue,0x2b81de), TAG_COLOR(purple,0x8e66cb), TAG_COLOR(gray,0x767e8c)
 };
+#undef TAG_COLOR
 enum TrashAPI { TRASH_UNCHECKED, TRASH_SINGLE, TRASH_MULTIPLE, TRASH_DESTINATION };
 enum { TREE_LIMIT = 512, FAVORITES_LIMIT = 32, HISTORY_LIMIT = 32 };
 enum { VOLUME_LIMIT = 128 };
@@ -244,8 +244,10 @@ struct ZipView {
   int top, count, visible;
   bool quick_preview, legacy;
 };
-enum RenameMode { RENAME_PREFIX, RENAME_SUFFIX, RENAME_REPLACE, RENAME_NUMBER, RENAME_EXTENSION, RENAME_STRIP_PREFIX, RENAME_STRIP_SUFFIX, RENAME_MODES };
-enum { RENAME_START = 1, RENAME_SEPARATOR = 2, RENAME_NUMBER_FOCUS_POSITION = 3 };
+enum RenameMode { RENAME_PREFIX, RENAME_SUFFIX, RENAME_REPLACE, RENAME_NUMBER, RENAME_EXTENSION, RENAME_STRIP_PREFIX, RENAME_STRIP_SUFFIX, RENAME_DATE, RENAME_MODES };
+enum { RENAME_START = 1, RENAME_SEPARATOR = 2, RENAME_FOCUS_POSITION = 3, RENAME_DATE_SOURCE, RENAME_DATE_FORMAT };
+enum { DATE_ISO, DATE_COMPACT, DATE_TIME, DATE_FORMATS };
+static const char *const rename_formats[DATE_FORMATS] = {"iso","compact","datetime"};
 struct RenameRow { char *old, *new; char state; };
 struct RenameDraft {
   char input[2][PATH_MAX], extension[PATH_MAX], token[65];
@@ -253,7 +255,8 @@ struct RenameDraft {
   struct RenameRow *rows;
   int count, expected, changes, blocked, top, visible, focus;
   enum RenameMode mode;
-  bool ready, accept_focused, number_before;
+  bool ready, accept_focused, number_before, date_before, date_created;
+  int date_format;
 };
 enum FileHandler { HANDLER_PREVIEW, HANDLER_TEXT, HANDLER_DOCUMENT, HANDLER_MEDIA, HANDLER_PAINT,
                    HANDLER_SPREADSHEET, HANDLER_OFFICE, HANDLER_TABLE, HANDLER_SYSTEM, FILE_HANDLERS };
@@ -334,9 +337,10 @@ struct Files {
   char trash_query[DESKTOP_EDIT_BYTES];
   char *search_filter, *search_filter_input;
   bool search_filter_focused;
-  int date_preset_index, type_preset_index;
-  bool access_dates, allocated_sizes;
-  enum { PRESET_DATE, PRESET_SIZE, PRESET_TYPE } preset_page;
+  int date_preset_index, type_preset_index, tag_preset_index, trash_date_index;
+  enum { DATE_MODIFIED, DATE_ACCESSED, DATE_CREATED, DATE_FIELD_COUNT } date_field;
+  bool allocated_sizes, exclude_tags;
+  enum { PRESET_DATE, PRESET_SIZE, PRESET_TYPE, PRESET_TAG } preset_page;
   char saved_search_name[SAVED_SEARCH_NAME];
   char preview_label[NAME * 3];
   char output[OUTPUT_BYTES];
@@ -360,9 +364,10 @@ struct Files {
   int expected_picks, batch_count, batch_done, batch_failed, rename_skipped;
   unsigned batch_error;
   bool batch_report, batch_selection, batch_on_mount, batch_clipboard_cut, refresh_listing, disposed;
-  char undo_rename_id[33];
-  unsigned undo_rename_count;
-  bool undo_rename_report;
+  char rename_history_id[33];
+  unsigned rename_history_count;
+  bool redo_rename;
+  unsigned rename_result_label;
   struct ImagePreview image;
   struct ImageExportView image_export;
   struct HexPreview hex;
@@ -1057,6 +1062,13 @@ static void prepare_selection_request(void) {
   files->batch_report = false;
 }
 
+static bool select_filter(const char *query) {
+  if (files->child > 0 || files->dir[0] != '/' || !*query || strlen(query)>1024 || strpbrk(query,"\r\n\t")) return false;
+  if (!start_ordered(SELECT_NAMES,"select-filter",files->dir,query,NULL,listing_options(files->order))) return false;
+  prepare_selection_request();
+  return true;
+}
+
 static void select_names(const char *anchor, const char *target) {
   bool started;
   if (files->view == TRASH && *files->trash_query) {
@@ -1500,7 +1512,7 @@ static void dispose_tab(void) {
     case PREVIEW: case OPEN_ITEM: case OPEN_HANDLERS: case RENAME_PLAN:
     case IMAGE_NEIGHBOR: case ADJACENT_PAGE: case FOLDERS: case INFO_ITEM: case INFO_SELECTION: case INFO_ACL: case INFO_USAGE: case INFO_DUPLICATES: case INFO_CHECKSUM: case INFO_COMPARE:
     case INFO_TEXT_DIFF: case INFO_USERS: case INFO_VOLUME_USERS: case INFO_XATTRS: case INFO_GROUP_CHOICES: case ZIP_LIST: case ZIP_VERIFY:
-    case SAVED_SEARCH_LIST: case HEX_PAGE: case TABLE_PREVIEW: case RENAME_UNDO_STATUS: case DEFAULT_APP_QUERY:
+    case SAVED_SEARCH_LIST: case HEX_PAGE: case TABLE_PREVIEW: case RENAME_HISTORY_STATUS: case DEFAULT_APP_QUERY:
       kill(files->child,SIGTERM);
       break;
     case FAVORITES:
@@ -1508,7 +1520,7 @@ static void dispose_tab(void) {
       break;
     case TRASH_EMPTY: case INFO_MODE_CHANGE: case INFO_GROUP_CHANGE: case MOUNT_VOLUME: case UNMOUNT_VOLUME: case BATCH_SYMLINK: case CREATE_FILE: case PASTE_IMAGE:
     case SAVE_DEFAULT_APP: case RECENT_TOUCH: case RECENT_CLEAR: case SAVED_SEARCH_ADD: case SAVED_SEARCH_REMOVE:
-    case RENAME_UNDO: case DEFAULT_APP_RESET:
+    case RENAME_HISTORY_APPLY: case DEFAULT_APP_RESET:
       break;
     default:
       workspace.tree_dirty = true;
@@ -1517,7 +1529,7 @@ static void dispose_tab(void) {
   }
   if (files->child <= 0 || (files->request != FAVORITES && files->request != CREATE_FILE &&
       files->request != RECENT_CLEAR && files->request != PASTE_IMAGE &&
-      files->request != RENAME_UNDO &&
+      files->request != RENAME_HISTORY_APPLY &&
       !batch_request(files->request) && !transfer_request(files->request)))
     end_stream();
   clear_matches();
@@ -2295,10 +2307,10 @@ static unsigned error_message(const char *code) {
   if (files->request == BATCH_RENAME && !strcmp(code,"changed")) return T_files_rename_stale;
   if (files->batch_on_mount && (files->request == BATCH_COPY || files->request == BATCH_DROP) && !strcmp(code,"changed"))
     return T_io_gone;
-  if (files->request == RENAME_UNDO_STATUS || files->request == RENAME_UNDO) {
+  if (files->request == RENAME_HISTORY_STATUS || files->request == RENAME_HISTORY_APPLY) {
     if (!strcmp(code,"changed")) return T_files_undo_rename_changed;
-    if (!strcmp(code,"exists")) return T_files_undo_rename_conflict;
-    if (!strcmp(code,"invalid")) return T_files_undo_rename_unavailable;
+    if (!strcmp(code,"exists")) return files->redo_rename ? T_files_redo_rename_conflict : T_files_undo_rename_conflict;
+    if (!strcmp(code,"invalid")) return files->redo_rename ? T_files_redo_rename_unavailable : T_files_undo_rename_unavailable;
   }
   if (files->request == PREVIEW_MATCH && !strcmp(code,"preview_limits")) return T_files_search_match_limit;
   if ((files->request == MOUNT_LOCATION || files->request == NETWORK_LOCATION || files->request == MOUNT_VOLUME ||
@@ -2584,7 +2596,7 @@ static bool finish_batch(char *header, char *body) {
   files->batch_error = first_error;
   files->batch_report = true;
   record_transfer_result((unsigned)totals[0],(unsigned)totals[1],first_error);
-  files->undo_rename_report = false;
+  files->rename_result_label = 0;
   if (files->request == BATCH_RENAME) {
     files->batch_done -= files->rename_skipped;
     free_rename();
@@ -3268,7 +3280,7 @@ static bool batch_tag_response(char *header,const char *body) {
   return true;
 }
 
-static void rename_undo_status(char *header) {
+static void rename_history_status(char *header) {
   if (!strncmp(header,"E\t",2)) { notify(error_message(header+2)); return; }
   if (strncmp(header,"G\t",2)) { notify(T_files_io); return; }
   char *fields = header+2, *id = strsep(&fields,"\t");
@@ -3279,19 +3291,19 @@ static void rename_undo_status(char *header) {
     return;
   }
   if (counts[2]) notify(T_files_undo_rename_changed);
-  else if (counts[1]) notify(T_files_undo_rename_conflict);
-  else if (!counts[0]) notify(T_files_undo_rename_empty);
+  else if (counts[1]) notify(files->redo_rename ? T_files_redo_rename_conflict : T_files_undo_rename_conflict);
+  else if (!counts[0]) notify(files->redo_rename ? T_files_redo_rename_empty : T_files_undo_rename_empty);
   else if (strlen(id) != 32 || id[strspn(id,"0123456789abcdef")]) notify(T_files_io);
   else if (!files->disposed) {
-    strcpy(files->undo_rename_id,id);
-    files->undo_rename_count = (unsigned)counts[0];
-    files->confirmation = CONFIRM_RENAME_UNDO;
+    strcpy(files->rename_history_id,id);
+    files->rename_history_count = (unsigned)counts[0];
+    files->confirmation = CONFIRM_RENAME_HISTORY;
     files->confirm_focus = CONFIRM_CANCEL_BUTTON;
     notify(0);
   }
 }
 
-static void rename_undo_result(char *header) {
+static void rename_history_result(char *header) {
   bool valid = !strncmp(header,"U\t",2);
   uint64_t completed = 0, remaining = 0;
   char *error = NULL;
@@ -3307,7 +3319,8 @@ static void rename_undo_result(char *header) {
     files->batch_done = (int)completed;
     files->batch_failed = (int)remaining;
     files->batch_error = strcmp(error,"-") ? error_message(error) : 0;
-    files->batch_report = files->undo_rename_report = true;
+    files->batch_report = true;
+    files->rename_result_label = files->redo_rename ? T_files_redo_rename_result : T_files_undo_rename_result;
   }
   invalidate_batch_paths(true);
   tree_changed();
@@ -3492,8 +3505,8 @@ static void response(void) {
     }
     return;
   }
-  if (files->request == RENAME_UNDO_STATUS) { rename_undo_status(header); return; }
-  if (files->request == RENAME_UNDO) { rename_undo_result(header); return; }
+  if (files->request == RENAME_HISTORY_STATUS) { rename_history_status(header); return; }
+  if (files->request == RENAME_HISTORY_APPLY) { rename_history_result(header); return; }
   if (files->request == TRASH_EMPTY) {
     uint64_t counts[2];
     if (!strncmp(header,"X\t",2) && file_wire_numbers(header+2,counts,2))
@@ -4065,7 +4078,7 @@ static bool rename_record(char *line) {
     return true;
   }
   char *state = strsep(&line,"\t"), *old = strsep(&line,"\t");
-  if (strlen(state) != 1 || !strchr("rscim",state[0]) || !old || !*old || !line || strchr(line,'\t') ||
+  if (strlen(state) != 1 || !strchr("rscimd",state[0]) || !old || !*old || !line || strchr(line,'\t') ||
       draft->count == draft->expected) return false;
   size_t offset = strlen(old)+1;
   char *labels = malloc(offset+strlen(line)+1);
@@ -4471,6 +4484,7 @@ static void poll_tab(void) {
     if (result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && files->finished &&
         !files->notice && files->expected_picks == files->pending_picks.count) {
       free_picks(&files->picked);
+      if (files->view == SEARCH_FORM) files->view = BROWSER;
       files->picked = files->pending_picks;
       files->pending_picks = (struct Picked){0};
       int end = files->range_endpoint;
@@ -4503,9 +4517,9 @@ static void poll_tab(void) {
     response();
   } else if (files->request == TRASH_EMPTY) {
     finish_empty_trash(NULL,T_files_io);
-  } else if (files->request == RENAME_UNDO) {
+  } else if (files->request == RENAME_HISTORY_APPLY) {
     char error[] = "E\tio";
-    rename_undo_result(error);
+    rename_history_result(error);
   } else if (batch_request(files->request)) {
     report_batch_failure();
   } else {
@@ -4616,7 +4630,7 @@ static void poll_closed_tabs(bool background_only) {
     }
     if (batch_request(tab->request) || transfer_request(tab->request) ||
         tab->request == CREATE_FILE || tab->request == RECENT_CLEAR || tab->request == PASTE_IMAGE ||
-        tab->request == RENAME_UNDO) {
+        tab->request == RENAME_HISTORY_APPLY) {
       files = tab;
       poll_tab();
       if (tab->child > 0) next = &tab->closed_next;
@@ -5687,7 +5701,12 @@ static void search_form(const char *path, const char *folder) {
     remember_position();
   }
   files->search_edit_results = editing;
-  if (!editing) { files->access_dates=files->allocated_sizes=false; files->date_preset_index = files->type_preset_index = 0; files->preset_page = PRESET_DATE; }
+  if (!editing) {
+    files->date_field=DATE_MODIFIED;
+    files->allocated_sizes=files->exclude_tags=false;
+    files->date_preset_index=files->type_preset_index=files->tag_preset_index=0;
+    files->preset_page=PRESET_DATE;
+  }
   files->search_mode = editing ? files->result_mode : SEARCH_NAMES;
   files->search_options = editing && files->result_mode == SEARCH_TEXT ? files->result_options : 0;
   files->search_filter_focused = false;
@@ -6162,7 +6181,8 @@ static void start_rename_batch(bool apply) {
   struct RenameDraft *draft = files->rename_draft;
   if (apply && (!draft->ready || draft->blocked || !draft->changes)) return;
   if (files->child > 0) return;
-  char *text = draft->mode == RENAME_EXTENSION ? draft->extension : draft->input[0];
+  char *text = draft->mode == RENAME_DATE ? draft->separator :
+               draft->mode == RENAME_EXTENSION ? draft->extension : draft->input[0];
   if (!apply && draft->mode == RENAME_EXTENSION && *text) {
     const char *ext = text + (*text == '.');
     if (!*ext || strpbrk(ext,". \t\r\n")) {
@@ -6170,7 +6190,7 @@ static void start_rename_batch(bool apply) {
       return;
     }
   }
-  if (!apply && ((!*text && draft->mode != RENAME_NUMBER && draft->mode != RENAME_EXTENSION) ||
+  if (!apply && ((!*text && draft->mode != RENAME_NUMBER && draft->mode != RENAME_EXTENSION && draft->mode != RENAME_DATE) ||
       strlen(text) >= NAME || strchr(text,'/') ||
       (draft->mode == RENAME_REPLACE && (strlen(draft->input[1]) >= NAME || strchr(draft->input[1],'/'))))) {
     notify(T_files_invalid);
@@ -6187,12 +6207,17 @@ static void start_rename_batch(bool apply) {
       return;
     }
   }
-  static const char *rules[] = {"prefix","suffix","replace","number","extension","strip_prefix","strip_suffix"};
+  static const char *rules[] = {"prefix","suffix","replace","number","extension","strip_prefix","strip_suffix","date"};
   bool custom = draft->mode == RENAME_NUMBER && strcmp(draft->separator,"-");
   char *args[SELECTION_LIMIT+12] = {"agenticos","--files","--ui",apply ? "rename-apply" : "rename-preview",files->dir};
   int count = 5;
   if (apply) args[count++] = draft->token;
   args[count++] = custom ? "number-with" : (char *)rules[draft->mode];
+  if (draft->mode == RENAME_DATE) {
+    args[count++] = draft->date_created ? "created" : "modified";
+    args[count++] = (char *)rename_formats[draft->date_format];
+    args[count++] = draft->date_before ? "before" : "after";
+  }
   args[count++] = text;
   if (draft->mode == RENAME_REPLACE) args[count++] = draft->input[1];
   if (draft->mode == RENAME_NUMBER) {
@@ -6224,6 +6249,7 @@ static void start_rename_batch(bool apply) {
 static void begin_batch_rename(void) {
   files->rename_draft = calloc(1,sizeof *files->rename_draft);
   if (!files->rename_draft) { notify(T_files_io); return; }
+  files->rename_draft->date_before = true;
   strcpy(files->rename_draft->separator,"-");
   snprintf(files->rename_draft->number_start,sizeof files->rename_draft->number_start,"001");
   remember_position();
@@ -6251,6 +6277,7 @@ static void back_from_rename(void) {
 }
 
 static char *rename_editor(struct RenameDraft *draft,int field) {
+  if (draft->mode == RENAME_DATE) return field == 0 ? draft->separator : NULL;
   if (field == 0) return draft->mode == RENAME_EXTENSION ? draft->extension : draft->input[0];
   if (draft->mode == RENAME_NUMBER) {
     if (field == RENAME_SEPARATOR) return draft->separator;
@@ -6287,6 +6314,10 @@ static int rename_columns(int w) {
 
 static struct ControlRect rename_field(int w,int field) {
   int top = rename_columns(w) < RENAME_MODES ? 141 : 105;
+  if (files->rename_draft->mode == RENAME_DATE) {
+    int third = (w-44)/3;
+    return (struct ControlRect){w-18-third,top+60,third,36};
+  }
   if (files->rename_draft->mode == RENAME_NUMBER) {
     int third = (w-44)/3;
     if (field == RENAME_START) return (struct ControlRect){w-18-third,top,third,36};
@@ -6296,10 +6327,21 @@ static struct ControlRect rename_field(int w,int field) {
   return (struct ControlRect){18,top+field*60,w-36,36};
 }
 
-static struct ControlRect rename_number_position(int w,bool before) {
+static struct ControlRect rename_position(int w,bool before) {
   struct ControlRect field = rename_field(w,RENAME_SEPARATOR);
   int half = (field.x-18-12-6)/2;
   return (struct ControlRect){18+(before ? 0 : half+6),field.y,half,field.h};
+}
+
+// 上列依選項數分配寬度，下列沿用連續編號的前後位置與分隔符號。
+static struct ControlRect rename_date_option(int w,int group,int index) {
+  int start = group == RENAME_DATE_SOURCE ? 0 : 2;
+  int step = (w-30)/(2+DATE_FORMATS);
+  return (struct ControlRect){18+(start+index)*step,rename_field(w,0).y-60,step-6,36};
+}
+
+static bool *rename_before(struct RenameDraft *draft) {
+  return draft->mode == RENAME_DATE ? &draft->date_before : &draft->number_before;
 }
 
 static void focus_rename_field(int field) {
@@ -6387,10 +6429,13 @@ bool files_editor_tab(bool down,bool reverse) {
     }
     return true;
   }
-  if (!files || files->child > 0 || files->view != RENAME_FORM || rename_field_count() == 1) return false;
-  // 依畫面由左至右移動，保留名稱、起始編號、位置的原有順序。
-  static const int order[] = {0, RENAME_START, RENAME_NUMBER_FOCUS_POSITION, RENAME_SEPARATOR};
-  int controls = files->rename_draft->mode == RENAME_NUMBER ? 4 : 2;
+  if (!files || files->child > 0 || files->view != RENAME_FORM) return false;
+  enum RenameMode mode = files->rename_draft->mode;
+  if (mode != RENAME_DATE && rename_field_count() == 1) return false;
+  static const int date[] = {RENAME_DATE_SOURCE, RENAME_DATE_FORMAT, RENAME_FOCUS_POSITION, 0};
+  static const int number[] = {0, RENAME_START, RENAME_FOCUS_POSITION, RENAME_SEPARATOR};
+  const int *order = mode == RENAME_DATE ? date : number;
+  int controls = mode == RENAME_REPLACE ? 2 : 4;
   if (down) {
     for (int i=0; i<controls; ++i) if (files->rename_draft->focus == order[i]) {
       focus_rename_field(order[(i+(reverse ? controls-1 : 1))%controls]);
@@ -6524,8 +6569,13 @@ static struct ControlRect search_mode_button(int w,enum FileSearchMode mode) {
 }
 
 struct SearchPreset { const char *filter; unsigned title, compact; };
-#define DATE_PRESET(period,title,compact) {"modified:" period,"accessed:" period,title,compact}
-static const struct { const char *modified, *accessed; unsigned title, compact; } search_dates[] = {
+static const struct { const char *key; unsigned title; } date_fields[DATE_FIELD_COUNT] = {
+  [DATE_MODIFIED]={"modified:",T_files_info_modified},
+  [DATE_ACCESSED]={"accessed:",T_files_info_accessed},
+  [DATE_CREATED]={"created:",T_files_info_created}
+};
+#define DATE_PRESET(period,title,compact) {{"modified:" period,"accessed:" period,"created:" period},"deleted:" period,title,compact}
+static const struct { const char *filters[DATE_FIELD_COUNT], *deleted; unsigned title, compact; } search_dates[] = {
   DATE_PRESET("today",T_widget_today,T_widget_today),DATE_PRESET("yesterday",T_clock_yesterday,T_files_short_yesterday),
   DATE_PRESET("last7d",T_files_last_seven_days,T_files_short_week),DATE_PRESET("last30d",T_files_last_thirty_days,T_files_short_month),
   DATE_PRESET("thisweek",T_files_this_week,T_files_this_week_short),DATE_PRESET("lastweek",T_files_last_week,T_files_last_week_short),
@@ -6577,23 +6627,35 @@ static struct ControlRect search_access_switch(int w) {
   box.x-=box.w+8;
   return box;
 }
+static unsigned search_tag_title(int i) {
+  return i==TAG_COUNT ? T_files_untagged : tag_colors[i].title;
+}
 static const char *search_preset(int i) {
+  if (files->preset_page==PRESET_TAG)
+    return (i==TAG_COUNT ? "-tag:none" : tag_colors[i].filter) + !files->exclude_tags;
   if (files->preset_page==PRESET_TYPE) return search_types[i].filter;
   if (files->preset_page==PRESET_SIZE) return files->allocated_sizes ? search_sizes[i].allocated : search_sizes[i].filter;
-  return files->access_dates ? search_dates[i].accessed : search_dates[i].modified;
+  return search_dates[i].filters[files->date_field];
 }
 
-// 類別和日期各自保留頁面，調整視窗時讓最近選取的條件保持可見。
+// 各組篩選條件各自保留頁面，調整視窗時讓最近選取的條件保持可見。
 static int search_preset_total(void) {
+  if (files->preset_page==PRESET_TAG) return TAG_COUNT+1;
   return files->preset_page==PRESET_TYPE ? SEARCH_TYPES : files->preset_page==PRESET_SIZE ? SEARCH_SIZES : SEARCH_DATES;
 }
 static int search_preset_capacity(int w) {
+  // 各語系均保留色點和名稱的位置，寬度不足時成對分頁。
+  if (files->preset_page==PRESET_TAG) {
+    if (w>=280+96*(TAG_COUNT+1)) return TAG_COUNT+1;
+    return w>=280+96*4 ? 4 : 2;
+  }
   return w >= SEARCH_PRESETS_WIDTH ? search_preset_total() : w >= SEARCH_DATES_WIDTH ? SEARCH_DATES : w >= 280+66*8 ? 8 : 4;
 }
 static int search_preset_start(int w) {
   if (files->preset_page==PRESET_SIZE) return 0;
   int capacity=search_preset_capacity(w);
-  int index=files->preset_page==PRESET_TYPE ? files->type_preset_index : files->date_preset_index;
+  int index=files->preset_page==PRESET_TAG ? files->tag_preset_index :
+            files->preset_page==PRESET_TYPE ? files->type_preset_index : files->date_preset_index;
   return index / capacity * capacity;
 }
 static int search_preset_count(int w) {
@@ -6614,6 +6676,10 @@ static struct ControlRect search_preset_button(int w,int i) {
 }
 
 static const char *search_preset_label(int width,int i) {
+  if (files->preset_page==PRESET_TAG) {
+    const char *label=tr(search_tag_title(i));
+    return i==TAG_COUNT && text_width(label)+8>width ? tr(T_files_no_tag) : label;
+  }
   if (files->preset_page==PRESET_SIZE) {
     const char *label=(i || files->allocated_sizes) ? search_sizes[i].label : tr(T_files_empty_filter);
     return text_width(label)+8<=width ? label : search_sizes[i].compact;
@@ -6625,9 +6691,10 @@ static const char *search_preset_label(int width,int i) {
 
 // 只檢查起始的條件串，名稱片段中的 modified: 是要搜尋的文字。
 static const char *search_preset_token(const char *query,size_t *length,int index) {
-  bool category=files->preset_page==PRESET_TYPE;
-  const char *key=category ? search_preset(index) : files->preset_page==PRESET_SIZE ? (files->allocated_sizes ? "allocated:" : "size:") : files->access_dates ? "accessed:" : "modified:";
-  static const char *const keys[] = {"kind:","type:","perm:","storage:","suffix:","ext:","-ext:","dir:","-dir:","glob:","-glob:","scope:","depth:","size:","allocated:","modified:","accessed:","sort:"};
+  bool tags=files->preset_page==PRESET_TAG;
+  bool category=tags || files->preset_page==PRESET_TYPE;
+  const char *key=category ? search_preset(index) : files->preset_page==PRESET_SIZE ? (files->allocated_sizes ? "allocated:" : "size:") : date_fields[files->date_field].key;
+  static const char *const keys[] = {"kind:","type:","perm:","storage:","suffix:","tag:","-tag:","ext:","-ext:","dir:","-dir:","glob:","-glob:","scope:","depth:","size:","allocated:","modified:","accessed:","created:","sort:"};
   // 副檔名有無只能擇一，切換時就地替換，保留其餘搜尋條件。
   if (category && !strncmp(key,"suffix:",7)) { key="suffix:"; category=false; }
   const char *space=" \t\r\n";
@@ -6643,7 +6710,13 @@ static const char *search_preset_token(const char *query,size_t *length,int inde
       if (!end || (end[1] && !strchr(space,end[1]))) return NULL;
       n=(size_t)(end-p)+1;
     }
-    if ((!category || n==strlen(key)) && !strncasecmp(p,key,strlen(key))) { *length=n; return p; }
+    // 同色的包含和排除互斥，切換時只替換該色。
+    size_t sign=tags && *p=='-';
+    const char *expected=key+(tags && *key=='-');
+    if ((!category || n-sign==strlen(expected)) && !strncasecmp(p+sign,expected,strlen(expected))) {
+      *length=n;
+      return p;
+    }
     bool filter=false;
     for (unsigned i=0;i<sizeof keys/sizeof *keys;++i)
       if (!strncasecmp(p,keys[i],strlen(keys[i]))) { filter=true; break; }
@@ -6658,15 +6731,137 @@ static bool search_preset_active(const char *token,size_t length,int i) {
   return token && length==strlen(search_preset(i)) && !strncasecmp(token,search_preset(i),length);
 }
 
+// 垃圾桶只解析開頭的移入日期及類型。text: 與一般路徑之後的空白都是搜尋內容。
+static const struct SearchPreset trash_kinds[] = {
+  {"kind:file",T_files_info_file,T_files_info_file},
+  {"kind:folder",T_files_info_folder,T_files_info_folder},
+  {"kind:link",T_files_info_symlink,T_files_info_symlink},
+  {"kind:other",T_files_selection_other,T_files_short_other}
+};
+enum { TRASH_KINDS=sizeof trash_kinds/sizeof *trash_kinds };
+struct TrashPreset {
+  struct ControlRect box;
+  const char *token;
+  unsigned title, compact;
+  int date;
+};
+struct TrashPresets {
+  struct TrashPreset buttons[SEARCH_DATES+1+TRASH_KINDS];
+  int count, next, left;
+  struct ControlRect more;
+};
+
+static struct TrashPresets trash_presets(int w) {
+  struct TrashPresets group={0};
+  int left=group.left=w>=540 ? 148 : 18;
+  int available=w-left-18;
+  int capacity=available>=13*72 ? 12 : available>=9*72+46 ? 8 : available>=5*62+46 ? 4 : 2;
+  int first=files->trash_date_index/capacity*capacity;
+  int dates=SEARCH_DATES-first;
+  if (dates>capacity) dates=capacity;
+  int width=(available-(capacity<SEARCH_DATES ? 46 : 0)+6)/(dates+1)-6;
+  if (width>134) width=134;
+  for (int i=0;i<=dates;++i) {
+    int index=first+i;
+    struct ControlRect box={left+i*(width+6),164,width,36};
+    group.buttons[group.count++]=i==dates ?
+      (struct TrashPreset){box,"deleted:unknown",T_files_usage_age_unknown,T_unknown,-1} :
+      (struct TrashPreset){box,search_dates[index].deleted,search_dates[index].title,search_dates[index].compact,index};
+  }
+  if (capacity<SEARCH_DATES) {
+    group.next=(first+dates)%SEARCH_DATES;
+    group.more=(struct ControlRect){left+(dates+1)*(width+6),164,40,36};
+  }
+  width=(available+6)/TRASH_KINDS-6;
+  if (width>166) width=166;
+  for (int i=0;i<TRASH_KINDS;++i)
+    group.buttons[group.count++]=(struct TrashPreset){{left+i*(width+6),210,width,36},
+      trash_kinds[i].filter,trash_kinds[i].title,trash_kinds[i].compact,-1};
+  return group;
+}
+
+static const char *trash_token(const char *query,const char *preset,size_t *length) {
+  size_t prefix=strcspn(preset,":")+1;
+  *length=0;
+  while (!strncasecmp(query,"deleted:",8) || !strncasecmp(query,"kind:",5)) {
+    size_t n=strcspn(query," ");
+    if (!strncasecmp(query,preset,prefix)) { *length=n; return query; }
+    query+=n;
+    query+=strspn(query," ");
+  }
+  return NULL;
+}
+
+static bool trash_active(const char *token,size_t length,const char *preset) {
+  return token && length==strlen(preset) && !strncasecmp(token,preset,length);
+}
+
+static bool trash_preset_tap(int x,int y,int w) {
+  if (files->view!=TRASH_SEARCH_FORM) return false;
+  struct TrashPresets group=trash_presets(w);
+  if (group.more.w && control_contains(group.more,x,y)) {
+    files->trash_date_index=group.next;
+    desktop_invalidate();
+    return true;
+  }
+  for (int i=0;i<group.count;++i) {
+    const struct TrashPreset *p=&group.buttons[i];
+    if (!control_contains(p->box,x,y)) continue;
+    desktop_commit_input();
+    size_t length;
+    const char *token=trash_token(files->input,p->token,&length);
+    const char *add=trash_active(token,length,p->token) ? "" : p->token;
+    size_t start=token ? (size_t)(token-files->input) : 0;
+    const char *rest=files->input+start+length;
+    if (token) rest+=strspn(rest," ");
+    char next[sizeof files->trash_query];
+    int n=snprintf(next,sizeof next,"%.*s%s%s%s",(int)start,files->input,add,*add && *rest ? " " : "",rest);
+    if (n<0 || (size_t)n>=sizeof next) { notify(T_files_search_criteria_invalid); return true; }
+    if (!*add && !*rest) while (n && next[n-1]==' ') next[--n]=0;
+    memcpy(files->input,next,(size_t)n+1);
+    if (p->date>=0) files->trash_date_index=p->date;
+    input_caret_reset();
+    notify(0);
+    return true;
+  }
+  return false;
+}
+
+static void draw_trash_presets(int w) {
+  struct TrashPresets group=trash_presets(w);
+  if (group.left>18) {
+    row_label(18,164,group.left-24,36,tr(T_files_trash_date),DIM,1,false);
+    row_label(18,210,group.left-24,36,tr(T_files_info_kind),DIM,1,false);
+  }
+  for (int i=0;i<group.count;++i) {
+    const struct TrashPreset *p=&group.buttons[i];
+    struct ControlRect box=p->box;
+    size_t length;
+    const char *token=trash_token(files->input,p->token,&length);
+    bool active=trash_active(token,length,p->token);
+    const char *title=tr(p->title);
+    if (text_width(title)+8>box.w) title=tr(p->compact);
+    control_face(box.x,box.y,box.w,box.h,active);
+    row_label(box.x,box.y,box.w,box.h,title,active ? PAPER : INK,1,true);
+    control_hint(box,p->title);
+  }
+  if (group.more.w) control_icon_action(group.more,IC_FORWARD,T_files_date_filters,group.next==0);
+}
+
 static bool search_preset_tap(int x,int y,int w) {
   if (files->view!=SEARCH_FORM || files->search_mode==SEARCH_NAMES) return false;
+  if (files->preset_page==PRESET_TAG && control_contains(search_access_switch(w),x,y)) {
+    files->exclude_tags=!files->exclude_tags;
+    desktop_invalidate();
+    return true;
+  }
   if (files->preset_page==PRESET_SIZE && control_contains(search_access_switch(w),x,y)) {
     files->allocated_sizes=!files->allocated_sizes;
     desktop_invalidate();
     return true;
   }
   if (files->preset_page==PRESET_DATE && control_contains(search_access_switch(w),x,y)) {
-    files->access_dates=!files->access_dates;
+    files->date_field=(files->date_field+1)%DATE_FIELD_COUNT;
     desktop_invalidate();
     return true;
   }
@@ -6681,7 +6876,8 @@ static bool search_preset_tap(int x,int y,int w) {
     return true;
   }
   if (search_preset_count(w)<search_preset_total() && control_contains(search_date_switch(w),x,y)) {
-    if (files->preset_page==PRESET_TYPE) files->type_preset_index=next_preset_start(w);
+    if (files->preset_page==PRESET_TAG) files->tag_preset_index=next_preset_start(w);
+    else if (files->preset_page==PRESET_TYPE) files->type_preset_index=next_preset_start(w);
     else files->date_preset_index=next_preset_start(w);
     desktop_invalidate();
     return true;
@@ -6699,6 +6895,7 @@ static bool search_preset_tap(int x,int y,int w) {
     const char *token=search_preset_token(query,&length,i);
     if (files->preset_page==PRESET_DATE) files->date_preset_index=i;
     if (files->preset_page==PRESET_TYPE) files->type_preset_index=i;
+    if (files->preset_page==PRESET_TAG) files->tag_preset_index=i;
     const char *replacement=search_preset_active(token,length,i) ? "" : search_preset(i);
     size_t start=token ? (size_t)(token-query) : 0;
     const char *rest=query+start+length;
@@ -6736,6 +6933,15 @@ static struct ControlRect tag_search_button(void) {
   saved.x += saved.w+8;
   return saved;
 }
+static bool can_select_filter(void) {
+  return files->view == SEARCH_FORM && files->search_mode == SEARCH_CRITERIA && !files->search_edit_results &&
+         !files->search_path && !files->search_from_trash && files->dir[0] == '/';
+}
+
+static struct ControlRect select_filter_button(void) {
+  return (struct ControlRect){18,249,88,30};
+}
+
 static struct ControlRect search_option_button(unsigned option) {
   struct ControlRect box = tag_search_button();
   box.x += (box.w+8)*(option == TEXT_MATCH_CASE ? 1 : option == TEXT_MATCH_REGEX ? 2 : 3);
@@ -7771,7 +7977,9 @@ size_t files_selected_page(unsigned offset,char *reply,size_t capacity) {
 size_t files_selection_request(const char *action,char *reply,size_t capacity) {
   if (!window_get(WIN_FILES)->open || !supports_selection_mode() || files->confirmation) return 0;
   bool legacy = !strcmp(action,"status") || !strcmp(action,"on") || !strcmp(action,"off");
-  if (!legacy && strcmp(action,"info")) {
+  if (!strncmp(action,"filter:",7)) {
+    if (files->view != BROWSER || !select_filter(action+7)) return 0;
+  } else if (!legacy && strcmp(action,"info")) {
     enum FileAction op;
     if (!strcmp(action,"same")) op = FILE_SELECT_EXTENSION;
     else if (!strcmp(action,"kind")) op = FILE_SELECT_CATEGORY;
@@ -7872,10 +8080,10 @@ static void finish_confirmation(bool accept) {
       for (int i = 0; i < tab_count; ++i)
         if (tabs[i]->confirmation == CONFIRM_TRASH) tabs[i]->confirmation = CONFIRM_NONE;
     }
-  } else if (accept && pending == CONFIRM_RENAME_UNDO && files->child <= 0) {
+  } else if (accept && pending == CONFIRM_RENAME_HISTORY && files->child <= 0) {
     char *directory = strdup(files->dir);
     if (!directory) notify(T_files_io);
-    else if (start(RENAME_UNDO,"rename-undo",directory,files->undo_rename_id)) {
+    else if (start(RENAME_HISTORY_APPLY,files->redo_rename ? "rename-redo" : "rename-undo",directory,files->rename_history_id)) {
       files->batch_source = directory;
       files->batch_report = false;
     } else free(directory);
@@ -8555,7 +8763,7 @@ bool files_can_transfer(enum FileAction action) {
     char path[PATH_MAX];
     return version_folder(path) != NULL;
   }
-  if (action == FILE_UNDO_RENAME) return files->view == BROWSER && files->child <= 0 && *files->dir;
+  if (action == FILE_UNDO_RENAME || action == FILE_REDO_RENAME) return files->view == BROWSER && files->child <= 0 && *files->dir;
   if (files->view == IMAGE)
     return action == FILE_COPY && files->child <= 0 && files->preview_path && *files->preview_path;
   if (files->view == HEX_PREVIEW)
@@ -8699,8 +8907,9 @@ void files_transfer(enum FileAction action) {
     if (directory) { if (action == FILE_SVN) svn_open(directory); else git_view_open(directory); }
     return;
   }
-  if (action == FILE_UNDO_RENAME) {
-    start(RENAME_UNDO_STATUS,"rename-undo-status",files->dir,NULL);
+  if (action == FILE_UNDO_RENAME || action == FILE_REDO_RENAME) {
+    files->redo_rename = action == FILE_REDO_RENAME;
+    start(RENAME_HISTORY_STATUS,files->redo_rename ? "rename-redo-status" : "rename-undo-status",files->dir,NULL);
     return;
   }
   if (files->view == IMAGE) {
@@ -9632,16 +9841,28 @@ static void tap_rename(int x,int y,int w,int h) {
     if (control_contains(rename_mode_rect(w,mode),x,y)) {
       desktop_commit_input();
       draft->mode = (enum RenameMode)mode;
-      draft->focus = 0;
+      draft->focus = mode == RENAME_DATE ? RENAME_DATE_SOURCE : 0;
       input_caret_reset();
       notify(0);
       return;
     }
-  if (draft->mode == RENAME_NUMBER) {
-    bool before = control_contains(rename_number_position(w,true),x,y);
-    if (before || control_contains(rename_number_position(w,false),x,y)) {
-      draft->number_before = before;
-      focus_rename_field(RENAME_NUMBER_FOCUS_POSITION);
+  if (draft->mode == RENAME_DATE) {
+    for (int group = RENAME_DATE_SOURCE; group <= RENAME_DATE_FORMAT; ++group) {
+      int count = group == RENAME_DATE_SOURCE ? 2 : DATE_FORMATS;
+      for (int i=0; i<count; ++i) if (control_contains(rename_date_option(w,group,i),x,y)) {
+        if (group == RENAME_DATE_SOURCE) draft->date_created = i != 0;
+        else draft->date_format = i;
+        focus_rename_field(group);
+        notify(0);
+        return;
+      }
+    }
+  }
+  if (draft->mode == RENAME_NUMBER || draft->mode == RENAME_DATE) {
+    bool before = control_contains(rename_position(w,true),x,y);
+    if (before || control_contains(rename_position(w,false),x,y)) {
+      *rename_before(draft) = before;
+      focus_rename_field(RENAME_FOCUS_POSITION);
       notify(0);
       return;
     }
@@ -9671,11 +9892,15 @@ static void toggle_mount_read_only(void) {
   desktop_invalidate();
 }
 
+static unsigned rename_history_title(void) {
+  return files->redo_rename ? T_files_redo_rename : T_files_undo_rename;
+}
+
 static struct ControlRect confirmation_choice(int w,int h,bool accept) {
   struct ControlRect box = confirmation_box(w,h);
   int action_width = files->confirmation == CONFIRM_UNMOUNT ? label_button_width(tr(T_files_unmount),132) :
                      files->confirmation == CONFIRM_MOUNT ? label_button_width(tr(T_files_mount),132) :
-                     files->confirmation == CONFIRM_RENAME_UNDO ? label_button_width(tr(T_files_undo_rename),140) : empty_trash_width();
+                     files->confirmation == CONFIRM_RENAME_HISTORY ? label_button_width(tr(rename_history_title()),140) : empty_trash_width();
   int width = accept ? action_width : 106;
   int right = box.x+box.w-16;
   return (struct ControlRect){right-width-(accept ? 0 : action_width+8),box.y+box.h-54,width,36};
@@ -9989,13 +10214,20 @@ void files_tap(int x, int y, int w, int h) {
   }
   if (files->child > 0) return;
   if (files->view != BROWSER && files->view != TRASH) {
-    if (files->view == SEARCH_FORM && control_contains(saved_searches_button(),x,y)) {
+    if (can_select_filter() && control_contains(select_filter_button(),x,y)) {
+      if (!desktop_commit_input() && !select_filter(files->input) && !files->notice) notify(T_files_search_criteria_invalid);
+    } else if (files->view == SEARCH_FORM && control_contains(saved_searches_button(),x,y)) {
       open_saved_searches();
     } else if (files->view == SEARCH_FORM && control_contains(tag_search_button(),x,y)) {
-      files->tag_focus = -1;
-      files->view = TAG_SEARCH;
-      desktop_discard_input();
-      notify(0);
+      if (files->search_mode==SEARCH_NAMES) {
+        files->tag_focus = -1;
+        files->view = TAG_SEARCH;
+        desktop_discard_input();
+        notify(0);
+      } else {
+        files->preset_page=files->preset_page==PRESET_TAG ? PRESET_DATE : PRESET_TAG;
+        desktop_invalidate();
+      }
     } else if (files->view == SEARCH_FORM && files->search_mode == SEARCH_TEXT &&
                control_contains(search_option_button(TEXT_MATCH_CASE),x,y)) {
       toggle_search_option(TEXT_MATCH_CASE);
@@ -10008,7 +10240,7 @@ void files_tap(int x, int y, int w, int h) {
     } else if (files->view == SEARCH_FORM && files->search_mode == SEARCH_TEXT &&
                control_contains(search_filter_field(w),x,y)) {
       focus_search_field(SEARCH_TEXT,true);
-    } else if (search_preset_tap(x,y,w) || search_mode_tap(x,y,w)) return;
+    } else if (trash_preset_tap(x,y,w) || search_preset_tap(x,y,w) || search_mode_tap(x,y,w)) return;
     else if (hit(x,y,18,114,112,36)) files_key(KEY_ESCAPE, true);
     else if (hit(x,y,138,114,112,36)) files_accept();
     else if (hit(x,y,18,64,w-36,38)) {
@@ -10360,11 +10592,18 @@ bool files_key_modified(unsigned key, bool down, bool extend) {
   if (files && (files->view == RENAME_FORM || files->view == RENAME_RESULTS)) {
     if (!down) return true;
     if (key == KEY_ESCAPE) { back_from_rename(); return true; }
-    if (files->view == RENAME_FORM && files->rename_draft->focus == RENAME_NUMBER_FOCUS_POSITION) {
+    if (files->view == RENAME_FORM && files->rename_draft->focus >= RENAME_FOCUS_POSITION) {
       struct RenameDraft *draft = files->rename_draft;
       if (key == KEY_ENTER || key == KEY_KP_ENTER) files_accept();
       else if (key == KEY_LEFT || key == KEY_RIGHT || key == KEY_SPACE) {
-        draft->number_before = key == KEY_SPACE ? !draft->number_before : key == KEY_LEFT;
+        if (draft->focus == RENAME_DATE_FORMAT)
+          draft->date_format = (draft->date_format+(key == KEY_LEFT ? DATE_FORMATS-1 : 1))%DATE_FORMATS;
+        else if (draft->focus == RENAME_DATE_SOURCE)
+          draft->date_created = key == KEY_SPACE ? !draft->date_created : key == KEY_RIGHT;
+        else {
+          bool *before = rename_before(draft);
+          *before = key == KEY_SPACE ? !*before : key == KEY_LEFT;
+        }
         notify(0);
       }
     }
@@ -12492,7 +12731,7 @@ static void draw_batch_rename(int w,int h) {
   char summary[160];
   row_label(18,9,w-66,28,tr(form ? T_files_batch_rename : T_files_batch_preview),INK,1,false);
   if (form) {
-    static const unsigned captions[] = {T_files_rename_prefix,T_files_rename_suffix,T_files_rename_replace,T_files_rename_number,T_files_rename_extension,T_files_strip_prefix,T_files_strip_suffix};
+    static const unsigned captions[] = {T_files_rename_prefix,T_files_rename_suffix,T_files_rename_replace,T_files_rename_number,T_files_rename_extension,T_files_strip_prefix,T_files_strip_suffix,T_files_rename_date};
     for (int mode = 0; mode < RENAME_MODES; ++mode) {
       struct ControlRect button = rename_mode_rect(w,mode);
       bool selected = mode == (int)draft->mode;
@@ -12502,7 +12741,8 @@ static void draw_batch_rename(int w,int h) {
     int fields = rename_field_count();
     for (int i = 0; i < fields; ++i) {
       struct ControlRect field = rename_field(w,i);
-      unsigned hint = draft->mode == RENAME_EXTENSION ? T_files_rename_ext_hint :
+      unsigned hint = draft->mode == RENAME_DATE ? T_files_rename_separator :
+                      draft->mode == RENAME_EXTENSION ? T_files_rename_ext_hint :
                       draft->mode == RENAME_REPLACE ? (i ? T_files_rename_with : T_files_rename_find) :
                       draft->mode == RENAME_NUMBER ? (i == RENAME_START ? T_files_rename_start_number :
                           i == RENAME_SEPARATOR ? T_files_rename_separator : T_files_rename_base) :
@@ -12513,13 +12753,31 @@ static void draw_batch_rename(int w,int h) {
       const char *placeholder = draft->mode == RENAME_NUMBER && i == 0 ? tr(T_files_rename_original) : "";
       input_draw_line(field.x+8,field.y+10,field.x+field.w-8,rename_editor(draft,i),placeholder,focus);
     }
-    if (draft->mode == RENAME_NUMBER) {
-      struct ControlRect first = rename_number_position(w,true), last = rename_number_position(w,false);
-      row_label(first.x,first.y-24,last.x+last.w-first.x,22,tr(T_files_rename_number_position),DIM,1,false);
-      control_row(first.x,first.y,first.w,first.h,draft->number_before);
-      control_row(last.x,last.y,last.w,last.h,!draft->number_before);
-      if (window_focus() == WIN_FILES && draft->focus == RENAME_NUMBER_FOCUS_POSITION)
-        control_focus_outline(draft->number_before ? first : last);
+    if (draft->mode == RENAME_DATE) {
+      const char *labels[] = {tr(T_files_info_modified),tr(T_files_info_created),"2026-01-08","20260108",tr(T_files_rename_datetime)};
+      for (int group = RENAME_DATE_SOURCE; group <= RENAME_DATE_FORMAT; ++group) {
+        bool source = group == RENAME_DATE_SOURCE;
+        int count = source ? 2 : DATE_FORMATS;
+        struct ControlRect first = rename_date_option(w,group,0), last = rename_date_option(w,group,count-1);
+        row_label(first.x,first.y-24,last.x+last.w-first.x,22,tr(source ? T_files_rename_date_source : T_files_rename_date_format),DIM,1,false);
+        for (int i=0; i<count; ++i) {
+          struct ControlRect r = rename_date_option(w,group,i);
+          bool active = i == (source ? (int)draft->date_created : draft->date_format);
+          if (active && draft->focus == group && window_focus() == WIN_FILES) control_focus_outline(r);
+          control_row(r.x,r.y,r.w,r.h,active);
+          control_fit_caption((struct ControlRect){r.x+3,r.y,r.w-6,r.h},labels[(source ? 0 : 2)+i],INK,linux_font_pixels(15),true);
+        }
+      }
+      control_fit_caption((struct ControlRect){18,rename_field(w,0).y+42,w-36,26},tr(T_files_rename_date_hint),DIM,linux_font_pixels(14),false);
+    }
+    if (draft->mode == RENAME_NUMBER || draft->mode == RENAME_DATE) {
+      bool before = *rename_before(draft);
+      struct ControlRect first = rename_position(w,true), last = rename_position(w,false);
+      row_label(first.x,first.y-24,last.x+last.w-first.x,22,tr(draft->mode == RENAME_DATE ? T_files_rename_date_position : T_files_rename_number_position),DIM,1,false);
+      if (window_focus() == WIN_FILES && draft->focus == RENAME_FOCUS_POSITION)
+        control_focus_outline(before ? first : last);
+      control_row(first.x,first.y,first.w,first.h,before);
+      control_row(last.x,last.y,last.w,last.h,!before);
       row_label(first.x+5,first.y,first.w-10,first.h,tr(T_files_rename_number_before),INK,1,true);
       row_label(last.x+5,last.y,last.w-10,last.h,tr(T_files_rename_number_after),INK,1,true);
     }
@@ -12537,11 +12795,11 @@ static void draw_batch_rename(int w,int h) {
       struct ControlRect row = list_view_row(list,i);
       const struct RenameRow *entry = &draft->rows[draft->top+i];
       unsigned state = entry->state == 's' ? T_files_rename_same : entry->state == 'c' ? T_files_rename_conflict :
-                       entry->state == 'i' ? T_files_rename_invalid_name : entry->state == 'm' ? T_io_gone : T_files_rename;
+                       entry->state == 'd' ? T_files_rename_no_date : entry->state == 'i' ? T_files_rename_invalid_name : entry->state == 'm' ? T_io_gone : T_files_rename;
       list_view_row_draw(row,false,(draft->top+i)%2 != 0);
       row_label(row.x+8,row.y,width-16,row.h,entry->old,INK,1,false);
       row_label(row.x+width+8,row.y,width-16,row.h,*entry->new ? entry->new : "—",INK,1,false);
-      row_label(row.x+2*width,row.y,status-4,row.h,tr(state),entry->state == 'c' ? DANGER_INK : DIM,1,true);
+      row_label(row.x+2*width,row.y,status-4,row.h,tr(state),entry->state == 'c' || entry->state == 'd' ? DANGER_INK : DIM,1,true);
     }
     scroll_bar_draw(file_bar(w,h),&files->main_scroll);
     snprintf(summary,sizeof summary,tr(T_files_rename_summary),(unsigned)draft->changes,(unsigned)draft->blocked);
@@ -12770,6 +13028,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     bool switch_presets=presets && search_preset_count(w)<search_preset_total();
     bool dates=presets && files->preset_page==PRESET_DATE;
     bool sizes=presets && files->preset_page==PRESET_SIZE;
+    bool tags=presets && files->preset_page==PRESET_TAG;
     struct ControlRect field=search_access_switch(w);
     if (sizes) {
       unsigned label=files->allocated_sizes ? T_files_info_allocated : T_files_info_size;
@@ -12777,15 +13036,20 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       row_label(field.x,field.y,field.w,field.h,tr(label),files->allocated_sizes ? PAPER : INK,1,true);
       control_hint(field,files->allocated_sizes ? T_files_info_size : T_files_info_allocated);
     }
-    row_label(18,16,(dates || sizes) ? field.x-26 : presets ? search_type_switch(w).x-26 : w-36,34,title,INK,1,false);
-    if (dates) control_action(field.x,field.y,field.w,IC_TIME,
-        tr(files->access_dates ? T_files_info_accessed : T_files_info_modified),files->access_dates);
+    if (tags) control_action(field.x,field.y,field.w,IC_TAG,
+        tr(files->exclude_tags ? T_files_tag_exclude : T_files_tag_include),files->exclude_tags);
+    row_label(18,16,(dates || sizes || tags) ? field.x-26 : presets ? search_type_switch(w).x-26 : w-36,34,title,INK,1,false);
+    if (dates) {
+      control_action(field.x,field.y,field.w,IC_TIME,
+          tr(date_fields[files->date_field].title),files->date_field!=DATE_MODIFIED);
+      control_hint(field,date_fields[(files->date_field+1)%DATE_FIELD_COUNT].title);
+    }
     if (presets) control_icon_action(search_type_switch(w),files->preset_page==PRESET_TYPE ? IC_CALENDAR : IC_FILE,
         files->preset_page==PRESET_TYPE ? T_files_date_filters : T_files_type_filters,files->preset_page==PRESET_TYPE);
     if (presets) control_icon_action(search_size_switch(w),files->preset_page==PRESET_SIZE ? IC_CALENDAR : IC_DISK,
         files->preset_page==PRESET_SIZE ? T_files_date_filters : T_files_size_filters,files->preset_page==PRESET_SIZE);
     if (switch_presets) control_icon_action(search_date_switch(w),dates ? IC_CALENDAR : IC_FORWARD,
-        !dates ? T_files_more_types :
+        tags ? T_files_more_tags : !dates ? T_files_more_types :
         next_preset_start(w)==0 ? T_files_recent_ranges : next_preset_start(w)==4 ? T_files_calendar_ranges : T_files_long_ranges,
         search_preset_start(w)!=0);
     bool input_focused = window_focus()==WIN_FILES && !busy && (!search || !files->search_filter_focused);
@@ -12796,6 +13060,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     if (!busy) {
       control_action(138,114,112,search || trash_search ? IC_SEARCH : IC_CHECK,
                      tr(search || trash_search || prefix ? T_files_search : save_search ? T_monitor_save : location ? T_open : T_files_confirm),true);
+      if (trash_search) draw_trash_presets(w);
       if (search) {
         for (enum FileSearchMode mode = SEARCH_NAMES; mode < SEARCH_MODES; ++mode) {
           struct ControlRect box = search_mode_button(w,mode);
@@ -12811,14 +13076,18 @@ static void files_draw_body(int w, int h, bool folder_menu) {
             const char *token=search_preset_token(query,&length,i);
             bool active=search_preset_active(token,length,i);
             control_face(box.x,box.y,box.w,box.h,active);
-            row_label(box.x,box.y,box.w,box.h,search_preset_label(box.w,i),active ? PAPER : INK,1,true);
-            if (files->preset_page==PRESET_DATE) control_hint(box,search_dates[i].title);
+            const char *label=search_preset_label(box.w,i);
+            int inset=tags && i<TAG_COUNT && text_width(label)+24<=box.w ? 14 : 0;
+            if (inset) rounded(box.x+7,box.y+14,8,8,4,tag_colors[i].color);
+            row_label(box.x+inset,box.y,box.w-inset,box.h,label,active ? PAPER : INK,1,true);
+            if (tags) control_hint(box,search_tag_title(i));
+            else if (files->preset_page==PRESET_DATE) control_hint(box,search_dates[i].title);
             else if (files->preset_page==PRESET_TYPE) control_hint(box,search_types[i].title);
             else if (!i && !files->allocated_sizes) control_hint(box,T_files_empty_filter);
           }
         }
         control_icon_action(saved_searches_button(),IC_BOOKMARK,T_files_saved_searches,false);
-        control_icon_action(tag_search_button(),IC_TAG,T_files_tag_search,false);
+        control_icon_action(tag_search_button(),IC_TAG,presets ? T_files_tag_filters : T_files_tag_search,tags);
         if (files->search_mode == SEARCH_TEXT) {
           const unsigned options[] = {TEXT_MATCH_CASE,TEXT_MATCH_REGEX,TEXT_MATCH_WORD};
           const char *const labels[] = {"Aa",".*","|ab|"};
@@ -12838,14 +13107,20 @@ static void files_draw_body(int w, int h, bool folder_menu) {
                           tr(T_files_search_content_filter),focused);
           control_hint(field,T_files_search_content_filter_hint);
         } else if (files->search_mode == SEARCH_CRITERIA) {
+          if (can_select_filter()) {
+            struct ControlRect box = select_filter_button();
+            control_card(box.x,box.y,box.w,box.h);
+            row_label(box.x,box.y,box.w,box.h,tr(T_files_select_matches),INK,1,true);
+            control_hint(box,T_files_select_criteria);
+          }
           struct ControlRect tag = tag_search_button();
           int x = tag.x+tag.w+12;
           int width = w-x-38;
           control_card(x,tag.y,w-x-18,72);
           row_label(x+10,tag.y+2,width,17,tr(T_files_search_criteria_hint),DIM,1,false);
           row_label(x+10,tag.y+19,width,17,search_criteria_examples,DIM,1,false);
-          row_label(x+10,tag.y+36,width,17,tr(T_files_search_depth_hint),DIM,1,false);
-          row_label(x+10,tag.y+53,width,17,search_metadata_examples,DIM,1,false);
+          row_label(x+10,tag.y+36,width,17,tr(tags ? T_files_tag_status_hint : T_files_search_depth_hint),DIM,1,false);
+          row_label(x+10,tag.y+53,width,17,tags ? "tag:red tag:blue -tag:gray ext:pdf" : search_metadata_examples,DIM,1,false);
         }
       }
     }
@@ -13062,7 +13337,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     label(listing?content_left(w)+2:18,h-(listing?FILE_LIST_FOOT-6:64),tr(files->notice),INK,1,w-18);
   } else if (files->batch_report) {
     char report[192];
-    unsigned caption = files->undo_rename_report ? T_files_undo_rename_result :
+    unsigned caption = files->rename_result_label ? files->rename_result_label :
                        files->batch_error == T_files_transfer_cancelled ? T_files_batch_stopped : T_files_batch_result;
     snprintf(report,sizeof report,tr(caption),(unsigned)files->batch_done,(unsigned)files->batch_failed);
     int x = content_left(w)+2, y = h-FILE_LIST_FOOT+6;
@@ -13107,10 +13382,10 @@ static void files_draw_body(int w, int h, bool folder_menu) {
     control_hint_block((struct ControlRect){0,0,w,h});
     bool unmount = files->confirmation == CONFIRM_UNMOUNT;
     bool mount = files->confirmation == CONFIRM_MOUNT;
-    bool undo_rename = files->confirmation == CONFIRM_RENAME_UNDO;
+    bool rename_history = files->confirmation == CONFIRM_RENAME_HISTORY;
     bool sharing=files->confirmation==CONFIRM_DROP_FILES || files->confirmation==CONFIRM_DROP_CLIP;
     const char *title = sharing ? "AirDrop" : tr(mount ? T_files_mount : unmount ? T_files_unmount :
-                          undo_rename ? T_files_undo_rename : T_files_empty_trash);
+                          rename_history ? rename_history_title() : T_files_empty_trash);
     struct ControlRect box = confirmation_box(w,h);
     struct ControlRect cancel = confirmation_choice(w,h,false), accept = confirmation_choice(w,h,true);
     control_card(box.x,box.y,box.w,box.h);
@@ -13128,9 +13403,9 @@ static void files_draw_body(int w, int h, bool folder_menu) {
       const struct Volume *volume = mount ? find_volume(volumes.items,volumes.count,0,files->selected_path) : NULL;
       row_label(box.x+16,box.y+52,box.w-32,26,volume ? volume->label : files->selected_path,INK,1,false);
       row_label(box.x+16,box.y+78,box.w-32,26,tr(mount ? T_files_mount_prompt : T_files_unmount_prompt),DIM,1,false);
-    } else if (undo_rename) {
+    } else if (rename_history) {
       char detail[180];
-      snprintf(detail,sizeof detail,tr(T_files_undo_rename_prompt),files->undo_rename_count);
+      snprintf(detail,sizeof detail,tr(files->redo_rename ? T_files_redo_rename_prompt : T_files_undo_rename_prompt),files->rename_history_count);
       row_label(box.x+16,box.y+52,box.w-32,26,files->path_label,INK,1,false);
       row_label(box.x+16,box.y+78,box.w-32,26,detail,DIM,1,false);
     } else {
@@ -13140,7 +13415,7 @@ static void files_draw_body(int w, int h, bool folder_menu) {
                                   files->mount_read_only,files->confirm_focus == CONFIRM_READ_ONLY);
     control_action(cancel.x,cancel.y,cancel.w,IC_CLOSE,tr(T_cancel_action),files->confirm_focus == CONFIRM_CANCEL_BUTTON);
     control_action(accept.x,accept.y,accept.w,mount ? IC_ADD : unmount ? IC_EJECT :
-                   sharing ? IC_SEND : undo_rename ? IC_RESTORE : IC_DELETE,sharing?tr(T_send):title,files->confirm_focus == CONFIRM_ACCEPT_BUTTON);
+                   sharing ? IC_SEND : rename_history ? (files->redo_rename ? IC_RELOAD : IC_RESTORE) : IC_DELETE,sharing?tr(T_send):title,files->confirm_focus == CONFIRM_ACCEPT_BUTTON);
   }
 }
 

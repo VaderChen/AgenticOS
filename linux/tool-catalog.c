@@ -147,6 +147,36 @@ static void update_query(uint64_t now) {
   catalog.due = now+DEBOUNCE_MS;
   desktop_invalidate();
 }
+// 只比對選取列，不遍歷或再次載入整份目錄。保留複合查詢及尚未送出的編輯。
+static bool id_prefix(const char *query,const char *id) {
+  while (*query) {
+    if (!*id) return false;
+    unsigned c = next_unicode(&query);
+    if (c >= 0xff01 && c <= 0xff5e) c -= 0xfee0;
+    if (c >= 'A' && c <= 'Z') c += 'a'-'A';
+    if (c != (unsigned char)*id++) return false;
+  }
+  return *id != 0;
+}
+static bool can_complete(struct ListView layout) {
+  if (!catalog.editing || !*catalog.draft || catalog.detail || catalog.failed ||
+      (catalog.pending && !catalog.appending) || catalog.selected >= catalog.count ||
+      catalog.selected < catalog.top || catalog.selected-catalog.top >= (size_t)layout.rows ||
+      strcmp(catalog.draft,catalog.query) || desktop_input_composing()) return false;
+  const char *id = catalog.rows[catalog.selected];
+  return id_prefix(catalog.draft,id) || id_prefix(catalog.draft,strchr(id,'.')+1);
+}
+static struct ControlRect completion_box(struct ControlRect row) {
+  return (struct ControlRect){row.x+row.w-78,row.y+5,row.w>=172 ? 44 : 0,24};
+}
+static void complete_selection(void) {
+  _Static_assert(ID_BYTES <= DESKTOP_EDIT_BYTES,"tool id capacity");
+  strcpy(catalog.draft,catalog.rows[catalog.selected]);
+  input_caret_reset();
+  uint64_t now = hal.millis();
+  update_query(now);
+  send_query(now,false);
+}
 void tool_catalog_end_search(void) {
   if (!catalog.editing) return;
   desktop_commit_input();
@@ -354,7 +384,16 @@ void tool_catalog_draw(int w,int h) {
         inset = width+12;
         row_label(row.x+8,row.y,width+4,row.h,label,ACCENT,1,false);
       }
-      row_label(row.x+8+inset,row.y,row.w-40-inset,row.h,catalog.rows[index],INK,1,false);
+      int available = row.w-40-inset;
+      if (index == catalog.selected && can_complete(layout)) {
+        struct ControlRect tab = completion_box(row);
+        if (tab.w) {
+          control_face(tab.x,tab.y,tab.w,tab.h,false);
+          row_label_pixels(tab.x,tab.y,tab.w,tab.h,"Tab",ACCENT,14,true);
+          available -= tab.w+8;
+        }
+      }
+      row_label(row.x+8+inset,row.y,available,row.h,catalog.rows[index],INK,1,false);
       linux_icon(IC_FORWARD,row.x+row.w-26,row.y+8,18,ACCENT,0);
     }
     scroll_bar_draw(bar,&catalog.list_scroll);
@@ -402,8 +441,13 @@ void tool_catalog_tap(int x,int y,int w,int h) {
       desktop_invalidate();
       return;
     }
-    int row = list_view_hit(list(w,h),x,y);
-    if (row >= 0) open_detail(catalog.top+(size_t)row);
+    struct ListView layout = list(w,h);
+    int row = list_view_hit(layout,x,y);
+    if (row < 0) return;
+    size_t index = catalog.top+(size_t)row;
+    if (index == catalog.selected && can_complete(layout) &&
+        control_contains(completion_box(list_view_row(layout,row)),x,y)) complete_selection();
+    else open_detail(index);
   }
 }
 void tool_catalog_scroll(int lines,int w,int h) {
@@ -422,7 +466,13 @@ bool tool_catalog_key(unsigned key,bool down,int w,int h) {
     send_query(now,false);
     return true;
   }
-  if (catalog.editing) {
+  bool navigate = (key == KEY_UP || key == KEY_DOWN) && catalog.count &&
+                  !strcmp(catalog.query,catalog.draft) && !desktop_input_composing();
+  if (catalog.editing && !navigate) {
+    if (key == KEY_TAB && can_complete(list(w,h))) {
+      complete_selection();
+      return true;
+    }
     if (key == KEY_ENTER || key == KEY_KP_ENTER || key == KEY_TAB) tool_catalog_end_search();
     else if (key == KEY_ESCAPE) {
       desktop_discard_input();

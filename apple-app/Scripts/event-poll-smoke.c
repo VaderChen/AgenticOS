@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <sys/epoll.h>
@@ -18,7 +19,46 @@
 static volatile sig_atomic_t received;
 static void record_signal(int n) { received = n; }
 
+/* 子程序等到確認才繼續，避免關閉描述符或退出掩蓋漏掉的喚醒。 */
+static int mixed_wait(void) {
+    int packet[2], ack[2], idle[2];
+    int e = epoll_create1(0), counter = eventfd(0, EFD_NONBLOCK);
+    CHECK(e >= 0 && counter >= 0 && !pipe(ack) && !pipe(idle));
+    CHECK(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, packet));
+    struct epoll_event ev = {.events = EPOLLIN, .data.u64 = 1};
+    CHECK(!epoll_ctl(e, EPOLL_CTL_ADD, idle[0], &ev));
+    ev.data.u64 = 2;
+    CHECK(!epoll_ctl(e, EPOLL_CTL_ADD, counter, &ev));
+    pid_t child = fork();
+    CHECK(child >= 0);
+    char byte;
+    if (!child) {
+        usleep(10000);
+        CHECK(!eventfd_write(counter, 3));
+        CHECK(read(ack[0], &byte, 1) == 1 && byte == 'a');
+        usleep(10000);
+        CHECK(send(packet[1], "x", 1, 0) == 1);
+        CHECK(read(ack[0], &byte, 1) == 1 && byte == 'b');
+        _exit(0);
+    }
+    eventfd_t value;
+    CHECK(epoll_wait(e, &ev, 1, 1000) == 1 && ev.data.u64 == 2);
+    CHECK(!eventfd_read(counter, &value) && value == 3);
+    CHECK(write(ack[1], "a", 1) == 1);
+    struct pollfd watch[] = {{idle[0], POLLIN, 0}, {packet[0], POLLIN, 0}};
+    CHECK(poll(watch, 2, 1000) == 1 && !watch[0].revents && watch[1].revents == POLLIN);
+    CHECK(recv(packet[0], &byte, 1, 0) == 1 && byte == 'x');
+    CHECK(write(ack[1], "b", 1) == 1);
+    int status;
+    CHECK(waitpid(child, &status, 0) == child && !status);
+    CHECK(!close(counter) && !close(e) && !close(packet[0]) && !close(packet[1]));
+    CHECK(!close(ack[0]) && !close(ack[1]) && !close(idle[0]) && !close(idle[1]));
+    return 0;
+}
+
 int main(void) {
+    int result = mixed_wait();
+    if (result) return result;
     int e = epoll_create1(EPOLL_CLOEXEC), counter = eventfd(0, EFD_NONBLOCK);
     CHECK(e >= 0 && counter >= 0 && fcntl(e, F_GETFD) == FD_CLOEXEC);
     struct epoll_event ev = {.events = EPOLLIN | EPOLLONESHOT, .data.u64 = 0xaabbccdd12345678ULL};

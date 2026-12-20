@@ -18,6 +18,7 @@ pid_t desktop_list_volumes(int *output, bool external);
 pid_t desktop_mount_volume(const char *path, const char *token, bool read_only, int *output);
 
 void monitor_open(void);
+void monitor_open_processes(void);
 void monitor_open_battery(void);
 void monitor_open_local_accounts(void);
 bool monitor_open_process_gpu(unsigned pid,uint64_t start);

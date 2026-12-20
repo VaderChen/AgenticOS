@@ -291,6 +291,18 @@ static void raster(Pen p, enum Icon id, int val) {
       PATH(3, 3, 21, 21);
     }
     break;
+  case IC_BATTERY_CHARGING:
+    PATH(7,6, 3,6, 1,8, 1,16, 3,18, 6,18);
+    PATH(15,6, 18,6, 20,8, 20,16, 18,18, 14,18);
+    PATH(23,10, 23,14);
+    PATH(12,3, 7,13, 14,11, 9,21);
+    break;
+  case IC_PLUGGED:
+    PATH(8,3, 8,9, 16,9, 16,3);
+    PATH(4,9, 20,9);
+    PATH(6,9, 6,14, 9,17, 15,17, 18,14, 18,9);
+    PATH(12,17, 12,22);
+    break;
   case IC_BATTERY:
     box(p, 1, 7, 19, 10);
     PATH(23, 10, 23, 14);

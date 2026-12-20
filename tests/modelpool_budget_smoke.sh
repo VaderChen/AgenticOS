@@ -12,7 +12,40 @@ adduser -D agenticos
 adduser -D engine
 mkdir -p /run/agenticos-local-ai /var/lib/agenticos-local-ai /opt/agenticos/local-ai/image/current
 chown engine /run/agenticos-local-ai
+printf '%064d' 0 | tr 0 a >/var/lib/agenticos-local-ai/api-key
+chmod 600 /var/lib/agenticos-local-ai/api-key
+echo qwen4-35b-a3b >/var/lib/agenticos-local-ai/model-id
+/chat-probe --standalone /fixture/strata_http.py --engine strata --idle-unload 125 &
+front=$!
+ticks=$(awk '{print $22}' "/proc/$front/stat")
+printf 'v1\t%s\t%s\tcuda\tCUDA0\tqwen4-35b-a3b\n' "$front" "$ticks" >/run/agenticos-local-ai/runtime
+for i in $(seq 1 100); do
+  /check/agenticos --local-ai-pool status | grep -qF '"available":true' && break
+  sleep .05
+done
+/check/agenticos --local-tool local_ai_pool_status '{}' | grep -F '"idle_unload_seconds":125' | grep -F '"release_targets":["all"]'
+su -s /bin/sh agenticos -c '/check/agenticos --local-ai-pool status' | grep -F '"available":false'
+test "$(/check/agenticos --local-ai-status --budget-ui --image | wc -l)" -eq 2
+AGENTICOS_BUDGET_RESOURCES=1 /check/agenticos --local-ai-status --budget-ui --image | grep -Fx "R strata CUDA0 125 idle 0"
+su -s /bin/sh agenticos -c 'AGENTICOS_BUDGET_RESOURCES=1 /check/agenticos --local-ai-status --budget-ui' | grep -Fx "R - CUDA0 125 - 0"
+if /check/agenticos --local-ai-pool text 2>/dev/null; then exit 1; fi
+printf busy >/tmp/standalone-mode
+AGENTICOS_BUDGET_RESOURCES=1 /check/agenticos --local-ai-status --budget-ui | grep -Fx "R strata CUDA0 125 busy 0"
+/check/agenticos --local-ai-pool all | grep -F '"busy":true' | grep -F '"released":[]'
+test ! -e /tmp/standalone-attempt
+printf race >/tmp/standalone-mode
+/check/agenticos --local-ai-pool all | grep -F '"busy":true' | grep -F '"released":[]'
+test "$(cat /tmp/standalone-attempt)" = race
+printf idle >/tmp/standalone-mode
+/check/agenticos --local-tool local_ai_pool_release '{"target":"all"}' | grep -F '"released":["text"]'
+test "$(cat /tmp/standalone-attempt)" = idle
+kill "$front"
+wait "$front" || :
+/check/agenticos --local-ai-pool status | grep -F '"available":false' | grep -F '"release_targets":[]'
+rm /run/agenticos-local-ai/runtime /var/lib/agenticos-local-ai/model-id
+echo '獨立推論服務的權限、忙碌判定、佇列競爭與閒置卸載通過'
 echo fixture >/var/lib/agenticos-local-ai/api-key
+chmod 644 /var/lib/agenticos-local-ai/api-key
 cd /opt/agenticos
 truncate -s 1048576 sample
 cat >local-ai/image/current/images.json <<'JSON'
@@ -61,7 +94,7 @@ echo '{"cache_ram_mib":128,"threads":1,"host_offload_blocked":true}' >/tmp/budge
 pool(){
   su -s /bin/sh agenticos -c "/check/agenticos --local-ai-pool $1"
 }
-pool status | grep -F '"free_mib":512' | grep -F '"total_mib":2048' | grep -F '"text":null'
+pool status | grep -F '"available":true' | grep -F '"busy":false' | grep -F '"free_mib":512' | grep -F '"total_mib":2048' | grep -F '"text":null' | grep -F '"release_targets":["text","image","all"]'
 tight=$(chat)
 echo "$tight" | grep -qF -- '--ubatch-size 2048 --cache-ram 128 --threads 1 --threads-batch 1'
 echo '{"cache_ram_mib":1536,"threads":null,"host_offload_blocked":false}' >/tmp/budget
@@ -74,6 +107,7 @@ test "$(echo "$report" | wc -l)" -eq 3
 echo "$report" | sed -n '2p' | grep -E '^I (available [1-9][0-9]*|(reserve|pressure|unknown) 0)$'
 echo "$report" | sed -n '3p' | grep -Fx "P 512 test"
 AGENTICOS_BUDGET_CAPACITY=1 /check/agenticos --local-ai-status --budget-ui --image | grep -Fx "P 512/2048 test"
+AGENTICOS_BUDGET_RESOURCES=1 /check/agenticos --local-ai-status --budget-ui | grep -Fx "R modelpool CUDA0 - idle 0"
 pool image | grep -F '"released":[]' | grep -F '"text":"test"'
 test "$(chat)" = "$tight"
 su -s /bin/sh agenticos -c '/check/agenticos --local-tool local_ai_pool_status "{}"' | grep -F '"text":"test"'

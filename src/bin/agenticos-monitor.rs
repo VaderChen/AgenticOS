@@ -1538,6 +1538,10 @@ fn main_result() -> Result<()> {
         return Ok(());
     }
     #[cfg(target_os = "linux")]
+    if op == "process-tree-memory" {
+        return process_tree::memory::print(&args[1..]);
+    }
+    #[cfg(target_os = "linux")]
     if op == "process-tree" {
         return process_tree::print(&args[1..]);
     }
@@ -1977,22 +1981,26 @@ fn main_result() -> Result<()> {
         if args.get(1).is_some_and(|s| s == "--state") {
             return activity::states::print(&args[2..]);
         }
+        use thread_rank::{Metric, TimeOrder};
         let options = &args[1..];
-        let major = options.iter().any(|s| s == "--major-faults");
-        let minor = options.iter().any(|s| s == "--minor-faults");
-        let virtual_memory = options.iter().any(|s| s == "--virtual");
-        let threads = options.iter().any(|s| s == "--threads");
-        let cpu = options.iter().any(|s| s == "--cpu");
         let json = options.iter().any(|s| s == "--json");
-        ensure!(
-            options.len() == usize::from(cpu || threads || virtual_memory || major || minor) + usize::from(json),
-            "用法：agenticos-monitor processes [--cpu | --threads | --virtual | --major-faults | --minor-faults | --state GROUP [CURSOR] [--uid UID] [--search QUERY]] [--json]"
-        );
-        if major { return thread_rank::print(thread_rank::Metric::MajorFaults, json); }
-        if minor { return thread_rank::print(thread_rank::Metric::MinorFaults, json); }
-        if threads { return thread_rank::print(thread_rank::Metric::Threads, json); }
-        if virtual_memory { return thread_rank::print(thread_rank::Metric::Virtual, json); }
-        if cpu {
+        let mut flags = options.iter().filter(|s| s.as_str() != "--json");
+        let option = flags.next().map(String::as_str);
+        const USAGE: &str = "用法  agenticos-monitor processes [--cpu | --cpu-time | --oldest | --newest | --memory-change | --threads | --virtual | --major-faults | --minor-faults | --state GROUP [CURSOR] [--uid UID] [--search QUERY]] [--json]";
+        ensure!(options.len() == usize::from(option.is_some()) + usize::from(json), USAGE);
+        match option {
+            Some("--memory-change") => return activity::memory_changes::print(json),
+            Some("--major-faults") => return thread_rank::print(Metric::MajorFaults, json),
+            Some("--minor-faults") => return thread_rank::print(Metric::MinorFaults, json),
+            Some("--threads") => return thread_rank::print(Metric::Threads, json),
+            Some("--virtual") => return thread_rank::print(Metric::Virtual, json),
+            Some("--cpu-time") => return thread_rank::print_times(TimeOrder::Cpu, json),
+            Some("--oldest") => return thread_rank::print_times(TimeOrder::Oldest, json),
+            Some("--newest") => return thread_rank::print_times(TimeOrder::Newest, json),
+            Some("--cpu") | None => (),
+            _ => anyhow::bail!(USAGE),
+        }
+        if option == Some("--cpu") {
             let top = cpu_leaders(Path::new("/proc"), || {
                 std::thread::sleep(Duration::from_secs(1))
             })
@@ -2150,14 +2158,14 @@ fn main_result() -> Result<()> {
             );
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--files] [--empty-dirs] [--empty-files] [--types] [--ages] [--json] [--progress]\nagenticos-monitor disk-duplicates PATH [--json] [--progress]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--files] [--empty-dirs] [--empty-files] [--types] [--ages] [--json] [--progress]\nagenticos-monitor disk-duplicates PATH [--size RANGE] [--json] [--progress]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor cpu-cgroup [--json]\nagenticos-monitor io-cgroup [PID|self] [CURSOR] [--json]\nagenticos-monitor memory-cgroup [PID|self] [--json]\nagenticos-monitor cgroup-pressure [PID|self] [--sample] [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--sort read|write|total|read_calls|write_calls|calls|logical_read|logical_write|logical_total] [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor process-sockets PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR|cpu|live] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor cgroups PID [--limits] [--json]\nagenticos-monitor scheduling PID或TID [START_TICKS] [--json]\nagenticos-monitor process-memory PID [START_TICKS] [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
+                "agenticos-monitor file-handles [--json]\nagenticos-monitor mount-policy PATH [--json]\nagenticos-monitor filesystem-capacity PATH [--json]\nagenticos-monitor disk-latency DEVICE [--json]\nagenticos-monitor kvm [--json]\nagenticos-monitor cpu-cgroup [--json]\nagenticos-monitor io-cgroup [PID|self] [CURSOR] [--json]\nagenticos-monitor memory-cgroup [PID|self] [--json]\nagenticos-monitor cgroup-pressure [PID|self] [--sample] [--json]\nagenticos-monitor memory-reclaim [--json]\nagenticos-monitor top-io [--sort read|write|total|read_calls|write_calls|calls|logical_read|logical_write|logical_total] [--json]\nagenticos-monitor open-files PID [CURSOR] [--json]\nagenticos-monitor deleted-files PID [CURSOR] [--json]\nagenticos-monitor process-sockets PID [CURSOR] [--json]\nagenticos-monitor threads PID [CURSOR|cpu|live] [--json]\nagenticos-monitor namespaces PID [--json]\nagenticos-monitor cgroups PID [--limits] [--json]\nagenticos-monitor scheduling PID或TID [START_TICKS] [--json]\nagenticos-monitor process-memory PID [START_TICKS] [--json]\nagenticos-monitor process-tree-memory PID [START_TICKS] [--json]\nagenticos-monitor process-tree PID ancestors|descendants [CURSOR] [--json]"
             );
             println!(
-                "agenticos-monitor net-rates [--json]\nagenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure [--json]\nagenticos-monitor power [--health] [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu | --threads | --virtual | --major-faults | --minor-faults | --state GROUP [CURSOR] [--uid UID] [--search QUERY]] [--json]\nagenticos-monitor hardware [--filter 文字] [--json]\nagenticos-monitor hardware --markdown|--save-report [語言]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network|--pressure --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
+                "agenticos-monitor net-rates [--json]\nagenticos-monitor net-counters [--json]\nagenticos-monitor sensors [--json]\nagenticos-monitor pressure [--json]\nagenticos-monitor power [--health] [--json]\nagenticos-monitor process PID [--json]\nagenticos-monitor processes [--cpu | --cpu-time | --oldest | --newest | --memory-change | --threads | --virtual | --major-faults | --minor-faults | --state GROUP [CURSOR] [--uid UID] [--search QUERY]] [--json]\nagenticos-monitor hardware [--filter 文字] [--json]\nagenticos-monitor hardware --markdown|--save-report [語言]\nagenticos-monitor read|watch [local|NAME] [--json|--ui-events]\nagenticos-monitor read|watch local --processes|--disks|--network|--pressure --ui-events\nagenticos-monitor inventory NAME [--json|--ui-events]\nagenticos-monitor watch NAME --inventory [--json|--ui-events]\nagenticos-monitor list\nagenticos-monitor add redfish NAME HTTPS_ORIGIN USER [--ca PEM]\nagenticos-monitor add ipmi NAME HOST[:PORT] USER [--cipher 17|3]\nagenticos-monitor remove NAME"
             );
             println!("{}", bmc::USAGE);
             #[cfg(target_os = "linux")]

@@ -3,11 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
+	"math/rand"
 	"os"
 	"os/exec"
 	"testing"
 	"time"
+	"yourdesk/internal/clipboard"
 	"yourdesk/internal/p2p"
 	"yourdesk/internal/rawkey"
 	"yourdesk/internal/security"
@@ -84,12 +91,17 @@ func TestInputWebRTC(t *testing.T) {
 	if _, err = io.WriteString(in, fixture+"\x00"); err != nil {
 		t.Fatal(err)
 	}
+	// 初始畫面後沒有損傷通知。僅在主機要求完整擷取時才回傳新的內容。
+	snapshots := make(chan []byte, 8)
 	received := make(chan string, 1)
 	returned := make(chan string, 1)
 	packets := make(chan [8]byte, 32)
+	blocked, resume := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(packets)
+		var collected []byte
 		sent := false
+		initial := true
 		frame := make([]byte, 8+64*64*3)
 		frame[0], frame[2], frame[4] = 'F', 64, 64
 		for {
@@ -99,20 +111,45 @@ func TestInputWebRTC(t *testing.T) {
 			}
 			switch msg[0] {
 			case 'C':
-				data, err := readClipboard(out, uint32(frameWord(msg[:], 2)))
+				size := binary.LittleEndian.Uint32(msg[2:])
+				if size > 9<<20 {
+					return
+				}
+				part := uint32(binary.LittleEndian.Uint16(msg[6:]))
+				if msg[1] == 1 && len(collected) == 0 {
+					close(blocked)
+					select {
+					case <-resume:
+					case <-ctx.Done():
+						return
+					}
+				}
+				if part == 0 {
+					part = size
+				}
+				if part > size || uint32(len(collected))+part > size {
+					return
+				}
+				data := make([]byte, part)
+				_, err := io.ReadFull(out, data)
 				if err != nil {
 					return
 				}
-				received <- string(data)
+				collected = append(collected, data...)
+				if uint32(len(collected)) == size {
+					received <- string(collected)
+					collected = nil
+				}
 			case 'F':
 				if msg[6] == 2 {
-					frame[7] = 128
+					frame[6], frame[7] = 1, 128
 				} else {
-					frame[7] = 0
+					frame[6], frame[7] = 0, 0
 				}
 				if msg[6] == 1 && !sent {
 					data := []byte("回傳🍎")
 					sent = true
+					frame[0] = 'N'
 					frame[6] = byte(len(data))
 					if _, err := in.Write(frame[:8]); err != nil {
 						return
@@ -120,12 +157,21 @@ func TestInputWebRTC(t *testing.T) {
 					if _, err := in.Write(data); err != nil {
 						return
 					}
-					if _, err := in.Write(frame[8:]); err != nil {
-						return
-					}
 					frame[6] = 0
 					frame[7] = 0
 					continue
+				}
+				if !initial && msg[2] == 0 {
+					frame[0] = 'N'
+					if _, err := in.Write(frame[:8]); err != nil {
+						return
+					}
+					continue
+				}
+				initial = false
+				frame[0] = 'F'
+				for j := 8; j < len(frame); j++ {
+					frame[j] += 35
 				}
 				if _, err := in.Write(frame); err != nil {
 					return
@@ -153,6 +199,12 @@ func TestInputWebRTC(t *testing.T) {
 	defer sock.Close()
 	caps, frames := make(chan struct{}, 1), make(chan struct{}, 1)
 	peer, err := p2p.NewViewer(ctx, sock, func(f p2p.Frame) {
+		if f.Keyframe {
+			select {
+			case snapshots <- bytes.Clone(f.JPEG):
+			default:
+			}
+		}
 		select {
 		case frames <- struct{}{}:
 		default:
@@ -248,6 +300,117 @@ func TestInputWebRTC(t *testing.T) {
 	send(p2p.Control{Type: "raw-key-reset"}, [8]byte{'R'})
 	chord("windows", stroke{30, 30, 0}) // 重設後不應帶入 Shift
 	send(p2p.Control{Type: "move", X: 0, Y: 0}, [8]byte{'P'})
+	// 使用相同的 YourDesk 原生 Sync，驗證新版與舊版能在同一連線切換。
+	syncer := clipboard.New()
+	var native clipboard.Desktop
+	go native.Run(ctx, syncer, peer, func(clipboard.DesktopItem) error { return nil })
+	for !syncer.DesktopReady() {
+		select {
+		case <-ctx.Done():
+			t.Fatal("剪貼簿協商失敗")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	expect := func(want string) {
+		t.Helper()
+		select {
+		case got := <-received:
+			if got != want {
+				t.Fatalf("剪貼簿內容不符，收到 %d，預期 %d", len(got), len(want))
+			}
+		case <-ctx.Done():
+			t.Fatal("剪貼簿逾時")
+		}
+	}
+	native.Local(clipboard.DesktopItem{Kind: "text", Data: []byte("本機原生")})
+	expect("本機原生")
+	var img bytes.Buffer
+	shot := image.NewNRGBA(image.Rect(0, 0, 1024, 640))
+	rand.New(rand.NewSource(17)).Read(shot.Pix)
+	if err := png.Encode(&img, shot); err != nil {
+		t.Fatal(err)
+	}
+	native.Local(clipboard.DesktopItem{Kind: "image", Data: img.Bytes()})
+	// 超過原生剪貼簿顯示進度的 2 秒門檻，確認文字事件不會混入二進位通道。
+	select {
+	case <-blocked:
+	case <-ctx.Done():
+		t.Fatal("沒有開始傳圖")
+	}
+	for i := 0; i < 300; i++ {
+		if err := peer.SendControl(p2p.Control{Type: "raw-key", RawKey: &rawkey.Event{Platform: "windows", Code: 30, Down: i%2 == 0}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 原生 Mac 在貼圖尚未完成時立即按下送出，兩組按鍵都必須等傳輸確認。
+	syncer.Poll(true)
+	for _, key := range []rawkey.Event{
+		{Code: 55, Modifiers: 8, Down: true}, {Code: 9, Modifiers: 8, Down: true},
+		{Code: 9, Modifiers: 8}, {Code: 55}, {Code: 36, Down: true}, {Code: 36},
+	} {
+		key.Platform = "darwin"
+		if err := syncer.SendControl(p2p.Control{Type: "raw-key", RawKey: &key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-time.After(2800 * time.Millisecond):
+	case <-peer.Done():
+		t.Fatal("圖片接收期間連線被關閉")
+	}
+	close(resume)
+	for i := 0; i < 300; i++ {
+		select {
+		case got, ok := <-packets:
+			if !ok || got != ([8]byte{'K', byte(1 - i%2), 30}) {
+				t.Fatalf("圖片傳輸期間第 %d 筆輸入失序或中斷 %v", i, got)
+			}
+		case <-ctx.Done():
+			t.Fatal("貼圖後輸入停滯")
+		}
+	}
+	expect(base64.StdEncoding.EncodeToString(img.Bytes()))
+	for _, want := range [][8]byte{{'K', 1, 29}, {'K', 1, 47}, {'K', 0, 47}, {'K', 0, 29}, {'K', 1, 28}, {'K', 0, 28}} {
+		select {
+		case got := <-packets:
+			if got != want {
+				t.Fatalf("貼圖與送出順序錯誤 %v，預期 %v", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatal("貼圖後送出逾時")
+		}
+	}
+	send(p2p.Control{Type: "move", X: 1, Y: 0}, [8]byte{'P', 0, 63})
+	name := t.TempDir() + "/測試.txt"
+	data := bytes.Repeat([]byte("測試\x00"), 60000)
+	if err := os.WriteFile(name, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	native.Local(clipboard.DesktopItem{Kind: "files", Name: name})
+	syncer.Poll(true)
+	if err := syncer.SendControl(p2p.Control{Type: "raw-key", RawKey: &rawkey.Event{Platform: "darwin", Code: 9, Modifiers: 8, Down: true}}); err != nil {
+		t.Fatal(err)
+	}
+	expect("測試.txt\x00" + string(data))
+	deadline := time.After(9 * time.Second)
+	last := 0
+	for i := 0; i < 3; i++ {
+		select {
+		case data := <-snapshots:
+			img, err := jpeg.Decode(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, _, _, _ := img.At(0, 0).RGBA()
+			got, want := int(r>>8), last+35
+			if got < want-2 || (i > 0 && got > want+2) {
+				t.Fatalf("第 %d 張補幀沒有讀取最新畫面，像素值 %d，預期 %d", i+1, got, want)
+			}
+			last = got
+		case <-deadline:
+			t.Fatalf("沒有主動補幀，僅收到 %d 張", i)
+		}
+	}
 }
 
 func TestInputSDKCoverage(t *testing.T) {
@@ -277,6 +440,68 @@ func TestInputViewer(t *testing.T) {
 	for _, b := range [][]byte{nil, {0xff}, {0}, make([]byte, clipboardLimit+1)} {
 		if validClipboard(b) {
 			t.Fatal("不應接受無效文字")
+		}
+	}
+}
+
+func TestClipboardParts(t *testing.T) {
+	for _, chunk := range []bool{false, true} {
+		data := bytes.Repeat([]byte{0x62}, 4<<20)
+		var out bytes.Buffer
+		err := publishClipboard(clipboard.DesktopItem{Kind: "image", Data: data}, chunk, func(part clipPart) error {
+			n := len(part.name) + len(part.data)
+			if part.header[1] != 2 || int(binary.LittleEndian.Uint32(part.header[2:])) != len(data)+14 || (chunk && (n > 32768 || int(binary.LittleEndian.Uint16(part.header[6:])) != n)) || (!chunk && binary.LittleEndian.Uint16(part.header[6:]) != 0) {
+				t.Fatal("分段標頭不符")
+			}
+			out.WriteString(part.name)
+			out.Write(part.data)
+			return nil
+		})
+		if err != nil || !bytes.Equal(out.Next(14), []byte("clipboard.png\x00")) || !bytes.Equal(data, out.Bytes()) {
+			t.Fatal("原圖附件內容不符", err)
+		}
+	}
+}
+
+func TestClipboardImageEncoding(t *testing.T) {
+	const rawBlock = 3 * (32 << 10) / 4
+	for _, size := range []int{1, 2, rawBlock - 1, rawBlock, rawBlock + 1, rawBlock + 2, rawBlock * 3, 2623310, 3144192} {
+		data := make([]byte, size)
+		rand.New(rand.NewSource(23)).Read(data)
+		want := base64.StdEncoding.EncodeToString(data)
+		for _, chunks := range []bool{true, false} {
+			offset := 0
+			err := publishClipboard(clipboard.DesktopItem{Kind: "image", Data: data}, chunks, func(p clipPart) error {
+				n := len(p.data)
+				part := int(binary.LittleEndian.Uint16(p.header[6:]))
+				if p.header[0] != 'C' || p.header[1] != 1 || p.name != "" || int(binary.LittleEndian.Uint32(p.header[2:])) != len(want) ||
+					n == 0 || offset+n > len(want) || string(p.data) != want[offset:offset+n] {
+					t.Fatalf("圖片長度 %d，偏移 %d，資料不符", size, offset)
+				}
+				if chunks && len(want) > 32768 {
+					if part != n || n > 32768 {
+						t.Fatal("分段長度錯誤")
+					}
+				} else if part != 0 || n != len(want) {
+					t.Fatal("未協商分段時須保留完整封包")
+				}
+				offset += n
+				return nil
+			})
+			if err != nil || offset != len(want) {
+				t.Fatalf("圖片傳送未完成 %d %v", offset, err)
+			}
+		}
+	}
+}
+
+func BenchmarkClipboardImage(b *testing.B) {
+	item := clipboard.DesktopItem{Kind: "image", Data: make([]byte, 2623310)}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(item.Data)))
+	for b.Loop() {
+		if err := publishClipboard(item, true, func(clipPart) error { return nil }); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

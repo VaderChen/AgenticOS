@@ -1,5 +1,5 @@
 #!/bin/sh
-# 用正式配置與提交函式檢查非純色畫面、取樣碰撞、CPU 接手與三槽輪替。
+# 用正式配置與提交函式檢查非純色畫面、取樣碰撞、CPU 接手及雙槽與三槽輪替。
 set -eu
 cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-snapshot.XXXXXXXX")
@@ -34,22 +34,22 @@ static void completed(void *transfer, int changed) {
     dispatch_semaphore_signal(pending->done);
 }
 
-static void check(id<MTLDevice> device, unsigned width, unsigned padding) {
+static void check(id<MTLDevice> device, unsigned width, unsigned padding, unsigned count) {
     const unsigned height = 13, stride = width + padding;
     id<MTLBuffer> slots[3];
-    for (unsigned i = 0; i < 3; i++) {
+    for (unsigned i = 0; i < count; i++) {
         slots[i] = [device newBufferWithLength:height * stride * 4 options:MTLResourceStorageModeShared];
         assert(slots[i]);
         memset(slots[i].contents, 0xa5, slots[i].length);
     }
     void *source = NULL;
     void *ctx = aos_snapshot_create((__bridge void *)slots[0], (__bridge void *)slots[1],
-        (__bridge void *)slots[2], width, height, stride * 4, &source);
+        count == 3 ? (__bridge void *)slots[2] : NULL, width, height, stride * 4, &source);
     assert(ctx && source);
     uint32_t *pixels = source;
     unsigned latest = 0;
     for (unsigned frame = 0; frame < 96; frame++) {
-        const unsigned slot = frame % 9 == 0 ? latest : (latest + 1) % 3;
+        const unsigned slot = frame % 9 == 0 ? latest : (latest + 1) % count;
         const unsigned phase = frame % 8;
         if (phase == 0 || phase == 1 || phase == 2) {
             for (unsigned i = 0; i < width * height; i++)
@@ -119,7 +119,7 @@ static void check(id<MTLDevice> device, unsigned width, unsigned padding) {
     assert(mapped != MAP_FAILED);
     uint32_t *shared = (uint32_t *)((uint8_t *)mapped + offset);
     for (unsigned frame = 0; frame < 12; ++frame) {
-        unsigned slot = (latest + 1) % 3, pitch = width + (frame >= 6 ? 7 : 0);
+        unsigned slot = (latest + 1) % count, pitch = width + (frame >= 6 ? 7 : 0);
         bool fifo = frame % 3 == 0;
         if (fifo) {
             memset(mapped, 0x3c, length);
@@ -145,12 +145,14 @@ int main(void) {
     @autoreleasepool {
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         assert(device);
-        for (unsigned padding = 0; padding <= 9; padding += 9) {
-            for (unsigned w = 255; w <= 257; w++) check(device, w, padding);
-            check(device, 1366, padding);
-            check(device, 3840, padding);
+        for (unsigned count = 2; count <= 3; count++) {
+            for (unsigned padding = 0; padding <= 9; padding += 9) {
+                for (unsigned w = 255; w <= 257; w++) check(device, w, padding, count);
+                check(device, 1366, padding, count);
+                check(device, 3840, padding, count);
+            }
         }
-        puts("原生 Metal 三槽輪替、同步與非同步 FIFO、取樣碰撞、CPU 接手與列尾填充與 Venus 共享來源及單區段重讀通過");
+        puts("原生 Metal 雙槽與三槽輪替、同步與非同步 FIFO、取樣碰撞、CPU 接手、列尾填充、Venus 共享來源及單區段重讀通過");
     }
 }
 OBJC

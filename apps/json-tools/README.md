@@ -2,6 +2,33 @@
 
 在「應用程式庫」的「開發工具」開啟 JSON 工具。將一份 JSON 貼到原文區，按「驗證」檢查語法，按「縮排」或「壓縮」產生可複製的結果。Ctrl + Enter 或 ⌘ + Enter 可快速縮排。原文保留在目前視窗，關閉前請自行儲存需要的內容。
 
+## 從範例推導 JSON Schema
+
+把一份 API 回覆或工具輸出貼到原文區，按「推導 JSON Schema」。若要為多筆回覆建立同一份規格，按「JSONL」後使用「JSONL · 推導 JSON Schema」，每個非空白行填一筆完整 JSON。兩者分別對應整份文件與單筆紀錄。
+
+```sh
+printf '%s\n' '[{"id":1,"tag":"a"},{"id":2}]' | agenticos --json-tools infer-schema
+printf '%s\n' '{"id":1,"tag":"a"}' '{"id":2}' | agenticos --json-tools infer-schema-jsonl
+agenticos --local-tool json_tools '{"mode":"infer-schema","text":"[1,null,2.5]"}'
+```
+
+第一個指令產生陣列規格，第二個產生以下單筆物件規格。兩筆都有 `id`，只有第一筆有 `tag`，所以只要求 `id`。
+
+```json
+{
+  "properties": {"id": {"type": "integer"}, "tag": {"type": "string"}},
+  "required": ["id"],
+  "type": "object"
+}
+```
+
+- 同一位置的物件合併欄位。只有每個物件都含有的欄位才會列為必填。明確出現的 `null` 算一種型別，與缺少欄位分開處理。
+- 所有陣列元素共用一份 `items`。樣本中的陣列若全部為空，規格不限制元素型別。整數字面值推導為 `integer`，含小數點或指數時用 `number`，兩者並存時合併為 `number`。
+- 不限制新欄位，不推測列舉值、長度、範圍或欄位間的關聯。輸出保留欄名，動態鍵可能含敏感資料。分享或套用前請確認欄名、必填條件與型別。
+- CLI 與桌面原文上限 1 MiB，最多 20 層容器、4096 個不同位置的欄位，不接受同一物件內重複的鍵。JSONL 會略過空白行並採用原始行號回報錯誤。
+
+MCP 呼叫 `json_tools` 時將 `mode` 設為 `infer-schema` 或 `infer-schema-jsonl`，`text` 填入原文。將回覆的 `text` 解析成 JSON 物件後，可放進 `output_check` 的 `schema` 或 Agent 流程工作台的 `output_schema`。各工具另有請求和結果容量限制。使用 `--transform` 時可指定 `[{"op":"json","mode":"infer-schema"}]`。
+
 ## 百分位數
 
 將一組延遲時間或檔案大小貼到原文區，在「陣列操作」選「百分位數 P50–P99」。結果列出樣本筆數、P50、P90、P95 和 P99。輸入須為非空數字陣列，所有數值應使用相同單位。

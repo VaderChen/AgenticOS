@@ -1,3 +1,5 @@
+#[path = "memory_changes.rs"]
+pub(super) mod memory_changes;
 #[path = "process_states.rs"]
 pub(super) mod states;
 use super::clean;
@@ -246,6 +248,9 @@ fn sample(
     #[cfg(target_os = "linux")]
     if agenticos::monitor::process_memory::available(procfs) {
         writeln!(out, "P\tmemory\t1")?;
+        if !virtual_procfs {
+            writeln!(out, "P\ttree_memory\t1")?;
+        }
     }
     #[cfg(target_os = "linux")]
     if agenticos::monitor::process_maps::available(procfs) {
@@ -336,7 +341,26 @@ fn sample(
     Ok(next)
 }
 
-fn units() -> Result<(u64, u64)> {
+// 搜尋與排行使用相同的開機時鐘，整輪只讀一次。
+#[cfg(target_os = "linux")]
+pub(super) fn boot_ticks(hz: u64) -> Result<u64> {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) } != 0 {
+        return Err(io::Error::last_os_error()).context("無法取得開機時間");
+    }
+    let whole = u64::try_from(now.tv_sec)?.checked_mul(hz);
+    let partial = u64::try_from(now.tv_nsec)?.checked_mul(hz);
+    whole.zip(partial)
+        .and_then(|(sec, ns)| sec.checked_add(ns / 1_000_000_000))
+        .context("開機時鐘超出可用範圍")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn boot_ticks(_: u64) -> Result<u64> {
+    anyhow::bail!("程序啟動時間需要 Linux")
+}
+
+pub(super) fn units() -> Result<(u64, u64)> {
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     ensure!(
@@ -794,7 +818,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(buf)?,
             format!(
-                "BEGIN\n{resources}P\tactions\t1\nP\tsuspend\t1\nP\t431\t56\t2\tS\t3\t-2\t-1\t0\t8\t3\ta) b\nP\tfaults\t431\t56\t0\t0\nEND\n"
+                "BEGIN\n{resources}P\tactions\t1\nP\tsuspend\t1\nP\t431\t56\t2\tS\t3\t-2\t-1\t0\t8\t3\ta) b\nP\tjob\t431\t56\t1\t1\nP\tfaults\t431\t56\t0\t0\nEND\n"
             )
         );
         let mut buf = Vec::new();

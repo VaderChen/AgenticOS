@@ -56,7 +56,9 @@ static id<MTLComputePipelineState> desktop_compute_pipeline(id<MTLDevice> device
 void *aos_snapshot_create(void *first, void *second, void *third, unsigned width,
                           unsigned height, size_t pitch, void **pixels) {
     @autoreleasepool {
-        NSArray *slots = @[(__bridge id)first, (__bridge id)second, (__bridge id)third];
+        // 顯示佇列使用雙緩衝，底層同步遮罩也支援三個目標。
+        NSArray *slots = third ? @[(__bridge id)first, (__bridge id)second, (__bridge id)third]
+                               : @[(__bridge id)first, (__bridge id)second];
         id<MTLBuffer> buffer = slots[0];
         id<MTLDevice> device = buffer.device;
         AOSFrameSnapshot *snapshot = [AOSFrameSnapshot new];
@@ -251,7 +253,7 @@ _Static_assert(sizeof(struct GraphicsConstants) == 160, "Metal graphics constant
 
 @interface AOSWallpaperMailbox : NSObject
 @property(nonatomic, strong) id<MTLBuffer> pending;
-@property(nonatomic) uint32_t generation, nextTicket, ticket;
+@property(nonatomic) uint32_t generation, ticket, acceptedTicket;
 @property(nonatomic) bool active;
 @end
 @implementation AOSWallpaperMailbox
@@ -270,6 +272,7 @@ uint32_t aos_wallpaper_begin(void *handle) {
     @synchronized (box) {
         if (++box.generation == 0) ++box.generation;
         box.active = true;
+        box.acceptedTicket = 0;
         box.pending = nil;
         return box.generation;
     }
@@ -279,10 +282,17 @@ uint32_t aos_wallpaper_offer(void *handle, uint32_t stream, void *buffer) {
     AOSWallpaperMailbox *box = (__bridge AOSWallpaperMailbox *)handle;
     @synchronized (box) {
         if (!box.active || stream != box.generation || box.pending || !buffer) return 0;
-        if (++box.nextTicket == 0) ++box.nextTicket;
-        box.ticket = box.nextTicket;
+        if (++box.ticket == 0) ++box.ticket;
+        box.acceptedTicket = 0;
         box.pending = (__bridge id<MTLBuffer>)buffer;
         return box.ticket;
+    }
+}
+
+bool aos_wallpaper_accepted(void *handle, uint32_t stream, uint32_t ticket) {
+    AOSWallpaperMailbox *box = (__bridge AOSWallpaperMailbox *)handle;
+    @synchronized (box) {
+        return ticket && box.active && stream == box.generation && ticket == box.acceptedTicket;
     }
 }
 
@@ -296,22 +306,30 @@ void aos_wallpaper_end(void *handle, uint32_t stream) {
     }
 }
 
-@interface AOSGraphics : NSObject
+@interface AOSGraphics : NSObject {
+@public
+    // 位元 i 表示第 i 道特效讀取尚未同步的輸出，派送前需等候寫入。
+    uint64_t effectBarriers[(GFX_VIDEO_EFFECT_MAX + 63) / 64];
+}
+@property(nonatomic) uint64_t effectSyncs, effectSyncsSkipped;
 @property(nonatomic, strong) id<MTLDevice> device;
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
 @property(nonatomic, strong) id<MTLComputePipelineState> pipeline, glassPipeline, regionPipeline, pixelRegionPipeline;
-@property(nonatomic, strong) id<MTLComputePipelineState> videoGlass, videoBlend, panelScale;
+@property(nonatomic, strong) id<MTLComputePipelineState> videoGlass, videoBlend, panelScale, nativeUI, nativeWallpaper;
 @property(nonatomic, strong) id<MTLBuffer> wallpaperPixels, effectInputs, effectPixels;
 @property(nonatomic, strong) AOSWallpaperMailbox *wallpaperMailbox;
+@property(nonatomic) bool wallpaperBorrowed;
 @property(nonatomic, copy) NSData *effectPlan;
 @property(nonatomic) unsigned wallpaperWidth, wallpaperHeight, effectOutputs;
 @property(nonatomic) bool effectsDirty;
 @property(nonatomic) uint64_t wallpaperUploads, wallpaperUploadPixels, wallpaperEffects, wallpaperCompositions, panelCompositions, scaledPanels;
-@property(nonatomic) uint64_t wallpaperGlass;
+@property(nonatomic) uint64_t wallpaperGlass, nativeWallpapers;
 @property(nonatomic) uint64_t wallpaperSharedFrames;
 @property(nonatomic, strong) id<MTLRenderPipelineState> scenePipeline;
 @property(nonatomic, strong) id<MTLDepthStencilState> depthState;
 @property(nonatomic, strong) id<MTLTexture> sceneColor, sceneDepth;
+@property(nonatomic, strong) id<MTLBuffer> sceneVertices;
+@property(nonatomic) uint64_t directScenes, directSceneBytes;
 @property(nonatomic) int log;
 @property(nonatomic) uint64_t frames, animationFrames, ribbonCompositions, scenes, transferBuffers, transferBindings, temporaryBindings;
 @property(nonatomic) uint64_t nativeBackdrops, themeBackdrops, themeShadows, themeWallpapers, themeGlass;
@@ -444,7 +462,7 @@ static bool render_scene(AOSGraphics *graphics, const struct GraphicsRequest *re
     uint32_t width = request->frame.dw, height = request->frame.dh, count = request->count;
     size_t input = count * sizeof(struct Vertex), stride = width * sizeof(uint32_t);
     if (!graphics_extent(width, height) || !count || count > GFX_MAX_VERTICES || count % 3 ||
-        input + stride * height > size) return false;
+        input + stride * height > size || size > storage.length) return false;
     if (!graphics.scenePipeline) {
         id<MTLLibrary> library = [graphics.device newDefaultLibrary];
         MTLRenderPipelineDescriptor *pipeline = [MTLRenderPipelineDescriptor new];
@@ -459,33 +477,60 @@ static bool render_scene(AOSGraphics *graphics, const struct GraphicsRequest *re
         graphics.depthState = [graphics.device newDepthStencilStateWithDescriptor:depth];
     }
     if (!graphics.scenePipeline || !graphics.depthState) return false;
-    // 場景同步提交，只保留最近一組尺寸。兩個附件每幀都清除，不依賴上次的內容。
-    if (graphics.sceneColor.width != width || graphics.sceneColor.height != height) {
+    // 讓 GPU 直接寫入頂點資料之後的輸出區。紋理視圖只在本次提交存活，
+    // 不跨幀持有客體映射。頂點另行傳給編碼器，避免同一資源同時讀寫。
+    id<MTLTexture> color = nil;
+    bool inlineVertices = input <= 4096;
+    if (storage.storageMode == MTLStorageModeShared &&
+        [graphics.device supportsFamily:MTLGPUFamilyApple1]) {
+        NSUInteger align = [graphics.device minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatRGBA8Unorm];
+        if (align && input % align == 0 && stride % align == 0) {
+            MTLTextureDescriptor *view = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                           width:width height:height mipmapped:NO];
+            view.storageMode = MTLStorageModeShared;
+            view.usage = MTLTextureUsageRenderTarget;
+            color = [storage newTextureWithDescriptor:view offset:input bytesPerRow:stride];
+        }
+    }
+    // 超過內嵌資料上限時才配置頂點暫存。同步提交完成後即可安全沿用。
+    if (color && !inlineVertices) {
+        if (!graphics.sceneVertices)
+            graphics.sceneVertices = [graphics.device newBufferWithLength:GFX_MAX_VERTICES * sizeof(struct Vertex)
+                                                                  options:MTLResourceStorageModeShared];
+        if (graphics.sceneVertices) memcpy(graphics.sceneVertices.contents, storage.contents, input);
+        else color = nil;
+    }
+    bool direct = color != nil;
+    if (direct || graphics.sceneColor.width != width || graphics.sceneColor.height != height)
         graphics.sceneColor = nil;
-        graphics.sceneDepth = nil;
-        MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                             width:width height:height mipmapped:NO];
-        descriptor.storageMode = MTLStorageModePrivate;
-        descriptor.usage = MTLTextureUsageRenderTarget;
-        id<MTLTexture> color = [graphics.device newTextureWithDescriptor:descriptor];
+    if (!direct) {
+        if (!graphics.sceneColor) {
+            MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                                 width:width height:height mipmapped:NO];
+            descriptor.storageMode = MTLStorageModePrivate;
+            descriptor.usage = MTLTextureUsageRenderTarget;
+            graphics.sceneColor = [graphics.device newTextureWithDescriptor:descriptor];
+        }
+        color = graphics.sceneColor;
         if (!color) return false;
-        descriptor.pixelFormat = MTLPixelFormatDepth32Float;
-        // 深度不回讀也不跨渲染階段，在 Apple GPU 上只使用磚塊記憶體。
-        id<MTLTexture> depth = nil;
+    }
+    if (graphics.sceneDepth.width != width || graphics.sceneDepth.height != height) {
+        graphics.sceneDepth = nil;
+        MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
+                                                                                             width:width height:height mipmapped:NO];
+        descriptor.usage = MTLTextureUsageRenderTarget;
         if ([graphics.device supportsFamily:MTLGPUFamilyApple1]) {
             descriptor.storageMode = MTLStorageModeMemoryless;
-            depth = [graphics.device newTextureWithDescriptor:descriptor];
+            graphics.sceneDepth = [graphics.device newTextureWithDescriptor:descriptor];
         }
-        if (!depth) {
+        if (!graphics.sceneDepth) {
             descriptor.storageMode = MTLStorageModePrivate;
-            depth = [graphics.device newTextureWithDescriptor:descriptor];
+            graphics.sceneDepth = [graphics.device newTextureWithDescriptor:descriptor];
         }
-        if (!depth) return false;
-        graphics.sceneColor = color;
-        graphics.sceneDepth = depth;
+        if (!graphics.sceneDepth) return false;
     }
-    id<MTLTexture> color = graphics.sceneColor, depth = graphics.sceneDepth;
-    [color setPurgeableState:MTLPurgeableStateNonVolatile];
+    id<MTLTexture> depth = graphics.sceneDepth;
+    if (!direct) [color setPurgeableState:MTLPurgeableStateNonVolatile];
     if (depth.storageMode == MTLStorageModePrivate) [depth setPurgeableState:MTLPurgeableStateNonVolatile];
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = color;
@@ -501,20 +546,27 @@ static bool render_scene(AOSGraphics *graphics, const struct GraphicsRequest *re
     if (!encoder) { graphics.sceneColor = graphics.sceneDepth = nil; return false; }
     [encoder setRenderPipelineState:graphics.scenePipeline];
     [encoder setDepthStencilState:graphics.depthState];
-    [encoder setVertexBuffer:storage offset:0 atIndex:0];
+    if (direct && inlineVertices) [encoder setVertexBytes:storage.contents length:input atIndex:0];
+    else [encoder setVertexBuffer:(direct ? graphics.sceneVertices : storage) offset:0 atIndex:0];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:count];
     [encoder endEncoding];
-    id<MTLBlitCommandEncoder> copy = [command blitCommandEncoder];
-    if (!copy) { graphics.sceneColor = graphics.sceneDepth = nil; return false; }
-    [copy copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                sourceSize:MTLSizeMake(width, height, 1) toBuffer:storage destinationOffset:input
-    destinationBytesPerRow:stride destinationBytesPerImage:stride * height];
-    [copy endEncoding];
+    if (!direct) {
+        id<MTLBlitCommandEncoder> copy = [command blitCommandEncoder];
+        if (!copy) { graphics.sceneColor = graphics.sceneDepth = nil; return false; }
+        [copy copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                    sourceSize:MTLSizeMake(width, height, 1) toBuffer:storage destinationOffset:input
+        destinationBytesPerRow:stride destinationBytesPerImage:stride * height];
+        [copy endEncoding];
+    }
     bool completed = finish(graphics, command);
     // 回讀後允許系統回收附件內容，下次送件時會重新清除。
-    [color setPurgeableState:MTLPurgeableStateVolatile];
+    if (!direct) [color setPurgeableState:MTLPurgeableStateVolatile];
     if (depth.storageMode == MTLStorageModePrivate) [depth setPurgeableState:MTLPurgeableStateVolatile];
     if (!completed) return false;
+    if (direct) {
+        graphics.directScenes++;
+        graphics.directSceneBytes += stride * height;
+    }
     graphics.scenes++;
     return true;
 }
@@ -664,6 +716,7 @@ static bool supports_wallpaper(AOSGraphics *graphics) {
 
 static void release_wallpaper(AOSGraphics *graphics) {
     graphics.wallpaperPixels = nil;
+    graphics.wallpaperBorrowed = false;
     graphics.wallpaperWidth = graphics.wallpaperHeight = 0;
     graphics.effectInputs = graphics.effectPixels = nil;
     graphics.effectPlan = nil;
@@ -679,14 +732,25 @@ static bool upload_wallpaper(AOSGraphics *graphics,const struct GraphicsRequest 
     unsigned count = f->sw*f->sh;
     size_t bytes = (size_t)f->w*sizeof(uint32_t);
     if (!f->w || f->x >= count || f->w > count-f->x || bytes > size || !storage.contents) return false;
-    if (graphics.wallpaperWidth != f->sw || graphics.wallpaperHeight != f->sh ||
-        graphics.wallpaperPixels.storageMode != MTLStorageModeShared) {
-        if (f->x || f->w != count) return false;
+    id<MTLBuffer> previous = graphics.wallpaperPixels;
+    bool compatible = previous && graphics.wallpaperWidth == f->sw && graphics.wallpaperHeight == f->sh &&
+                      previous.storageMode == MTLStorageModeShared;
+    if (!compatible || graphics.wallpaperBorrowed) {
+        if (!compatible && f->w != count) return false;
         id<MTLBuffer> pixels = [graphics.device newBufferWithLength:(size_t)count*sizeof(uint32_t)
                                                             options:MTLResourceStorageModeShared];
         if (!pixels) return false;
-        release_wallpaper(graphics);
+        // 播放器仍用原畫格比對或重播。部分更新只複製未覆蓋的區段。
+        if (f->w != count) {
+            const uint32_t *src = previous.contents;
+            uint32_t *dst = pixels.contents;
+            unsigned end = f->x + f->w;
+            memcpy(dst, src, f->x*sizeof(*dst));
+            memcpy(dst+end, src+end, (count-end)*sizeof(*dst));
+        }
+        if (!compatible) release_wallpaper(graphics);
         graphics.wallpaperPixels = pixels;
+        graphics.wallpaperBorrowed = false;
         graphics.wallpaperWidth = f->sw;
         graphics.wallpaperHeight = f->sh;
     }
@@ -702,12 +766,12 @@ static bool share_theme(AOSGraphics *graphics, const struct GraphicsRequest *req
     const struct FrameSpec *f = &request->frame;
     if (request->count || !supports_wallpaper(graphics) || !graphics_theme_effect_frame(f)) return false;
     id<MTLBuffer> pixels = graphics.wallpaperPixels;
-    if (!pixels || pixels.storageMode != MTLStorageModePrivate ||
-        graphics.wallpaperWidth != f->w || graphics.wallpaperHeight != f->h) {
+    bool compatible = pixels && pixels.storageMode == MTLStorageModePrivate &&
+                      graphics.wallpaperWidth == f->w && graphics.wallpaperHeight == f->h;
+    if (!compatible || graphics.wallpaperBorrowed) {
         pixels = [graphics.device newBufferWithLength:(size_t)f->w*f->h*sizeof(uint32_t)
                                             options:MTLResourceStorageModePrivate];
         if (!pixels) return false;
-        release_wallpaper(graphics);
     }
     id<MTLCommandBuffer> command = [graphics.queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
@@ -720,7 +784,9 @@ static bool share_theme(AOSGraphics *graphics, const struct GraphicsRequest *req
     [encoder dispatchThreads:MTLSizeMake(f->w,f->h,1) threadsPerThreadgroup:compositionGroup(graphics,f)];
     [encoder endEncoding];
     [command commit];
+    if (!compatible) release_wallpaper(graphics);
     graphics.wallpaperPixels = pixels;
+    graphics.wallpaperBorrowed = false;
     graphics.wallpaperWidth = f->w;
     graphics.wallpaperHeight = f->h;
     graphics.effectsDirty = graphics.effectPlan.length != 0;
@@ -735,20 +801,53 @@ static bool share_wallpaper(AOSGraphics *graphics, const struct GraphicsRequest 
     AOSWallpaperMailbox *box = graphics.wallpaperMailbox;
     if (!box || !supports_wallpaper(graphics) || request->count || !f->x || !f->sw || !f->sh ||
         f->sw > MEDIA_WIDTH || f->sh > MEDIA_HEIGHT) return false;
-    id<MTLBuffer> pixels;
     @synchronized (box) {
         if (!box.active || box.ticket != f->x || !box.pending) return false;
-        pixels = box.pending;
+        id<MTLBuffer> pixels = box.pending;
         box.pending = nil;
+        if (pixels.device != graphics.device || pixels.length < (size_t)f->sw*f->sh*sizeof(uint32_t)) return false;
+        if (graphics.wallpaperWidth != f->sw || graphics.wallpaperHeight != f->sh) release_wallpaper(graphics);
+        graphics.wallpaperPixels = pixels;
+        graphics.wallpaperBorrowed = true;
+        graphics.wallpaperWidth = f->sw;
+        graphics.wallpaperHeight = f->sh;
+        graphics.effectsDirty = graphics.effectPlan.length != 0;
+        ++graphics.wallpaperSharedFrames;
+        // 含桌布的合成命令同步完成。替換後才允許播放器回收前一格。
+        box.acceptedTicket = f->x;
     }
-    if (pixels.device != graphics.device || pixels.length < (size_t)f->sw*f->sh*sizeof(uint32_t)) return false;
-    if (graphics.wallpaperWidth != f->sw || graphics.wallpaperHeight != f->sh) release_wallpaper(graphics);
-    graphics.wallpaperPixels = pixels;
-    graphics.wallpaperWidth = f->sw;
-    graphics.wallpaperHeight = f->sh;
-    graphics.effectsDirty = graphics.effectPlan.length != 0;
-    ++graphics.wallpaperSharedFrames;
     return true;
+}
+
+// 協定已驗證各項輸出連續且不重疊。每次同步會涵蓋先前全部輸出，
+// 因此只須找出引用最近一次同步以後的索引。混色的第二個字是色彩和透明度。
+static void plan_effect_barriers(AOSGraphics *graphics, const struct GraphicsVideoEffect *plan,
+                                 unsigned count, const uint32_t *input, unsigned words) {
+    memset(graphics->effectBarriers, 0, sizeof graphics->effectBarriers);
+    unsigned ready = 0;
+    for (unsigned i = 1; i < count; ++i) {
+        const unsigned end = i + 1 < count ? plan[i+1].input : words;
+        const unsigned step = plan[i].kind == GFX_VIDEO_BLEND ? 2 : 1;
+        for (unsigned j = plan[i].input; j < end; j += step) {
+            unsigned index = input[j] - GFX_VIDEO_EFFECT_TAG;
+            if (index >= ready && index < plan[i].output) {
+                graphics->effectBarriers[i / 64] |= UINT64_C(1) << (i % 64);
+                ready = plan[i].output;
+                break;
+            }
+        }
+    }
+}
+
+// 小幅調整時沿用現有空間。超過四倍且能回收至少 1 MiB 才縮小。
+// 若縮小配置失敗，原緩衝區仍可容納本次工作。
+static id<MTLBuffer> effect_buffer(id<MTLDevice> device, id<MTLBuffer> current,
+                                   size_t bytes, MTLResourceOptions options) {
+    if (!bytes) return nil;
+    NSUInteger capacity = current.length;
+    if (capacity >= bytes && (capacity <= 4*bytes || capacity-bytes < 1024*1024)) return current;
+    id<MTLBuffer> next = [device newBufferWithLength:bytes options:options];
+    return next ?: (capacity >= bytes ? current : nil);
 }
 
 static bool video_effects(AOSGraphics *graphics,const struct GraphicsRequest *request,
@@ -760,16 +859,17 @@ static bool video_effects(AOSGraphics *graphics,const struct GraphicsRequest *re
     if (header+bytes > size) return false;
     const struct GraphicsVideoEffect *plan = storage.contents;
     if (!graphics_video_effects_valid(plan,count,words,outputs)) return false;
-    if (count) {
-        size_t outputBytes = (size_t)outputs*sizeof(uint32_t);
-        if (graphics.effectPixels.length < outputBytes)
-            graphics.effectPixels = [graphics.device newBufferWithLength:outputBytes options:MTLResourceStorageModePrivate];
-        if (graphics.effectInputs.length < bytes)
-            graphics.effectInputs = [graphics.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-        if (!graphics.effectPixels || !graphics.effectInputs) return false;
-        memcpy(graphics.effectInputs.contents,(const uint8_t *)plan+header,bytes);
-    }
-    graphics.effectPlan = count ? [NSData dataWithBytes:plan length:header] : nil;
+    id<MTLBuffer> pixels = effect_buffer(graphics.device, graphics.effectPixels,
+                                         (size_t)outputs*sizeof(uint32_t), MTLResourceStorageModePrivate);
+    id<MTLBuffer> inputs = effect_buffer(graphics.device, graphics.effectInputs, bytes, MTLResourceStorageModeShared);
+    if (count && (!pixels || !inputs)) return false;
+    NSData *instructions = count ? [NSData dataWithBytes:plan length:header] : nil;
+    if (count && !instructions) return false;
+    if (bytes) memcpy(inputs.contents, (const uint8_t *)plan+header, bytes);
+    plan_effect_barriers(graphics, instructions.bytes, count, inputs.contents, words);
+    graphics.effectPixels = pixels;
+    graphics.effectInputs = inputs;
+    graphics.effectPlan = instructions;
     graphics.effectOutputs = outputs;
     graphics.effectsDirty = count != 0;
     return true;
@@ -784,7 +884,12 @@ static bool encode_video_effects(AOSGraphics *graphics,id<MTLCommandBuffer> comm
     [encoder setBuffer:graphics.effectPixels offset:0 atIndex:3];
     const struct GraphicsVideoEffect *ops = graphics.effectPlan.bytes;
     unsigned count = (unsigned)(graphics.effectPlan.length/sizeof *ops);
+    unsigned syncs = 0;
     for (unsigned i=0; i<count; ++i) {
+        if (graphics->effectBarriers[i / 64] & (UINT64_C(1) << (i % 64))) {
+            [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            ++syncs;
+        }
         const struct GraphicsVideoEffect *op = ops+i;
         struct GraphicsConstants args = {.frame = {
             .sw = (op->w+GFX_THEME_SAMPLE_STEP-1)/GFX_THEME_SAMPLE_STEP+3, .w = op->w, .h = op->h,
@@ -803,9 +908,10 @@ static bool encode_video_effects(AOSGraphics *graphics,id<MTLCommandBuffer> comm
             [encoder dispatchThreadgroups:MTLSizeMake((op->w+step-1)/step,(op->h+step-1)/step,1)
                     threadsPerThreadgroup:MTLSizeMake(step,step,1)];
         }
-        if (i+1 < count) [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
     }
     [encoder endEncoding];
+    graphics.effectSyncs += syncs;
+    if (count) graphics.effectSyncsSkipped += count - 1 - syncs;
     graphics.wallpaperEffects += count;
     return true;
 }
@@ -896,15 +1002,23 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
     if (video && !encode_video_effects(graphics, command)) return false;
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     if (!encoder) return false;
-    bool scaledPanel = direct && graphics.panelScale && !f->orb.span && !f->rotation &&
+    // 大型桌面與視窗區塊也可重用群組內的雙線性取樣。保留動畫、主題及小更新的原路徑。
+    bool scaledUI = !video && !raster && !(f->layer_rgba & GFX_THEME_EFFECT_MASK) &&
+                    f->w >= 64 && f->h >= 32;
+    bool scaledPanel = (direct || scaledUI) && graphics.panelScale && !f->orb.span && !f->rotation &&
                        (uint64_t)f->sw*10 <= (uint64_t)f->dw*9 &&
                        (uint64_t)f->sh*10 <= (uint64_t)f->dh*9;
-    [encoder setComputePipelineState:scaledPanel ? graphics.panelScale : graphics.pipeline];
+    id<MTLComputePipelineState> native = nil;
+    if (!raster && !f->orb.span && !f->rotation && !(f->layer_rgba & GFX_THEME_EFFECT_MASK) &&
+        f->sw == f->dw && f->sh == f->dh)
+        native = video ? graphics.nativeWallpaper : graphics.nativeUI;
+    [encoder setComputePipelineState:native ? native : scaledPanel ? graphics.panelScale : graphics.pipeline];
     [encoder setBuffer:storage offset:0 atIndex:0];
     [encoder setBuffer:direct ? panel : fineRibbon ? graphics.ribbonPixels : storage offset:0 atIndex:2];
     [encoder setBuffer:video ? graphics.wallpaperPixels : storage offset:0 atIndex:3];
     [encoder setBuffer:video && graphics.effectOutputs ? graphics.effectPixels : storage offset:0 atIndex:4];
-    MTLSize group = raster ? MTLSizeMake(8, 8, 1) : compositionGroup(graphics, f);
+    MTLSize group = native ? MTLSizeMake(32, 4, 1) :
+                    raster ? MTLSizeMake(8, 8, 1) : compositionGroup(graphics, f);
     args.pass = raster ? 1 : 0;
     [encoder setBytes:&args length:sizeof args atIndex:1];
     if (scaledPanel) {
@@ -938,6 +1052,7 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
         ++graphics.wallpaperCompositions;
         if (direct) ++graphics.panelCompositions;
         if (scaledPanel) ++graphics.scaledPanels;
+        if (native) ++graphics.nativeWallpapers;
     }
     if (backdrop) graphics.themeBackdrops++;
     if (shadow) graphics.themeShadows++;
@@ -1217,6 +1332,9 @@ static PyObject *compare_damage(PyObject *unused, PyObject *arguments) {
         const struct LayerRow *rows = (const void *)((const uint8_t *)previous + pixelBytes);
         if (!valid_damage_rows(rows, &frame)) Py_RETURN_NONE;
         memcpy(&update, updateView, sizeof update);
+        // 客體的分區指標不能在宿主解參照，沿用已驗證的連續區間。
+        update.patches = NULL;
+        update.patch_count = 0;
         history.layer = saved;
     }
     uint32_t *guestHistory = history.screen;
@@ -1360,6 +1478,10 @@ PyObject *aos_metal_graphics(int log, void *wallpaper_mailbox) {
         if (graphics.glassPipeline.maxTotalThreadsPerThreadgroup < 64) graphics.glassPipeline = nil;
         graphics.panelScale = desktop_compute_pipeline(graphics.device, @"compose_agenticos_panel");
         if (graphics.panelScale.maxTotalThreadsPerThreadgroup < 256) graphics.panelScale = nil;
+        graphics.nativeUI = desktop_compute_pipeline(graphics.device, @"compose_agenticos_native");
+        if (graphics.nativeUI.maxTotalThreadsPerThreadgroup < 128) graphics.nativeUI = nil;
+        graphics.nativeWallpaper = desktop_compute_pipeline(graphics.device, @"compose_agenticos_wallpaper_native");
+        if (graphics.nativeWallpaper.maxTotalThreadsPerThreadgroup < 128) graphics.nativeWallpaper = nil;
         graphics.videoGlass = desktop_compute_pipeline(graphics.device, @"compose_agenticos_video_glass");
         if (graphics.videoGlass.maxTotalThreadsPerThreadgroup < 64) graphics.videoGlass = nil;
         graphics.videoBlend = desktop_compute_pipeline(graphics.device, @"compose_agenticos_video_blend");
@@ -1407,18 +1529,25 @@ void aos_metal_graphics_report(PyObject *callbacks) {
     if (graphics.scaledPanels)
         dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_wallpaper_scaled frames=%llu\n",
                 (unsigned long long)graphics.scaledPanels);
+    if (graphics.nativeWallpapers)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_wallpaper_native frames=%llu\n",
+                (unsigned long long)graphics.nativeWallpapers);
     if (graphics.wallpaperSharedFrames)
         dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_wallpaper_shared frames=%llu\n",
                 (unsigned long long)graphics.wallpaperSharedFrames);
+    if (graphics.wallpaperEffects)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_effect_sync barriers=%llu skipped=%llu\n",
+                (unsigned long long)graphics.effectSyncs, (unsigned long long)graphics.effectSyncsSkipped);
     if (graphics.wallpaperUploads || graphics.wallpaperSharedFrames)
         dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_wallpaper uploads=%llu pixels=%llu effects=%llu glass=%llu compositions=%llu direct=%llu\n",
                 (unsigned long long)graphics.wallpaperUploads, (unsigned long long)graphics.wallpaperUploadPixels,
                 (unsigned long long)graphics.wallpaperEffects, (unsigned long long)graphics.wallpaperGlass,
                 (unsigned long long)graphics.wallpaperCompositions, (unsigned long long)graphics.panelCompositions);
-    dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_composition frames=%llu animation_frames=%llu scenes=%llu gpu_ms=%.3f ribbon_compositions=%llu\n",
+    dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_composition frames=%llu animation_frames=%llu scenes=%llu gpu_ms=%.3f ribbon_compositions=%llu direct_scenes=%llu direct_scene_bytes=%llu\n",
             (unsigned long long)graphics.frames, (unsigned long long)graphics.animationFrames,
             (unsigned long long)graphics.scenes, graphics.gpuSeconds * 1000,
-            (unsigned long long)graphics.ribbonCompositions);
+            (unsigned long long)graphics.ribbonCompositions, (unsigned long long)graphics.directScenes,
+            (unsigned long long)graphics.directSceneBytes);
     dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_composition_async submissions=%llu\n", (unsigned long long)graphics.asynchronousFrames);
     if (graphics.nativeBackdrops || graphics.themeBackdrops || graphics.themeShadows || graphics.themeWallpapers)
         dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_theme_backdrops=%llu shadows=%llu wallpapers=%llu native_backdrops=%llu\n",

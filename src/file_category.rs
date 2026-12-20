@@ -32,6 +32,10 @@ impl Category {
         (Self::Metadata, "metadata"),
     ];
 
+    pub fn key(self) -> &'static str {
+        Self::ALL[self as usize].1
+    }
+
     // 硬連結與中繼資料是空間統計項目，不是檔名類別。
     pub fn from_filter(value: &str) -> Option<Self> {
         Self::ALL.iter().find_map(|&(category, key)| {

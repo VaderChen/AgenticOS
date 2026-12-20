@@ -24,7 +24,7 @@ const lookup=JSON.parse(invoke(["--find-tools","CSV 轉 JSON","--limit","1","--j
 assert.equal(lookup.tool.name,"table_tools");
 const formats=["csv","tsv","json"],actions=["convert","transpose","unique","fill_down","fill_up","fill_right","fill_left","trim","drop_blank_rows","drop_blank_columns","clean","halfwidth","fullwidth","uppercase","lowercase","compact"];
 for(const key of ["from","to","action"])
-  assert.deepEqual(lookup.tool.parameters.properties[key].enum,key==="action"?actions:[...formats,"records"]);
+  assert.deepEqual(lookup.tool.parameters.properties[key].enum,key==="action"?actions:[...formats,"records","jsonl"]);
 const apiRows='[{"b":9007199254740993,"2":null},{"__proto__":[1, {"k":2}],"b":1e999,"2":true},{}]';
 const apiCSV=invoke(["--table","records","csv"],apiRows);
 assert.equal(apiCSV,'b,2,__proto__\n9007199254740993,,\n1e999,true,"[1, {""k"":2}]"\n,,');
@@ -163,7 +163,22 @@ const pivotMessages=messages.trim().split("\n").map(line=>JSON.parse(line));
 pivotMessages.at(-1).params.arguments={from:"json",to:"csv",text:pivotInput,query:JSON.stringify(pivotQuery)};
 const pivotReply=invoke(["--mcp","--allow","table_query"],pivotMessages.map(m=>JSON.stringify(m)).join("\n")+"\n");
 assert.deepEqual(JSON.parse(pivotReply.trim().split("\n").at(-1)).result.structuredContent,{rows:3,columns:3,text:pivotOutput});
-for(const term of ["樞紐分析表","pivot table","ピボットテーブル","피벗 테이블"])
+const multiPivot={...pivotQuery,avg:[3]};
+const multiPivotOutput="區,02_sum_3,02_avg_3,01_sum_3,01_avg_3\n甲,9007199254740993.3,4503599627370496.65,0,0\n乙,,,7,7";
+assert.equal(invoke(["--table","json","csv","--query",JSON.stringify(multiPivot)],pivotInput),multiPivotOutput);
+assert.equal(invoke(["--transform",JSON.stringify([{op:"table_query",from:"json",to:"csv",query:multiPivot}])],pivotInput),multiPivotOutput);
+pivotMessages.at(-1).params.arguments.query=JSON.stringify(multiPivot);
+const multiReply=invoke(["--mcp","--allow","table_query"],pivotMessages.map(m=>JSON.stringify(m)).join("\n")+"\n");
+assert.deepEqual(JSON.parse(multiReply.trim().split("\n").at(-1)).result.structuredContent,{rows:3,columns:5,text:multiPivotOutput});
+
+const pivotTotals={...multiPivot,pivot_totals:true};
+const totalsOutput="區,02_sum_3,02_avg_3,01_sum_3,01_avg_3,total_sum_3,total_avg_3\n甲,9007199254740993.3,4503599627370496.65,0,0,9007199254740993.3,3002399751580331.1\n乙,,,7,7,7,7";
+assert.equal(invoke(["--table","json","csv","--query",JSON.stringify(pivotTotals)],pivotInput),totalsOutput);
+assert.equal(invoke(["--transform",JSON.stringify([{op:"table_query",from:"json",to:"csv",query:pivotTotals}])],pivotInput),totalsOutput);
+pivotMessages.at(-1).params.arguments.query=JSON.stringify(pivotTotals);
+const totalsReply=invoke(["--mcp","--allow","table_query"],pivotMessages.map(m=>JSON.stringify(m)).join("\n")+"\n");
+assert.deepEqual(JSON.parse(totalsReply.trim().split("\n").at(-1)).result.structuredContent,{rows:3,columns:7,text:totalsOutput});
+for(const term of ["樞紐列總計","pivot row totals","樞紐分析表","pivot table","ピボットテーブル","피벗 테이블"])
   assert.equal(JSON.parse(invoke(["--find-tools",term,"--limit","1","--json"])).matches[0].tool.name,"table_query",term);
 const sumInput=JSON.stringify([
   ["區域","收入","支出","月份"],["甲","9007199254740993.1","-9.99","5"],["乙","-.001","","5"],
@@ -674,6 +689,24 @@ async function check(engine){
       assert.deepEqual(JSON.parse(await page.inputValue("#queryText")),pivotQuery);
       await page.click("#applyQuery");
       assert.equal(await page.inputValue("#result"),pivotOutput);
+      await page.fill("#avg","3");
+      await page.click("#convert");
+      assert.equal(await page.inputValue("#result"),multiPivotOutput);
+      await page.click("#editQuery");
+      assert.deepEqual(JSON.parse(await page.inputValue("#queryText")),multiPivot);
+      await page.click("#applyQuery");
+      assert.equal(await page.inputValue("#result"),multiPivotOutput);
+      await page.check("#pivotTotals");
+      await page.click("#convert");
+      assert.equal(await page.inputValue("#result"),totalsOutput);
+      await page.click("#editQuery");
+      assert.deepEqual(JSON.parse(await page.inputValue("#queryText")),pivotTotals);
+      await page.click("#applyQuery");
+      assert(await page.isChecked("#pivotTotals"));
+      assert.equal(await page.inputValue("#result"),totalsOutput);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.uncheck("#pivotTotals");
+      await page.fill("#avg","");
       await page.fill("#sum","");
       await page.click("#convert");
       assert.equal(await page.inputValue("#result"),"區,02,01\n甲,2,1\n乙,,1");
@@ -854,6 +887,32 @@ async function check(engine){
           window.dispatchEvent(new Event("agenticos-editor-open"));
         },reply);
       }
+      await selected('D\tbad.jsonl\n{}\n\n[]');
+      assert.ok(await page.isVisible("#status.invalid"));
+      assert.match(await page.textContent("#status"),/3/);
+      assert.equal(await page.inputValue("#source"),"keep");
+      assert.ok(await page.isHidden("#locate"));
+      await page.click("#clear");
+      await selected('D\tlog.NDJSON\n\ufeff{"id":9007199254740993}\r\n\n{"n":1e999}');
+      assert.equal(await page.inputValue("#from"),"jsonl");
+      assert.equal(await page.inputValue("#result"),"id,n\n9007199254740993,\n,1e999");
+      await page.click("#swap");
+      const lines='{"id":"9007199254740993","n":""}\n{"id":"","n":"1e999"}';
+      assert.equal(await page.inputValue("#result"),lines);
+      await page.evaluate(()=>window.response="C");
+      await page.click("#export");
+      assert.equal(await page.evaluate(()=>calls.at(-1)),"table-copy\njsonl\n"+lines);
+      await page.click("#swap");
+      const duplicate='{"a":1,"\\u0061":2}';
+      await page.fill("#source",'{"id":1}\n \n'+duplicate+"\n{}");
+      await page.click("#convert");
+      assert.equal(await page.getAttribute("#source","aria-invalid"),"true");
+      await page.click("#locate");
+      assert.equal(await page.locator("#source").evaluate(e=>e.value.slice(e.selectionStart,e.selectionEnd)),duplicate);
+      await page.fill("#source",lines);
+      assert.equal(await page.getAttribute("#source","aria-invalid"),null);
+      assert.ok(await page.isHidden("#locate"));
+      await page.fill("#source","keep");
       await selected('D\tbad.json\n{"not":"rows"}');
       assert.ok(await page.isVisible("#status.invalid"));
       assert.equal(await page.inputValue("#source"),"keep");

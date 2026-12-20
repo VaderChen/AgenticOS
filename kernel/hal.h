@@ -14,6 +14,9 @@ typedef struct {
     uint64_t (*millis)(void);
     uint32_t (*pci_read)(unsigned slot, unsigned offset);
     void (*pci_enable)(unsigned slot);
+#ifdef AGENTICOS_LINUX
+    void (*write_frame)(const uint8_t *header, unsigned h, const char *body, unsigned n);
+#endif
 } Hardware;
 extern const Hardware hal;
 void arch_mask_interrupts(void);

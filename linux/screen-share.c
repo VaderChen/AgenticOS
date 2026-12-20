@@ -10,10 +10,33 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <time.h>
 
 enum { LEFT=1, RIGHT=4, WHEEL_UP=8, WHEEL_DOWN=16 };
 static unsigned held_keys[DESKTOP_SCAN_COUNT], held_pointers;
 static bool remote_input;
+/* 同一剪貼簿的接收工作共用進度。只計桌面實際收到的圖片與檔案位元組。 */
+static uint64_t incoming_bytes,received_bytes;
+
+bool screen_share_receiving_attachment(void) { return incoming_bytes!=0; }
+unsigned screen_share_attachment_percent(void) {
+  return incoming_bytes ? (unsigned)(received_bytes*100/incoming_bytes) : 0;
+}
+
+static uint64_t monotonic_seconds(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC,&now);
+  return (uint64_t)now.tv_sec;
+}
+
+/* 從第一段到完整發布前，舊剪貼簿仍屬於前一次複製。完成、斷線及逾時都要扣除本次傳輸。 */
+static void end_attachment(struct ScreenShare *share) {
+  if (!share->clip_deadline) return;
+  share->clip_deadline=0;
+  incoming_bytes-=share->clip_total;
+  received_bytes-=share->clip_read;
+  desktop_invalidate();
+}
 
 bool screen_share_remote_input(void) { return remote_input; }
 bool screen_share_key_held(unsigned key) {
@@ -31,10 +54,15 @@ static void release_input(struct ScreenShare *share) {
   }
 }
 static void reset(struct ScreenShare *share) {
+  end_attachment(share);
   release_input(share);
   int channel=share->channel;
   free(share->pixels);
   free(share->spare);
+  if (share->clip_data) {
+    explicit_bzero(share->clip_data,share->clip_read);
+    free(share->clip_data);
+  }
   memset(share,0,sizeof *share);
   share->channel=channel;
   desktop_invalidate();
@@ -114,7 +142,7 @@ static bool process_packet(struct ScreenShare *share,const unsigned char *packet
       if (!screen_guard_active() && clipboard_paste_versioned(share->clip,&revision) &&
           revision && revision==share->clip_revision) share->clip_size=strlen(share->clip);
     }
-    write_word(share->output+6,reset_peer && packet[6]==2 ? 0x8000 : (unsigned)share->clip_size);
+    write_word(share->output+6,reset_peer && packet[6]==2 ? 0x8001 : (unsigned)share->clip_size);
     share->patches=packet[1]==1;
     // 由下一次擷取請求附帶上一幀的實際編碼器。舊版與 VNC 不使用此欄位。
     if (reset_peer && share->encoder!=packet[3] && packet[3]<=9) {
@@ -127,8 +155,26 @@ static bool process_packet(struct ScreenShare *share,const unsigned char *packet
   }
   if (!share->connected) return false;
   if (reset_peer && packet[0]=='C' && !share->replying && !share->requested) {
-    share->clip_need=word(packet+2);
-    return share->clip_need && share->clip_need<sizeof share->clip;
+    // 最後兩個位元組是本段長度，舊版填零代表整筆。段與段之間允許擷取桌面。
+    unsigned total=word(packet+2)|(word(packet+4)<<16),part=word(packet+6);
+    if (!total || packet[1]>2 || part>total) return false;
+    if (share->clip_total) {
+      if (!part || total!=share->clip_total || packet[1]!=share->clip_kind ||
+          part>total-share->clip_read) return false;
+      share->clip_need=share->clip_read+part;
+      return true;
+    }
+    share->clip_kind=packet[1];
+    share->clip_total=total;
+    share->clip_need=part ? part : total;
+    if (!share->clip_kind) return !part && total<sizeof share->clip;
+    if (total>(share->clip_kind==1 ? CLIPBOARD_IMAGE_LIMIT : 8*1024*1024+231)) return false;
+    share->clip_data=malloc(total+1);
+    if (!share->clip_data) return false;
+    share->clip_deadline=monotonic_seconds()+30;
+    incoming_bytes+=total;
+    desktop_invalidate();
+    return true;
   }
   if (packet[0]=='E' && reset_peer && !share->replying && !share->requested) { reset(share); return true; }
   if (packet[0]=='R' && reset_peer) { release_input(share); return true; }
@@ -141,15 +187,48 @@ static bool process_packet(struct ScreenShare *share,const unsigned char *packet
 static void receive_events(struct ScreenShare *share,bool reset_peer) {
   for (unsigned i=0; i<64; ++i) {
     if (share->clip_need) {
-      ssize_t n=recv(share->channel,share->clip+share->clip_read,share->clip_need-share->clip_read,MSG_DONTWAIT);
+      char *data=share->clip_data ? share->clip_data : share->clip;
+      ssize_t n=recv(share->channel,data+share->clip_read,share->clip_need-share->clip_read,MSG_DONTWAIT);
       if (n<0 && (errno==EINTR || errno==EAGAIN || errno==EWOULDBLOCK)) return;
       if (n<=0) { screen_share_close(share); return; }
       share->clip_read+=(size_t)n;
+      if (share->clip_deadline) {
+        share->clip_deadline=monotonic_seconds()+30;
+        /* 每跨過一成才請求重繪，最後一段由完成事件更新。 */
+        unsigned before=screen_share_attachment_percent()/10;
+        received_bytes+=(size_t)n;
+        if (share->clip_read<share->clip_total && screen_share_attachment_percent()/10!=before)
+          desktop_invalidate();
+      }
       if (share->clip_read==share->clip_need) {
-        share->clip[share->clip_read]=0;
-        if (!screen_guard_active() && clipboard_copy(share->clip)) share->clip_revision=clipboard_files.revision;
-        explicit_bzero(share->clip,share->clip_read);
-        share->clip_read=share->clip_need=0;
+        if (share->clip_read<share->clip_total) {
+          share->clip_need=0;
+          continue;
+        }
+        data[share->clip_read]=0;
+        if (!screen_guard_active()) {
+          if (!share->clip_kind && strlen(data)==share->clip_read && clipboard_copy(data))
+            share->clip_revision=clipboard_files.revision;
+          else if (share->clip_kind==1 && clipboard_take_image(data,share->clip_read)) {
+            share->clip_data=NULL;
+            share->clip_revision=clipboard_files.revision;
+          } else if (share->clip_kind==2) {
+            size_t len=strlen(data);
+            if (len && len<=230 && len+1<share->clip_read && share->clip_read-len-1<=8*1024*1024 &&
+                !strpbrk(data,"/\\\r\n\t") && strcmp(data,".") && strcmp(data,"..")) {
+              clipboard_begin_files();
+              clipboard_files.attachment=data;
+              clipboard_files.attachment_size=share->clip_read;
+              share->clip_data=NULL;
+              share->clip_revision=clipboard_files.revision;
+            }
+          }
+        }
+        if (!share->clip_kind || share->clip_data) explicit_bzero(data,share->clip_read);
+        free(share->clip_data);
+        share->clip_data=NULL;
+        end_attachment(share);
+        share->clip_read=share->clip_need=share->clip_total=0;
       }
       continue;
     }
@@ -315,7 +394,9 @@ struct pollfd screen_share_waiter(const struct ScreenShare *share) {
 void screen_share_poll(struct ScreenShare *share,short events,bool reset_peer) {
   if (share->channel<0) return;
   if (events&POLLIN) receive_events(share,reset_peer);
-  if (events&(POLLHUP|POLLERR|POLLNVAL)) screen_share_close(share);
+  // 半包中斷無法安全辨認下一個封包，沿用原本斷線復原流程。
+  if ((events&(POLLHUP|POLLERR|POLLNVAL)) ||
+      (share->clip_deadline && monotonic_seconds()>=share->clip_deadline)) screen_share_close(share);
   if (share->channel<0) return;
   prepare_frame(share);
   if (share->channel>=0 && ((events&POLLOUT) || !share->header_sent)) transmit_frame(share);

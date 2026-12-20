@@ -8,6 +8,8 @@ pub mod daily_workspace;
 pub mod auth;
 pub mod calculator;
 pub mod world_time;
+pub mod matter;
+pub mod table_mask;
 pub mod table_tools;
 pub mod text_diff;
 #[cfg(target_os = "linux")]
@@ -19,10 +21,22 @@ pub mod bill_split;
 pub mod list_compare;
 mod fixed_decimal;
 pub mod trip_cost;
+pub mod table_reports;
+pub mod usage_report;
+pub mod gantt;
+pub mod frame_report;
+pub mod reports;
+pub mod mail_merge;
+pub mod table_compare;
+pub mod inference_report;
+pub mod log_viewer;
 pub mod version_compare;
 pub mod raid_capacity;
+pub mod batch_plan;
 pub mod energy_cost;
 pub mod url_inspect;
+pub mod xml_inspect;
+pub mod meeting_poll;
 pub mod unit_price;
 pub mod recipe;
 mod daily;
@@ -34,6 +48,7 @@ pub mod mines_hint;
 pub mod starlight;
 pub mod permission_mode;
 pub mod online_agents;
+pub mod break_even;
 pub mod image_size;
 pub mod subnet;
 pub mod timesheet;
@@ -54,7 +69,7 @@ pub mod characters;
 mod claude;
 #[cfg(target_os = "linux")]
 mod desktop_account;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub mod window_layout;
 mod directory_watch;
 pub mod editor_location;
@@ -89,6 +104,7 @@ pub mod checksum_manifest;
 #[cfg(target_os = "linux")]
 pub mod firewall;
 pub mod file_bytes;
+pub mod file_range;
 pub mod file_compare;
 #[cfg(target_os = "linux")]
 pub mod version_tools;
@@ -130,6 +146,7 @@ pub mod session;
 pub mod store;
 mod tool_outcome;
 mod tool_result;
+pub use tool_result::profile as tool_profile;
 pub mod transform;
 pub mod update_history;
 #[cfg(target_os = "linux")]
@@ -160,7 +177,6 @@ fn valid_language(lang: &str) -> bool {
     LANGUAGES.contains(&lang)
 }
 pub mod monitor;
-#[cfg(target_os = "linux")]
 pub mod file_category;
 #[cfg(target_os = "linux")]
 pub mod mount_scope;

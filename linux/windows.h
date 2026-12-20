@@ -51,7 +51,7 @@ enum WindowPlacement { WINDOW_FLOATING, WINDOW_LEFT, WINDOW_RIGHT, WINDOW_MAXIMI
                        WINDOW_PLACEMENTS };
 enum WindowContext { WINDOW_CONTEXT_NONE, WINDOW_CONTEXT_CONTENT, WINDOW_CONTEXT_TITLE };
 enum WindowAction { WINDOW_ACTION_MOVE, WINDOW_ACTION_RESIZE, WINDOW_ACTION_ZOOM,
-                    WINDOW_ACTION_MINIMIZE, WINDOW_ACTION_PIN, WINDOW_ACTION_TILE, WINDOW_ACTION_CLOSE,
+                    WINDOW_ACTION_MINIMIZE, WINDOW_ACTION_PIN, WINDOW_ACTION_TILE, WINDOW_ACTION_SWAP, WINDOW_ACTION_UNDO, WINDOW_ACTION_REDO, WINDOW_ACTION_CLOSE,
                     WINDOW_ACTION_COUNT };
 struct Window {
   int x, y, w, h;
@@ -99,6 +99,9 @@ enum WindowGroupLayout { GROUP_THIRDS, GROUP_LEFT_STACK, GROUP_RIGHT_STACK, GROU
                          GROUP_LEFT_MAIN, GROUP_RIGHT_MAIN, GROUP_TOP_MAIN, GROUP_BOTTOM_MAIN, GROUP_LAYOUT_COUNT };
 bool windows_background_layout(const enum WinId *ids,size_t count,enum WindowGroupLayout mode,bool commit);
 bool windows_background_pair(enum WinId first,enum WinId second,bool vertical,bool commit);
+bool windows_can_undo_layout(enum WinId id);
+bool windows_can_redo_layout(enum WinId id);
+bool windows_swap_available(enum WinId first);
 bool windows_pair_available(enum WinId first,bool vertical);
 bool windows_pair_pick(enum WinId first,bool vertical);
 size_t windows_above(enum WinId id,const struct Window **front);
@@ -130,6 +133,7 @@ bool windows_place_key(unsigned key, bool down);
 bool windows_splitting(void);
 bool windows_split_key(unsigned key,bool down,bool fine);
 bool windows_desktop_showing(void);
+bool windows_chat_covered(int x,int y,int w,int h);
 bool windows_cover_half(int width,int height);
 void windows_locker_close(void);
 bool windows_locker_overlay(int x,int y);

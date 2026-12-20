@@ -1,4 +1,5 @@
 """Apple 使用者空間的獨立 Linux 瀏覽器工作階段。"""
+from collections import OrderedDict
 import hashlib
 import json
 import mmap
@@ -8,9 +9,11 @@ import socket
 import struct
 import tempfile
 
+from native_memory import clone_private_mapping
 from network import UnixStream
 
 ARCHIVE = Path(__file__).with_name("BrowserRuntime.tar.gz")
+FILE_IMAGE_LIMIT = 96 * 1024 * 1024
 
 
 def directory(parent, name):
@@ -48,8 +51,11 @@ def browser_defaults(data):
 def install(profile, unpack):
     root = directory(profile, "Browser")
     # 桌面已持有此環境的排他鎖，只有完整解開後才發布新版本。
+    digest = hashlib.sha256()
     with ARCHIVE.open("rb") as stream:
-        version = hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(256 * 1024), b""):
+            digest.update(block)
+    version = digest.hexdigest()
     system = root / ("runtime-" + version)
     if system.is_symlink():
         raise ValueError("無效的瀏覽器目錄")
@@ -83,10 +89,45 @@ def install(profile, unpack):
 class BrowserSession:
     def __init__(self, server):
         self.images = {}
+        self.file_images = OrderedDict()
+        self.file_image_bytes = 0
         self.server_pid = server.pid
         self.chrome_pid = None
         self.endpoint = None
         self.cookie = None
+
+    def map_runtime_file(self, process, file, info, length, offset):
+        """每個程序取得自己的映射，快取原始頁面不交給客體寫入。"""
+        if (not 65536 <= length <= FILE_IMAGE_LIMIT or not info.st_nlink
+                or file.volume is not None or offset >= info.st_size
+                or not file.path.startswith(("/usr/lib/", "/lib/", "/opt/google/chrome/"))
+                or process.fd_status_flags(file) & os.O_ACCMODE != os.O_RDONLY):
+            return process.map_private_file(file.host, length, offset)
+
+        key = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+               offset, length)
+        image = self.file_images.get(key)
+        size = min(length, info.st_size - offset)
+        if image is not None:
+            copy = clone_private_mapping(image)
+            if copy is not None:
+                self.file_images.move_to_end(key)
+                return copy, size
+            return process.map_private_file(file.host, length, offset)
+
+        image, actual = process.map_private_file(file.host, length, offset)
+        if actual != size:
+            return image, actual
+        copy = clone_private_mapping(image)
+        if copy is None:
+            return image, actual
+        while self.file_image_bytes + length > FILE_IMAGE_LIMIT:
+            _, oldest = self.file_images.popitem(last=False)
+            self.file_image_bytes -= len(oldest)
+            oldest.close()
+        self.file_images[key] = image
+        self.file_image_bytes += length
+        return copy, size
 
     def map_segment(self, process, stream, left, length, flags, displacement, offset, size):
         # 保留私有快照，來源遭截短時也不會讓宿主收到匯流排錯誤。
@@ -168,6 +209,10 @@ class BrowserSession:
         print("apple_browser_loaded", file=server.diagnostics, flush=True)
 
     def close(self):
+        for image in self.file_images.values():
+            image.close()
+        self.file_images.clear()
+        self.file_image_bytes = 0
         if self.endpoint is not None:
             self.endpoint.close()
             self.endpoint = None

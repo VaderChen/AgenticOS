@@ -145,7 +145,11 @@ dialog footer,#actions{display:flex;gap:12px;margin-top:20px}
  #chat header button{padding-inline:10px;white-space:nowrap}
 }
 article:has(>.copyMessage){position:relative;margin-bottom:36px}
-.copyMessage{position:absolute;top:calc(100% + 2px);right:5px;display:grid;place-items:center;width:30px;height:30px;min-height:0;padding:0;border:0;border-radius:7px;background:transparent;color:var(--dim)}
+article:has(>.copyMessage)::after{content:"";position:absolute;left:0;right:0;top:100%;height:4px}
+.copyMessage time{position:absolute;right:100%;padding-right:4px;white-space:nowrap;font:normal 12px/30px system-ui;font-variant-numeric:tabular-nums;color:var(--dim)}
+.copyMessage{opacity:0;pointer-events:none;box-shadow:none;position:absolute;top:calc(100% + 2px);right:5px;display:grid;place-items:center;width:30px;height:30px;min-height:0;padding:0;border:0;border-radius:7px;background:transparent;color:var(--dim)}
+article:hover>.copyMessage,.copyMessage:focus-visible{opacity:1;pointer-events:auto}
+@media (pointer:coarse){article:focus-within>.copyMessage,article:active>.copyMessage{opacity:1;pointer-events:auto}}
 .copyMessage:hover,.copyMessage:focus-visible{background:#e1efff;color:var(--blue)}
 .copyMessage svg{width:15px;height:15px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
 .copyMessage[data-state=done]{color:#13734b}

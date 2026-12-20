@@ -1135,8 +1135,11 @@ pub(super) fn selected_files(args: &[String]) -> anyhow::Result<()> {
 
 pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders | empty-files | no-extension | today | yesterday | this-week | last-week | this-month | last-month | hidden | links] [--json]";
+    const USAGE: &str = "用法  agenticos --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders | empty-files | no-extension | today | yesterday | this-week | last-week | this-month | last-month | hidden | links | filter 條件] [--json]";
     let (action, json) = match args {
+        [action, _, rest @ ..] if action == "filter" && (rest.is_empty() || rest == ["--json"]) => {
+            ("filter", !rest.is_empty())
+        }
         [] => ("status", false),
         [option] if option=="--help" || option=="-h" => {
             println!("{USAGE}");
@@ -1147,6 +1150,7 @@ pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
         [action, option] if option=="--json" => (action.as_str(), true),
         _ => bail!(USAGE),
     };
+    let filter;
     let wire = match action {
         "status" | "on" | "off" | "info" | "all" | "invert" | "clear" => action,
         "same-extension" => "same",
@@ -1170,6 +1174,12 @@ pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
         "hidden" => "hidden",
         "no-extension" => "noext",
         "links" => "links",
+        "filter" => {
+            let query = args.get(1).context(USAGE)?;
+            super::files::validate_selection_filter(query.as_ref()).context("請指定目前資料夾的篩選條件，例如 ext:txt size:>0B")?;
+            filter = format!("filter:{query}");
+            &filter
+        }
         _ => bail!(USAGE),
     };
     let request = format!("s{wire}");
@@ -1283,23 +1293,329 @@ pub(super) fn browser_status(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-// 兩次短查詢之間由 CLI 等待，避免占用桌面事件迴圈。
-fn browser_counters() -> anyhow::Result<[u64; 8]> {
-    let socket = desktop_channel(b'u', b"perf").map_err(|(_, e)| anyhow::Error::msg(e))?;
-    let mut data = Vec::new();
-    socket.take(67).read_to_end(&mut data)?;
-    anyhow::ensure!(data.len() == 66 && data.starts_with(&[0, 1]),
-        "請確認桌面已解鎖、支援瀏覽器取樣且已收到首張畫面");
-    let mut values = [0; 8];
-    for (value, bytes) in values.iter_mut().zip(data[2..].chunks_exact(8)) {
-        *value = u64::from_be_bytes(bytes.try_into()?);
+// 每個節點分別傳送全部常駐區、VRAM 與 GTT 的回報數和位元組。缺值不同於零。
+fn gpu_resident(record: &[u8], minor: u8, partial: bool) -> anyhow::Result<(serde_json::Value, String)> {
+    let mut counts = [0u16; 3];
+    let mut bytes = [0u64; 3];
+    for (index, field) in record[..30].chunks_exact(10).enumerate() {
+        counts[index] = u16::from_be_bytes(field[..2].try_into()?);
+        bytes[index] = u64::from_be_bytes(field[2..].try_into()?);
+        anyhow::ensure!(counts[index] <= counts[0] && (counts[index] > 0 || bytes[index] == 0),
+            "DRM 常駐緩衝區取樣數不符");
     }
-    anyhow::ensure!(values[0] <= 2 && values[3] <= 1, "瀏覽器取樣格式不符");
-    Ok(values)
+    anyhow::ensure!(counts[0] <= 256 && bytes[1].checked_add(bytes[2]).is_some_and(|v| v <= bytes[0])
+        && record[30] <= 1, "DRM 常駐緩衝區回覆格式不符");
+    let incomplete = partial || record[30] == 1;
+    let reported = |i: usize| (counts[i] > 0).then_some(bytes[i]);
+    let mib = |i| reported(i).map(|v| format!("{:.2}", v as f64 / 1048576.0))
+        .unwrap_or_else(|| "—".to_owned());
+    let value = serde_json::json!({
+        "node":format!("renderD{minor}"), "resident_bytes":reported(0),
+        "vram_bytes":reported(1), "gtt_bytes":reported(2), "reporting_clients":counts[0],
+        "vram_clients":counts[1], "gtt_clients":counts[2], "partial":incomplete
+    });
+    let line = format!("renderD{minor} {} MiB（VRAM {}、GTT {} MiB）{}",
+        mib(0), mib(1), mib(2), if incomplete { " …" } else { "" });
+    Ok((value, line))
+}
+
+pub(super) fn gpu_clients(args: &[String]) -> anyhow::Result<()> {
+    const HELP: &str = "用法  agenticos --gpu-clients [--json]  列出瀏覽器、顯示服務、WebView 與本機對話開啟的 DRM 繪圖節點、引擎累計時間、最近兩次取樣的每秒引擎時間、DRM 常駐緩衝區與程序常駐記憶體（RSS）及其中的匿名頁面估計量";
+    match args {
+        [] => (),
+        [arg] if arg == "--json" => (),
+        [arg] if arg == "--help" => { println!("{HELP}"); return Ok(()); }
+        _ => anyhow::bail!("{HELP}"),
+    }
+    let mut data = Vec::new();
+    let mut version = 6;
+    for _ in 0..30 {
+        data.clear();
+        let socket = desktop_channel(b'u', match version { 6 => b"gpu6", 5 => b"gpu5", 4 => b"gpu4", _ => b"gpu3" }).map_err(|(_, e)| anyhow::Error::msg(e))?;
+        socket.take(751).read_to_end(&mut data)?;
+        // 舊桌面將未知的瀏覽器通道要求視為無效網址並回傳 4。
+        if version > 3 && data == [4] {
+            version -= 1;
+            continue;
+        }
+        if data != [0, 2] { break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let resident = data.starts_with(&[0, 7]);
+    let rates = resident || data.starts_with(&[0, 6]);
+    let with_engines = rates || data.starts_with(&[0, 5]);
+    let stride = if resident { 56 } else if rates { 25 } else if with_engines { 15 } else { 4 };
+    anyhow::ensure!(data.len() >= 78 && (with_engines || data.starts_with(&[0, 4])) && data[2] < 16 &&
+        data[3] & !data[2] == 0 && data[4] < 3 && data[5] <= 12 &&
+        data.len() == 78 + stride * data[5] as usize, "請確認桌面已解鎖且支援 GPU 程序查詢");
+    let (devices, records) = data[6..].split_at(4 * data[5] as usize);
+    let (memory, engines) = records.split_at(72);
+    let app = ["Chrome", "Netflix", "Spotify"][data[4] as usize];
+    let mut clients = serde_json::Map::new();
+    let mut lines = Vec::new();
+    for node in devices.chunks_exact(4) {
+        anyhow::ensure!(node[0] < 4 && data[2] & (1 << node[0]) != 0 && node[1] >= 128,
+            "GPU 節點回覆格式不符");
+    }
+    for (i, (key, title)) in [("browser", app), ("browser_display", "Xvnc"),
+        ("webview", "WebView"), ("chat", "本機對話")].iter().enumerate() {
+        let attached = data[2] & (1 << i) != 0;
+        let partial = data[3] & (1 << i) != 0;
+        let record = &memory[i * 18..][..18];
+        let sampled = u16::from_be_bytes(record[..2].try_into()?);
+        let bytes = u64::from_be_bytes(record[2..10].try_into()?);
+        let anon = u64::from_be_bytes(record[10..].try_into()?);
+        anyhow::ensure!((attached || sampled == 0) && (sampled != 0 || bytes == 0)
+            && anon <= bytes && sampled <= 1024, "程序記憶體回覆格式不符");
+        let rss = (sampled > 0).then_some(bytes);
+        let mut nodes = Vec::new();
+        let mut counters = Vec::new();
+        let mut times = Vec::new();
+        let mut buffers = Vec::new();
+        let mut usage_lines = Vec::new();
+        for (n, node) in devices.chunks_exact(4).enumerate().filter(|(_, node)| node[0] as usize == i) {
+            let vendor = match u16::from_be_bytes([node[2], node[3]]) {
+                0x1002 => "AMD", 0x10de => "NVIDIA", 0x8086 => "Intel",
+                0x1af4 => "Virtio", _ => "unknown",
+            };
+            nodes.push(format!("{vendor} renderD{}", node[1]));
+            if with_engines {
+                let record = &engines[n * (stride - 4)..][..stride - 4];
+                let count = u16::from_be_bytes(record[..2].try_into()?);
+                let total = u64::from_be_bytes(record[2..10].try_into()?);
+                anyhow::ensure!(count <= 256 && (count > 0 || total == 0) && record[10] <= 1,
+                    "GPU 引擎回覆格式不符");
+                let elapsed = (count > 0).then_some(total);
+                let incomplete = record[10] != 0 || partial;
+                let mut counter = serde_json::json!({
+                    "node":format!("renderD{}", node[1]), "engine_time_ns":elapsed,
+                    "reporting_clients":count, "partial":incomplete
+                });
+                let mut recent = String::new();
+                if rates {
+                    let ms = u16::from_be_bytes(record[11..13].try_into()?);
+                    let delta = u64::from_be_bytes(record[13..21].try_into()?);
+                    anyhow::ensure!((ms == 0 && delta == 0) ||
+                        ((1000..=5000).contains(&ms) && count > 0 && delta <= total),
+                        "GPU 引擎取樣區間不符");
+                    let rate = (ms > 0).then(|| delta as f64 / (ms as f64 * 1000.0));
+                    counter["interval_ms"] = serde_json::json!((ms > 0).then_some(ms));
+                    counter["engine_ms_per_second"] = serde_json::json!(rate);
+                    if let Some(value) = rate {
+                        recent = format!("（最近 {ms} ms 平均 {value:.2} ms/s）");
+                    }
+                }
+                if resident {
+                    let (item, description) = gpu_resident(&record[21..], node[1], partial)?;
+                    buffers.push(item);
+                    if args.is_empty() { usage_lines.push(description); }
+                }
+                counters.push(counter);
+                let duration = elapsed.map(|ns| format!("{:.3} ms", ns as f64 / 1e6))
+                    .unwrap_or_else(|| "未知".to_owned());
+                times.push(format!("renderD{} {duration}{recent}{}", node[1], if incomplete { " …" } else { "" }));
+            }
+        }
+        let label = if !attached { "未連接".to_owned() }
+            else if nodes.is_empty() { "未觀察到節點".to_owned() } else { nodes.join("、") };
+        let usage = rss.map(|n| format!(" · RSS {:.1} MiB，其中匿名頁面 {:.1} MiB（{sampled} 個程序）",
+            n as f64 / 1048576.0, anon as f64 / 1048576.0))
+            .unwrap_or_default();
+        lines.push(format!("{title} · {label}{usage}{}", if partial { "（資料不完整）" } else { "" }));
+        if args.is_empty() && !times.is_empty() {
+            lines.push(format!("  引擎累計時間 · {}", times.join("、")));
+        }
+        if !usage_lines.is_empty() {
+            lines.push(format!("  DRM 常駐緩衝區 · {}", usage_lines.join("、")));
+        }
+        let mut client = serde_json::json!({
+            "attached":attached, "partial":partial, "nodes":nodes,
+            "rss_bytes":rss, "rss_anon_bytes":(sampled > 0).then_some(anon), "rss_processes":sampled
+        });
+        if with_engines {
+            client["engine_times"] = serde_json::Value::Array(counters);
+        }
+        if resident {
+            client["buffer_memory"] = serde_json::Value::Array(buffers);
+        }
+        clients.insert((*key).into(), client);
+    }
+    if args.is_empty() {
+        println!("{}\nRSS 為程序常駐記憶體加總，共享頁面可能重複計入。匿名頁面為估計值。DRM 常駐量含 VRAM 與 GTT 等區域，不同用戶端可能共用緩衝區，不能與 RSS 相加或推算全卡用量。引擎時間為現存客戶端累計值，可能重疊或隨程序退出下降，不能直接換算為使用率。每秒引擎時間需在 1 至 5 秒內兩次取樣，且回報客戶端相同。省略號表示只含部分資料。",lines.join("\n"));
+    } else {
+        println!("{}",serde_json::json!({"browser_app":(data[2]&1!=0).then_some(app),"clients":clients}));
+    }
+    Ok(())
+}
+
+// 只有桌面明確表示不支援時才嘗試舊協定，避免把短封包解讀成較舊的統計。
+fn read_render_counters<const N: usize>(
+    requests: &[(&[u8], u8, usize)],
+) -> anyhow::Result<Option<([u64; N], u8)>> {
+    for &(name, version, count) in requests {
+        let socket = desktop_channel(b'u', name).map_err(|(_, e)| anyhow::Error::msg(e))?;
+        let mut data = Vec::new();
+        let size = 2 + 8 * count;
+        socket.take(size as u64 + 1).read_to_end(&mut data)?;
+        if data == [4] { continue; }
+        anyhow::ensure!(data.len() == size && data.starts_with(&[0, version]) && count <= N,
+            "請確認桌面已解鎖且支援畫格取樣");
+        let mut values = [0; N];
+        for (value, bytes) in values.iter_mut().zip(data[2..].chunks_exact(8)) {
+            *value = u64::from_be_bytes(bytes.try_into()?);
+        }
+        return Ok(Some((values, version)));
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Copy)]
+struct CanvasMemory {
+    hidden: u64,
+    reclaimed: u64,
+}
+
+impl CanvasMemory {
+    fn checked(hidden: u64, reclaimed: u64, retained: u64) -> anyhow::Result<Self> {
+        anyhow::ensure!(hidden % 4 == 0 && reclaimed % 4096 == 0 && reclaimed <= hidden
+            && hidden - reclaimed <= retained, "背景畫布容量不符");
+        Ok(Self { hidden, reclaimed })
+    }
+
+    fn reclaimed_bps(self) -> Option<u64> {
+        let hidden = u128::from(self.hidden);
+        (hidden != 0).then(|| ((u128::from(self.reclaimed) * 10_000 + hidden / 2) / hidden) as u64)
+    }
+
+    // 這是起訖當下尚未還原的頁面容量。切回前景會下降，不能用累計值相減。
+    fn report(first: Option<Self>, last: Option<Self>, report: &mut serde_json::Value, text: bool) -> anyhow::Result<()> {
+        let (a, b) = match (first, last) {
+            (Some(a), Some(b)) => (a, b),
+            (None, None) => return Ok(()),
+            _ => anyhow::bail!("桌面工作階段已變更，請重新取樣"),
+        };
+        for (suffix, sample) in [("start", a), ("end", b)] {
+            report[format!("hidden_canvas_bytes_{suffix}")] = sample.hidden.into();
+            report[format!("reclaimed_canvas_bytes_{suffix}")] = sample.reclaimed.into();
+            report[format!("retained_canvas_bytes_{suffix}")] = (sample.hidden - sample.reclaimed).into();
+            report[format!("reclaimed_canvas_bps_{suffix}")] = sample.reclaimed_bps().into();
+        }
+        if text {
+            let describe = |s: Self| match s.reclaimed_bps() {
+                Some(rate) => format!("{} / {} B（{}.{:02}%），保留 {} B",
+                    s.reclaimed, s.hidden, rate / 100, rate % 100, s.hidden - s.reclaimed),
+                None => "無背景原始畫布".to_owned(),
+            };
+            println!("背景原始畫布（已回收 / 容量）  {} → {}", describe(a), describe(b));
+        }
+        Ok(())
+    }
+}
+
+// 累計計數跨視窗保留。取樣期間關閉視窗也不會遺失已接收的畫格。
+struct WebviewSample {
+    fields: [u64; 13],
+    transfer: Option<[u64; 3]>,
+    canvas: Option<CanvasMemory>,
+}
+
+fn webview_counters() -> anyhow::Result<WebviewSample> {
+    let (values, version) = read_render_counters::<18>(&[
+        (b"webperf3", 3, 18), (b"webperf2", 2, 16), (b"webperf", 1, 13),
+    ])?.ok_or_else(|| anyhow::anyhow!("請確認桌面已解鎖且支援 WebView 取樣"))?;
+    anyhow::ensure!(values[3] <= values[2] && values[4] <= values[2], "WebView 取樣格式不符");
+    Ok(WebviewSample {
+        fields: values[..13].try_into()?,
+        transfer: (version >= 2).then_some([values[13], values[14], values[15]]),
+        canvas: if version >= 3 {
+            Some(CanvasMemory::checked(values[16], values[17], values[5])?)
+        } else { None },
+    })
+}
+
+pub(super) fn webview_performance(args: &[String]) -> anyhow::Result<()> {
+    const HELP: &str = "用法  agenticos --webview-performance [--json]  取樣一秒的 WebView 畫格傳輸，非螢幕 FPS";
+    match args {
+        [] => (),
+        [arg] if arg == "--json" => (),
+        [arg] if arg == "--help" => { println!("{HELP}"); return Ok(()); }
+        _ => anyhow::bail!("{HELP}"),
+    }
+    let start = webview_counters()?;
+    std::thread::sleep(Duration::from_secs(1));
+    let end = webview_counters()?;
+    let report = webview_report(start, end, args.is_empty())?;
+    if !args.is_empty() { println!("{report}"); }
+    Ok(())
+}
+
+fn webview_report(first: WebviewSample, last: WebviewSample, text: bool) -> anyhow::Result<serde_json::Value> {
+    let (start, end) = (first.fields, last.fields);
+    anyhow::ensure!(start[0] == end[0] && end[1] > start[1] &&
+        (6..13).all(|i| end[i] >= start[i]), "桌面工作階段已變更，請重新取樣");
+    let elapsed = end[1] - start[1];
+    let [_, _, attached, visible, dma_active, buffers, ..] = end;
+    let delta = |i: usize| end[i] - start[i];
+    let [dma, refused, raw, rle, patches, unchanged, bytes] = [6,7,8,9,10,11,12].map(delta);
+    if text {
+        println!("WebView · {elapsed} ms · 已連接 {attached} · 可見 {visible} · DMA-BUF {dma_active}\n匯入 {dma} · 拒絕 {refused} · 原始 {raw} · 色段 {rle} · 差分 {patches} · 軟體畫格未變 {unchanged}\n軟體畫格傳輸 {bytes} B · 目前解碼緩衝區 {buffers} B");
+    }
+    let mut report = serde_json::json!({
+            "elapsed_ms":elapsed, "attached_end":attached, "visible_end":visible,
+            "dma_active_end":dma_active, "decode_buffer_bytes_end":buffers,
+            "dma_imports":dma, "dma_rejections":refused, "raw_frames":raw,
+            "rle_frames":rle, "delta_frames":patches, "unchanged_cpu_frames":unchanged,
+            "cpu_payload_bytes":bytes
+    });
+    match (first.transfer, last.transfer) {
+        (Some(a), Some(b)) => {
+            anyhow::ensure!((0..3).all(|i| b[i] >= a[i]), "桌面工作階段已變更，請重新取樣");
+            let [canvas, rows, payload] = [0,1,2].map(|i| b[i] - a[i]);
+            anyhow::ensure!(canvas >= bytes && rows <= patches && payload <= bytes,
+                "WebView 畫格統計不符");
+            report["cpu_full_frame_bytes"] = canvas.into();
+            report["cpu_saved_bytes"] = (canvas - bytes).into();
+            report["row_delta_frames"] = rows.into();
+            report["row_delta_bytes"] = payload.into();
+            if text {
+                println!("跨列差分 {rows} 幀 · {payload} B · 同批軟體畫格完整傳輸 {canvas} B · 少傳 {} B", canvas - bytes);
+            }
+        }
+        (None, None) => {}
+        _ => anyhow::bail!("桌面工作階段已變更，請重新取樣"),
+    }
+    CanvasMemory::report(first.canvas, last.canvas, &mut report, text)?;
+    Ok(report)
+}
+
+// 兩次短查詢之間由 CLI 等待，避免占用桌面事件迴圈。
+struct BrowserSample {
+    fields: [u64; 11],
+    canvas: Option<CanvasMemory>,
+}
+
+fn browser_counters() -> anyhow::Result<Option<BrowserSample>> {
+    let Some((values, version)) = read_render_counters::<13>(&[
+        (b"perf3", 3, 13), (b"perf2", 2, 11),
+    ])? else { return Ok(None); };
+    const LIMIT: u64 = 1920 * 1200 * 4;
+    anyhow::ensure!(values[0] <= 2 && values[3] <= 1 &&
+        values[8..11].iter().all(|n| *n <= LIMIT && n % 4 == 0), "瀏覽器取樣格式不符");
+    let canvas = if version >= 3 {
+        let c = CanvasMemory::checked(values[11], values[12], values[8])?;
+        anyhow::ensure!(c.hidden <= LIMIT &&
+            if values[3] == 0 { c.hidden > 0 && c.hidden - c.reclaimed == values[8] }
+            else { c.hidden == 0 && values[8] > 0 }, "瀏覽器背景畫布容量不符");
+        Some(c)
+    } else {
+        anyhow::ensure!(values[8] > 0, "瀏覽器取樣格式不符");
+        None
+    };
+    Ok(Some(BrowserSample { fields: values[..11].try_into()?, canvas }))
 }
 
 pub(super) fn browser_performance(args: &[String]) -> anyhow::Result<()> {
-    const HELP: &str = "用法  agenticos --browser-performance [--json]  取樣一秒的影像更新與桌面重繪通知，非螢幕 FPS";
+    const HELP: &str = "用法  agenticos --browser-performance [--json]  取樣一秒的影像更新、桌面重繪通知及接收端緩衝區容量，非螢幕 FPS";
     let json = match args {
         [] => false,
         [flag] if flag == "--json" => true,
@@ -1309,9 +1625,16 @@ pub(super) fn browser_performance(args: &[String]) -> anyhow::Result<()> {
         }
         _ => anyhow::bail!("{HELP}"),
     };
-    let start = browser_counters()?;
+    let start = browser_counters()?.ok_or_else(|| anyhow::anyhow!("請先開啟瀏覽器並等候首張畫面"))?;
     std::thread::sleep(Duration::from_secs(1));
-    let end = browser_counters()?;
+    let end = browser_counters()?.ok_or_else(|| anyhow::anyhow!("請先開啟瀏覽器並等候首張畫面"))?;
+    let report = browser_report(start, end, !json)?;
+    if json { println!("{report}"); }
+    Ok(())
+}
+
+fn browser_report(first: BrowserSample, last: BrowserSample, text: bool) -> anyhow::Result<serde_json::Value> {
+    let (start, end) = (first.fields, last.fields);
     anyhow::ensure!(start[..2] == end[..2] && end[2] > start[2]
         && (4..8).all(|i| end[i] >= start[i]), "瀏覽器工作階段已變更，請重新取樣");
     let app = ["Chrome", "Netflix", "Spotify"][end[0] as usize];
@@ -1320,20 +1643,56 @@ pub(super) fn browser_performance(args: &[String]) -> anyhow::Result<()> {
     let rectangles = end[5] - start[5];
     let pixels = end[6] - start[6];
     let redraws = end[7] - start[7];
-    if json {
-        println!("{}", serde_json::json!({
-            "app": app, "elapsed_ms": elapsed,
-            "visible_start": start[3] == 1, "visible_end": end[3] == 1,
-            "update_batches": batches, "rectangles": rectangles,
-            "updated_pixels": pixels, "redraw_notifications": redraws
-        }));
-    } else {
+    if text {
         let visibility = match (start[3], end[3]) {
             (0, 0) => "起訖皆隱藏",
             (1, 1) => "起訖皆可見",
             _ => "可見狀態變更",
         };
         println!("{app} · {elapsed} ms · {visibility}\n影像更新 {batches} 批 · {rectangles} 個矩形 · {pixels} 像素 · 桌面處理重繪通知 {redraws} 次");
+        let mib = |v: u64| v as f64 / 1048576.0;
+        println!("接收端緩衝區（MiB）  畫布 {:.2} → {:.2} · 前幀 {:.2} → {:.2} · 解碼暫存 {:.2} → {:.2}",
+            mib(start[8]), mib(end[8]), mib(start[9]), mib(end[9]), mib(start[10]), mib(end[10]));
+    }
+    let mut report = serde_json::json!({
+            "app": app, "elapsed_ms": elapsed,
+            "visible_start": start[3] == 1, "visible_end": end[3] == 1,
+            "update_batches": batches, "rectangles": rectangles,
+            "updated_pixels": pixels, "redraw_notifications": redraws,
+            "frame_buffer_bytes_start": start[8], "frame_buffer_bytes_end": end[8],
+            "previous_frame_bytes_start": start[9], "previous_frame_bytes_end": end[9],
+            "scratch_bytes_start": start[10], "scratch_bytes_end": end[10]
+    });
+    CanvasMemory::report(first.canvas, last.canvas, &mut report, text)?;
+    Ok(report)
+}
+
+// 兩組計數共用等待時間，依各自的單調時鐘計算區間，不跨工作階段相減。
+pub(super) fn render_performance(args: &[String]) -> anyhow::Result<()> {
+    const HELP: &str = "用法  agenticos --render-performance [--json]  同時取樣 WebView 與瀏覽器一秒的畫格傳輸及緩衝區";
+    let text = match args {
+        [] => true,
+        [flag] if flag == "--json" => false,
+        [flag] if flag == "--help" => { println!("{HELP}"); return Ok(()); }
+        _ => anyhow::bail!("{HELP}"),
+    };
+    let web_start = webview_counters()?;
+    let browser_start = browser_counters()?;
+    std::thread::sleep(Duration::from_secs(1));
+    let browser_end = browser_counters()?;
+    let web_end = webview_counters()?;
+    let webview = webview_report(web_start, web_end, text)?;
+    let (state, browser) = match (browser_start, browser_end) {
+        (Some(a), Some(b)) if a.fields[..2] == b.fields[..2] => ("sampled", Some(browser_report(a, b, text)?)),
+        (None, None) => ("unavailable", None),
+        _ => ("changed", None),
+    };
+    if text {
+        if browser.is_none() {
+            println!("{}", if state == "changed" { "瀏覽器工作階段已變更，請重新取樣" } else { "瀏覽器尚無可取樣的畫面" });
+        }
+    } else {
+        println!("{}", serde_json::json!({"webview":webview,"browser_state":state,"browser":browser}));
     }
     Ok(())
 }
@@ -1392,14 +1751,28 @@ pub(super) fn browser_open(args: &[String]) -> anyhow::Result<()> {
 }
 
 pub(super) fn clipboard_history(args: &[String]) -> anyhow::Result<()> {
-    const USAGE: &str = "用法  agenticos --clipboard-history [all | pinned | unpinned | clear | clear-unpinned]
+    use agenticos::desktop_controls::{CLIPBOARD_VIEWS, clipboard_separator};
+    const USAGE: &str = "用法  agenticos --clipboard-history [all | pinned | unpinned] [--separator line|paragraph|tab|space|comma|none]
+      agenticos --clipboard-history clear | clear-unpinned
       agenticos --clipboard-history status [--json]
+指定分隔方式只會開啟視窗。按 F8 勾選，F9 切換分隔方式，Shift+F8 反轉順序，Enter 複製。
 查詢只顯示記錄開關、總筆數、釘選筆數與容量上限。開啟清單不會自動啟用記錄。";
     let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let prepared;
     let action = match args.as_slice() {
         ["--help"] => { println!("{USAGE}"); return Ok(()); }
         [] => "",
-        [action @ ("all" | "pinned" | "unpinned" | "clear" | "clear-unpinned")] => *action,
+        [action] if CLIPBOARD_VIEWS.contains(action) || matches!(*action, "clear" | "clear-unpinned") => *action,
+        [prefix @ .., "--separator", separator] => {
+            let scope = match prefix {
+                [] => "all",
+                [scope] if CLIPBOARD_VIEWS.contains(scope) => *scope,
+                _ => anyhow::bail!("{USAGE}"),
+            };
+            clipboard_separator(separator)?;
+            prepared = format!("{scope}\t{separator}");
+            &prepared
+        }
         ["status"] | ["status", "--json"] => {
             let socket = desktop_channel(b'c', b"status")
                 .map_err(|(_, error)| anyhow::Error::msg(error))?;
@@ -1758,7 +2131,7 @@ pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
     use zeroize::Zeroizing;
 
-    const USAGE: &str = "用法 agenticos --reply-send 對話識別碼|--new --stdin [--effort none|on|low|medium|high|xhigh] [--wait 秒] [--json]\n  或 agenticos --reply-send --fork 來源對話 --at 訊息序號 --stdin [--wait 秒] [--json]\n  --fork 從原提問之前建立分支並送出 stdin 中的新提問。";
+    const USAGE: &str = "用法 agenticos --reply-send 對話識別碼|--new --stdin [--effort none|on|low|medium|high|xhigh] [--wait 秒] [--json]\n  或 agenticos --reply-send --fork 來源對話 --at 訊息序號 --stdin [--wait 秒] [--json]\n  --fork 從原提問之前建立分支並送出 stdin 中的新提問。\n  --output-schema 規格檔  需搭配 --wait。規格隨提問送至目前的供應商並存入對話，僅輸出驗證通過的 JSON。\n  --native-output-schema 規格檔  需搭配 --wait。將規格透過 Responses 的 text.format 傳送，並在本機驗證。與 --output-schema 擇一。\n  -o 或 --output-last-message 新檔案  需搭配 --wait，另存最終回覆，保留標準輸出。";
     if matches!(args, [help] if help == "--help" || help == "-h") {
         println!("{USAGE}");
         return Ok(());
@@ -1774,11 +2147,21 @@ pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
     };
     let mut json = false;
     let mut effort = None;
+    let mut schema = None;
+    let mut native = false;
+    let mut answer_file = None;
     let mut wait = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         match option.as_str() {
             "--json" if !json => json = true,
+            "-o" | "--output-last-message" if answer_file.is_none() => {
+                answer_file = Some(agenticos::session::ReplyFile::prepare(std::path::Path::new(options.next().context(USAGE)?))?);
+            }
+            "--output-schema" | "--native-output-schema" if schema.is_none() => {
+                native = option == "--native-output-schema";
+                schema = Some(agenticos::session::ReplySchema::read(std::path::Path::new(options.next().context(USAGE)?))?);
+            }
             "--effort" if effort.is_none() && fork.is_none() => {
                 let value = options.next().context(USAGE)?.as_str();
                 ensure!(matches!(value, "none" | "on" | "low" | "medium" | "high" | "xhigh"), "{USAGE}");
@@ -1792,6 +2175,9 @@ pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
             _ => bail!("{USAGE}"),
         }
     }
+    ensure!(answer_file.is_none() || wait.is_some(), "--output-last-message 需指定 --wait 秒數");
+    ensure!(schema.is_none() || wait.is_some(), "{} 需指定 --wait 秒數",
+        if native { "--native-output-schema" } else { "--output-schema" });
     let new = destination == "--new" || fork.is_some();
     let thread = if new {
         agenticos::store::Desktop::new_thread_id()
@@ -1806,15 +2192,24 @@ pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
     let prompt = std::str::from_utf8(&bytes).context("提問須使用 UTF-8 編碼")?;
     ensure!(valid_reply_instruction(prompt), "提問須含非空白文字，並使用可顯示的字元");
 
-    let request = Zeroizing::new(if let Some((source, index)) = fork {
-        format!("start-fork-reply\t{thread}\t{source}\t{index}\t{prompt}")
+    let structured = schema.as_ref().filter(|_| !native)
+        .map(|spec| spec.instruction(prompt).map(Zeroizing::new)).transpose()?;
+    let prompt = structured.as_ref().map_or(prompt, |text| text.as_str());
+    let action = if new { "start-new-reply" } else { "start-reply" };
+    let (kind, prefix) = if let Some((source, index)) = fork {
+        ("start-fork-reply", format!("{source}\t{index}\t"))
+    } else if let Some(level) = effort {
+        ("start-effort-reply", format!("{action}\t{level}\t"))
     } else {
-        let action = if new { "start-new-reply" } else { "start-reply" };
-        match effort {
-            Some(level) => format!("start-effort-reply\t{thread}\t{action}\t{level}\t{prompt}"),
-            None => format!("{action}\t{thread}\t{prompt}"),
-        }
+        (action, String::new())
+    };
+    let request = Zeroizing::new(if let Some(spec) = schema.as_ref().filter(|_| native) {
+        let format = Zeroizing::new(spec.native_json()?);
+        format!("start-schema-reply\t{thread}\t{}\t{kind}\t{prefix}{prompt}", format.as_str())
+    } else {
+        format!("{kind}\t{thread}\t{prefix}{prompt}")
     });
+    ensure!(request.len() <= PLAN_CONTROL_REQUEST_MAX, "提問與規格超過桌面通道上限，請精簡後再送出");
     let unconfirmed = || format!("尚未確認已保存提問，請用 --reply-history --thread {thread} 查詢");
     let channel = start_desktop_request(b'P', request.as_bytes()).map_err(|failure| match failure {
         RequestFailure::Unconfirmed(error) => anyhow::anyhow!("{error}。{}", unconfirmed()),
@@ -1826,7 +2221,7 @@ pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
     if let Some((target, run)) = reply.strip_prefix("s\t").and_then(|value| value.split_once('\t')) {
         ensure!(target == thread && uuid::Uuid::parse_str(run).is_ok_and(|id| id.to_string() == run), "{}", unconfirmed());
         if let Some(timeout) = wait {
-            return agenticos::session::follow_accepted_reply(target, run, timeout, json, reply_follow_channel);
+            return agenticos::session::follow_reply_output(target, run, timeout, json, schema, answer_file, reply_follow_channel);
         }
         if json {
             println!("{}", serde_json::json!({"thread_id": target, "run_id": run, "state": "accepted"}));
@@ -1846,6 +2241,7 @@ pub(super) fn reply_send(args: &[String]) -> anyhow::Result<()> {
         "t" => "找不到可送出新提問的對話，請用 --conversation-search 查詢",
         "l" => "請先在桌面登入或設定 AI 供應商",
         "b" => "桌面正在處理其他工作，請用 --reply-live 確認狀態",
+        "unsupported-schema" => "這個供應商或提問類型不支援原生 JSON 規格",
         "i" => "服務拒絕提問格式",
         "x" => "提問要求已到期",
         "\x04" => "請從已解鎖的桌面帳號執行，並確認桌面支援從終端送出提問",
@@ -2080,8 +2476,9 @@ pub(super) fn reply_queue(args: &[String]) -> anyhow::Result<()> {
 
 pub(super) fn clipboard_text(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --clipboard-text get\n      指令 | agenticos --clipboard-text set";
-    let [action] = args else { bail!("{USAGE}"); };
+    const USAGE: &str = "用法  agenticos --clipboard-text get\n      指令 | agenticos --clipboard-text set\n      指令 | agenticos --clipboard-text join line|paragraph|tab|space|comma|none\njoin 從標準輸入接收 1 至 20 個字串的 JSON 陣列，合併後寫入桌面剪貼簿，上限 16 KiB。";
+    let [action, options @ ..] = args else { bail!("{USAGE}"); };
+    ensure!(options.is_empty() || action == "join", "{USAGE}");
     let mut request = Vec::new();
     match action.as_str() {
         "--help" | "-h" => {
@@ -2089,6 +2486,32 @@ pub(super) fn clipboard_text(args: &[String]) -> anyhow::Result<()> {
             return Ok(());
         }
         "get" => request.push(b'r'),
+        "join" => {
+            let [name] = options else { bail!("{USAGE}"); };
+            let separator = agenticos::desktop_controls::clipboard_separator(name)?;
+            let mut raw = Vec::new();
+            io::stdin().take(65537).read_to_end(&mut raw)?;
+            ensure!(raw.len() <= 65536, "輸入 JSON 上限為 64 KiB");
+            let parts: Vec<String> = serde_json::from_slice(&raw)
+                .map_err(|_| anyhow::anyhow!("請提供字串陣列"))?;
+            ensure!((1..=20).contains(&parts.len()), "請提供 1 至 20 段文字");
+            request.push(b'w');
+            for (index, text) in parts.iter().enumerate() {
+                if index > 0 { request.extend_from_slice(separator.as_bytes()); }
+                // 各段先統一換行，避免相接處的 CR 和 LF 被當成同一個換行。
+                let mut previous_cr = false;
+                for byte in text.bytes() {
+                    ensure!(matches!(byte, b'\n' | b'\r' | b'\t' | 32..=126 | 128..=255),
+                            "文字含有不支援的控制字元");
+                    if byte != b'\n' || !previous_cr {
+                        request.push(if byte == b'\r' { b'\n' } else { byte });
+                    }
+                    previous_cr = byte == b'\r';
+                }
+            }
+            ensure!(request.len() > 1, "合併結果不可為空");
+            ensure!(request.len() <= CLIPBOARD_TEXT_LIMIT + 1, "剪貼簿文字上限為 16 KiB");
+        }
         "set" => {
             request.push(b'w');
             io::stdin().take((CLIPBOARD_TEXT_LIMIT + 1) as u64).read_to_end(&mut request)?;
@@ -2108,7 +2531,7 @@ pub(super) fn clipboard_text(args: &[String]) -> anyhow::Result<()> {
             std::str::from_utf8(text).context("桌面回傳的剪貼簿文字格式有誤")?;
             io::stdout().lock().write_all(text)?;
         }
-        [0] if action == "set" => {}
+        [0] if action == "set" || action == "join" => {}
         [b't'] if action == "get" => bail!("剪貼簿沒有可貼上的文字"),
         [b't'] => bail!("無法複製提供的文字"),
         [4] => bail!("請從已解鎖且可操作的桌面帳號執行"),
@@ -3279,7 +3702,7 @@ fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
 
 pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows list [--all|--details] [--json]\n      agenticos --windows pin|unpin 視窗ID [--json]\n      agenticos --windows focus|minimize|minimize-others|restore-others|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows arrange left-main|right-main|top-main|bottom-main|thirds|rows|left-stack|right-stack|top-stack|bottom-stack|grid 視窗ID清單 [--json]\n      ID 用逗號分隔。雙窗 main 格局第一窗在指定方向占三分之二，第二窗占其餘三分之一。thirds 左中右、rows 上中下、各 stack 格局第一窗在指定方向，另兩窗由上到下或由左到右、grid 由上而下每列從左到右。\n      agenticos --windows pair columns|rows 第一個視窗ID 第二個視窗ID [比例百分比] [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n      agenticos --windows desktop --help\n  加上 --all 可列出設定與對話框。--details 另顯示桌面編號、WebView 應用程式 ID 和視窗標題。\n  位置可用 left、right、top、bottom、top-left、top-right、bottom-left、bottom-right、left-third、center-third、right-third、left-two-thirds、right-two-thirds、top-third、middle-third、bottom-third、top-two-thirds、bottom-two-thirds、center、maximized、floating。三欄貼齊使用 left-third、center-third、right-third。跨兩欄可用 left-two-thirds 或 right-two-thirds。center 以浮動尺寸置中，floating 還原原位置。tile 可依視窗 ID 排列其他桌面的視窗，保留目前桌面、焦點及最小化狀態。\n  同一桌面的兩個視窗可並排，第一個位於左側或上方。背景並排不會切換桌面。";
+    const USAGE: &str = "用法  agenticos --windows list [--all|--details] [--json]\n      agenticos --windows pin|unpin 視窗ID [--json]\n      agenticos --windows focus|minimize|minimize-others|restore-others|undo-layout|redo-layout|layout-history|geometry 視窗ID [--json]\n      agenticos --windows tile 視窗ID 位置 [--json]\n      agenticos --windows arrange left-main|right-main|top-main|bottom-main|thirds|rows|left-stack|right-stack|top-stack|bottom-stack|grid 視窗ID清單 [--json]\n      ID 用逗號分隔。雙窗 main 格局第一窗在指定方向占三分之二，第二窗占其餘三分之一。thirds 左中右、rows 上中下、各 stack 格局第一窗在指定方向，另兩窗由上到下或由左到右、grid 由上而下每列從左到右。\n      agenticos --windows swap 第一個視窗ID 第二個視窗ID [--json]  交換同桌面兩個未最小化視窗的位置與尺寸，保留焦點。\n      agenticos --windows pair columns|rows 第一個視窗ID 第二個視窗ID [比例百分比] [--json]\n      agenticos --windows split columns|rows 百分比 [--json]\n      agenticos --windows desktop --help\n  加上 --all 可列出設定與對話框。--details 另顯示桌面編號、WebView 應用程式 ID 和視窗標題。\n  位置可用 left、right、top、bottom、top-left、top-right、bottom-left、bottom-right、left-third、center-third、right-third、left-two-thirds、right-two-thirds、top-third、middle-third、bottom-third、top-two-thirds、bottom-two-thirds、center、maximized、floating。三欄貼齊使用 left-third、center-third、right-third。跨兩欄可用 left-two-thirds 或 right-two-thirds。center 以浮動尺寸置中，floating 還原原位置。tile 可依視窗 ID 排列其他桌面的視窗，保留目前桌面、焦點及最小化狀態。\n  同一桌面的兩個視窗可並排，第一個位於左側或上方。背景並排不會切換桌面。";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
@@ -3295,9 +3718,13 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
         [op] if op == "list" => "list".into(),
         [op, flag] if op == "list" && flag == "--all" => "list-all".into(),
         [op, flag] if op == "list" && flag == "--details" => "list-details".into(),
-        [op, id] if matches!(op.as_str(), "geometry" | "focus" | "minimize" | "minimize-others" | "restore-others" | "pin" | "unpin") => {
-            ensure!(valid(id), "視窗 ID 格式不符");
+        [op, id] if matches!(op.as_str(), "geometry" | "layout-history" | "undo-layout" | "redo-layout" | "focus" | "minimize" | "minimize-others" | "restore-others" | "pin" | "unpin") => {
+            ensure!(valid(id) && (id != "focused" || !matches!(op.as_str(), "layout-history" | "undo-layout" | "redo-layout")), "視窗 ID 格式不符");
             format!("{op}\t{id}")
+        }
+        [op, first, second] if op == "swap" => {
+            ensure!(agenticos::window_layout::valid_swap(first, second), "請指定兩個不同的視窗 ID");
+            format!("swap\t{first}\t{second}")
         }
         [op, layout, ids] if op == "arrange" => {
             ensure!(agenticos::window_layout::placements(layout,ids).is_some(), "請依格局指定兩至四個不同的視窗 ID");
@@ -3327,7 +3754,74 @@ pub(super) fn windows(args: &[String]) -> anyhow::Result<()> {
     };
     let body = window_response(&request)?;
     let mut lines = body.lines();
+    if let [op, first, second] = command && op == "swap" && !body.starts_with("E\t") {
+        use agenticos::window_layout::{Geometry, Swap};
+        let desktop = lines.next().and_then(|line| line.strip_prefix("swap\t"))
+            .context("缺少交換結果")?.parse()?;
+        let mut row = || -> anyhow::Result<Geometry> {
+            let fields: Vec<_> = lines.next().context("缺少視窗位置")?.split('\t').collect();
+            ensure!(fields.len() == 6, "視窗欄位不符");
+            Ok(Geometry { id: fields[0].into(), placement: fields[1].into(),
+                x: fields[2].parse()?, y: fields[3].parse()?,
+                width: fields[4].parse()?, height: fields[5].parse()? })
+        };
+        let swap = Swap { desktop, before: [row()?, row()?], windows: [row()?, row()?] };
+        ensure!(lines.next().is_none() && swap.verified(first, second), "交換結果不符，請先核對視窗位置");
+        if json {
+            println!("{}", serde_json::to_string(&swap)?);
+        } else {
+            println!("桌面 {desktop}");
+            for w in swap.windows {
+                println!("{}\t{}\t{},{}\t{}×{}", w.id, w.placement, w.x, w.y, w.width, w.height);
+            }
+        }
+        return Ok(());
+    }
+    if matches!(command, [op, _] if op=="layout-history") {
+        let h=agenticos::window_layout::history(&body).context("無法讀取這個視窗所屬桌面的排列紀錄")?;
+        if json {
+            println!("{}", serde_json::to_string(&h)?);
+        } else {
+            println!("桌面 {}，上限 {} 步",h.desktop,h.limit);
+            for (name, direction) in [("復原",h.undo),("重做",h.redo)] {
+                let status=if direction.available { "可執行" } else { "無法執行" };
+                println!("{name}\t{} 步\t{status}\t{}",direction.steps,direction.ids.join(","));
+            }
+        }
+        return Ok(());
+    }
     match lines.next() {
+        Some(line) if line.starts_with("undo\t") || line.starts_with("redo\t") => {
+            let [action, id] = command else { bail!("未要求復原或重做視窗排列") };
+            let (desktop, count) = line[5..].split_once('\t').context("缺少排列視窗數量")?;
+            let desktop: u8 = desktop.parse()?;
+            let count: usize = count.parse()?;
+            let mut windows = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            let expected = if line.starts_with("redo") { "redo-layout" } else { "undo-layout" };
+            ensure!(action == expected && (1..=8).contains(&desktop), "視窗排列回覆不符");
+            for row in lines {
+                let fields: Vec<_> = row.split('\t').collect();
+                ensure!(fields.len() == 6 && valid(fields[0]) && fields[0] != "focused"
+                    && seen.insert(fields[0]) && agenticos::window_layout::WINDOW_POSITIONS.contains(&fields[1]),
+                    "排列視窗資料無效");
+                let g = WindowGeometry { id:fields[0], placement:fields[1], x:fields[2].parse()?,
+                    y:fields[3].parse()?, width:fields[4].parse()?, height:fields[5].parse()? };
+                ensure!(g.width > 0 && g.height > 0, "排列尺寸無效");
+                windows.push(g);
+            }
+            ensure!(windows.len() == count && seen.contains(id.as_str()), "排列清單不符，請先核對視窗位置");
+            if json {
+                println!("{}", serde_json::json!({"action":action,"id":id,"desktop":desktop,"windows":windows}));
+            } else {
+                println!("桌面 {desktop}");
+                for g in windows {
+                    println!("{}\t{}\t{},{}\t{}×{}", g.id,g.placement,g.x,g.y,g.width,g.height);
+                }
+            }
+            return Ok(());
+        }
+        Some("E\thistory") => bail!("這個視窗沒有可執行的排列紀錄，請用 layout-history 核對參與視窗與可用狀態"),
         Some(line) if line.starts_with("others\t") => {
             let [action, id] = command else { bail!("未要求管理其他視窗") };
             ensure!(matches!(action.as_str(), "minimize-others" | "restore-others")
@@ -4074,7 +4568,18 @@ struct DisplayScanoutStats {
 }
 
 #[derive(Serialize)]
+struct SubmitHistory {
+    samples: u32,
+    p50_us: u64,
+    p95_us: u64,
+    max_us: u64,
+    over_refresh_period: Option<u32>,
+}
+
+#[derive(Serialize)]
 struct Composition<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    submit_history: Option<SubmitHistory>,
     state: &'a str,
     device_type: Option<&'a str>,
     device_name: Option<&'a str>,
@@ -4098,7 +4603,29 @@ struct DisplayStatus<'a> {
 fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
     use anyhow::{Context, ensure};
     let line = text.strip_suffix('\n').context("畫面狀態回覆未完整")?;
-    let fields: Vec<_> = line.split('\t').collect();
+    let mut fields: Vec<_> = line.split('\t').collect();
+    // v7 保留 v6 全部欄位，尾端加上最近 120 次有效送出耗時統計。
+    let mut submit_history = None;
+    if fields.first() == Some(&"v7") {
+        ensure!(fields.len() == 30, "合成統計欄位數無效");
+        let samples = fields[25].parse::<u32>()?;
+        let p50_us = fields[26].parse::<u64>()?;
+        let p95_us = fields[27].parse::<u64>()?;
+        let max_us = fields[28].parse::<u64>()?;
+        let over = fields[29].parse::<u32>()?;
+        let refresh = fields[14].parse::<u64>()?;
+        ensure!(samples <= 120 && over <= samples && (refresh > 0 || over == 0)
+            && p50_us <= p95_us && p95_us <= max_us && (samples > 0 || max_us == 0),
+            "合成耗時統計無效");
+        if samples > 0 {
+            submit_history = Some(SubmitHistory {
+                samples, p50_us, p95_us, max_us,
+                over_refresh_period: (refresh > 0).then_some(over),
+            });
+        }
+        fields.truncate(25);
+        fields[0] = "v6";
+    }
     let (frame_fields, reused, scanout_stats) = match fields.as_slice() {
         ["v6", .., reused, frames, reused_frames, reused_pixels] => {
             let stats = DisplayScanoutStats {
@@ -4186,6 +4713,7 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
             nominal_refresh_hz: (refresh != 0).then_some(refresh as f64 / 1000.0),
         },
         composition: Composition {
+            submit_history,
             state,
             device_type: (*state == "vulkan").then_some(*kind),
             device_name: (*state == "vulkan" && !device.is_empty()).then_some(*device),
@@ -4261,6 +4789,12 @@ mod display_status_tests {
         assert_eq!(status["composition"]["scanout_stats"], serde_json::json!({
             "presented_frames": 25, "reused_frames": 3, "reused_pixels": 27648
         }));
+        let recent = format!("{}\t120\t2000\t17000\t21000\t7\n", reply.trim_end().replace("v6", "v7"));
+        let stats = parse_display_status(&recent)?.composition.submit_history.unwrap();
+        assert_eq!((stats.p50_us, stats.p95_us, stats.over_refresh_period), (2000, 17000, Some(7)));
+        assert!(parse_display_status(&recent.replace("17000", "22000")).is_err());
+        assert!(parse_display_status(&recent.replace("120", "121")).is_err());
+        assert!(parse_display_status(&recent.replace("60000", "0")).is_err());
         assert!(parse_display_status(&reply.replace("\t9216\t", "\t18433\t")).is_err());
         assert!(parse_display_status(&reply.replace("\t25\t3\t", "\t2\t3\t")).is_err());
         assert!(parse_display_status(&reply.replace("\t25\t3\t", "\t25\t0\t")).is_err());
@@ -4662,6 +5196,19 @@ pub(super) fn magnifier(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) fn frame_report() -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    let mut channel = desktop_channel(b'i', b"samples").map_err(|(_, error)| anyhow::Error::msg(error))?;
+    let mut reply = [0u8; 1];
+    channel.read_exact(&mut reply).context("桌面未回報畫格資訊")?;
+    ensure!(reply[0] == 0, "桌面未提供畫格取樣，請確認桌面版本及登入狀態");
+    let mut body = String::new();
+    channel.take(3073).read_to_string(&mut body)?;
+    ensure!(body.len() <= 3072, "畫格資訊超出回覆上限");
+    println!("{}", agenticos::frame_report::calculate(&body)?);
+    Ok(())
+}
+
 fn display_info_reply(request: &[u8]) -> anyhow::Result<(u8, String)> {
     use anyhow::{Context, ensure};
     let mut channel = desktop_channel(b'i', request).map_err(|(_, error)| anyhow::Error::msg(error))?;
@@ -4700,7 +5247,7 @@ pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
     use anyhow::ensure;
     // 救援 USB 可單獨更新程式，舊桌面仍接受原版查詢。
     let mut body = String::new();
-    for request in [b"v6".as_slice(), b"v5", b"v4", b"v3", b"v2", b""] {
+    for request in [b"v7".as_slice(), b"v6", b"v5", b"v4", b"v3", b"v2", b""] {
         let (reply, response) = display_info_reply(request)?;
         if reply == 4 && !request.is_empty() { continue; }
         ensure!(reply == 0, "目前的桌面未提供顯示資訊");
@@ -4739,6 +5286,13 @@ pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
         }
         if let Some(us) = status.composition.last_submit_us {
             println!("合成送出耗時\t{}.{:03} ms", us / 1000, us % 1000);
+        }
+        if let Some(stats) = status.composition.submit_history {
+            println!("最近 {} 次送出\tP50 {} µs，P95 {} µs，最高 {} µs",
+                stats.samples, stats.p50_us, stats.p95_us, stats.max_us);
+            if let Some(over) = stats.over_refresh_period {
+                println!("超過更新週期\t{over} / {}", stats.samples);
+            }
         }
         if let Some(work) = status.composition.last_frame_work {
             println!("上次畫面更新\t{} 區，{} 像素", work.updated_regions, work.updated_pixels);

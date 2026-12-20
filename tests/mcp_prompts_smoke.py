@@ -8,6 +8,8 @@ cases = {
     "list-reconciliation": ("compare_lists", {"left": "甲\n甲\n乙", "right": "甲\n丙"}),
     "score-target": ("weighted_average", {"items": '[{"name":"平時","weight":"2","score":"0"},{"name":"期末","weight":"3"}]', "target":"50"}),
     "bill-settlement": ("split_bill", {"people": '[{"name":"甲","paid":"100"},{"name":"乙","paid":"0"}]', "decimals": "2"}),
+    "mail-merge-preview": ("mail_merge", {"request": json.dumps(dict(template="Hi {{name}}", data="name\nAda"))}),
+    "table-review": ("table_compare", {"request": json.dumps(dict(before="ID,v\n01,2", after="ID,v\n01,3", keys=["ID"]))}),
     "json-record-changes": ("json_compare_records", {"before": '[{"id":1,"v":2}]', "after": '[{"id":1,"v":3}]', "key": "/id"}),
     "schedule-review": ("cron_preview", {"expression": "0 9 * * MON-FRI", "after": "2026-12-16T08:00"}),
 }
@@ -17,12 +19,18 @@ def run(args, data=None):
     return subprocess.check_output([binary, *args], input=data, timeout=20, text=True)
 
 
-def mcp(options, requests):
+def mcp(options, requests, notices=None):
     messages = [dict(method="initialize", id=0, params={"protocolVersion": "2025-11-25"}),
                 dict(method="notifications/initialized")]
     messages.extend(dict(id=i, method=method, params=params) for i, (method, params) in enumerate(requests, 1))
     data = "".join(json.dumps(dict(jsonrpc="2.0", **m))+"\n" for m in messages)
-    replies = {r["id"]: r for r in map(json.loads, run(["--mcp", *options], data).splitlines())}
+    rows = list(map(json.loads, run(["--mcp", *options], data).splitlines()))
+    replies = {r["id"]: r for r in rows if "id" in r}
+    if notices is not None:
+        notices.extend(r["params"] for r in rows if r.get("method") == "notifications/progress")
+    extensions = replies[0]["result"]["capabilities"]["experimental"]
+    assert "agenticos/checkPrompt" in extensions and extensions["agenticos/runPrompt"]["readOnly"]
+    assert extensions["agenticos/findPrompts"] == dict(defaultLimit=5,maxLimit=20,maxQueryBytes=1024)
     assert "prompts" in replies[0]["result"]["capabilities"]
     return [replies[i] for i in range(1, len(messages)-1)]
 
@@ -107,6 +115,7 @@ print("唯讀範本執行、重複工具、出勤與休息雙報表及排除規�
 if sys.platform == "linux":
     import os
     for key, arguments, names in [
+        ("memory-changes", {}, ["top_memory_changes","memory_status"]),
         ("gpu-load", {}, ["gpu_activity","gpu_status"]),
         ("process-gpu-load", {"pid":str(os.getpid())}, ["process_gpu","gpu_activity"]),
     ]:
@@ -116,6 +125,10 @@ if sys.platform == "linux":
         reject(key, json.dumps(arguments), *opts, "--deny", names[-1])
         results = execute(key, arguments, opts)["results"]
         assert [r["name"] for r in results] == names
+        if key=="memory-changes":
+            changes, memory = [json.loads(r["result"]["stdout"]) for r in results]
+            assert changes["elapsed_ms"] >= 1000 and changes["compared"] > 0
+            assert memory["total_bytes"] > 0 and "pressure" in memory
         if key=="process-gpu-load":
             assert json.loads(results[0]["result"]["stdout"])["pid"] == os.getpid()
     reject("process-gpu-load", '{"pid":"-1"}')
@@ -163,3 +176,75 @@ if sys.platform == "linux":
     check = json.loads(run(["--local-tool", "--check-prompt", "gpu-load"]))
     assert not check["dispatched"] and check["tools"] == ["gpu_activity", "gpu_status"]
 print("範本預檢、錯誤資料拒絕與排除優先通過")
+
+check_method, run_method = "agenticos/checkPrompt", "agenticos/runPrompt"
+params = dict(name="attendance-review", arguments=attendance)
+for opts in (attendance_opts, attendance_opts+["--defer-tools"], ["--desktop-agent"]):
+    notices = []
+    checked, actual = mcp(opts, [(check_method, params),
+                                (run_method, dict(params, _meta={"progressToken":"review"}))], notices)
+    assert checked["result"] == preflight("attendance-review", attendance, *attendance_opts)
+    assert actual["result"] == report
+    assert [(r["progressToken"], r["progress"], r["total"]) for r in notices] == [
+        ("review", i, 2) for i in range(3)]
+    assert "2026-01-01" not in str(notices)
+for method in (check_method, run_method):
+    denied, = mcp(["--allow","timesheet_total,cron_preview","--deny","timesheet_total","--defer-tools"], [(method, params)])
+    assert denied["error"]["code"] == -32602
+    invalid = mcp(attendance_opts, [(method, v) for v in (
+        dict(params, check_only=True), dict(params, arguments=None),
+        dict(params, arguments=dict(attendance, shifts="private-input")), dict(name="terminal_open"))])
+    assert all(r["error"]["code"] == -32602 and "private-input" not in str(r) for r in invalid)
+if sys.platform == "linux":
+    names = ["desktop_gpu_clients", "desktop_webview_performance", "desktop_browser_status"]
+    opts = ["--allow", ",".join(names)]
+    params = {"name":"gpu-clients"}
+    shown, checked = mcp(opts, [("prompts/get", params), (check_method, params)])
+    assert [c["name"] for c in plan(shown["result"])] == names
+    assert checked["result"] == preflight("gpu-clients", {}, *opts)
+    assert checked["result"]["tools"] == names and not checked["result"]["dispatched"]
+    denied, = mcp(opts+["--deny", names[-1]], [(run_method, params)])
+    assert denied["error"]["code"] == -32602
+print("MCP 唯讀範本預檢、執行、進度與權限隔離通過")
+
+# 搜尋只回傳此連線能完整執行的範本，不公開被排除的步驟。
+find_method = "agenticos/findPrompts"
+logs = {"text": "\n".join(["INFO private-example", "WARN disk"] +
+                         [f"ERROR failure {i}" for i in range(12)] + ["INFO done"])}
+log_opts = ["--allow", "log_query"]
+searches = ["log-review", "日誌排查", "LOG_QUERY", "cli.log_query", "app:development.log-viewer", "ＬＯＧ＿ＱＵＥＲＹ",
+            "inputs:text,request cli.log_query"]
+for term in searches:
+    found = json.loads(run(["--local-tool", "--find-prompts", term, *log_opts]))
+    assert found["total"] == 1, term
+    item, = found["prompts"]
+    assert item["name"] == "log-review" and item["tools"] == ["log_query"]*2
+    assert [a["name"] for a in item["arguments"]] == ["text"]
+log_result = execute("log-review", logs, log_opts)
+errors, warnings = [x["result"] for x in log_result["results"]]
+assert errors["matched"] == 12 and warnings["matched"] == 1
+assert errors["next_offset"] == 10 and warnings["next_offset"] is None
+assert [r["line"] for r in errors["rows"] if r["hit"]] == list(range(5,15))
+assert [r["line"] for r in warnings["rows"] if r["hit"]] == [2]
+for opts in (log_opts, log_opts+["--defer-tools"], ["--desktop-agent"]):
+    params = dict(name="log-review", arguments=logs)
+    discovery, check, result = mcp(opts, [
+        (find_method, {"query":"app:development.log-viewer"}),
+        (check_method, params), (run_method, params)])
+    assert discovery["result"] == found
+    assert check["result"]["tools"] == ["log_query"]*2 and "private-example" not in str(check)
+    assert result["result"] == log_result
+denied = ["--allow","log_query,cron_preview","--deny","log_query","--defer-tools"]
+for result in mcp(denied, [(find_method, {"query":q}) for q in searches]):
+    assert result["result"] == {"prompts":[], "total":0}
+for result in mcp(log_opts, [(find_method, p) for p in [
+    {}, {"query":"  "}, {"query":"機"*342}, {"query":"x","limit":0}, {"query":"x","limit":21},
+    {"query":"x","limit":"1"}, {"query":"private-example","extra":1}]]):
+    assert result["error"]["code"] == -32602 and "private-example" not in str(result)
+partial, = mcp(["--allow","image_size_calc"], [(find_method, {"query":"image-layout"})])
+assert partial["result"]["total"] == 0
+limited, full = mcp(["--allow","table_compare,project_schedule,log_query"], [
+    (find_method, {"query":"review","limit":1}), (find_method, {"query":"review"})])
+assert limited["result"]["total"] == full["result"]["total"] == 3
+assert limited["result"]["prompts"] == full["result"]["prompts"][:1]
+print("範本名稱、工具與應用搜尋、部分授權排除及最新錯誤與警告雙報表通過")

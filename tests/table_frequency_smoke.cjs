@@ -4,7 +4,7 @@ const assert=require("node:assert/strict");
 const {spawnSync}=require("node:child_process");
 const binary=process.argv[2];
 function run(args,input="",ok=true){
-  const r=spawnSync(binary,args,{input,encoding:"utf8"});
+  const r=spawnSync(binary,args,{input,encoding:"utf8",maxBuffer:32<<20});
   assert.equal(r.status===0,ok,r.stderr);
   return r.stdout;
 }
@@ -15,7 +15,21 @@ const query=q=>["--table","csv","csv","--query",JSON.stringify(q)];
 const sales="店,金額\n甲,9007199254740993.25\n乙,0\n甲, \n乙,1\n丙,\n甲,-9007199254740992.25\n乙,0";
 const summary={header:true,partition_by:[1],partition_sum:[2],partition_avg:[2],partition_min:[2],partition_max:[2],partition_range:[2],offset:1,limit:4};
 const result="店,金額,partition_sum_2,partition_avg_2,partition_min_2,partition_max_2,partition_range_2\n乙,0,1,0.333333,0,1,1\n甲, ,1,0.5,-9007199254740992.25,9007199254740993.25,18014398509481985.5\n乙,1,1,0.333333,0,1,1\n丙,,,,,,";
+const orders="店,金額,品項\n甲,1,01\n乙,, \n甲,2,1\n甲,3,01\n甲,6,";
+const detail={header:true,partition_by:[1],partition_median:[2],partition_q1:[2],partition_q3:[2],
+  partition_iqr:[2],partition_nonblank:[3],partition_distinct:[3],partition_blank:[3],
+  partition_duplicates:[3],partition_mode:[3],partition_first_nonblank:[3],partition_last_nonblank:[3],
+  lag:[2],offset:1,limit:2};
+const expanded="店,金額,品項,partition_median_2,partition_q1_2,partition_q3_2,partition_iqr_2,partition_nonblank_3,partition_distinct_3,partition_blank_3,partition_duplicates_3,partition_mode_3,partition_first_nonblank_3,partition_last_nonblank_3,lag_2\n乙,, ,,,,,0,0,1,0,,,,\n甲,2,1,2.5,1.75,3.75,2,3,2,1,1,01,01,01,1";
 function cli(){
+  assert.equal(run(query(detail),orders),expanded);
+  assert.equal(run(["--transform",JSON.stringify([{op:"table_query",from:"csv",to:"csv",query:detail}])],orders),expanded);
+  assert.equal(run(query({partition_median:[1],partition_iqr:[1],columns:[2,3],limit:1}),"9007199254740993.25\n9007199254740993.35"),"9007199254740993.3,0.05");
+  assert.equal(run(query({sort:{column:1},partition_mode:[1],partition_first_nonblank:[1],partition_last_nonblank:[1],limit:1}),"b\na"),"a,a,a,b");
+  run(query({partition_q1:[1]}),"NaN",false);
+  run(query({header:true,partition_mode:[1]}),"partition_mode_1\na",false);
+  run(query({partition_last_nonblank:[1]}),"x\n".repeat(130)+"甲".repeat(3000),false);
+
   assert.equal(run(query({partition_range:[1],partition_min:[1],partition_max:[1],lag:[1]}),"-.1\n-0.1"),"-.1,-0.1,-0.1,0,\n-0.1,-0.1,-0.1,0,-.1");
   for(const field of ["partition_min","partition_max","partition_range"]){
     run(query({[field]:[1]}),"x",false);
@@ -38,27 +52,31 @@ function cli(){
   run(query({frequency:[1]}),"a\n".repeat(16385),false);
   const calls=[{id:1,method:"initialize",params:{protocolVersion:"2025-11-25"}},{method:"notifications/initialized"},
     {id:2,method:"tools/call",params:{name:"table_query",arguments:{text,from:"csv",to:"csv",query:JSON.stringify(spec)}}},
+    {id:5,method:"tools/call",params:{name:"table_query",arguments:{text:orders,from:"csv",to:"csv",query:JSON.stringify(detail)}}},
     {id:4,method:"tools/call",params:{name:"table_query",arguments:{text:sales,from:"csv",to:"csv",query:JSON.stringify(summary)}}}];
   const out=run(["--mcp","--allow","table_query"],calls.map(c=>JSON.stringify({jsonrpc:"2.0",...c})).join("\n")+"\n");
   const direct=out.trim().split("\n").map(line=>JSON.parse(line));
   assert.equal(direct.find(r=>r.id===2).result.structuredContent.text,expected);
   assert.equal(direct.find(r=>r.id===4).result.structuredContent.text,result);
+  assert.equal(direct.find(r=>r.id===5).result.structuredContent.text,expanded);
   const deferred=[calls[0],calls[1],
     {id:2,method:"tools/call",params:{name:"agenticos.search",arguments:{query:"表格 出現次數",offset:0}}},
     {id:3,method:"tools/call",params:{name:"agenticos.call",arguments:calls[2].params}},
-    {id:4,method:"tools/call",params:{name:"agenticos.call",arguments:calls[3].params}}];
+    {id:5,method:"tools/call",params:{name:"agenticos.call",arguments:calls[3].params}},
+    {id:4,method:"tools/call",params:{name:"agenticos.call",arguments:calls[4].params}}];
   const responses=run(["--mcp","--defer-tools","--allow","table_query,text_frequency"],
     deferred.map(c=>JSON.stringify({jsonrpc:"2.0",...c})).join("\n")+"\n").trim().split("\n").map(line=>JSON.parse(line));
   assert.equal(responses.find(r=>r.id===2).result.structuredContent.tools[0].name,"table_query");
   assert.equal(responses.find(r=>r.id===3).result.structuredContent.text,expected);
   assert.equal(responses.find(r=>r.id===4).result.structuredContent.text,result);
+  assert.equal(responses.find(r=>r.id===5).result.structuredContent.text,expanded);
   console.log("CLI、轉換管線、直接與按需 MCP 同值與分區統計通過");
 }
 async function gui(){
   const {chromium,webkit}=require("playwright");
   const app=JSON.parse(JSON.parse(run(["--bundled-apps-json"])).find(a=>a.id==="development.table").package);
   for(const engine of [chromium,webkit]){
-    const browser=await engine.launch();
+    const browser=await engine.launch(engine===webkit && process.env.GAMES_WEBKIT_BIN?{executablePath:process.env.GAMES_WEBKIT_BIN}:{});
     try{
       for(const [locale,width] of [["zh-TW",820],["en",360],["ja",620],["ko",360]]){
         const page=await browser.newPage({locale,viewport:{width,height:580}});
@@ -95,6 +113,20 @@ async function gui(){
         }
         await page.click("#convert");
         assert.equal(await page.inputValue("#result"),result);
+        await page.fill("#source",orders);
+        await page.click("#editQuery");
+        await page.fill("#queryText",JSON.stringify(detail));
+        await page.click("#applyQuery");
+        assert.equal(await page.inputValue("#result"),expanded);
+        assert(await page.locator("#detailStats").evaluate(el=>el.open));
+        assert.equal(await page.locator("#detailStats label").count(),16);
+        for(const field of Object.keys(detail).filter(k=>k.startsWith("partition_"))){
+          assert.equal(await page.inputValue("#"+field),String(detail[field][0]));
+          assert.ok(await page.locator("#"+field).evaluate(el=>el.parentNode.textContent.trim().length>1));
+        }
+        await page.click("#detailStats summary");
+        await page.click("#convert");
+        assert.equal(await page.inputValue("#result"),expanded);
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
         assert.deepEqual(errors,[]);
         await page.close();

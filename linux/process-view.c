@@ -25,6 +25,7 @@ struct Process {
   unsigned pid, parent, threads, uid, pgid, sid;
   int sample_index;
   uint64_t start, rss, virt, seconds;
+  int64_t rss_change;
   int cpu, nice;
   uint64_t minflt, majflt;
   bool has_uid, has_faults, has_job;
@@ -54,9 +55,24 @@ static double process_point(int index,bool memory) {
   const struct ProcessSample *sample=&process_history.samples[pos];
   return memory ? (double)sample->rss : (double)sample->cpu;
 }
-enum Sort { BY_PID, BY_NAME, BY_CPU, BY_RSS, BY_VIRTUAL, BY_THREADS, BY_STATE, BY_UID };
+enum Sort {
+  BY_PID, BY_NAME, BY_CPU, BY_RSS, BY_RSS_CHANGE, BY_VIRTUAL, BY_THREADS, BY_STATE, BY_UID,
+  BY_CPU_TIME, BY_AGE, BY_MINOR, BY_MAJOR
+};
 static enum Sort order;
 static bool descending;
+enum ProcessColumnSet { USAGE_COLUMNS, TIME_COLUMNS, FAULT_COLUMNS, COLUMN_SETS };
+static enum ProcessColumnSet column_set;
+static const unsigned column_titles[COLUMN_SETS]={T_proc_resource_view,T_proc_time_view,T_proc_fault_view};
+static const enum Sort metrics[COLUMN_SETS][4]={
+  [USAGE_COLUMNS]={BY_CPU,BY_RSS,BY_RSS_CHANGE,BY_VIRTUAL},
+  [TIME_COLUMNS]={BY_CPU_TIME,BY_AGE,BY_CPU,BY_RSS},
+  [FAULT_COLUMNS]={BY_MINOR,BY_MAJOR,BY_CPU,BY_RSS},
+};
+static struct { enum Sort order; bool descending; } saved_sort[COLUMN_SETS]={
+  [USAGE_COLUMNS]={BY_PID,false}, [TIME_COLUMNS]={BY_AGE,true}, [FAULT_COLUMNS]={BY_MAJOR,true}
+};
+static bool received_faults;
 static int first;
 enum { HEAD_Y = 74, LIST_Y = 106, STEP = 34, FOOT = 38 };
 enum ProcessStateFilter {
@@ -134,7 +150,7 @@ static struct {
 } action = {.fd=-1};
 enum ResourcePage {
   RESOURCE_NONE, RESOURCE_FILES, RESOURCE_SOCKETS, RESOURCE_LOCATIONS, RESOURCE_THREADS,
-  RESOURCE_RUNTIME, RESOURCE_MEMORY, RESOURCE_MAPS, RESOURCE_DELETED_FILES, RESOURCE_GPU,
+  RESOURCE_RUNTIME, RESOURCE_MEMORY, RESOURCE_TREE_MEMORY, RESOURCE_MAPS, RESOURCE_DELETED_FILES, RESOURCE_GPU,
   RESOURCE_ACTIVITY, RESOURCE_IDENTITY, RESOURCE_CGROUPS, RESOURCE_END,
   RESOURCE_FILE_DETAIL, RESOURCE_OVERVIEW
 };
@@ -221,6 +237,20 @@ struct MemoryMapping {
   unsigned major, minor;
   char rights[5];
 };
+enum { TREE_RANK = 12, TREE_HEADER = 83, TREE_STEP = 49 };
+struct TreeUsage { uint64_t pss, rss, private_rss, swap; };
+struct TreeMember {
+  unsigned pid, parent, depth;
+  uint64_t start;
+  struct TreeUsage usage;
+  char name[104];
+};
+struct TreeMemory {
+  unsigned sampled, visible, unknown, limited, count;
+  uint64_t other;
+  struct TreeUsage total;
+  struct TreeMember top[TREE_RANK];
+};
 struct ResourceRow {
   unsigned id;
   char title[RESOURCE_CELL], address[RESOURCE_CELL];
@@ -250,7 +280,7 @@ struct DescriptorSelection {
 static struct {
   enum ResourcePage page, choice;
   enum ThreadOrder { THREAD_DEFAULT, THREAD_TOTAL, THREAD_LIVE } thread_order;
-  bool available, overview, locations, threads, runtime, memory, maps, deleted_files, gpu, activity, identity, cgroups, socket_details, file_details,
+  bool available, overview, locations, threads, runtime, memory, tree_memory, maps, deleted_files, gpu, activity, identity, cgroups, socket_details, file_details,
        queued, ended;
   int fd, location_focus;
   pid_t child;
@@ -268,6 +298,7 @@ static struct {
   char line[2*PATH_MAX+32];
   struct ResourceRow *rows;
   struct ProcessLocation places[LOC_COUNT];
+  struct TreeMemory *family;
   struct ProcessMemory breakdown;
   struct ProcessActivity counters;
   struct DeletedSummary deleted;
@@ -310,6 +341,8 @@ static void clear_locations(void) {
 static void stop_resources(void) {
   close_resource_stream();
   if (resources.child > 0) kill(resources.child,SIGKILL);
+  free(resources.family);
+  resources.family = NULL;
   free(resources.rows);
   clear_locations();
   resources.rows = NULL;
@@ -371,6 +404,7 @@ void process_view_reset(void) {
   resources.thread_order = THREAD_DEFAULT;
   resources.runtime = false;
   resources.memory = false;
+  resources.tree_memory = false;
   resources.maps = false;
   resources.deleted_files = false;
   resources.gpu = false;
@@ -386,6 +420,7 @@ void process_view_reset(void) {
   filter.text[0] = filter.applied[0] = 0;
   filter.state=PROCESS_ALL;
   filter.menu=false;
+  received_faults=false;
   process_stamp[0]=0;
   free(current.rows);
   free(incoming.rows);
@@ -469,6 +504,7 @@ bool process_view_append(char *record) {
         p->minflt=minor;
         p->majflt=major;
         p->has_faults=true;
+        received_faults=true;
       }
     }
     return true;
@@ -499,6 +535,10 @@ bool process_view_append(char *record) {
   }
   if (!strcmp(record,"P\truntime\t1")) {
     resources.runtime = true;
+    return true;
+  }
+  if (!strcmp(record,"P\ttree_memory\t1")) {
+    resources.tree_memory = true;
     return true;
   }
   if (!strcmp(record,"P\tmemory\t1")) {
@@ -537,7 +577,7 @@ bool process_view_append(char *record) {
     suspend_available = true;
     return true;
   }
-  struct Process p = {.cpu = -1};
+  struct Process p = {.cpu = -1, .rss_change=INT64_MIN};
   if ((record[0] != 'P' && record[0] != 'U') || record[1] != '\t') return true;
   const char *s = record + 2;
   if (record[0] == 'U') {
@@ -578,6 +618,10 @@ static int compare(const void *a, const void *b) {
   if (order == BY_CPU && (l->cpu < 0 || r->cpu < 0))
     by = (l->cpu < 0) - (r->cpu < 0);
   if (by) return by;
+  if (order == BY_RSS_CHANGE) {
+    if ((l->rss_change==INT64_MIN)!=(r->rss_change==INT64_MIN)) return l->rss_change==INT64_MIN ? 1 : -1;
+    by=(l->rss_change>r->rss_change)-(l->rss_change<r->rss_change);
+  }
   if (order == BY_UID) {
     if (l->has_uid!=r->has_uid) return l->has_uid ? -1 : 1;
     if (l->has_uid) by=(l->uid>r->uid)-(l->uid<r->uid);
@@ -588,6 +632,15 @@ static int compare(const void *a, const void *b) {
     by=left-right;
   }
   if (order == BY_NAME) by = strcasecmp(l->name,r->name);
+  if (order == BY_CPU_TIME) by=(l->seconds>r->seconds)-(l->seconds<r->seconds);
+  // 經過時間愈久，啟動刻度愈小。不需在排序比較中重複查詢時鐘。
+  if (order == BY_AGE) by=(l->start<r->start)-(l->start>r->start);
+  if (order == BY_MINOR || order == BY_MAJOR) {
+    if (l->has_faults!=r->has_faults) return l->has_faults ? -1 : 1;
+    uint64_t a_count=order==BY_MINOR ? l->minflt : l->majflt;
+    uint64_t b_count=order==BY_MINOR ? r->minflt : r->majflt;
+    if (l->has_faults) by=(a_count>b_count)-(a_count<b_count);
+  }
   if (order == BY_CPU) by = (l->cpu > r->cpu) - (l->cpu < r->cpu);
   if (order == BY_THREADS) by = (l->threads > r->threads) - (l->threads < r->threads);
   if (order == BY_VIRTUAL) by = (l->virt > r->virt) - (l->virt < r->virt);
@@ -850,11 +903,39 @@ static void trim_snapshots(void) {
   }
 }
 
+static int process_pid_order(const void *a,const void *b) {
+  const struct Process *l=a,*r=b;
+  return (l->pid>r->pid)-(l->pid<r->pid);
+}
+
+/* 沿用完整樣本，正常更新只需依原始列號配對。程序新增、消失或換位時
+   以 PID 在新樣本定位，再比啟動時間。缺少前次讀數時不能顯示零增減。 */
+static void process_memory_changes(void) {
+  if (!committed || !incoming.count) return;
+  struct Process *rows=incoming.rows;
+  for (int i=1;i<incoming.count;++i) {
+    if (rows[i-1].pid<=rows[i].pid) continue;
+    qsort(rows,(size_t)incoming.count,sizeof *rows,process_pid_order);
+    for (int j=0;j<incoming.count;++j) rows[j].sample_index=j;
+    break;
+  }
+  for (int i=0;i<current.count;++i) {
+    const struct Process *old=&current.rows[i];
+    if (!old->state || old->rss>INT64_MAX) continue;
+    int pos=old->sample_index;
+    struct Process *p=pos>=0 && pos<incoming.count && rows[pos].pid==old->pid
+        ? &rows[pos] : bsearch(old,rows,(size_t)incoming.count,sizeof *rows,process_pid_order);
+    if (p && p->state && p->start==old->start && p->rss<=INT64_MAX)
+      p->rss_change=(int64_t)p->rss-(int64_t)old->rss;
+  }
+}
+
 void process_view_end(void) {
   if (incomplete) return;
   time_t now=time(NULL);
   struct tm local;
   if (localtime_r(&now,&local)) strftime(process_stamp,sizeof process_stamp,"%H:%M:%S",&local);
+  process_memory_changes();
   if (refresh_in_same_order()) {
     remember_process_sample(detail_process());
     trim_snapshots();
@@ -1158,6 +1239,7 @@ static bool has_resource_tab(enum ResourcePage page) {
          (page == RESOURCE_THREADS && resources.threads) ||
          (page == RESOURCE_RUNTIME && resources.runtime) ||
          (page == RESOURCE_MEMORY && resources.memory) ||
+         (page == RESOURCE_TREE_MEMORY && resources.tree_memory) ||
          (page == RESOURCE_MAPS && resources.maps) ||
          (page == RESOURCE_DELETED_FILES && resources.deleted_files) ||
          (page == RESOURCE_GPU && resources.gpu) ||
@@ -1173,6 +1255,7 @@ static const struct { unsigned name, short_name; enum Icon icon; } resource_labe
   [RESOURCE_THREADS] = {T_proc_threads,0,IC_TREE},
   [RESOURCE_RUNTIME] = {T_proc_runtime,T_proc_runtime_short,IC_SETTINGS},
   [RESOURCE_MEMORY] = {T_monitor_memory,0,IC_USAGE},
+  [RESOURCE_TREE_MEMORY] = {T_proc_family,T_proc_family_short,IC_TREE},
   [RESOURCE_MAPS] = {T_proc_maps,T_proc_maps_short,IC_TREE},
   [RESOURCE_DELETED_FILES] = {T_proc_deleted_files,T_proc_deleted_short,IC_DELETE},
   [RESOURCE_GPU] = {T_proc_gpu,0,IC_DISPLAY},
@@ -1232,7 +1315,7 @@ static void start_resources(void) {
   static char *const modes[] = {
     [RESOURCE_FILES]="files", [RESOURCE_SOCKETS]="sockets",
     [RESOURCE_LOCATIONS]="locations", [RESOURCE_THREADS]="threads", [RESOURCE_RUNTIME]="runtime",
-    [RESOURCE_MEMORY]="memory", [RESOURCE_MAPS]="maps", [RESOURCE_DELETED_FILES]="deleted-files", [RESOURCE_GPU]="gpu",
+    [RESOURCE_MEMORY]="memory", [RESOURCE_TREE_MEMORY]="tree-memory", [RESOURCE_MAPS]="maps", [RESOURCE_DELETED_FILES]="deleted-files", [RESOURCE_GPU]="gpu",
     [RESOURCE_ACTIVITY]="activity-counters",
     [RESOURCE_IDENTITY]="identity",
     [RESOURCE_CGROUPS]="cgroups",
@@ -1567,6 +1650,66 @@ static bool identity_record(char *line) {
   return append_resource(&row);
 }
 
+static bool tree_amount(const char **s,char end,uint64_t *value) {
+  if (**s == '-' && (*s)[1] == end) {
+    *value = UINT64_MAX;
+    *s += end ? 2 : 1;
+    return true;
+  }
+  return decimal(s,end,UINT64_MAX-1,value);
+}
+
+static bool tree_usage(const char **s,struct TreeUsage *value) {
+  return tree_amount(s,'\t',&value->pss) && tree_amount(s,'\t',&value->rss) &&
+         tree_amount(s,'\t',&value->private_rss) && tree_amount(s,'\t',&value->swap);
+}
+
+static bool tree_memory_record(const char *line) {
+  struct TreeMemory *m = resources.family;
+  if (!line[0] || line[1] != '\t') return false;
+  const char *s = line+2;
+  if (!m) {
+    if (*line != 'B') return false;
+    resources.family = m = calloc(1,sizeof *m);
+    if (!m || !unsigned_field(&s,'\t',&m->sampled) || !unsigned_field(&s,'\t',&m->visible) ||
+        !unsigned_field(&s,'\t',&m->unknown) || !unsigned_field(&s,'\t',&m->limited) ||
+        !tree_usage(&s,&m->total) || !tree_amount(&s,'\0',&m->other)) return false;
+    if (!m->visible || m->sampled > m->visible || m->limited > m->visible-m->sampled) return false;
+    if (!m->sampled)
+      return m->total.pss==UINT64_MAX && m->total.rss==UINT64_MAX && m->other==UINT64_MAX &&
+             m->total.private_rss==UINT64_MAX && m->total.swap==UINT64_MAX;
+    return m->total.pss!=UINT64_MAX && m->total.rss!=UINT64_MAX && m->other<=m->total.pss;
+  }
+  if (*line != 'J' || m->count >= TREE_RANK || m->count >= m->sampled) return false;
+  struct TreeMember *row = &m->top[m->count];
+  if (!unsigned_field(&s,'\t',&row->pid) || !row->pid || !unsigned_field(&s,'\t',&row->parent) ||
+      !unsigned_field(&s,'\t',&row->depth) || !decimal(&s,'\t',UINT64_MAX,&row->start) ||
+      !tree_usage(&s,&row->usage) || row->usage.pss>m->total.pss || row->usage.rss>m->total.rss ||
+      strlen(s)>=sizeof row->name || strchr(s,'\t')) return false;
+  if (m->count && m->top[m->count-1].usage.pss < row->usage.pss) return false;
+  for (unsigned i=0;i<m->count;++i) if (m->top[i].pid==row->pid) return false;
+  strcpy(row->name,s);
+  ++m->count;
+  return true;
+}
+
+static bool tree_memory_complete(void) {
+  const struct TreeMemory *m = resources.family;
+  if (!m || m->count!=(m->sampled<TREE_RANK ? m->sampled : TREE_RANK)) return false;
+  if (!m->sampled) return true;
+  uint64_t remaining = m->total.pss;
+  for (unsigned i=0;i<m->count;++i) {
+    if (m->top[i].usage.pss>remaining) return false;
+    remaining -= m->top[i].usage.pss;
+  }
+  return remaining==m->other && (m->sampled>m->count || remaining==0);
+}
+
+static bool tree_memory_visible(void) {
+  return resources.page==RESOURCE_TREE_MEMORY && resources.family && resources.ended &&
+         !resources.child && !resources.queued && !resources.notice;
+}
+
 static bool memory_record(char *line) {
   struct ProcessMemory *memory = &resources.breakdown;
   if (!memory->source) {
@@ -1677,6 +1820,7 @@ static bool resource_record(char *line) {
     if (resources.page == RESOURCE_LOCATIONS &&
         (strcmp(state,"ok") || !resources.places[LOC_EXE].state || !resources.places[LOC_CWD].state))
       return false;
+    if (resources.page == RESOURCE_TREE_MEMORY && (strcmp(state,"ok") || !tree_memory_complete())) return false;
     if (resources.page == RESOURCE_MEMORY &&
         (strcmp(state,"ok") || !resources.breakdown.source ||
          !(resources.breakdown.present & (UINT32_C(1)<<MEMORY_RESIDENT))))
@@ -1750,6 +1894,7 @@ static bool resource_record(char *line) {
   }
   if (resources.page == RESOURCE_LOCATIONS) return !strncmp(line,"L\t",2) && location_record(line);
   if (resources.page == RESOURCE_RUNTIME) return runtime_record(line);
+  if (resources.page == RESOURCE_TREE_MEMORY) return tree_memory_record(line);
   if (resources.page == RESOURCE_MEMORY) return memory_record(line);
   if (resources.page == RESOURCE_MAPS) return mapping_record(line);
   if (resources.page == RESOURCE_DELETED_FILES) return deleted_file_record(line);
@@ -1853,6 +1998,8 @@ void process_view_poll_resources(void) {
     resources.descriptor.ready = false;
     if (resources.page == RESOURCE_IDENTITY) resources.count = resources.first = 0;
     resources.notice = T_monitor_unavailable;
+  } else if (tree_memory_visible()) {
+    resources.count = resources.family->count;
   } else if (resources.page == RESOURCE_MEMORY && resources.breakdown.source) {
     resources.count = MEMORY_FIELDS-MEMORY_DETAILS;
   } else if (resources.page == RESOURCE_ACTIVITY && resources.counters.received_status) {
@@ -1965,6 +2112,13 @@ static void memory_text(char *buf, size_t cap, uint64_t kib) {
   else if (kib >= 1024) snprintf(buf, cap, "%.1f MiB", (double)kib / 1024);
   else snprintf(buf, cap, "%" PRIu64 " KiB", kib);
 }
+static void memory_change_text(char *buf,size_t cap,int64_t change) {
+  if (change==INT64_MIN) { snprintf(buf,cap,"—"); return; }
+  if (!change) { snprintf(buf,cap,"0"); return; }
+  char amount[40];
+  memory_text(amount,sizeof amount,(uint64_t)(change<0 ? -change : change));
+  snprintf(buf,cap,"%c%s",change<0 ? '-' : '+',amount);
+}
 static void cpu_text(char *buf, size_t cap, int cpu) {
   if (cpu < 0) snprintf(buf, cap, "—");
   else snprintf(buf, cap, "%d.%d%%", cpu / 10, cpu % 10);
@@ -2013,6 +2167,7 @@ static struct ListView resource_rows(int left,int right,int h) {
   int top = resource_tabs(right-left).body;
   int step = RESOURCE_STEP;
   if (resources.page == RESOURCE_MEMORY) top += MEMORY_HEADER;
+  if (resources.page == RESOURCE_TREE_MEMORY) { top += TREE_HEADER; step = TREE_STEP; }
   if (resources.page == RESOURCE_MAPS) step = MAP_STEP;
   if (resources.page == RESOURCE_DELETED_FILES) {
     top += DELETED_FILE_HEADER;
@@ -2359,8 +2514,44 @@ static bool identity_visible(void) {
   return resources.page == RESOURCE_IDENTITY && resources.ended && resources.count;
 }
 
+static const char *tree_kib(uint64_t amount,char value[24]) {
+  if (amount==UINT64_MAX) return "—";
+  snprintf(value,24,"%" PRIu64,amount);
+  return value;
+}
+
+static const char *tree_memory_copy(void) {
+  const struct TreeMemory *m = resources.family;
+  static char report[4608];
+  const struct TreeUsage *total = &m->total;
+  bool partial = m->sampled<m->visible || m->unknown;
+  size_t used = (size_t)snprintf(report,sizeof report,
+      "PID %u · %s · START_TICKS %" PRIu64 "\n%s %u/%u · %s %u · %s %u\n",
+      detail_pid,tr(T_proc_family),detail_start,tr(T_proc_family_sampled),m->sampled,m->visible,
+      tr(T_proc_family_unknown),m->unknown,tr(T_proc_family_limited),m->limited);
+  if (m->sampled && used<sizeof report) {
+    char priv[24], swap[24];
+    used += (size_t)snprintf(report+used,sizeof report-used,
+        "%s (KiB) · PSS %" PRIu64 " · RSS %" PRIu64 " · %s %s · SwapPss %s\n%s %u · PSS %" PRIu64 " KiB\n"
+        "PID\tPPID\t%s\tPSS (KiB)\tRSS (KiB)\t%s (KiB)\tSwapPss (KiB)\tSTART_TICKS\t%s\n",
+        tr(partial ? T_proc_family_partial : T_proc_family),total->pss,total->rss,
+        tr(T_proc_family_private),tree_kib(total->private_rss,priv),tree_kib(total->swap,swap),
+        tr(T_proc_family_other),m->sampled-m->count,m->other,
+        tr(T_proc_family_depth),tr(T_proc_family_private),tr(T_monitor_name));
+    for (unsigned i=0;i<m->count && used<sizeof report;++i) {
+      const struct TreeMember *r = &m->top[i];
+      used += (size_t)snprintf(report+used,sizeof report-used,
+          "%u\t%u\t%u\t%" PRIu64 "\t%" PRIu64 "\t%s\t%s\t%" PRIu64 "\t%s\n",
+          r->pid,r->parent,r->depth,r->usage.pss,r->usage.rss,tree_kib(r->usage.private_rss,priv),
+          tree_kib(r->usage.swap,swap),r->start,r->name);
+    }
+  }
+  return report;
+}
+
 const char *process_view_copy_text(void) {
   if (!can_inspect(detail_process())) return NULL;
+  if (tree_memory_visible()) return tree_memory_copy();
   if (descriptor_visible()) {
     static char report[2048];
     size_t used = (size_t)snprintf(report,sizeof report,"PID %u · %s",detail_pid,tr(T_proc_resource_files));
@@ -2581,6 +2772,27 @@ static void filter_menu_key(unsigned key,bool reverse) {
   desktop_invalidate();
 }
 
+static struct ControlRect process_column_bar(int left,int right,int h) {
+  int width=right-left;
+  int span=width>=560 ? 264 : width>=350 ? 222 : 171;
+  return (struct ControlRect){left,h-FOOT+4,span<width ? span : width,FOOT-8};
+}
+
+static void change_columns(enum ProcessColumnSet next,int h) {
+  if (next==column_set) return;
+  saved_sort[column_set].order=order;
+  saved_sort[column_set].descending=descending;
+  column_set=next;
+  order=saved_sort[next].order;
+  descending=saved_sort[next].descending;
+  list_click=0;
+  sort_snapshot();
+  first=0;
+  int row=selected_row_index(visible_processes());
+  if (row>=0) select_process_row(row,h);
+  desktop_invalidate();
+}
+
 bool process_view_key(unsigned key,bool reverse,int width,int h) {
   if (signal_choice < 0) {
     if (!overview_page()) {
@@ -2601,7 +2813,8 @@ bool process_view_key(unsigned key,bool reverse,int width,int h) {
       return true;
     }
     if (!detail_pid && key == KEY_F6) {
-      toggle_tree_view();
+      if (reverse) change_columns((column_set+1)%COLUMN_SETS,h);
+      else toggle_tree_view();
       return true;
     }
     if (!detail_pid && !filter.focused && process_list_key(key,h)) return true;
@@ -2635,7 +2848,7 @@ bool process_view_key(unsigned key,bool reverse,int width,int h) {
   }
   return true;
 }
-struct Columns { int name, cpu, rss, virt, threads, state, user; bool wide; };
+struct Columns { int name, cpu, rss, change, virt, threads, state, user; bool wide; };
 static struct Columns columns(int x, int right) {
   int width=right-x;
   bool wide=width>=552;
@@ -2643,9 +2856,10 @@ static struct Columns columns(int x, int right) {
   int state=width>=426 ? user-110 : right;
   int threads=width>=656 ? state-88 : state;
   int virt=width>=784 ? threads-124 : threads;
-  int rss=virt-(width>=426 ? 98 : width>=300 ? 87 : 83);
+  int change=width>=888 ? virt-104 : virt;
+  int rss=change-(width>=426 ? 98 : width>=300 ? 87 : 83);
   int cpu=rss-(width>=426 ? 82 : width>=300 ? 68 : 65);
-  return (struct Columns){x+(width>=300 ? 68 : 62),cpu,rss,virt,threads,state,user,wide};
+  return (struct Columns){x+(width>=300 ? 68 : 62),cpu,rss,change,virt,threads,state,user,wide};
 }
 static void detail_cell(int x, int y, int right, const char *key, const char *value) {
   int pixels=linux_font_pixels(15);
@@ -2889,6 +3103,50 @@ static void draw_memory_summary(int x,int right,int top) {
   control_fit_caption((struct ControlRect){x+8,top+52,right-x-16,21},sources,DIM,14,false);
 }
 
+static void draw_tree_summary(int x,int right,int top) {
+  const struct TreeMemory *m = resources.family;
+  const uint64_t totals[] = {m->total.pss,m->total.rss,m->total.private_rss,m->total.swap};
+  const char *names[] = {"PSS","RSS",tr(T_proc_family_private),"SwapPss"};
+  int cell = (right-x+6)/4;
+  for (int i=0;i<4;++i) {
+    int left = x+i*cell;
+    char amount[48];
+    memory_text(amount,sizeof amount,totals[i]);
+    control_card(left,top,cell-6,51);
+    control_fit_caption((struct ControlRect){left+7,top+3,cell-20,20},names[i],DIM,13,false);
+    control_fit_caption((struct ControlRect){left+7,top+23,cell-20,23},amount,i==0 ? ACCENT : INK,15,false);
+  }
+  bool partial = m->sampled<m->visible || m->unknown;
+  char text[384];
+  int used = snprintf(text,sizeof text,"%s · %s %u/%u",tr(partial ? T_proc_family_partial : T_proc_family),
+                      tr(T_proc_family_sampled),m->sampled,m->visible);
+  if (partial && used>0 && (size_t)used<sizeof text)
+    snprintf(text+used,sizeof text-used," · %s %u · %s %u",tr(T_proc_family_unknown),m->unknown,
+             tr(T_proc_family_limited),m->limited);
+  control_fit_caption((struct ControlRect){x+5,top+53,right-x-10,26},text,partial ? WARNING_INK : DIM,14,false);
+}
+
+static void draw_tree_member(struct ControlRect row,size_t index) {
+  const struct TreeMemory *m = resources.family;
+  const struct TreeMember *r = &m->top[index];
+  char text[160], amount[48];
+  list_view_row_draw(row,false,index%2 != 0);
+  int left = row.x+8, right = row.x+row.w-8;
+  int mid = left+(right-left)*55/100;
+  control_ellipsis((struct ControlRect){left,row.y+2,mid-left-6,21},*r->name ? r->name : "—",INK,15);
+  snprintf(text,sizeof text,"PID %u  ·  %s %u",r->pid,tr(T_proc_family_depth),r->depth);
+  control_fit_caption((struct ControlRect){left,row.y+23,mid-left-6,20},text,DIM,12,false);
+  double share = m->total.pss ? (double)r->usage.pss/m->total.pss : 0;
+  memory_text(amount,sizeof amount,r->usage.pss);
+  snprintf(text,sizeof text,"PSS  %s  ·  %.1f%%",amount,share*100);
+  control_fit_caption((struct ControlRect){mid,row.y+2,right-mid,21},text,ACCENT,14,false);
+  memory_text(amount,sizeof amount,r->usage.rss);
+  snprintf(text,sizeof text,"RSS  %s",amount);
+  control_fit_caption((struct ControlRect){mid,row.y+23,right-mid,20},text,DIM,12,false);
+  rect(mid,row.y+43,right-mid,3,LINE);
+  if (share>0) rect(mid,row.y+43,1+(int)((right-mid-1)*share),3,ACCENT);
+}
+
 static void draw_memory_metric(struct ControlRect row,size_t index) {
   unsigned field = (unsigned)index+MEMORY_DETAILS;
   char value[48];
@@ -3030,7 +3288,7 @@ static void draw_mapping_row(const struct ResourceRow *entry,struct ControlRect 
 static void draw_resources(int x,int right,int h,const struct Process *p,const struct ScrollBarInput *input) {
   const struct ResourceRow *socket = socket_selection();
   bool descriptor = descriptor_visible();
-  bool copy = can_inspect(p) && (socket || descriptor || mapping_selection() || identity_visible() ||
+  bool copy = can_inspect(p) && (tree_memory_visible() || socket || descriptor || mapping_selection() || identity_visible() ||
       ((resources.page == RESOURCE_ACTIVITY || resources.page == RESOURCE_CGROUPS) && resources.count));
   if (thread_rank_available()) {
     struct ControlRect r = thread_rank_button(right);
@@ -3054,6 +3312,7 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
     if (resources.notice) label(x,h-29,tr(resources.notice),DIM,1,right);
     return;
   }
+  if (tree_memory_visible()) draw_tree_summary(x,right,tabs.body);
   if (resources.page == RESOURCE_MEMORY && resources.count)
     draw_memory_summary(x,right,tabs.body);
   if (resources.page == RESOURCE_DELETED_FILES && resources.count)
@@ -3074,6 +3333,10 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
   for (int i = 0; i < list.rows && resources.first+(size_t)i < resources.count; ++i) {
     size_t index = resources.first+(size_t)i;
     struct ControlRect row = list_view_row(list,i);
+    if (resources.page == RESOURCE_TREE_MEMORY) {
+      draw_tree_member(row,index);
+      continue;
+    }
     if (resources.page == RESOURCE_MEMORY) {
       draw_memory_metric(row,index);
       continue;
@@ -3143,18 +3406,62 @@ static void draw_resources(int x,int right,int h,const struct Process *p,const s
   if (!resources.count && !resources.notice) {
     unsigned empty = resources.page == RESOURCE_DELETED_FILES ? T_proc_deleted_empty :
                      resources.page == RESOURCE_GPU ? T_proc_gpu_empty : T_monitor_no_reading;
-    label(x,tabs.body+7,tr(busy ? T_monitor_loading : empty),DIM,1,right);
+    label(x,(tree_memory_visible() ? list.area.y : tabs.body)+7,tr(busy ? T_monitor_loading : empty),DIM,1,right);
   }
   if (resources.notice)
     label(x,h-29,tr(resources.notice),DIM,1,right);
   else if (resources.count && resources.page != RESOURCE_ACTIVITY && resources.page != RESOURCE_CGROUPS &&
            resources.page != RESOURCE_IDENTITY) {
-    char count[32];
+    char count[192];
     size_t end = resources.first+(size_t)list.rows;
     if (end > resources.count) end = resources.count;
     snprintf(count,sizeof count,"%zu–%zu / %zu",resources.first+1,end,resources.count);
+    if (tree_memory_visible() && resources.family->sampled>resources.count) {
+      char other[48];
+      memory_text(other,sizeof other,resources.family->other);
+      size_t used = strlen(count);
+      snprintf(count+used,sizeof count-used," · %s %u · PSS %s",tr(T_proc_family_other),
+               resources.family->sampled-resources.family->count,other);
+    }
     label(x,h-29,count,DIM,1,right);
   }
+}
+
+static const char *metric_title(enum Sort field) {
+  switch (field) {
+  case BY_CPU: return "CPU";
+  case BY_RSS: return tr(T_monitor_memory);
+  case BY_RSS_CHANGE: return tr(T_proc_rss_change);
+  case BY_VIRTUAL: return tr(T_proc_virtual);
+  case BY_AGE: return tr(T_proc_elapsed);
+  case BY_CPU_TIME: return tr(T_proc_limit_cpu);
+  case BY_MINOR: return tr(T_proc_minor_short);
+  case BY_MAJOR: return tr(T_proc_major_short);
+  default: return "";
+  }
+}
+
+static const char *metric_text(char *buf,size_t cap,enum Sort field,const struct Process *p,
+                               uint64_t now,uint64_t hz) {
+  if (!p->state) return "—";
+  switch (field) {
+  case BY_CPU: cpu_text(buf,cap,p->cpu); break;
+  case BY_RSS: memory_text(buf,cap,p->rss); break;
+  case BY_RSS_CHANGE: memory_change_text(buf,cap,p->rss_change); break;
+  case BY_VIRTUAL: memory_text(buf,cap,p->virt); break;
+  case BY_MINOR: case BY_MAJOR:
+    if (!p->has_faults) return "—";
+    snprintf(buf,cap,"%" PRIu64,field==BY_MINOR ? p->minflt : p->majflt);
+    break;
+  case BY_CPU_TIME: case BY_AGE: {
+    if (field==BY_AGE && (!hz || now<p->start)) return "—";
+    uint64_t t=field==BY_AGE ? (now-p->start)/hz : p->seconds;
+    snprintf(buf,cap,"%" PRIu64 ":%02" PRIu64 ":%02" PRIu64,t/3600,t/60%60,t%60);
+    break;
+  }
+  default: return "—";
+  }
+  return buf;
 }
 
 static const char *process_owner(const struct Process *p);
@@ -3361,7 +3668,15 @@ static void draw_process_detail(int x,int right,int h,const struct Process *p,bo
   control_card(middle+5,metrics,right-middle-5,5*row+7);
   int mx=middle+5+pad;
   control_fit_caption((struct ControlRect){x+pad,metrics+3,column,row},tr(T_proc_overview_cpu),INK,15,false);
-  control_fit_caption((struct ControlRect){mx,metrics+3,column,row},tr(T_proc_overview_memory),INK,15,false);
+  const char *memory_caption=tr(T_proc_overview_memory);
+  control_fit_caption((struct ControlRect){mx,metrics+3,column,row},memory_caption,INK,15,false);
+  if (p->rss_change!=INT64_MIN) {
+    char change[42];
+    memory_change_text(change,sizeof change,p->rss_change);
+    int width=text_width_pixels(change,13);
+    if (width+text_width_pixels(memory_caption,15)+12<=column)
+      row_label_pixels(mx+column-width,metrics+3,width,row,change,p->rss_change ? ACCENT : DIM,13,false);
+  }
   int pixels=row>=20 ? 26 : 22;
   while (pixels>12 && (text_width_pixels(cpu,pixels)>column || text_width_pixels(rss,pixels)>column)) --pixels;
   row_label_pixels(x+pad,metrics+row,column,2*row,cpu,INK,pixels,false);
@@ -3418,11 +3733,15 @@ static void draw_process_detail(int x,int right,int h,const struct Process *p,bo
   }
   draw_signal_status(x,right,h,p);
 }
+static bool numeric_column(enum Sort by) {
+  return by!=BY_PID && by!=BY_NAME && by!=BY_UID && by!=BY_STATE;
+}
+
 static void heading(int x, int right, const char *name, enum Sort by) {
   bool sorted=order==by;
   int end=right-(sorted ? 17 : 5), pixels=14;
   while (pixels>10 && text_width_pixels(name,pixels)>end-x) --pixels;
-  if (by==BY_CPU || by==BY_RSS || by==BY_VIRTUAL || by==BY_THREADS) x=end-text_width_pixels(name,pixels);
+  if (numeric_column(by) && end-text_width_pixels(name,pixels)>x) x=end-text_width_pixels(name,pixels);
   control_ellipsis((struct ControlRect){x,HEAD_Y,end-x,32},name,sorted ? ACCENT : DIM,pixels);
   if (sorted) linux_icon(descending ? IC_DOWN : IC_UP,right-16,HEAD_Y+10,12,ACCENT,0);
 }
@@ -3524,13 +3843,21 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     control_row(x+1,HEAD_Y+1,list.area.w-2,31,false);
     heading(x + 8, c.name - 3, "PID", BY_PID);
     heading(c.name,c.cpu-3,tr(T_monitor_name),BY_NAME);
-    heading(c.cpu, c.rss - 3, "CPU", BY_CPU);
-    heading(c.rss, c.virt - 3, tr(T_monitor_memory), BY_RSS);
-    if (c.virt<c.threads) heading(c.virt,c.threads-3,tr(T_proc_virtual),BY_VIRTUAL);
+    const int edges[]={c.cpu,c.rss,c.change,c.virt,c.threads};
+    const enum Sort *fields=metrics[column_set];
+    uint64_t now=0,hz=0;
+    if (column_set==TIME_COLUMNS && !process_clock(&now,&hz)) hz=0;
+    for (int k=0;k<4;++k) if (edges[k]<edges[k+1]) {
+      enum Sort field=fields[k];
+      heading(edges[k],edges[k+1]-3,metric_title(field),field);
+      if (field==BY_MINOR || field==BY_MAJOR || field==BY_CPU_TIME)
+        control_hint((struct ControlRect){edges[k],HEAD_Y,edges[k+1]-edges[k],32},
+                     field==BY_MINOR ? T_proc_activity_minor : field==BY_MAJOR ? T_proc_activity_major : T_proc_time);
+    }
     if (c.threads<c.state) heading(c.threads,c.state-3,tr(T_proc_threads),BY_THREADS);
     if (c.state<c.user) heading(c.state,c.user-3,tr(T_proc_state),BY_STATE);
     if (c.wide) heading(c.user,row_right,tr(T_proc_owner),BY_UID);
-    const int divides[]={c.name,c.cpu,c.rss,c.threads,c.state,c.user};
+    const int divides[]={c.name,c.cpu,c.rss,c.change,c.virt,c.threads,c.state,c.user};
     for (unsigned i=0;i<sizeof divides/sizeof *divides;++i)
       if (divides[i]<row_right && (!i || divides[i]!=divides[i-1])) rect(divides[i]-5,HEAD_Y+7,1,18,LINE);
     clamp_first(matches, h);
@@ -3573,14 +3900,8 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
         name+=22;
       }
       control_ellipsis((struct ControlRect){name,y,c.cpu-name-8,row.h},p->state ? p->name : tr(T_proc_private),color,14);
-      cpu_text(value, sizeof value, p->cpu);
-      process_number(c.cpu,c.rss,y,p->state ? value : "—");
-      memory_text(value, sizeof value, p->rss);
-      process_number(c.rss,c.virt,y,p->state ? value : "—");
-      if (c.virt<c.threads) {
-        memory_text(value, sizeof value, p->virt);
-        process_number(c.virt,c.threads,y,p->state ? value : "—");
-      }
+      for (int k=0;k<4;++k) if (edges[k]<edges[k+1])
+        process_number(edges[k],edges[k+1],y,metric_text(value,sizeof value,fields[k],p,now,hz));
       if (c.threads<c.state) {
         snprintf(value,sizeof value,"%u",p->threads);
         process_number(c.threads,c.state,y,p->state ? value : "—");
@@ -3606,6 +3927,10 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
       label(x + 8, LIST_Y + 7, tr(message), DIM, 1, right);
     }
     rect(x,h-FOOT,right-x,1,LINE);
+    struct ControlRect modes=process_column_bar(x,right,h);
+    control_segments(modes,column_titles,COLUMN_SETS,column_set);
+    control_hint(modes,T_proc_columns);
+    int footer_start=modes.x+modes.w+12;
     if (data->count && !*error && !incomplete && !filter.exhausted && !tree.failed) {
       if (filter.state!=PROCESS_ALL) {
         snprintf(summary,sizeof summary,"%s · %d",tr(state_filter_labels[filter.state]),hits);
@@ -3621,20 +3946,22 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
         }
         snprintf(summary,sizeof summary,tr(T_proc_list_footer),running,paused);
       }
+      if (column_set==FAULT_COLUMNS && !received_faults)
+        snprintf(summary,sizeof summary,"%s",tr(T_proc_faults_unavailable));
       int footer_end=right;
-      if (*process_stamp) {
+      if (*process_stamp && right-footer_start>=text_width_pixels(summary,12)+text_width_pixels(process_stamp,12)+12) {
         char updated[80];
         snprintf(updated,sizeof updated,"%s %s",tr(T_monitor_updated),process_stamp);
-        const char *stamp=text_width_pixels(summary,12)+text_width_pixels(updated,12)+12<=right-x ?
+        const char *stamp=text_width_pixels(summary,12)+text_width_pixels(updated,12)+12<=right-footer_start ?
                           updated : process_stamp;
         int width=text_width_pixels(stamp,12);
         row_label_pixels(right-width,h-FOOT,width,FOOT,stamp,DIM,12,false);
         footer_end-=width+12;
       }
-      control_ellipsis((struct ControlRect){x,h-FOOT,footer_end-x,FOOT},summary,DIM,12);
+      if (footer_end>footer_start) control_ellipsis((struct ControlRect){footer_start,h-FOOT,footer_end-footer_start,FOOT},summary,DIM,12);
     }
     if (filter.exhausted || tree.failed)
-      label(x + 166,h-30,tr(T_out_of_memory),DANGER_INK,1,right);
+      label(footer_start,h-30,tr(T_out_of_memory),DANGER_INK,1,right);
     if (filter.menu) {
       struct ControlRect popup=process_filter_popup(x,right,h);
       int counts[PROCESS_FILTERS]={0};
@@ -3672,7 +3999,7 @@ void process_view_draw(int x, int right, int h, bool waiting, const char *error,
     }
   }
   if (*error || incomplete)
-    label(detail_pid ? x : x + 166, h-(detail_pid ? 62 : 30),
+    label(detail_pid ? x : x+process_column_bar(x,right,h).w+12, h-(detail_pid ? 62 : 30),
           *error ? error : tr(T_monitor_unavailable), DANGER_INK, 1, right);
 }
 void process_view_tap(int x, int y, int left, int right, int h) {
@@ -3690,7 +4017,7 @@ void process_view_tap(int x, int y, int left, int right, int h) {
         return;
       }
     }
-    if ((resources.page == RESOURCE_ACTIVITY || resources.page == RESOURCE_CGROUPS || identity_visible() ||
+    if ((tree_memory_visible() || resources.page == RESOURCE_ACTIVITY || resources.page == RESOURCE_CGROUPS || identity_visible() ||
          socket_selection() || descriptor_visible() || mapping_selection()) &&
         control_contains(resource_copy_button(right),x,y)) {
       const char *report = process_view_copy_text();
@@ -3782,20 +4109,27 @@ void process_view_tap(int x, int y, int left, int right, int h) {
     return;
   }
   process_view_end_search();
+  struct ControlRect modes=process_column_bar(left,right,h);
+  if (control_contains(modes,x,y)) {
+    for (int i=0;i<COLUMN_SETS;++i)
+      if (control_contains(control_segment(modes,i,COLUMN_SETS),x,y)) change_columns(i,h);
+    return;
+  }
   struct ListView list = process_rows(left,right,h);
   if (y >= HEAD_Y && y < LIST_Y && x >= left && x < left+list.area.w) {
     struct Columns c = columns(left,left+list.area.w);
     enum Sort next;
     if (x < c.name) next = BY_PID;
     else if (x < c.cpu) next = BY_NAME;
-    else if (x < c.rss) next = BY_CPU;
-    else if (x < c.virt) next = BY_RSS;
-    else if (x < c.threads) next = BY_VIRTUAL;
+    else if (x < c.rss) next = metrics[column_set][0];
+    else if (x < c.change) next = metrics[column_set][1];
+    else if (x < c.virt) next = metrics[column_set][2];
+    else if (x < c.threads) next = metrics[column_set][3];
     else if (x < c.state) next = BY_THREADS;
     else if (x < c.user) next = BY_STATE;
     else if (c.wide) next = BY_UID;
     else return;
-    descending = order == next ? !descending : (next==BY_CPU || next==BY_RSS || next==BY_VIRTUAL || next==BY_THREADS);
+    descending = order == next ? !descending : numeric_column(next);
     order = next;
     sort_snapshot();
     first = 0;

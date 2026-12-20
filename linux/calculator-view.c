@@ -437,8 +437,8 @@ static struct ControlRect bit_box(unsigned i,int w,int h) {
               (row+1)*span/ROWS-row*span/ROWS-4,4);
 }
 static void cap(struct ControlRect r,int radius,unsigned fill) {
-  rounded(r.x,r.y+1,r.w,r.h,radius,CONTROL_EDGE);
-  rounded(r.x,r.y,r.w,r.h-1,radius,fill);
+  rounded(r.x,r.y,r.w,r.h+1,radius,CONTROL_EDGE);
+  rounded(r.x+1,r.y+1,r.w-2,r.h-1,radius-1,fill);
 }
 static void caption(struct ControlRect r,const char *s,unsigned color,int px) {
   while (px>10 && text_width_pixels(s,px)>r.w-4) --px;
@@ -533,12 +533,12 @@ static void draw_programmer(int w,int h) {
 }
 
 void calculator_draw(int w,int h) {
-  rounded(12,8,w-24,32,16,NAV);
+  rounded(12,8,w-24,32,9,NAV);
   struct ControlRect modes[CALC_PAGES];
   mode_boxes(modes,w);
   for (int i=0;i<CALC_PAGES;++i) {
     struct ControlRect r=modes[i];
-    if ((int)page==i) cap(r,14,ACCENT);
+    if ((int)page==i) cap(r,8,ACCENT);
     caption(r,tr(tabs[i]),(int)page==i ? ON_ACCENT : INK,14);
   }
   if (page==HISTORY) {
@@ -551,7 +551,7 @@ void calculator_draw(int w,int h) {
     }
     return;
   }
-  cap((struct ControlRect){12,48,w-24,page==PROGRAMMER ? 34 : 76},12,PAPER);
+  cap((struct ControlRect){12,48,w-24,page==PROGRAMMER ? 34 : 76},10,PAPER);
   struct ControlRect field=calculator_field(w);
   int cursor,left;
   size_t first=field_start(field.w,&cursor,&left);
@@ -568,7 +568,7 @@ void calculator_draw(int w,int h) {
   while (px>10 && text_width_pixels(result,px)>field.w) --px;
   int offset=field.w-text_width_pixels(result,px);
   if (offset<0) offset=0;
-  row_label_pixels(field.x+offset,79,field.w-offset+1,42,result,calculator.notice ? DANGER_INK : INK,px,false);
+  row_label_pixels(field.x+offset,79,field.w-offset+1,42,result,calculator.notice ? DANGER_INK : *calculator.answer ? ACCENT : INK,px,false);
   int count=auxiliary_count();
   if (paged_keys()) {
     control_icon_action(auxiliary_arrow(w,false),IC_BACK,T_previous,false);
@@ -576,13 +576,13 @@ void calculator_draw(int w,int h) {
   }
   for (int i=0;i<count;++i) {
     struct ControlRect r=auxiliary_box(i,w);
-    cap(r,12,angle_key(i) ? TINT : ROW_SURFACE);
+    cap(r,7,angle_key(i) ? TINT : ROW_SURFACE);
     caption(r,auxiliary_label(i),angle_key(i) ? ACCENT : INK,14);
   }
   for (unsigned i=0;i<20;++i) {
     struct ControlRect r=key_box(i,w,h);
     bool op=i%4==3;
-    cap(r,9,i==KEY_EQUALS ? ACCENT : op ? TINT : i<3 || i==16 ? NAV : PAPER);
+    cap(r,7,i==KEY_EQUALS ? ACCENT : op ? TINT : i<3 || i==16 ? NAV : PAPER);
     caption(r,labels[i],i==KEY_EQUALS ? ON_ACCENT : !i ? DANGER_INK : op ? ACCENT : INK,r.h<34 ? 17 : 23);
   }
 }

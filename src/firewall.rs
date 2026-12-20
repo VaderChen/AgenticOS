@@ -329,6 +329,27 @@ pub(crate) fn local_ai_api_listening() -> Result<bool> {
     Ok(!rows.is_empty())
 }
 
+// 與 apps/yourdesk/peer.go 的主機入口同步。檢視端及設定程序也使用同一執行檔。
+fn yourdesk_host_command(line: &[u8]) -> bool {
+    let mut args = line.strip_suffix(&[0]).unwrap_or(line).split(|b| *b == 0);
+    args.next().is_some_and(|name| !name.is_empty())
+        && matches!(
+            args.next(),
+            Some(b"--host" | b"--host-default" | b"--host-uid" | b"--host-uid-default")
+        )
+        && args.next().is_none()
+}
+
+#[test]
+fn yourdesk_only_recognizes_host_modes() {
+    for mode in ["--host", "--host-default", "--host-uid", "--host-uid-default"] {
+        assert!(yourdesk_host_command(format!("agenticos-yourdesk\0{mode}\0").as_bytes()));
+    }
+    for other in ["", "--device-info", "--host-x", "--host\0--extra", "viewer\0--host"] {
+        assert!(!yourdesk_host_command(format!("agenticos-yourdesk\0{other}\0").as_bytes()));
+    }
+}
+
 fn watched_sockets(
     namespace: u64,
     monitored: &[Service],
@@ -371,7 +392,7 @@ fn watched_sockets(
         }
         if service == Service::Yourdesk
             && !fs::read(path.join("cmdline"))
-                .is_ok_and(|line| line.split(|b| *b == 0).nth(1) == Some(b"--host"))
+                .is_ok_and(|line| yourdesk_host_command(&line))
         {
             continue;
         }
@@ -406,6 +427,10 @@ fn watched_sockets(
                     continue;
                 };
                 if service == Service::LocalAiApi && address != crate::local_ai_api::BIND {
+                    continue;
+                }
+                // WebRTC 也會綁定共用的 mDNS 埠。不可藉此擴大既有的區網探索規則。
+                if service == Service::Yourdesk && protocol == Transport::Udp && address.port() == 5353 {
                     continue;
                 }
                 if service == Service::AirDrop {

@@ -4,12 +4,14 @@
 #include "keyboard.h"
 #include "app-view.h"
 #include "browser/client.h"
+#include "webview/client.h"
 #include "clipboard.h"
 #include "clipboard-view.h"
 #include "clock-alarm.h"
 #include "clock-timer.h"
 #include "color-meter.h"
 #include "display-info.h"
+#include "gpu-clients.h"
 #include "display-color.h"
 #include "display-motion.h"
 #include "mouse-settings.h"
@@ -294,6 +296,7 @@ static void request_desktop_control(uint64_t now) {
   const bool current=!strcmp(command,"resume-current");
   const bool start=!strncmp(command,"start-reply\t",sizeof "start-reply\t"-1) ||
       !strncmp(command,"start-effort-reply\t",sizeof "start-effort-reply\t"-1) ||
+      !strncmp(command,"start-schema-reply\t",sizeof "start-schema-reply\t"-1) ||
       !strncmp(command,"start-new-reply\t",sizeof "start-new-reply\t"-1) ||
       !strncmp(command,"start-fork-reply\t",sizeof "start-fork-reply\t"-1);
   const bool reply_control=!strncmp(command,"mcp\t",4) || current || start || !strncmp(command,"resume-reply\t",sizeof "resume-reply\t"-1) ||
@@ -440,6 +443,15 @@ static unsigned char dispatch(void) {
   if (received == 1 && request[0] == 'o') return browser_open_streaming(BROWSER_NETFLIX);
   if (received == 8 && !memcmp(request,"ospotify",8)) return browser_open_streaming(BROWSER_SPOTIFY);
   if (received && request[0] == 'c') {
+    if (received>1 && received<sizeof request && !memchr(request+1,0,received-1)) {
+      char *tab=memchr(request+1,'\t',received-1);
+      if (tab) {
+        request[received]=*tab=0;
+        if (!clipboard_view_prepare(request+1,tab+1)) return 4;
+        linux_open_panel(WIN_CLIPBOARD_HISTORY);
+        return 0;
+      }
+    }
     bool pinned=received==sizeof "cpinned"-1 && !memcmp(request,"cpinned",received);
     bool unpinned=received==sizeof "cunpinned"-1 && !memcmp(request,"cunpinned",received);
     if (received==1 || pinned || unpinned || (received==4 && !memcmp(request,"call",4))) {
@@ -618,9 +630,14 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         size_t length=android_session_status(payload,sizeof payload);
         if (length) send_reply(payload,length);
         else reply(4);
+      } else if (count == 0 && can_dispatch && received == 8 && !memcmp(request,"isamples",8)) {
+        char payload[3073] = {0};
+        size_t length = display_sample_line(payload+1,sizeof payload-1);
+        if (length) send_reply(payload,length+1);
+        else reply(4);
       } else if (count == 0 && can_dispatch && request[0] == 'i' &&
-          (received == 1 || (received == 3 && request[1] == 'v' && request[2] >= '2' && request[2] <= '6'))) {
-        char payload[640] = {0};
+          (received == 1 || (received == 3 && request[1] == 'v' && request[2] >= '2' && request[2] <= '7'))) {
+        char payload[768] = {0};
         unsigned version = received == 1 ? 1 : (unsigned)(request[2]-'0');
         size_t length = display_info_line(payload+1,sizeof payload-1,version);
         if (length) send_reply(payload,length+1);
@@ -632,9 +649,67 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         };
         const char *payload = retry_status[linux_retry_graphics()];
         send_reply(payload,1+strlen(payload+1));
-      } else if (count==0 && can_dispatch && received==5 && !memcmp(request,"uperf",5)) {
-        unsigned char payload[BROWSER_PERF_BYTES];
-        if (browser_performance(payload)) send_reply(payload,sizeof payload);
+      } else if (count==0 && can_dispatch && ((received==4 && !memcmp(request,"ugpu",4)) ||
+                 (received==5 && !memcmp(request,"ugpu",4) && request[4]>='2' && request[4]<='6'))) {
+        struct GpuClients s;
+        unsigned char payload[6+GPU_NODES*(26+10*GPU_MEMORY_FIELDS)+GPU_ROLES*18]={0,2};
+        if (!gpu_clients_read(&s,false)) send_reply(payload,2);
+        else {
+          payload[1]=1;
+          payload[2]=s.active;
+          payload[3]=s.partial;
+          payload[4]=s.app;
+          payload[5]=s.count;
+          memcpy(payload+6,s.nodes,s.count*4);
+          unsigned len=6+s.count*4;
+          if (received==5) {
+            bool buffers=request[4]=='6', rates=request[4]>='5', engines=request[4]>='4', anonymous=request[4]>='3';
+            payload[1]=request[4]-'0'+1;
+            for (unsigned i=0;i<GPU_ROLES;i++) {
+              payload[len++]=s.sampled[i]>>8;
+              payload[len++]=s.sampled[i]&255;
+              for (unsigned j=0;j<8;j++) payload[len++]=(unsigned char)(s.rss[i]>>(56-8*j));
+              if (anonymous)
+                for (unsigned j=0;j<8;j++) payload[len++]=(unsigned char)(s.anon[i]>>(56-8*j));
+            }
+            if (engines) for (unsigned i=0;i<s.count;i++) {
+              payload[len++]=s.reporting[i]>>8;
+              payload[len++]=s.reporting[i]&255;
+              for (unsigned j=0;j<8;j++) payload[len++]=(unsigned char)(s.engine_ns[i]>>(56-8*j));
+              payload[len++]=s.incomplete[i];
+              if (rates) {
+                payload[len++]=s.interval_ms[i]>>8;
+                payload[len++]=s.interval_ms[i]&255;
+                for (unsigned j=0;j<8;j++) payload[len++]=(unsigned char)(s.delta_ns[i]>>(56-8*j));
+              }
+              if (buffers) {
+                const struct GpuBuffers *b=&s.buffers[i];
+                for (unsigned k=0;k<GPU_MEMORY_FIELDS;k++) {
+                  payload[len++]=b->reporting[k]>>8;
+                  payload[len++]=b->reporting[k]&255;
+                  for (unsigned j=0;j<8;j++) payload[len++]=(unsigned char)(b->bytes[k]>>(56-8*j));
+                }
+                payload[len++]=b->incomplete;
+              }
+            }
+          }
+          send_reply(payload,len);
+        }
+      } else if (count==0 && can_dispatch && (received==8 || (received==9 && (request[8]=='2' || request[8]=='3'))) && !memcmp(request,"uwebperf",8)) {
+        struct WebviewStats s=webview_stats();
+        const uint64_t fields[]={(uint64_t)getpid(),hal.millis(),s.attached,s.visible,s.dma_active,
+          s.buffers,s.imports,s.rejected,s.raw,s.rle,s.delta,s.unchanged,s.bytes,
+          s.canvas_bytes,s.row_frames,s.row_bytes,s.hidden_canvas,s.reclaimed};
+        const unsigned version=received==8 ? 1 : request[8]-'0';
+        const unsigned n=version==1 ? 13 : version==2 ? 16 : sizeof fields/sizeof *fields;
+        unsigned char payload[2+sizeof fields]={0,version};
+        for (unsigned i=0;i<n;++i)
+          for (unsigned j=0;j<8;++j) payload[2+i*8+j]=(unsigned char)(fields[i]>>(56-8*j));
+        send_reply(payload,2+n*8);
+      } else if (count==0 && can_dispatch && (received==5 || (received==6 && (request[5]=='2' || request[5]=='3'))) && !memcmp(request,"uperf",5)) {
+        unsigned char payload[BROWSER_PERF_V3_BYTES];
+        unsigned len=browser_performance(payload,received==5 ? 1 : request[5]-'0');
+        if (len) send_reply(payload,len);
         else reply(4);
       } else if (count==0 && can_dispatch && received==7 && !memcmp(request,"ustatus",7)) {
         unsigned char payload[9];
@@ -745,7 +820,9 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         }
         reply((request[2] != '0' || action == FILE_TAB_DUPLICATE) &&
               files_apply_tab_action(action,request[2]-'1') ? 0 : 4);
-      } else if (count == 0 && can_dispatch && received > 2 && received <= sizeof "Bsstatus"-1 &&
+      } else if (count == 0 && can_dispatch && received > 2 &&
+                 (received <= sizeof "Bsstatus"-1 ||
+                  (received > 9 && received <= 9+1024 && !memcmp(request,"Bsfilter:",9))) &&
                  !memcmp(request,"Bs",2) && !memchr(request+2,0,received-2)) {
         char payload[32] = {0};
         request[received] = 0;

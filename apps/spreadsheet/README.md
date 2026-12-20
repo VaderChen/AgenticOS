@@ -10,6 +10,53 @@
 - 直接打字或按 F2 編輯。按 Tab 或 Enter 提交內容並移動，每次編輯可獨立復原。
 - 在格線按 Esc 取消選區，保留目前儲存格。整列、整欄與單格選取沿用原有按鍵。
 
+## 依筆數或百分比找出最高或最低的資料
+
+開啟「檢視」的「篩選」，點選數值欄的標題，再按「排名」。選「最高」或「最低」，選擇「筆數」或「百分比」，輸入整數後按 Enter 或「套用」。再次開啟這一欄可調整筆數或「清除排名」，其他欄位的條件與排序會保留。
+
+例如先選出北區資料，再看營收最高的 10 筆。若第 10、11 名營收相同，兩筆都會留下。預設依原始列序顯示，想讓最高的排在最前面，可在同欄選擇遞減排序。
+
+```sh
+agenticos --spreadsheet read /data/業績.xlsx --stdin <<'JSON'
+{"filter_range":{"sheet":0,"row":1,"column":1,"bottom":501,"right":3,
+ "criteria":[{"column":1,"values":["北區"]}],
+ "rank":{"column":3,"mode":"top","count":10},
+ "sort":[{"column":3,"descending":true}]}}
+JSON
+```
+
+若要找出營收最高的 11%，把範例的 `rank` 改為 `{"column":3,"mode":"top","percent":11}`。北區若有 30 筆有效數值，30 × 11% 為 3.3，進位取 4 筆。若第 4 名有多人並列，會全部保留。
+
+本機 MCP 的 `spreadsheet_read` 使用同一份 JSON 作為 `request` 字串。一次選一個排名欄，`mode` 為 `top` 或 `bottom`，`count`（1 至 100000 筆）與 `percent`（1 至 100 的整數百分比）擇一。先套用一般條件及出現次數篩選，再依公式重算後的實際數值排名。空白、布林及文字數字不列入排名。排名後才排序和分頁，不修改原檔。查詢候選值（`choices`）時省略 `rank`。
+
+## 依文字篩選
+
+從「檢視」開啟「篩選」，點欄名後把「勾選欄位值」改成「包含」、「開頭是」或「結尾是」。輸入文字，按 Enter 或「套用」。勾選「排除符合項」會保留未符合的列，包含空白列。按「全部」清除此欄條件。文字條件會比對選區中的全部資料列，超過 256 個候選值也適用。
+
+CLI 的 `--spreadsheet read 檔案.xlsx --stdin` 與本機 MCP `spreadsheet_read` 的 `request` 共用以下格式。此例找出第二欄以「北區」開頭，第三欄數值至少 100 的資料列。
+
+```json
+{"filter_range":{"sheet":0,"row":1,"column":1,"bottom":500,"right":3,"criteria":[{"column":2,"operator":"starts_with","text":"北區"},{"column":3,"min":100}]}}
+```
+
+`operator` 支援 `contains`、`starts_with`、`ends_with`，可加 `exclude: true` 反選。比較時將顯示值及非空的 `text` 轉成小寫，保留空格，星號與句點皆視為一般文字。每欄限一組條件。
+
+## 依數值範圍篩選
+
+在「檢視」按「篩選」，點欄名後選「數值範圍」。輸入下限、上限或兩者，再按「套用」。上下限都包含在內。再按一次「數值範圍」可改回勾選清單，按「全部」則清除此欄的條件。點選結果可跳到工作表上的原始位置。篩選不會寫入原檔。
+
+例如第三欄為營收，第一欄為區域。下列 Linux CLI 查詢只顯示北區營收介於 5,000 和 10,000 的資料，依營收由高到低排列。MCP 的 `spreadsheet_read` 使用同一份 JSON 作為 `request` 字串，`path` 填入 XLSX 絕對路徑。
+
+```sh
+agenticos --spreadsheet read /data/業績.xlsx --stdin <<'JSON'
+{"filter_range":{"sheet":0,"row":1,"column":1,"bottom":61,"right":3,
+ "criteria":[{"column":1,"values":["北區"]},{"column":3,"min":5000,"max":10000}],
+ "sort":[{"column":3,"descending":true}]}}
+JSON
+```
+
+每欄只能使用一組條件。數值範圍至少要有一個數字，不能同時傳入 `values` 或 `exclude`。比較時使用重算後的原始數字，略過空白、布林值和文字，包括看起來像數字的文字。以百分比顯示的 25% 應輸入 0.25。日期若以數字儲存，則以試算表序號比較。分頁依 `next_offset` 續查，`row` 保留原始列號。
+
 ## 文字整理
 
 選取儲存格或矩形範圍，在「常用」開啟「文字整理」，選擇操作後立即套用到草稿。整批變更可一次復原或重做。每次最多 2,048 格，請選取實際範圍。

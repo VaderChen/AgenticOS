@@ -22,9 +22,16 @@ int rich_advance(unsigned c, int size) {
     unsigned cp = c < 65536 && font_width[c] ? c : 0xfffd;
     return max(1, (font_width[cp] * size + 7) / 15);
 }
+static int code_width(unsigned c, int size) {
+    return ((c < 65536 && font_width[c] ? font_width[c] : 16) * size + 7) / 15;
+}
 void rich_glyph(int x, int baseline, unsigned c, int size, unsigned flags, uint32_t color) {
 #ifdef AGENTICOS_LINUX
-    if (!(flags & RT_CODE) && linux_font_paint(x, baseline, c, color, size, flags))
+    if (flags & RT_CODE) {
+        int cell = code_width(c, size);
+        if (linux_font_cell(x, baseline, c, color, size, cell, flags & RT_BOLD))
+            return;
+    } else if (linux_font_paint(x, baseline, c, color, size, flags))
         return;
 #endif
     unsigned cp = c < 65536 && font_width[c] ? c : 0xfffd;
@@ -63,7 +70,7 @@ static unsigned age;
 static char normalized[INPUT_MAX + 1], formula[INPUT_MAX + 1];
 typedef struct {
     Page *page;
-    int unchanged_ops;
+    int unchanged_ops, code_background;
     int y, x, left, right, line_start, up, down, size, quote, depth, code, bold, italic, link,
         strike, mono;
     int cols, col, cell_left, cell_right, row_y, row_bottom;
@@ -103,8 +110,8 @@ static Op *op(Layout *l, int x, int y, int w, int h, unsigned cp, int size, unsi
 }
 static void margins(Layout *l) {
     int indent = min(l->page->width / 3, text_scale(l, l->quote * 14 + l->depth * 20));
-    l->left = l->in_cell ? l->cell_left : indent + (l->code ? 6 : 0);
-    l->right = l->in_cell ? l->cell_right : l->page->width - (l->code ? 5 : 0);
+    l->left = l->in_cell ? l->cell_left : indent + (l->code ? text_scale(l,9) : 0);
+    l->right = l->in_cell ? l->cell_right : l->page->width - (l->code ? text_scale(l,9) : 0);
     l->x = l->left;
 }
 static void line(Layout *l, bool force) {
@@ -113,7 +120,7 @@ static void line(Layout *l, bool force) {
         return;
     }
     int up = max(text_scale(l,13), l->up), down = max(text_scale(l,4), l->down);
-    int h = up + down + text_scale(l,3);
+    int h = up + down + text_scale(l, l->in_cell || l->code ? 4 : 6);
     for (int i = l->line_start; i < l->page->count; i++)
         l->page->ops[i].y += l->y + up;
     if (l->quote)
@@ -125,21 +132,99 @@ static void line(Layout *l, bool force) {
     margins(l);
 }
 static unsigned style(const Layout *l) {
-    bool prominent = l->page->font > RICH_BODY && !(l->code || l->mono || l->in_cell);
-    return (l->bold || l->header || prominent ? RT_BOLD : 0) | (l->italic ? RT_ITALIC : 0) |
+    return (l->bold || l->header ? RT_BOLD : 0) | (l->italic ? RT_ITALIC : 0) |
            (l->link ? RT_LINK : 0) | (l->strike ? RT_STRIKE : 0) |
-           ((l->code || l->mono) ? RT_CODE : 0);
+           (l->code ? RT_CODE | RT_BLOCK_CODE : l->mono ? RT_CODE : 0);
+}
+static bool closing_mark(unsigned c) {
+    switch (c) {
+    case ',': case '.': case '!': case '?': case ':': case ';': case ')': case ']':
+    case 0x3001: case 0x3002: case 0x3009: case 0x300b: case 0x300d: case 0x300f:
+    case 0x3011: case 0x2019: case 0x201d: case 0xff01: case 0xff09: case 0xff0c:
+    case 0xff1a: case 0xff1b: case 0xff1f:
+        return true;
+    default: return false;
+    }
+}
+static bool opening_mark(unsigned c) {
+    return c == '(' || c == '[' || c == 0x3008 || c == 0x300a || c == 0x300c ||
+           c == 0x300e || c == 0x3010 || c == 0x2018 || c == 0x201c || c == 0xff08;
+}
+static bool word_char(unsigned c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == 39;
+}
+/* 只在溢位時回看已排好的字形，不重測整段文字。過長單字仍可逐字折行。 */
+static void wrap_text(Layout *l, unsigned c, int width) {
+    Page *p = l->page;
+    int end = p->count, cut = end;
+    if (l->code || l->mono || end == l->line_start) {
+        line(l, false);
+        return;
+    }
+    bool join = closing_mark(c);
+    if (join) {
+        while (cut > l->line_start && closing_mark(p->ops[cut-1].cp)) --cut;
+        if (cut > l->line_start) --cut;
+    }
+    if (join && cut < end && (p->ops[cut].style & RT_CODE)) {
+        while (cut > l->line_start && p->ops[cut-1].style == p->ops[cut].style &&
+               p->ops[cut-1].x + p->ops[cut-1].w == p->ops[cut].x) --cut;
+    } else if (word_char(join && cut < end ? p->ops[cut].cp : c)) {
+        while (cut > l->line_start && word_char(p->ops[cut-1].cp) && !(p->ops[cut-1].style & RT_CODE)) --cut;
+    } else if (join && cut > l->line_start && cut < end &&
+               p->ops[cut].cp >= 0x3400 && p->ops[cut].cp <= 0x9fff &&
+               p->ops[cut-1].cp >= 0x3400 && p->ops[cut-1].cp <= 0x9fff &&
+               l->x - p->ops[cut-1].x + width <= l->right - l->left) {
+        --cut;
+    }
+    while (cut > l->line_start && opening_mark(p->ops[cut-1].cp)) --cut;
+    /* 不搬移公式、程式碼區塊或清單標記，亦不將整行移到空白行之後。 */
+    if (cut == end || cut == l->line_start || p->ops[cut].x <= l->left ||
+        l->x - p->ops[cut].x + width > l->right - l->left ||
+        (l->quote && end == MAX_OPS)) {
+        line(l, false);
+        return;
+    }
+    for (int i = cut; i < end; ++i) {
+        const Op *o = &p->ops[i];
+        if (!o->cp || !o->w || o->y || (o->cp == ' ' && !(o->style & RT_CODE)) || (o->style & RT_BLOCK_CODE)) {
+            line(l, false);
+            return;
+        }
+    }
+    int shift = p->ops[cut].x - l->left;
+    int next_x = l->x - shift;
+    /* 引用線由 line() 在文末加入，須先預留一格。 */
+    if (l->quote)
+        for (int i = end; i > cut; --i) p->ops[i] = p->ops[i-1];
+    p->count = cut;
+    line(l, false);
+    p->count += end - cut;
+    for (int i = l->line_start; i < p->count; ++i) {
+        Op *o = &p->ops[i];
+        o->x -= shift;
+        l->up = max(l->up, o->size * 13 / 15);
+        l->down = max(l->down, (o->size + 3) / 4);
+    }
+    l->has_line = true;
+    l->x = next_x;
 }
 static void next_char(Layout *l, unsigned c) {
+    /* 變體選擇符和零寬連接符不應單獨顯示為缺字框。 */
+    if ((c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xe0100 && c <= 0xe01ef) ||
+        (c >= 0x200b && c <= 0x200d) || c == 0xfeff)
+        return;
     int size = l->size;
     unsigned flags = style(l);
-    int w = flags & RT_CODE ? ((c < 65536 && font_width[c] ? font_width[c] : 16) * size + 7) / 15
-                            : rich_advance(c, size);
+    int w = flags & RT_CODE ? code_width(c, size) : rich_advance(c, size);
     w = max(1, w);
     if (c == '\t')
         w = 32 - (l->x - l->left) % 32;
-    if (l->x > l->left && l->x + w > l->right)
-        line(l, false);
+    if (l->x > l->left && l->x + w > l->right) {
+        wrap_text(l, c, w);
+        if (c == ' ' && !l->code && !l->mono && !l->has_line) return;
+    }
     if (c != '\t')
         op(l, l->x, 0, w, 0, c, size, flags, l->link ? LINK : FOREGROUND);
     l->x += w;
@@ -201,6 +286,7 @@ static int enter_block(MD_BLOCKTYPE type, void *d, void *ctx) {
     switch (type) {
     case MD_BLOCK_H:
         line(l, false);
+        if (l->y) l->y += text_scale(l, 5);
         l->size = text_scale(l, max(16, 25 - (int)((MD_BLOCK_H_DETAIL *)d)->level * 2));
         l->bold++;
         break;
@@ -240,6 +326,10 @@ static int enter_block(MD_BLOCKTYPE type, void *d, void *ctx) {
     }
     case MD_BLOCK_CODE:
         line(l, false);
+        l->code_background = l->page->count;
+        op(l, l->left, l->y, max(1,l->right - l->left), 0, 0, 0, 0, CODE_BG);
+        l->line_start = l->page->count;
+        l->y += text_scale(l, 7);
         l->code++;
         margins(l);
         break;
@@ -283,14 +373,15 @@ static int leave_block(MD_BLOCKTYPE type, void *d, void *ctx) {
         line(l, false);
         l->size = l->page->font;
         l->bold--;
-        l->y += 4;
+        l->y += text_scale(l, 6);
         break;
     case MD_BLOCK_P:
         line(l, false);
-        l->y += 3;
+        l->y += text_scale(l, l->depth ? 2 : 6);
         break;
     case MD_BLOCK_LI:
         line(l, false);
+        l->y += text_scale(l, 3);
         break;
     case MD_BLOCK_UL:
     case MD_BLOCK_OL:
@@ -306,8 +397,13 @@ static int leave_block(MD_BLOCKTYPE type, void *d, void *ctx) {
     case MD_BLOCK_CODE:
         line(l, false);
         l->code--;
+        l->y += text_scale(l, 4);
+        if (l->code_background < l->page->count) {
+            Op *bg = &l->page->ops[l->code_background];
+            bg->h = l->y - bg->y;
+        }
         margins(l);
-        l->y += 3;
+        l->y += text_scale(l, 7);
         break;
     case MD_BLOCK_TH:
     case MD_BLOCK_TD:
@@ -394,6 +490,17 @@ static int leave_span(MD_SPANTYPE t, void *d, void *v) {
 }
 static int token(MD_TEXTTYPE t, const char *s, MD_SIZE n, void *v) {
     Layout *l = v;
+    /* 短行內程式碼盡量整段換行，過長的片段仍可逐字折行。 */
+    if (l->mono && l->x > l->left && n && n <= (unsigned)(l->right - l->left)) {
+        int width = 0;
+        const char *at = s;
+        while (at < s + n && width <= l->right - l->left) {
+            unsigned c = next_unicode(&at);
+            width += code_width(c, l->size);
+        }
+        if (width <= l->right - l->left && l->x + width > l->right)
+            line(l, false);
+    }
     if (t == MD_TEXT_LATEXMATH) {
         if (n > sizeof formula - 1 - l->math_used)
             return 1;
@@ -601,8 +708,20 @@ static void draw_ops(const Page *p, int first, int end, int x, int y, int top, i
             rect(x + o->x, yy, o->w, o->h, shades[o->shade]);
             continue;
         }
-        if (o->style & RT_CODE)
-            rect(x + o->x, yy - o->size * 13 / 15, o->w, o->size + 3, shades[CODE_BG]);
+        if ((o->style & (RT_CODE | RT_BLOCK_CODE)) == RT_CODE) {
+            /* 每列只填一次背景，避免逐字覆蓋前一個字形的反鋸齒邊緣。 */
+            const Op *prev = i ? o - 1 : NULL;
+            if (!prev || prev->style != o->style || prev->size != o->size || prev->y != o->y || prev->x + prev->w != o->x) {
+                int right = o->x + o->w;
+                for (int k = i + 1; k < p->count; k++) {
+                    const Op *next = &p->ops[k];
+                    if (next->style != o->style || next->size != o->size || next->y != o->y || next->x != right) break;
+                    right += next->w;
+                }
+                rect(x + o->x, yy - o->size * 13 / 15, right - o->x,
+                     o->size + 3, shades[CODE_BG]);
+            }
+        }
         rich_glyph(x + o->x, yy, o->cp, o->size, o->style, shades[o->shade]);
         if (o->style & RT_LINK)
             rect(x + o->x, yy + 2, o->w, 1, shades[LINK]);
@@ -613,7 +732,7 @@ static void draw_ops(const Page *p, int first, int end, int x, int y, int top, i
 
 static void draw_page(const Page *p, int x, int y, int top, int bottom, bool dark) {
     const uint32_t shades[] = {dark ? 0xe4ecf5 : INK, dark ? 0xa4b3c2 : DIM,
-                               dark ? 0x91caff : ACCENT, dark ? 0x213045 : 0xe9edf2,
+                               dark ? 0x91caff : ACCENT, dark ? 0x22354a : 0xeaf2fb,
                                dark ? 0x607084 : LINE};
     int groups = p->block_id ? p->count / OPS_PER_GROUP : 0;
     int begin = 0, end = groups;

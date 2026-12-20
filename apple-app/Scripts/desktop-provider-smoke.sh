@@ -10,6 +10,7 @@ void paint(unsigned y, unsigned rows, unsigned color) {
     for (size_t row=y; row<y+rows; ++row)
         for (size_t x=0;x<AOS_DESKTOP_WIDTH;++x)
             panel_pixels[row*AOS_DESKTOP_WIDTH+x]=color;
+    damage_rows(y, rows);
     publish_desktop_snapshot();
 }
 C

@@ -11,7 +11,7 @@ fn installed<'a>(d: &'a Desktop, id: &str) -> Result<&'a Package> {
 }
 
 pub(crate) fn describe(d: &Desktop, id: &str) -> Result<Value> {
-    let app = installed(d, id)?;
+    let app = installed(d, crate::daily::resolve(d, id)?)?;
     let m = &app.manifest;
     let view = match &m.view {
         _ if app.native.is_some() => "native",

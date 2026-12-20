@@ -26,6 +26,7 @@ const USAGE: &str = "用法
   agenticos --tool-log --result 參照 --export-json [--thread 識別碼] [--data-dir 目錄]
   agenticos --tool-log --result 參照 --export-file [--thread 識別碼] [--data-dir 目錄]
   agenticos --tool-log --field-stats --pointer JSON位置 [--source result|stdout] [--where 條件] [清單篩選條件]
+  agenticos --tool-log --profile-json [--rank-by duration|failures|calls|p95] [清單篩選條件，預設依累計耗時排名]
   agenticos --tool-log --summary-json [清單篩選條件，無須分頁]
   agenticos --tool-log --audit-json [--thread 識別碼] [--latest-question | --question 訊息索引]
     [--name 名稱] [--state 狀態] [--contains 片段] [--data-dir 目錄]
@@ -92,6 +93,8 @@ struct Options {
     export_file: bool,
     audit: bool,
     summary: bool,
+    profile: bool,
+    rank_by: Option<crate::tool_profile::Rank>,
     field_stats: bool,
     outputs: Option<usize>,
     export_folder: bool,
@@ -164,6 +167,13 @@ impl Options {
                 }
                 "--unresolved" if options.review.is_none() => options.review = Some(Review::Unresolved),
                 "--recovered" if options.review.is_none() => options.review = Some(Review::Recovered),
+                "--rank-by" if options.rank_by.is_none() => {
+                    options.rank_by = Some(crate::tool_profile::Rank::parse(&value()?)?);
+                }
+                "--profile-json" if !options.summary => {
+                    options.summary = true;
+                    options.profile = true;
+                }
                 "--summary-json" if !options.summary => options.summary = true,
                 "--audit-json" if !options.audit => options.audit = true,
                 "--outputs" if options.outputs.is_none() => {
@@ -179,6 +189,7 @@ impl Options {
                 _ => bail!("{USAGE}"),
             }
         }
+        ensure!(options.rank_by.is_none() || options.profile, "--rank-by 須搭配 --profile-json");
         ensure!(options.review.is_none() || ((options.latest || options.question.is_some())
             && !options.watch && !options.audit && options.result.is_none() && options.outputs.is_none()
             && options.state != Some(LogStatus::Running)),
@@ -394,6 +405,7 @@ fn write_list(
         );
     let mut total = 0usize;
     let mut entries = Vec::with_capacity(if options.summary { 0 } else { limit });
+    let mut profile = crate::tool_profile::Profile::default();
     let mut summary = tool_result::HistorySummary::default();
     let mut stats = tool_result::FieldStats::default();
     for (index, running, record) in observations {
@@ -424,6 +436,8 @@ fn write_list(
             };
             if options.field_stats {
                 stats.add(field.context("數值統計須指定欄位")?)?;
+            } else if options.profile {
+                profile.add(record, outcome.status());
             } else if options.summary {
                 summary.add(record, outcome.status());
             } else if in_page {
@@ -441,6 +455,8 @@ fn write_list(
     if options.summary {
         if options.field_stats {
             serde_json::to_writer(&mut *out, &stats)?;
+        } else if options.profile {
+            serde_json::to_writer(&mut *out, &profile.ranked(options.rank_by.unwrap_or_default(), false))?;
         } else {
             serde_json::to_writer(&mut *out, &summary.finish())?;
         }
@@ -1021,6 +1037,21 @@ mod tests {
         store.append_observations(calls)?;
         let snapshot = ToolLogSnapshot::read(directory.path())?;
         let report = list(&snapshot, &thread, Options { summary: true, ..Options::default() })?;
+        let parse = |args: &[&str]| Options::parse(args.iter().map(|s| s.to_string()));
+        let profile = list(&snapshot, &thread, parse(&["--profile-json"])?.unwrap())?;
+        let by_calls = list(&snapshot, &thread, parse(&["--rank-by","calls","--profile-json"])?.unwrap())?;
+        assert_eq!(by_calls["rank_by"], "calls");
+        assert_eq!(by_calls["tools"][0]["total"], 2);
+        assert!(parse(&["--rank-by","calls"]).is_err());
+        assert!(parse(&["--profile-json","--rank-by","bad"]).is_err());
+        assert_eq!(profile["total"], 62);
+        assert_eq!(profile["tool_count"], 61);
+        assert_eq!(profile["tools"][0]["duration_sum_ms"], 141);
+        assert_eq!(profile["tools"][0]["p50_ms"], 42);
+        assert_eq!(profile["tools"][0]["p95_ms"], 99);
+        assert_eq!(profile["p95_ms"], 42);
+        assert!(!profile.to_string().contains("private"));
+        assert!(parse(&["--profile-json","--summary-json"]).is_err());
         assert_eq!(report["total"], 62);
         assert_eq!(report["tool_count"], 61);
         assert_eq!(report["timed"], 62);

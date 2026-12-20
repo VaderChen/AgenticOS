@@ -11,7 +11,7 @@ input,select,textarea{width:100%}button,select{cursor:pointer}button:hover{borde
 #options{grid-template-columns:1fr 1fr;margin:16px 0}
 #summary{grid-template-columns:repeat(3,1fr);align-items:stretch}
 #summary div,.row{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:12px}
-#summary div:first-child{background:var(--blue);color:white}
+#summary div:first-child{background:var(--blue);color:var(--aos-on-accent,white)}
 strong,output{display:block;overflow-wrap:anywhere}
 strong{font-size:23px}small,label,#note,#status{color:var(--muted)}
 label{display:block;font-size:13px}input{margin-top:4px;font-size:15px}
@@ -19,7 +19,7 @@ label{display:block;font-size:13px}input{margin-top:4px;font-size:15px}
 .row button{padding:7px 0}.row output{grid-column:1/-1;font-weight:600;font-size:13px}
 .track{background:var(--line);height:6px;grid-column:1/-1;border-radius:4px;overflow:hidden}
 .track i{display:block;height:100%;background:var(--blue)}
-footer{margin:14px 0}#copy{background:var(--blue);color:white}button:disabled{opacity:.45;cursor:default}
+footer{margin:14px 0}#copy{background:var(--blue);color:var(--aos-on-accent,white)}button:disabled{opacity:.45;cursor:default}
 [aria-invalid=true]{border-color:#ce4840}#status{margin-left:auto}textarea{height:100px}
 @media(max-width:640px){.row{grid-template-columns:repeat(3,1fr)}#summary{grid-template-columns:1fr 1fr}#summary div:first-child{grid-column:1/-1}main{padding:10px}strong{font-size:18px}header{gap:6px}}
 [hidden]{display:none!important}

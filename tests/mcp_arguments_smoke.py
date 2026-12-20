@@ -200,6 +200,14 @@ for parallel in (False, True):
                 assert request("tools/call", rid, name="agenticos.call", arguments=dict(target, check_only=flag))["result"]["isError"]
             assert request("tools/call", 11, name="agenticos.call", arguments=target, check_only=True)["error"]["code"] == -32602
             assert not path.exists()
+            guard = [dict(pointer="/bytes", gt=0)]
+            assert request("tools/call", 28, name="agenticos.call", arguments=target, expect=guard)["error"]["code"] == -32602
+            for rid, extra in enumerate([{}, dict(check_only=False)], 29):
+                denied = request("tools/call", rid, name="agenticos.call", arguments=dict(target, expect=guard, **extra))
+                assert denied["result"]["isError"]
+            unsupported = check(31, **target, expect=guard)["structuredContent"]
+            assert not unsupported["dispatched"] and unsupported["value_check"]["status"] == "unsupported"
+            assert not path.exists()
             assert request("tools/call", 12, name="agenticos.call", arguments=dict(target,check_only=False))["result"]["structuredContent"]["saved"]
             assert path.read_text() == "預檢"
             server.stdin.close()

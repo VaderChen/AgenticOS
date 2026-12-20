@@ -5,10 +5,10 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { MAX_W = 99, MAX_H = 35 };
-static uint8_t wire[4 * MAX_W * MAX_H + 1024];
+enum { MAX_PIXELS = 287 * 16 };
+static uint8_t wire[4 * MAX_PIXELS + 1024];
 static size_t length, cursor, limit;
-static uint32_t reference[MAX_W * MAX_H], actual[MAX_W * MAX_H];
+static uint32_t reference[MAX_PIXELS], actual[MAX_PIXELS];
 
 static bool pull(void *out, size_t n) {
   if (n > limit - cursor) return false;
@@ -105,10 +105,39 @@ static void encode_band(unsigned w, unsigned h, unsigned target, unsigned count)
   }
 }
 
+/* 用不同的列距重建，確認色帶與細節格互斥且恰好覆蓋一次。 */
+static unsigned planned;
+static void check_plan(unsigned w, unsigned h, size_t bytes, bool valid) {
+  struct RfbTilePlan plan;
+  size_t used = rfb_hextile_plan(&plan, w, h, wire, bytes);
+  if (!used) return;
+  assert(valid && used == bytes);
+  unsigned char seen[MAX_PIXELS] = {0};
+  for (unsigned i = 0; i < plan.bands + plan.details; ++i) {
+    const struct RfbBand *band = i < plan.bands ? &plan.solid[i] : NULL;
+    const struct RfbDetail *tile = band ? NULL : &plan.tile[i - plan.bands];
+    unsigned left = band ? band->x : tile->x, top = band ? band->y : tile->y;
+    unsigned cols = band ? band->w : tile->w, rows = band ? band->h : tile->h;
+    assert(cols && rows && left + cols <= w && top + rows <= h);
+    for (unsigned y = 0; y < rows; ++y) {
+      for (unsigned x = 0; x < cols; ++x) {
+        unsigned at = (y + top) * w + x + left;
+        assert(!seen[at]);
+        seen[at] = 1;
+        assert(reference[at] == (band ? band->color : tile->pixels[y * 16 + x]));
+      }
+    }
+  }
+  for (unsigned i = 0; i < w * h; ++i) assert(seen[i]);
+  ++planned;
+}
+
 static bool compare(unsigned w, unsigned h, size_t bytes) {
+  assert(w * h <= MAX_PIXELS);
   limit = bytes;
   cursor = 0;
   bool valid = decode_reference(w, h);
+  check_plan(w, h, bytes, valid);
   RfbInput input = {.next = wire, .available = bytes};
   memset(actual, 0x55, sizeof actual);
   assert(rfb_hextile(actual, w, h, w, &input) == valid);
@@ -119,7 +148,48 @@ static bool compare(unsigned w, unsigned h, size_t bytes) {
   return valid;
 }
 
+/* 包含整格前景、上下左右貼邊、首尾皆有背景及每列末格裁切。 */
+static void check_stripes(void) {
+  for (unsigned vertical = 0; vertical < 2; ++vertical)
+    for (unsigned colored = 0; colored < 2; ++colored)
+      for (unsigned start = 0; start < 16; ++start)
+        for (unsigned n = 1; start + n <= 16; ++n) {
+          length = 0;
+          unsigned span = 16 * 17 + 1 + (start + n) % 15;
+          for (unsigned i = 0; i < span; i += 16) {
+            unsigned edge = span - i < 16 ? span - i : 16;
+            add_byte((i ? 0 : 2) | (colored ? 24 : (i ? 8 : 12)));
+            if (!i) add_pixel(0x123456);
+            if (!colored && !i) add_pixel(0x98abcdef);
+            add_byte(1);
+            if (colored) add_pixel(0x98abcdef);
+            add_byte(vertical ? start << 4 : start);
+            add_byte(vertical ? ((n - 1) << 4) | (edge - 1) : ((edge - 1) << 4) | (n - 1));
+          }
+          unsigned w = vertical ? 16 : span, h = vertical ? span : 16;
+          assert(compare(w, h, length));
+          struct RfbTilePlan plan;
+          assert(rfb_hextile_plan(&plan, w, h, wire, length) == length);
+          assert(!plan.details && plan.bands == 1u + (start > 0) + (start + n < 16));
+        }
+  printf("跨格色帶 %u 組逐像素相符。\n", planned);
+}
+
 int main(void) {
+  check_stripes();
+  planned = 0;
+  /* 各種邊格尺寸、色帶起點和一般矩形。 */
+  for (unsigned w = 1; w <= 16; ++w)
+    for (unsigned h = 1; h <= 16; ++h)
+      for (unsigned x = 0; x < w; ++x)
+        for (unsigned y = 0; y < h; ++y) {
+          const uint8_t band[] = {14,1,0,0,0,2,0,0,0,1,
+              (x << 4) | y, ((w - x - 1) << 4) | (h - y - 1)};
+          memcpy(wire, band, sizeof band);
+          assert(compare(w, h, sizeof band));
+        }
+  assert(planned == 136 * 136);
+  planned = 0;
   const unsigned widths[] = {49, 67, 99};
   for (unsigned i = 0; i < sizeof widths / sizeof *widths; ++i) {
     for (unsigned flags = 0; flags < 256; ++flags) {
@@ -140,5 +210,7 @@ int main(void) {
     memcpy(wire, invalid[i], sizes[i]);
     assert(!compare(17, 1, sizes[i]));
   }
+  assert(planned >= 256);
+  printf("含原始格與多色細節的 %u 組稀疏更新逐像素相符。\n", planned);
   puts("Hextile 的 1,536 組旗標／邊界組合、各截點與逐畫素參照結果相符。");
 }

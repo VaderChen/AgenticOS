@@ -8,19 +8,31 @@
 static void check_sparse(void) {
     enum { width = 800, height = 600, limit = WEB_RAW_DELTA_MAX / 4 };
     static uint32_t prior[width * height], next[width * height], patch[limit];
+    static uint32_t mask[width * height / 32];
     struct WebPixelSpan spans[WEB_RAW_MAX_SPANS];
+    assert(aos_web_mask_span(mask, width * height).count == 0);
     for (unsigned w = 1; w <= 129; ++w) {
         unsigned h = 6 + w % 123;
         memset(prior, 0, sizeof prior);
         memset(next, 0, sizeof next);
+        memset(mask, 0, sizeof mask);
         for (unsigned y = 0; y < h; ++y)
-            for (unsigned x = 0; x < w; ++x)
-                next[y * width + 63 + x] = x + y + 1;
+            for (unsigned x = 0; x < w; ++x) {
+                unsigned i = y * width + 63 + x;
+                next[i] = x + y + 1;
+                mask[i / 32] |= 1u << (i % 32);
+            }
         struct WebPixelSpan outer = aos_web_changed_pixels(prior, next, width * height);
+        struct WebPixelSpan extent = aos_web_mask_span(mask, width * height);
+        assert(outer.start == extent.start && outer.count == extent.count);
         uint32_t words, exact = (w + 2) * h;
         assert(!aos_web_sparse_pixels(prior, next, outer, exact - 1, spans, &words));
         unsigned count = aos_web_sparse_pixels(prior, next, outer, exact, spans, &words);
         assert(count == h && words == exact);
+        struct WebPixelSpan gpu[WEB_RAW_MAX_SPANS];
+        assert(!aos_web_mask_spans(mask, extent, exact - 1, gpu, &words));
+        assert(aos_web_mask_spans(mask, extent, exact, gpu, &words) == count);
+        assert(words == exact && !memcmp(gpu, spans, count * sizeof(*spans)));
         struct WebPacket header = {WEB_FRAME | WEB_RAW_SPANS_FLAG, width, height, words * 4};
         assert(web_valid_frame(&header));
         unsigned at = 0;
@@ -38,9 +50,14 @@ static void check_sparse(void) {
     uint32_t words;
     memset(prior, 0, sizeof prior);
     memset(next, 0, sizeof next);
-    for (unsigned y = 0; y <= WEB_RAW_MAX_SPANS; ++y) next[y * width] = 1;
+    memset(mask, 0, sizeof mask);
+    for (unsigned y = 0; y <= WEB_RAW_MAX_SPANS; ++y) {
+        next[y * width] = 1;
+        mask[y * width / 32] = 1;
+    }
     struct WebPixelSpan outer = aos_web_changed_pixels(prior, next, width * height);
     assert(!aos_web_sparse_pixels(prior, next, outer, limit, spans, &words));
+    assert(!aos_web_mask_spans(mask, outer, limit, spans, &words));
     /* 小視窗內兩個遙遠的單像素，單段超過半張畫面。 */
     memset(next, 0, sizeof next);
     next[0] = next[2047] = 1;
@@ -52,7 +69,105 @@ static void check_sparse(void) {
     assert(!aos_web_sparse_pixels(prior, next, outer, limit, spans, &words));
 }
 
+/* 同一份輸入分別使用原始像素和 Metal 遮罩，核對規劃及接收端輸出。 */
+static void check_rows(void) {
+    enum { capacity = 2048 * 307 };
+    static uint32_t prior[capacity], next[capacity], mask[capacity / 32], patch[WEB_RAW_ROWS_MAX / 4];
+    struct WebPixelSpan cpu[WEB_RAW_MAX_SPANS], gpu[WEB_RAW_MAX_SPANS], extent;
+    uint16_t lines[WEB_RAW_MAX_SPANS], heights[WEB_RAW_MAX_SPANS];
+    unsigned words, size, changed;
+    for (unsigned start = 32; start < 64; ++start) {
+        for (unsigned width = 0; width <= 130; ++width) {
+            memset(mask, 0, 8 * sizeof(*mask));
+            memset(next, 0, 256 * sizeof(*next));
+            unsigned end = start + width;
+            mask[(start - 1) / 32] |= 1u << ((start - 1) % 32);
+            mask[end / 32] |= 1u << (end % 32);
+            for (unsigned i = 0; i <= width; ++i) {
+                struct WebPixelSpan a = web_changed_pixels(prior, next + start, width);
+                struct WebPixelSpan b = web_mask_range(mask, start, width);
+                assert(a.start == b.start && a.count == b.count);
+                if (i == width) break;
+                unsigned p = i % 2 ? start + i / 2 : end - 1 - i / 2;
+                mask[p / 32] |= 1u << (p % 32);
+                next[p] = 1;
+            }
+        }
+    }
+    extent = (struct WebPixelSpan){1, UINT32_MAX};
+    assert(!web_plan_rows(NULL,NULL,mask,extent,32,32,1,cpu,lines,&words) && !words);
+    extent = (struct WebPixelSpan){0, 1};
+    assert(!web_plan_rows(NULL,NULL,NULL,extent,32,32,1,cpu,lines,&words) && !words);
+    assert(!web_plan_rows(NULL,NULL,mask,extent,0,32,1,cpu,lines,&words) && !words);
+    const unsigned widths[] = {31,32,33,63,64,65,127,128,129,480,512,1511,1920,2048};
+    for (unsigned k = 0; k < sizeof widths / sizeof *widths; ++k) {
+        unsigned w = widths[k], h = k % 2 ? 173 : 307, n = w * h;
+        for (unsigned test = 0; test < 9; ++test) {
+            memset(mask, 0, ((n + 31) / 32) * sizeof(*mask));
+            for (unsigned i = 0; i < n; ++i) {
+                unsigned x = i % w, y = i / w;
+                int mark = test == 0 ? x == w / 2 :
+                           test == 1 ? x < 2 || x >= w - 2 :
+                           test == 2 ? (x == 1 && y > 42) || (x == w - 2 && y < 81) :
+                           test == 3 ? (i * 2654435761u) % 997 == 1 :
+                           test == 4 ? 1 :
+                           test == 5 ? (x >= 7 && x < 14) || (x >= 257 && x < 263 && y >= 16 && y < h-16) :
+                           test == 6 ? x % 64 == ((y/16) & 1) :
+                           test == 7 ? x % 64 == 17*((y/16) & 1) :
+                                       x < 102 || (x >= 138 && x < 240);
+                next[i] = mark ? i + 1 : 0;
+                if (mark) mask[i / 32] |= 1u << (i % 32);
+            }
+            for (int groups = 0; groups < 2; ++groups) {
+                memset(prior, 0, n * sizeof(*prior));
+                extent = web_changed_pixels(prior,next,n);
+                unsigned a = web_plan_rows(prior,next,NULL,extent,w,h,groups,cpu,lines,&words);
+                unsigned b = web_plan_rows(NULL,NULL,mask,extent,w,h,groups,gpu,heights,&size);
+                assert(a == b && words == size);
+                if (!test || (test == 1 && groups && w >= 128)) assert(a);
+                if (test == 4) assert(!a);
+                if (groups && test == 5 && w >= 480) assert(a == 4 && words == 7*h+6*(h-32)+12);
+                if (groups && test == 6 && w >= 512) assert(a && words <= 2*h*((w+63)/64)+3*a);
+                if (test == 7 && w >= 1024) assert(!a);
+                if (test == 8 && w >= 512) assert(a == 1 && words == 240*h+3);
+                if (!a) continue;
+                assert(!memcmp(cpu,gpu,a * sizeof(*cpu)) && !memcmp(lines,heights,a * sizeof(*lines)));
+                assert(words <= WEB_RAW_ROWS_MAX / 4 && words <= n / 2 && words <= (extent.count + 1) / 2);
+                web_pack_rows(patch,NULL,next,w,gpu,heights,b);
+                assert(web_apply_rows(prior,w,h,patch,words,groups,&extent,cpu,lines,&changed) == WEB_SPANS_CHANGED);
+                assert(!memcmp(prior,next,n * sizeof(*next)));
+            }
+        }
+    }
+}
+
+// 掃描範圍涵蓋向量首尾、不對齊位址和非完整的最後一個字。
+static void check_mask_edges(void) {
+    uint32_t mask[101] = {0};
+    assert(aos_web_mask_span(NULL, 0).count == 0);
+    for (uint32_t offset = 0; offset < 4; ++offset) {
+        uint32_t *p = mask + offset;
+        for (uint32_t n = 1; n <= 96 * 32; ++n) {
+            struct WebPixelSpan empty = aos_web_mask_span(p, n);
+            assert(empty.start == n && empty.count == 0);
+            for (uint32_t j = 0; j < 12; ++j) {
+                uint32_t a = (n * 137 + j * 511) % n;
+                uint32_t b = a + (n + j * 31) % (n - a);
+                p[a / 32] |= 1u << (a % 32);
+                p[b / 32] |= 1u << (b % 32);
+                struct WebPixelSpan active = aos_web_mask_span(p, n);
+                assert(active.start == a && active.count == b + 1 - a);
+                p[a / 32] = 0;
+                p[b / 32] = 0;
+            }
+        }
+    }
+    puts("WebView 遮罩 147456 組首尾與位移核對通過");
+}
+
 int main(void) {
+    check_mask_edges();
+    check_rows();
     check_sparse();
     enum { stride = 268, rows = 7 };
     uint8_t src[stride * rows], dst[stride * rows], expected[stride * rows];

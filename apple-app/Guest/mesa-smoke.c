@@ -128,10 +128,11 @@ static int device_capabilities(VkPhysicalDevice gpu, const char *label, FILE *ou
     if (!ext)
         return 1;
     VkResult result = vkEnumerateDeviceExtensionProperties(gpu, NULL, &count, ext);
-    int has_clip = 0, has_border = 0;
+    int has_clip = 0, has_border = 0, has_provoking = 0;
     for (uint32_t i = 0; result == VK_SUCCESS && i < count; ++i) {
         has_clip |= !strcmp(ext[i].extensionName, VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
         has_border |= !strcmp(ext[i].extensionName, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+        has_provoking |= !strcmp(ext[i].extensionName, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
     }
     free(ext);
     if (result != VK_SUCCESS)
@@ -141,6 +142,8 @@ static int device_capabilities(VkPhysicalDevice gpu, const char *label, FILE *ou
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT};
     VkPhysicalDeviceCustomBorderColorFeaturesEXT border = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+    VkPhysicalDeviceProvokingVertexFeaturesEXT provoking = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT};
     if (has_clip) {
         clip.pNext = core.pNext;
         core.pNext = &clip;
@@ -149,12 +152,18 @@ static int device_capabilities(VkPhysicalDevice gpu, const char *label, FILE *ou
         border.pNext = core.pNext;
         core.pNext = &border;
     }
+    if (has_provoking) {
+        provoking.pNext = core.pNext;
+        core.pNext = &provoking;
+    }
     vkGetPhysicalDeviceFeatures2(gpu, &core);
     fprintf(out,
             "GPU_CAPS %s logicOp=%u depthClamp=%u depthClipExt=%d depthClipEnable=%u "
-            "customBorderExt=%d customBorderColors=%u withoutFormat=%u\n",
+            "customBorderExt=%d customBorderColors=%u withoutFormat=%u "
+            "provokingVertexExt=%d provokingVertexLast=%u\n",
             label, core.features.logicOp, core.features.depthClamp, has_clip, clip.depthClipEnable,
-            has_border, border.customBorderColors, border.customBorderColorWithoutFormat);
+            has_border, border.customBorderColors, border.customBorderColorWithoutFormat,
+            has_provoking, provoking.provokingVertexLast);
     return 0;
 }
 

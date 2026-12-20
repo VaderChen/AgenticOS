@@ -3,7 +3,7 @@
 // 在 apple-app 目錄下，將 LLAMA_FRAMEWORK_DIR 指向 llama.xcframework 內的 macOS 目錄。
 // xcrun swiftc -swift-version 5 -F "$LLAMA_FRAMEWORK_DIR" -framework llama \
 //   -Xlinker -rpath -Xlinker "$LLAMA_FRAMEWORK_DIR" \
-//   Sources/{LinuxRuntime,Conversation,ResponsesClient,LocalInference,NeuralEngineInference,LocalModels}.swift \
+//   Sources/{AppleDisplayTools,LinuxRuntime,Conversation,ResponsesClient,LocalInference,NeuralEngineInference,LocalModels}.swift \
 //   Scripts/inference-prefix-smoke.swift -o .build/inference-prefix-smoke
 // .build/inference-prefix-smoke /path/to/local-models.json /path/to/model.gguf [/path/to/neural-model-directory]
 import Foundation
@@ -39,8 +39,14 @@ struct InferencePrefixSmoke {
             guard let neural = LocalModel.available().first(where: { $0.usesNeuralEngine }) else {
                 throw failure("此裝置無法執行 Neural Engine 測試。")
             }
-            return try await LocalInference.shared.reply(to: "只回覆「收到」。", history: [], conversation: temporaryConversation(),
-                                                         model: neural, file: directory)
+            let result = try await LocalInference.shared.reply(to: "只回覆「收到」。", history: [], conversation: temporaryConversation(),
+                                                               model: neural, file: directory)
+            guard let round = result.usage?.first, let input = round.input, let output = round.output,
+                  let cached = round.cached, input > 0, output > 0, cached == 0 else {
+                throw failure("Neural Engine 新對話的用量不符。")
+            }
+            print("Neural Engine 輸入", input, "重用前綴", cached, "生成", output)
+            return result.text
         }
         let neuralDirectory = arguments.count == 4 ? URL(fileURLWithPath: arguments[3], isDirectory: true) : nil
         let beforeSwitch: String?
@@ -49,8 +55,15 @@ struct InferencePrefixSmoke {
 
         let question = "只用兩個字回答，色卡值是什麼？"
         func reply(_ history: [TranscriptEntry], _ session: URL, prompt: String = question) async throws -> String {
-            try await LocalInference.shared.reply(to: prompt, history: history, conversation: session,
+            let result = try await LocalInference.shared.reply(to: prompt, history: history, conversation: session,
                                                  model: model, file: weights)
+            guard result.kind == .assistant, result.usage?.count == 1,
+                  let round = result.usage?.first, let input = round.input, let output = round.output,
+                  let cached = round.cached, input > cached, output > 0, round.reasoning == nil else {
+                throw failure("缺少本機推論用量。")
+            }
+            print("本機推論輸入", input, "重用前綴", cached, "生成", output)
+            return result.text
         }
         let blue = [TranscriptEntry(kind: .user, text: String(repeating: "色卡值是藍色。", count: 65)),
                     TranscriptEntry(kind: .assistant, text: "好的。")]

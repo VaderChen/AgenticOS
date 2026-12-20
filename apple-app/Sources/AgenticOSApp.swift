@@ -7,12 +7,123 @@ import Darwin
 enum AgenticOSInstance {
     // 程序結束時由核心自動釋放。保留鎖檔可讓同時啟動的程序使用同一個 inode。
     private static var lock: Int32 = -1
+    private static var displayPort: CFMessagePort?
+    private static weak var desktopState: DesktopWorkspaceState?
+
+    private static func lockFile(in directory: URL) -> URL {
+        let identifier = Bundle.main.bundleIdentifier ?? "dev.agenticos.apple"
+        return directory.appending(path: ".instance-\(identifier).lock")
+    }
+
+    // 沿用單一實例鎖的 PID，後接每次啟動重新產生的本機通訊埠識別碼。
+    // 不寫入統計資料，也不需要定時喚醒執行中的桌面。
+    static func publishDisplay(of state: DesktopWorkspaceState) {
+        desktopState = state
+        guard lock >= 0, displayPort == nil else { return }
+        var token = UUID().uuid
+        let name = "dev.agenticos.display." + UUID(uuid: token).uuidString
+        guard let port = CFMessagePortCreateLocal(nil, name as CFString, { _, message, payload, _ in
+            MainActor.assumeIsolated {
+                let data: Data
+                if message == 1, let state = AgenticOSInstance.desktopState, state.ready,
+                   let desktop = state.linuxDesktop, desktop.exitStatus == nil {
+                    data = (try? JSONEncoder().encode(desktop.frameSample())) ?? Data()
+                } else if (message == 2 || message == 3), let state = AgenticOSInstance.desktopState, state.ready,
+                          state.linuxDesktop?.exitStatus == nil,
+                          let conversation = state.conversation, conversation.storageAvailable {
+                    if message == 2 {
+                        data = (try? JSONEncoder().encode(conversation.usage)) ?? Data()
+                    } else if let payload, CFDataGetLength(payload) <= 512,
+                              let args = try? JSONSerialization.jsonObject(with: payload as Data) as? [String: Any],
+                              let request = ConversationTurns.Query(arguments: args) {
+                        let page = conversation.turnPage(filter: request.filter, cursor: request.cursor, limit: request.limit)
+                        let answer = page?.fields ?? ["error": "翻頁位置無效或已切換對話，請從第一頁重新查詢。"]
+                        data = (try? JSONSerialization.data(withJSONObject: answer)) ?? Data()
+                    } else { data = Data() }
+                } else {
+                    data = Data()
+                }
+                return Unmanaged.passRetained(data as CFData)
+            }
+        }, nil, nil) else { return }
+        CFMessagePortSetDispatchQueue(port, .main)
+        let size = MemoryLayout<uuid_t>.size
+        guard pwrite(lock, &token, size, off_t(MemoryLayout<pid_t>.size)) == size else {
+            CFMessagePortInvalidate(port)
+            return
+        }
+        displayPort = port
+    }
+
+    static func readDisplay(in directory: URL) -> [String: Any]? {
+        guard let data = query(in: directory, message: 1) else { return nil }
+        return (try? JSONDecoder().decode(DesktopFrameSample.self, from: data))?.fields
+    }
+
+    static func conversationUsage(in directory: URL) -> [String: Any] {
+        guard let data = query(in: directory, message: 2),
+              let usage = try? JSONDecoder().decode(ConversationUsage.self, from: data) else {
+            return ["available": false]
+        }
+        return usage.fields
+    }
+
+    static func conversationTurns(in directory: URL, arguments: [String: Any]) -> [String: Any] {
+        guard ConversationTurns.Query(arguments: arguments) != nil,
+              let request = try? JSONSerialization.data(withJSONObject: arguments), request.count <= 512 else {
+            return ["error": "請核對篩選條件、翻頁位置與筆數（1 至 20）。"]
+        }
+        guard let response = query(in: directory, message: 3, payload: request),
+              let object = try? JSONSerialization.jsonObject(with: response) as? [String: Any] else {
+            return ["available": false]
+        }
+        return object
+    }
+
+    static func turnCommand(_ options: ArraySlice<String>, in directory: URL) -> Never {
+        let help = "--conversation-turns [--filter all|tools|failed|reused|incomplete] [--limit 1..20] [--cursor 上頁的 next_cursor]"
+        if options.elementsEqual(["--help"]) { print(help); exit(EXIT_SUCCESS) }
+        var args: [String: Any] = [:]
+        var pairs = options.makeIterator()
+        while let key = pairs.next() {
+            let field = String(key.dropFirst(2))
+            guard ["--limit","--filter","--cursor"].contains(key), args[field] == nil, let value = pairs.next() else {
+                print(AppleDisplayTools.encode(["error": help]))
+                exit(EXIT_FAILURE)
+            }
+            if key == "--limit" { args[field] = Int(value) ?? 0 }
+            else { args[field] = value }
+        }
+        let result = conversationTurns(in: directory, arguments: args)
+        print(AppleDisplayTools.encode(result))
+        exit(result["error"] == nil ? EXIT_SUCCESS : EXIT_FAILURE)
+    }
+
+    private static func query(in directory: URL, message: Int32, payload: Data? = nil) -> Data? {
+        let fd = Darwin.open(lockFile(in: directory).path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        var token = UUID().uuid
+        let size = MemoryLayout<uuid_t>.size
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_uid == geteuid(), info.st_mode & 0o077 == 0,
+              pread(fd, &token, size, off_t(MemoryLayout<pid_t>.size)) == size else { return nil }
+        let name = "dev.agenticos.display." + UUID(uuid: token).uuidString
+        guard let port = CFMessagePortCreateRemote(nil, name as CFString) else { return nil }
+        var response: Unmanaged<CFData>?
+        let status = CFMessagePortSendRequest(port, message, payload as CFData?, 0.1, 0.35, CFRunLoopMode.defaultMode.rawValue, &response)
+        let limit = message == 3 ? 32768 : message == 2 ? 8192 : 4096
+        guard let data = response?.takeRetainedValue() as Data?, status == kCFMessagePortSuccess,
+              !data.isEmpty, data.count <= limit else { return nil }
+        return data
+    }
 
     static func claim(in directory: URL) throws -> Bool {
         if lock >= 0 { return true }
         let identifier = Bundle.main.bundleIdentifier ?? "dev.agenticos.apple"
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let file = directory.appending(path: ".instance-\(identifier).lock")
+        let file = lockFile(in: directory)
         let fd = Darwin.open(file.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
         guard fd >= 0 else { throw error(errno) }
         defer { if lock != fd { close(fd) } }
@@ -92,8 +203,53 @@ struct AgenticOSApp: App {
         var directory = URL.applicationSupportDirectory.appending(path: "AgenticOS", directoryHint: .isDirectory)
         #if os(macOS)
         let args = Array(CommandLine.arguments.dropFirst())
-        if args == ["--display-mcp"] || args == ["--display-mcp", "--allow-write"] {
-            AppleDisplayTools(defaults: .standard).serve(writable: args.count == 2)
+        if let mode = args.first, ["--mcp","--local-tool","--time-zone","--storage-report","--env-compare","--tool-profile","--junit-report","--coverage-report","--har-report","--team-plan"].contains(mode) {
+            LocalToolRunner.forward(args)
+        }
+        if args.first == "--conversation-turns" {
+            AgenticOSInstance.turnCommand(args.dropFirst(), in: directory)
+        }
+        if args == ["--conversation-usage"] || args == ["--conversation-mcp"] {
+            if args == ["--conversation-usage"] {
+                print(AppleDisplayTools.encode(AgenticOSInstance.conversationUsage(in: directory)))
+            } else {
+                let annotations = ["readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false]
+                let tool: [String: Any] = [
+                    "name": "apple_conversation_usage",
+                    "description": "查詢 Apple 桌面執行中的工具數、本批次完成、排隊、錯誤及合併數、最近一次送出的 tool_attempt（狀態、派送、回覆、未確認及修改類操作數）、最多八筆工具摘要 tool_reviews（recorded_at_ms 為 Unix 毫秒，interrupted 為上次修改檢查點，reviewed 只代表使用者已核對，不保證成功）、待核對筆數 tool_reviews_pending、保存狀態 tool_reviews_saved、已保存的最近回覆與累計 token 用量、工具執行次數、錯誤、重用與耗時。available=false 表示無法取得。未回報為 null，快取已含於輸入，推理已含於輸出。只提供統計，不含對話內容。unconfirmed_writes 大於零時請先核對狀態，勿直接重送。",
+                    "inputSchema": ["type": "object", "properties": [String: Any](), "additionalProperties": false] as [String: Any],
+                    "annotations": annotations
+                ]
+                let turns: [String: Any] = [
+                    "name": "apple_conversation_turns",
+                    "description": "從最新到最早查閱目前 Apple 桌面已保存回覆的逐輪用量與工具統計，不含對話文字、名稱、參數或結果。number 從 1 起算。filter 可選 tools 有工具、failed 有工具失敗、reused 有重用、incomplete 輸入或輸出回報不全。limit 預設 10。以 next_cursor 續查至 null，切換環境或重開後須重新查詢。未回報的數字為 null。工具耗時為各次執行的總和。",
+                    "inputSchema": ["type": "object", "properties": [
+                        "filter": ["type": "string", "enum": ConversationTurns.Filter.allCases.map(\.rawValue)] as [String: Any],
+                        "limit": ["type": "integer", "minimum": 1, "maximum": 20] as [String: Any],
+                        "cursor": ["type": "string", "minLength": 1, "maxLength": 96] as [String: Any]
+                    ], "additionalProperties": false] as [String: Any],
+                    "annotations": annotations
+                ]
+                AppleDisplayTools.serveTools(server: "agenticos-apple-conversation", catalog: [tool, turns]) { name, args in
+                    if name == "apple_conversation_turns" {
+                        return AgenticOSInstance.conversationTurns(in: directory, arguments: args)
+                    }
+                    guard args.isEmpty else { return ["error": "用量查詢不接受參數"] }
+                    return AgenticOSInstance.conversationUsage(in: directory)
+                }
+            }
+            exit(EXIT_SUCCESS)
+        }
+        if args == ["--display-status"] || args == ["--display-mcp"] || args == ["--display-mcp", "--allow-write"] {
+            let display = AppleDisplayTools(defaults: .standard)
+            let snapshot = { [directory] in AgenticOSInstance.readDisplay(in: directory) }
+            if args == ["--display-status"] {
+                let result = display.invoke(AppleDisplayTools.read, arguments: [:], writable: false,
+                                            frameStatistics: snapshot)
+                print(AppleDisplayTools.encode(result))
+            } else {
+                display.serve(writable: args.count == 2, frameStatistics: snapshot)
+            }
             exit(EXIT_SUCCESS)
         }
         do {
@@ -120,7 +276,11 @@ struct AgenticOSApp: App {
         #if DEBUG && os(macOS)
         if let nativeSmoke { environments = nativeSmoke.root.appending(path: "Environments", directoryHint: .isDirectory) }
         #endif
-        _workspace = State(initialValue: DesktopWorkspaceState(directory: environments))
+        let state = DesktopWorkspaceState(directory: environments)
+        _workspace = State(initialValue: state)
+        #if os(macOS)
+        AgenticOSInstance.publishDisplay(of: state)
+        #endif
         #endif
     }
 
@@ -147,6 +307,11 @@ struct AgenticOSApp: App {
             }
         }
         .defaultSize(width: 1024, height: 805)
+        Window("本機工具", id: LocalToolsWindow.windowID) {
+            LocalToolsWindow().defaultAppStorage(preferences)
+        }
+        .defaultSize(width: 960, height: 680)
+        .keyboardShortcut("k", modifiers: [.command, .shift])
         #else
         WindowGroup("AgenticOS") {
             #if os(iOS) && !targetEnvironment(simulator)
@@ -168,8 +333,10 @@ struct ConversationView: View {
 
     @AppStorage("responsesBaseURL") private var providerURL = "https://api.openai.com/v1"
     @AppStorage("responsesModel") private var providerModel = ""
+    @AppStorage("responsesStream") private var providerStream = false
     @State private var apiKey = ""
     @State private var draft = ""
+    @State private var replyTask: Task<Void, Never>?
     @State private var settingsPresented = false
     @FocusState private var composerFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
@@ -177,7 +344,7 @@ struct ConversationView: View {
     private let accent = Color(red: 0.0, green: 0.52, blue: 0.47)
 
     private var connection: ProviderSettings {
-        ProviderSettings(baseURL: providerURL, model: providerModel, apiKey: apiKey)
+        ProviderSettings(baseURL: providerURL, model: providerModel, apiKey: apiKey, stream: providerStream)
     }
 
     private var configured: Bool { (try? connection.endpoint()) != nil }
@@ -191,10 +358,12 @@ struct ConversationView: View {
             composer
         }
         .tint(accent)
+        .onDisappear { replyTask?.cancel() }
         .sheet(isPresented: $settingsPresented) {
             ProviderSettingsView(connection: connection) { settings in
                 providerURL = settings.baseURL
                 providerModel = settings.model
+                providerStream = settings.stream
                 apiKey = settings.apiKey
                 settingsPresented = false
                 composerFocused = true
@@ -337,16 +506,26 @@ struct ConversationView: View {
                     .focused($composerFocused)
                     .accessibilityIdentifier("composer")
                     .disabled(conversation.sending || !conversation.storageAvailable)
-                Button(action: send) {
-                    Label("送出", systemImage: "arrow.up")
-                        .labelStyle(.iconOnly)
-                        .frame(minWidth: 31, minHeight: 31)
+                if let replyTask {
+                    Button { replyTask.cancel() } label: {
+                        Label("停止回覆", systemImage: "stop.fill")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: 31, minHeight: 31)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("stop-reply")
+                } else {
+                    Button(action: send) {
+                        Label("送出", systemImage: "arrow.up")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: 31, minHeight: 31)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityIdentifier("send")
+                    .disabled(conversation.sending || !conversation.storageAvailable ||
+                              draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityIdentifier("send")
-                .disabled(conversation.sending || !conversation.storageAvailable ||
-                          draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .frame(maxWidth: 740)
@@ -361,8 +540,10 @@ struct ConversationView: View {
             return
         }
         composerFocused = false
+        guard replyTask == nil else { return }
         let prompt = draft
-        Task {
+        replyTask = Task {
+            defer { replyTask = nil }
             if await conversation.send(prompt, settings: settings) { draft = "" }
         }
     }
@@ -373,6 +554,7 @@ struct ProviderSettingsView: View {
     @State private var baseURL: String
     @State private var model: String
     @State private var apiKey: String
+    @State private var stream: Bool
     @State private var validationMessage: String?
     let onSave: (ProviderSettings) -> Void
     let local: LocalModelSettings?
@@ -382,6 +564,7 @@ struct ProviderSettingsView: View {
         _baseURL = State(initialValue: connection.baseURL)
         _model = State(initialValue: connection.model)
         _apiKey = State(initialValue: connection.apiKey)
+        _stream = State(initialValue: connection.stream)
         self.onSave = onSave
         self.local = local
     }
@@ -406,6 +589,10 @@ struct ProviderSettingsView: View {
                         .accessibilityIdentifier("provider-model")
                     SecureField("API 金鑰", text: $apiKey)
                     Text("金鑰只保留在這次 App 執行期間。").font(.footnote).foregroundStyle(.secondary)
+                    Toggle("串流顯示回覆", isOn: $stream)
+                        .accessibilityIdentifier("provider-stream")
+                    Text("邊生成邊顯示文字。服務不支援串流時，請關閉此選項。")
+                        .font(.footnote).foregroundStyle(.secondary)
                     if let validationMessage {
                         Label(validationMessage, systemImage: "exclamationmark.circle")
                             .font(.footnote)
@@ -424,13 +611,13 @@ struct ProviderSettingsView: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 500, minHeight: 345)
+        .frame(minWidth: 500, minHeight: 425)
         #endif
     }
 
     private func save() {
         let settings = ProviderSettings(baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
-                                        model: model.trimmingCharacters(in: .whitespacesAndNewlines), apiKey: apiKey)
+                                        model: model.trimmingCharacters(in: .whitespacesAndNewlines), apiKey: apiKey, stream: stream)
         do {
             _ = try settings.endpoint()
             onSave(settings)

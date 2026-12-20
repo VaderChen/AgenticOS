@@ -3,6 +3,7 @@
 pub(crate) mod tide;
 use crate::apps::{self, AppView, Manifest, Package};
 use crate::responses::Model;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -74,7 +75,7 @@ impl Game {
             return apps::parse(SAMPLE);
         }
         let (id, game, names) = self.data();
-        let view = if self == Self::Tide {
+        let mut view = if self == Self::Tide {
             AppView::Web {
                 html: include_str!("../apps/games/tide.html").replace("__SHAPES__", tide::SHAPES),
                 script: include_str!("../apps/games/tide.js").into(),
@@ -82,10 +83,21 @@ impl Game {
         } else {
             self.board_view(game)?
         };
+        // 套件僅攜帶自己的場景。靜態底圖由 WebView 解碼，棋盤更新時不必重畫整張圖。
+        let scene: &[u8] = match self {
+            Self::Go | Self::Gomoku => include_bytes!("../apps/games/summit.webp"),
+            Self::Mines => include_bytes!("../apps/games/mine.webp"),
+            Self::Starlight => include_bytes!("../apps/games/orbit.webp"),
+            Self::Tide => include_bytes!("../apps/games/reef.webp"),
+            Self::Sample => unreachable!(),
+        };
+        if let AppView::Web { html, .. } = &mut view {
+            *html = html.replacen("__SCENE__", &STANDARD.encode(scene), 1);
+        }
         view.validate()?;
         Ok(Manifest {
             format: 1,
-            revision: if matches!(self, Self::Mines | Self::Tide) { 8 } else { 7 },
+            revision: if self == Self::Starlight { 8 } else { 9 },
             id: id.into(),
             name: crate::LANGUAGES
                 .into_iter()
@@ -135,8 +147,10 @@ impl Game {
         let view = AppView::Web {
             html: if self == Self::Starlight {
                 GAME_PAGE.replace("</style>", concat!(include_str!("../apps/games/starlight.css"), "</style>"))
+            } else if matches!(self, Self::Go | Self::Gomoku) {
+                GAME_PAGE.replace("</style>", concat!(include_str!("../apps/games/chess.css"), "</style>"))
             } else {
-                GAME_PAGE.to_owned()
+                GAME_PAGE.replace("</style>", concat!(include_str!("../apps/games/mines.css"), "</style>"))
             }
                 .replace("__GAME__", game)
                 .replace("__LABELS__", labels)
@@ -274,6 +288,8 @@ mod tests {
             let Some(AppView::Web { html, .. }) = &manifest.view else {
                 panic!("棋類套件缺少 WebView");
             };
+            assert_eq!(html.matches("data:image/webp;base64,UklGR").count(), 1);
+            assert!(!html.contains("__SCENE__"));
             for size in game.board_sizes() {
                 assert!(html.contains(&format!("<option value=\"{size}\"")));
             }

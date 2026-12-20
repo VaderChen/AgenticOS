@@ -64,6 +64,7 @@ static void check_same_layout(const Page *cached, const Page *fresh) {
 static void check_streamed_layout(void) {
     const char *samples[] = {
         "第一段。\n\n第二段。\n\nA plain sentence!\nStill the same paragraph.\n\nThird",
+        "> test **word** wrapping in quoted paragraphs.\n\n是否適用。後續驗證，請確認。\n\n~~~sh\n  x\n\ny\n~~~",
         "Opening.\n\nwww.example.com\n\n[來源][id]\n\n[id]: https://example.com",
         "Intro\n\n- loose item\n\n  continuation\n- **bold**\n\n後記",
         "Intro\n\n標題\n===\n\n| A | B |\n|---|---|\n| a | b |",
@@ -219,10 +220,30 @@ static void check_clipped_stream(void) {
         }
     }
 }
+static void check_word_wrap(void) {
+    char text[128];
+    Page *p = layout("alpha tools", 400, 1, 18);
+    int width = p->ops[9].x;
+    p = layout("alpha tools", width, 1, 18);
+    assert(p->count == 11 && p->ops[6].x == 0 && p->ops[6].y > p->ops[0].y);
+    assert(p->ops[6].y == p->ops[10].y);
+    p = layout("確認是否適用。", rich_advance(0x78ba,18)*6, 1, 18);
+    assert(p->ops[6].y == p->ops[5].y && p->ops[6].y > p->ops[0].y);
+    p = layout("> alpha tools", width+17, 1, 18);
+    glyphs(p,text,sizeof text);
+    assert(!strcmp(text,"alpha tools"));
+    p = layout("~~~sh\n  one\n\ntwo\n~~~", 220, 1, 18);
+    assert(p->ops[0].shade == CODE_BG && p->ops[0].w == 220);
+    assert(p->ops[0].h > p->ops[p->count-1].y);
+    p = layout("abcdefghijklmnopqrst", 48, 1, 18);
+    glyphs(p,text,sizeof text);
+    assert(!strcmp(text,"abcdefghijklmnopqrst") && p->ops[0].y < p->ops[p->count-1].y);
+}
 int main(int argc, char **argv) {
 #ifdef AGENTICOS_LINUX
     assert(argc >= 2 && linux_font_load(argv[1]) >= 2);
 #endif
+    check_word_wrap();
     char raw[4096];
     Page *p = layout("**粗體** 與 `a*b`\n\n- 清單\n\n[來源](https://example.com)", 650, 1, RICH_BODY);
     glyphs(p, raw, sizeof raw);
@@ -234,6 +255,21 @@ int main(int argc, char **argv) {
         mono += !!(p->ops[i].style & RT_CODE);
     }
     assert(bold == 2 && mono == 3);
+    p = layout("正常 **重點** ⚠️ `start.sh`", 650, 1, 18);
+    assert(!p->fallback && !(p->ops[0].style & RT_BOLD));
+    bold = 0;
+    for (int i = 0; i < p->count; i++) {
+        assert(p->ops[i].cp != 0xfe0f);
+        bold += !!(p->ops[i].style & RT_BOLD);
+    }
+    assert(bold == 2);
+    p = layout("中文中文 `start.sh`", 120, 1, 18);
+    int baseline = -1;
+    for (int i = 0; i < p->count; i++) if (p->ops[i].style & RT_CODE) {
+        if (baseline < 0) baseline = p->ops[i].y;
+        assert(p->ops[i].y == baseline);
+    }
+    assert(baseline > p->ops[0].y);
     const char *sample =
         "## 二次方程式\n\n當 **a ≠ 0** 時，可用以下公式求根。\n\n\\[x = \\frac{-b \\pm \\sqrt{b^2 "
         "- 4ac}}{2a}\\]\n\n"
@@ -270,6 +306,10 @@ int main(int argc, char **argv) {
     int regular = rich_height(sized, 380, 1, RICH_BODY);
     assert(rich_height(sized,380,1,30) > regular);
     assert(rich_height(sized,380,1,RICH_BODY) == regular);
+    if (argc > 3) {
+        rect(0, 0, W, H, 0xffffff);
+        rich_draw(argv[3], 44, 25, 660, 0, H, 1, 18, false);
+    }
     if (argc > 2) {
         FILE *out = fopen(argv[2], "wb");
         assert(out);

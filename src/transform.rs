@@ -37,9 +37,9 @@ rows_pointer 可指定陣列的 JSON Pointer，例如 /data/items。JSONL 逐行
 例  agenticos --transform '[{"op":"project","fields":[{"name":"名稱","pointer":"/user/name"}]}]' rows.json
 lines 以 start、end 指定含首尾的行號（從 1 開始），contains 搜尋單行字面文字，before、after 各最多 100 行，ignore_case 忽略大小寫，numbered 加上行號。
 text_diff 輸出 patch 時可用 patch_path 指定 Git 專案相對路徑，只寫入標頭。
-text_diff 的 hunks 也可用 changed:文字、added:文字、removed:文字 比對增刪行、新增行或刪除行，區分大小寫，命中時選取整個區塊，不搜尋前後文。old:2-5,8 依原文刪除行號、new:3-6 依新版新增行號選取完整區塊，從 1 起算。kind:insert、kind:delete、kind:replace 分別選取含純插入、純刪除、替換的區塊。連續變更中同時有增刪行即為替換。前置 ! 可排除命中區塊。text_diff 以 right 指定新版，ignore_case 為 true 時忽略大小寫，context 預設 3，whitespace 可選 exact、leading、trailing、edges、tabs2、tabs4、tabs8、collapse 或 all（leading 忽略行首空白，tabs2/4/8 以定位點欄數比較縮排），可用 hunks 字串選取區塊（1-3,6）或排除區塊（!2-4），output 預設 patch 輸出統一格式差異，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文，ranges 以 JSONL 列出連續變更位置與兩側行數。text_patch 以 patch 指定差異，輸出新版。加上 reverse=true 則由新版還原原文。
+text_diff 的 hunks 也可用 changed:文字、added:文字、removed:文字 比對增刪行、新增行或刪除行，區分大小寫，命中時選取整個區塊，不搜尋前後文。old:2-5,8 依原文刪除行號、new:3-6 依新版新增行號選取完整區塊，從 1 起算。kind:insert、kind:delete、kind:replace 分別選取含純插入、純刪除、替換的區塊。連續變更中同時有增刪行即為替換。前置 ! 可排除命中區塊。text_diff 以 right 指定新版，ignore_case 為 true 時忽略大小寫，context 預設 3，whitespace 可選 exact、leading、trailing、edges、tabs2、tabs4、tabs8、collapse 或 all（leading 忽略行首空白，tabs2/4/8 以定位點欄數比較縮排），可用 hunks 字串選取區塊（1-3,6）或排除區塊（!2-4），output 預設 patch 輸出統一格式差異，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文，ranges 以 JSONL 列出連續變更位置與兩側行數。segments 逐段列出原文與新版欄位（JSONL）。spans 以 JSONL 列出變更範圍，等行數替換逐行附 column（從 1 開始）、old_chars、new_chars（Unicode 碼點數，不含行末 LF）和 old_lf、new_lf。其他區段只列行號與行數。text_patch 以 patch 指定差異，輸出新版。加上 reverse=true 則由新版還原原文。
 table_join 以 from、to、lookup_format、join 物件和 lookup 對照表合併。
-regex_values 和 regex_unique 以 pattern、group 字串擷取群組值陣列，後者依首次出現順序去重。regex_frequency 用 pattern、group 字串（0、群組編號或名稱）統計出現次數，回傳 value、count 陣列。regex_csv 以 pattern 依群組順序擷取含欄名的 CSV。regex_records 以 pattern 擷取所有捕獲群組為 JSON 物件陣列。regex_split 切分為 JSON 字串陣列，regex_format 用 pattern 和 template 擷取符合內容並以換行串接，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行），before_context 和 after_context 分別覆寫前文與後文行數（各 0 至 20）。四者皆需 pattern，可選 flags（imsl，l 以純文字搜尋和取代）。
+regex_values 和 regex_unique 以 pattern、group 字串擷取群組值陣列，後者依首次出現順序去重。regex_frequency 用 pattern、group 字串（0、群組編號或名稱）統計出現次數，回傳 value、count 陣列。regex_csv 以 pattern 依群組順序擷取含欄名的 CSV。regex_records 以 pattern 擷取所有捕獲群組為 JSON 物件陣列。regex_split 切分為 JSON 字串陣列，regex_format 用 pattern 和 template 擷取符合內容並以換行串接，regex_replace 以 replacement 取代，可加 only 字串指定全文比對筆次（從 1 起算，例如 2,4-6）。regex_lines 逐行篩選文字，lines 必填 keep 或 exclude，keep 可加 context（前後各 0 至 20 行），before_context 和 after_context 分別覆寫前文與後文行數（各 0 至 20）。兩種篩行皆可用 line_numbers=true 加上原文行號，選取行用冒號，前後文用連字號。四者皆需 pattern，可選 flags（imsl，l 以純文字搜尋和取代）。
 json_find_key 以 key 指定完整鍵名，遞迴列出所有相符的路徑與原值。
 coalesce 依 pointers（1 至 16 個 JSON Pointer）選首個存在且非 null 的值，保留 JSON 型別。skip_empty=true 也跳過空字串、空陣列和空物件。全缺時預設失敗，可用 default_json 字串指定 JSON 預設值。省略 from 處理整份輸入，指定 array 或 jsonl 則逐列選值，可用 rows_pointer。
 collect 的 items 指定 1 至 16 項，各用 pointer 取值，依序組成陣列。每項都加不同的 name 則組成物件。從 JSON 字串內再取值可加 json_pointer。collect 的 items 及 project、group_count、dedup 的 fields 每欄可改用 pointers 陣列依序取首個非 null 值，支援 skip_empty 和 default_json，不能與 pointer 混用。
@@ -51,9 +51,10 @@ json_patch 以 right 指定目標並產生 JSON Patch，json_apply 套用操作�
 以上雙輸入步驟可用 pointer 選主資料，right、patch、lookup 可傳字串或 {"pointer":"/欄位"}，兩側均從本步輸入取值。
 例  agenticos --transform '[{"op":"text_diff","pointer":"/old","right":{"pointer":"/new"}}]' pair.json
 text_lines 逐行整理，mode 可用 asc、desc（自然排序）、unique、duplicates（保序去重、只取重複）、reverse、trim、nonblank。
+table_mask 用 policy 物件設定欄位遮蔽，例如 {"op":"table_mask","policy":{"format":"csv","columns":[{"name":"姓名","action":"alias"}]}}。
 table_query 以 from、to 與 query 物件查詢，可用 {"header":true,"unpivot":[2,3]} 將指定欄轉列，詳見 --table --help。
-table 以 from 和 to 指定 csv、tsv、json、records（JSON 物件陣列），action 可用 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left、trim（首尾空白）、drop_blank_rows（全空列）、drop_blank_columns（全空欄）、clean（三項整理）。uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將英數轉半形，fullwidth 將英數轉全形。填滿保留首列欄名。
-支援 select（pointer）、codec（from、to，含 xml-text、codepoints、unicode-escape、utf16le-hex、utf16be-hex、binary、octal、json-bytes、hex-array、hex-escape、hexdump、base58、ascii85、base85、z85、mime-subject 和 quoted-printable）、json（mode 為 compact、pretty、from-jsonc、sort、flat、flat-deep、number-range、percentiles、sort-asc、sort-desc、argsort-asc、argsort-desc、transpose、to-matrix、from-matrix、to-columns、from-columns、entries、from-entries、strip-nulls、strip-nulls-jsonl、camel-keys、snake-keys、camel-keys-jsonl、snake-keys-jsonl、pascal-keys、kebab-keys、constant-keys、pascal-keys-jsonl、kebab-keys-jsonl、constant-keys-jsonl、reverse、reverse-jsonl、unique、unique-jsonl、frequency、frequency-jsonl、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
+table 以 from 和 to 指定 csv、tsv、json、records（JSON 物件陣列）、jsonl（每行一個 JSON 物件），action 可用 convert、transpose、unique、fill_down、fill_up、fill_right、fill_left、trim（首尾空白）、drop_blank_rows（全空列）、drop_blank_columns（全空欄）、clean（三項整理）。uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把連續空白（含換行）合為單一空格，包含欄名。halfwidth 將英數轉半形，fullwidth 將英數轉全形。填滿保留首列欄名。
+支援 select（pointer）、codec（from、to，含 xml-text、codepoints、unicode-escape、utf16le-hex、utf16be-hex、binary、octal、json-bytes、hex-array、hex-escape、hexdump、base58、ascii85、base85、z85、mime-subject 和 quoted-printable）、json（mode 為 compact、pretty、from-jsonc、sort、flat、flat-deep、number-range、percentiles、infer-schema、infer-schema-jsonl、sort-asc、sort-desc、argsort-asc、argsort-desc、transpose、to-matrix、from-matrix、to-columns、from-columns、entries、from-entries、strip-nulls、strip-nulls-jsonl、camel-keys、snake-keys、camel-keys-jsonl、snake-keys-jsonl、pascal-keys、kebab-keys、constant-keys、pascal-keys-jsonl、kebab-keys-jsonl、constant-keys-jsonl、reverse、reverse-jsonl、unique、unique-jsonl、frequency、frequency-jsonl、duplicates、flatten、summary、profile、profile-jsonl、validate、validate-jsonl、summary-jsonl、duplicates-jsonl、flatten-jsonl、from-jsonl、to-jsonl）、sha256。
 例  agenticos --transform '[{"op":"select","pointer":"/stdout"},{"op":"sha256"}]' result.json"#;
 
 #[derive(Deserialize)]
@@ -175,6 +176,7 @@ enum Step {
         lookup: Operand,
         join: crate::table_tools::Join,
     },
+    TableMask { policy: crate::table_mask::Policy },
     TableQuery {
         from: String,
         to: String,
@@ -228,6 +230,8 @@ enum Step {
         context: usize,
         before_context: Option<usize>,
         after_context: Option<usize>,
+        #[serde(default)]
+        line_numbers: bool,
     },
     RegexSplit {
         pattern: String,
@@ -693,8 +697,8 @@ impl Step {
             RegexSplit { pattern, flags } => (pattern, flags, Transform::Split),
             RegexFormat { pattern, flags, template } => (pattern, flags, Transform::Format(template)),
             RegexReplace { pattern, flags, replacement, only } => (pattern, flags, Transform::Replace(replacement, only)),
-            RegexLines { pattern, flags, lines, context, before_context, after_context } => (
-                pattern, flags, Transform::Lines(lines, context, before_context, after_context),
+            RegexLines { pattern, flags, lines, context, before_context, after_context, line_numbers } => (
+                pattern, flags, Transform::Lines(lines, context, before_context, after_context, line_numbers),
             ),
             other => {
                 other.validate()?;
@@ -840,6 +844,7 @@ impl Pipeline {
                 Step::Slice(options) => options.extract(&text),
                 Step::TextLines { mode } => text_lines::run(&text, &mode),
                 Step::Lines(options) => options.extract(&text),
+                Step::TableMask { policy } => policy.transform(&text),
                 Step::TableQuery { from, to, query } => {
                     crate::table_tools::query(&text, &from, &to, &query).map(|out| out.text)
                 }
@@ -877,7 +882,7 @@ fn run(input: &str, steps: &str) -> Result<String> {
     Pipeline::parse(steps)?.apply(input)
 }
 
-fn verified_input(record: &Observation) -> Result<&str> {
+pub(crate) fn verified_input(record: &Observation) -> Result<&str> {
     ensure!(!record.result_is_private(), "無法轉換憑證金庫紀錄");
     ensure!(
         matches!(

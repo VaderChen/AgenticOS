@@ -1,6 +1,7 @@
 /* 以正式視窗與收包程式測試縮放、停止回應及重新開啟，繪圖輸出以計數器觀察。 */
 #undef NDEBUG
 #include "../linux/webview/client.c"
+const char local_chat_html[]="",local_chat_script[]="";
 #include "../linux/app-view.c"
 #include <assert.h>
 #include <poll.h>
@@ -75,14 +76,75 @@ void app_document_rea_request(unsigned id,const char *request) {
   rea_requests++;
   webview_editor_reply(id,"{}");
 }
+static unsigned prompt_reads,analysis_reads,storage_reads,analysis_exports;
+void app_document_storage_request(unsigned id) {
+  storage_reads++;
+  webview_editor_reply(id,"{}");
+}
+void app_document_local_request(unsigned id,const char *request,bool analysis) {
+  assert(!strcmp(request,"{}"));
+  if (analysis) analysis_reads++; else prompt_reads++;
+  webview_editor_reply(id,"{}");
+}
+static unsigned transfer_reads;
+void app_document_frame_request(unsigned id) {
+  transfer_reads++;
+  webview_editor_reply(id,"{}");
+}
+static unsigned log_reads;
+void app_document_log_request(unsigned id,const char *request) {
+  assert(!strcmp(request,"log-system") || !strcmp(request,"log-open") || !strcmp(request,"log-refresh"));
+  log_reads++;
+  webview_editor_reply(id,"{}");
+}
 void app_document_regex_request(unsigned id,const char *request) {
   assert(!strcmp(request,"{}"));
   regex_requests++;
   webview_editor_reply(id,"{}");
 }
-void app_document_daily_request(unsigned id,const char *request,bool weather) {
-  (void)id; (void)request; (void)weather;
-  assert(false);
+static unsigned habit_reads,habit_copies,habit_opens;
+static unsigned daybook_reads,daybook_copies,daybook_opens,matter_reads;
+static unsigned contact_reads,contact_copies,task_reads,task_copies,stock_reads,stock_copies,lending_reads,lending_copies;
+void app_document_daily_request(unsigned id,const char *request,enum DailyPage page) {
+  if(page==DAILY_MATTER){
+    assert(id==7 && !strcmp(request,"{\"action\":\"list\"}"));
+    ++matter_reads;
+    webview_editor_reply(id,"{}");
+    return;
+  }
+  if(page==DAILY_DAYBOOK){
+    assert(id==7 && !strcmp(request,"{\"op\":\"daybook_query\"}"));
+    ++daybook_reads;
+    webview_editor_reply(id,"{}");
+    return;
+  }
+  if(page==DAILY_HABITS){
+    assert(id==7 && !strcmp(request,"{\"op\":\"habit_query\"}"));
+    ++habit_reads;
+    webview_editor_reply(id,"{}");
+    return;
+  }
+  if(page==DAILY_LENDING){
+    assert(id==7 && !strcmp(request,"{\"op\":\"lending_query\"}"));
+    ++lending_reads;
+    webview_editor_reply(id,"{}");
+    return;
+  }
+  if(page==DAILY_INVENTORY){
+    assert(id==7 && !strcmp(request,"{\"op\":\"inventory_query\"}"));
+    ++stock_reads;
+    webview_editor_reply(id,"{}");
+    return;
+  }
+  if(page==DAILY_TASKS){
+    assert(id==7 && !strcmp(request,"{\"op\":\"task_query\"}"));
+    task_reads++;
+    webview_editor_reply(id,"{}");
+    return;
+  }
+  assert(id==7 && page==DAILY_CONTACTS && !strcmp(request,"{\"op\":\"contacts_query\"}"));
+  ++contact_reads;
+  webview_editor_reply(id,"{}");
 }
 bool linux_host_fullscreen_supported(void) { return false; }
 bool window_resizing(enum WinId id) { (void)id; return false; }
@@ -90,6 +152,48 @@ bool screen_guard_active(void) { return locked_screen; }
 static bool shutting_down;
 bool power_waiting(void) { return shutting_down; }
 void app_document_request(unsigned id,const char *request) {
+  if (av->active_editor == APP_EDITOR_ANALYSIS) {
+    assert(id==17 && !strcmp(request,"table-copy\ntsv\nA4\t24"));
+    ++analysis_exports;
+    webview_editor_reply(id,"{}");
+    return;
+  }
+  if (av->active_editor == APP_EDITOR_DAYBOOK) {
+    assert(id==7 && !strcmp(request,"clip\nagenda"));
+    ++daybook_copies;
+    webview_editor_reply(id,"OK");
+    return;
+  }
+  if (av->active_editor == APP_EDITOR_HABITS) {
+    assert(id==7 && !strcmp(request,"clip\nhabits"));
+    ++habit_copies;
+    webview_editor_reply(id,"OK");
+    return;
+  }
+  if (av->active_editor == APP_EDITOR_LENDING) {
+    assert(id==7 && !strcmp(request,"clip\nloans"));
+    ++lending_copies;
+    webview_editor_reply(id,"OK");
+    return;
+  }
+  if (av->active_editor == APP_EDITOR_INVENTORY) {
+    assert(id==7 && !strcmp(request,"clip\nstock"));
+    ++stock_copies;
+    webview_editor_reply(id,"OK");
+    return;
+  }
+  if (av->active_editor == APP_EDITOR_TASKS) {
+    assert(id==7 && !strcmp(request,"clip\nlist"));
+    task_copies++;
+    webview_editor_reply(id,"OK");
+    return;
+  }
+  if (av->active_editor == APP_EDITOR_CONTACTS) {
+    assert(id==7 && !strcmp(request,"clip\nphone"));
+    ++contact_copies;
+    webview_editor_reply(id,"OK");
+    return;
+  }
   if (av->active_editor == APP_EDITOR_CALENDAR) {
     assert(id==7 && !strcmp(request,"clip\nmeeting"));
     ++calendar_copies;
@@ -169,6 +273,8 @@ void send_frame(char kind, const char *text) {
     else if (!strcmp(text,"spreadsheet-open")) ++spreadsheet_launches;
     else if (!strcmp(text,"office-open")) ++office_launches;
     else if (!strcmp(text,"slides-open")) ++slide_launches;
+    else if (!strcmp(text,"daily-habits")) ++habit_opens;
+    else if (!strcmp(text,"daily-tasks")) ++daybook_opens;
     else if (!strcmp(text,"office-home")) ++office_home_launches;
     else if (!strcmp(text,"mail-settings")) ++mail_launches;
     else if (!strcmp(text,"mail-open")) ++mailbox_launches;
@@ -251,8 +357,9 @@ void linux_blit_rgb(int x, int y, int w, int h, const uint32_t *p, unsigned sw, 
   shown = p;
   indexed_layer = false;
 }
-bool linux_refresh_image_layer_range(const uint32_t *previous, const uint32_t *pixels, unsigned count,
-                                     unsigned first, unsigned length) {
+bool linux_refresh_image_patches(const uint32_t *previous,const uint32_t *pixels,unsigned count,
+                                 unsigned first,unsigned length,const struct LayerPatch *patches,unsigned n) {
+  assert(!n || patches);
   if (!accept_layer_refresh || !indexed_layer || previous != shown)
     return false;
   assert(pixels && count == 16);
@@ -330,8 +437,10 @@ static int open_app(unsigned features) {
   app_view_message('b', "<button>OK</button>");
   struct WebPacket hello = {.type = WEB_READY, .x = features};
   deliver(sockets[1], &hello, sizeof hello);
-  if (features & (WEB_EDITOR_SUPPORT | WEB_POINTER_HOVER_SUPPORT))
-    expect(sockets[1], WEB_FEATURES);
+  if (features & (WEB_EDITOR_SUPPORT | WEB_POINTER_HOVER_SUPPORT | WEB_SECONDARY_TAP_SUPPORT)) {
+    struct WebPacket supported = expect(sockets[1], WEB_FEATURES);
+    assert((supported.x & WEB_SECONDARY_TAP_SUPPORT) == (features & WEB_SECONDARY_TAP_SUPPORT));
+  }
   expect(sockets[1], WEB_LANG);
   expect(sockets[1], WEB_SCRIPT);
   struct WebPacket load = expect(sockets[1], WEB_LOAD);
@@ -587,6 +696,77 @@ static void check_spreadsheet_editor(void) {
   close(peer);
 }
 
+static unsigned sample_reads;
+static const char sample_json[] = "{\"source\":\"desktop_submit\",\"refresh_millihertz\":60000,\"samples_us\":[17000]}";
+size_t display_sample_line(char *out,size_t capacity) {
+  sample_reads++;
+  assert(capacity >= sizeof sample_json);
+  memcpy(out,sample_json,sizeof sample_json);
+  return sizeof sample_json-1;
+}
+static void check_frame_access(void) {
+  const char *roles[]={"copy-only","regex","frame-report","frame-report","frame-report","frame-report","frame-report"};
+  for (unsigned mode=0;mode<6;mode++) for (unsigned i=0;i<7;i++) {
+    app_view_message('o',"Frame");
+    if (mode==4 && i!=1) app_view_message(APP_DOCUMENT_FRAME,"window\tutilities.storage-report");
+    app_view_message(APP_DOCUMENT_FRAME,(mode==4 && i>=1) || ((mode==3 || mode==5) && i>=2) ? "analysis" : mode==2 && i>=2 ? "agent-workflows" : roles[i]);
+    int peer=open_app(WEB_EDITOR_SUPPORT);
+    locked_screen=i==2;
+    visible=i!=3;
+    focused=i==4 ? WIN_MEDIA : WIN_CONTENT;
+    const char *cmd=mode==5 ? (i==5 ? "save\n/tmp" : "table-copy\ntsv\nA4\t24") :
+                    mode==4 ? (i==5 ? "storage-pick\n/tmp" : "storage-pick") : i==5 ? (mode==3 ? "prompt\n{}" : "open") : mode==3 ? "analysis\n{}" : mode==2 ? "prompt\n{}" : mode ? "frame-transfer" : "frame-samples";
+    struct WebPacket request={WEB_EDITOR_REQUEST,17,0,strlen(cmd)},result;
+    deliver(peer,&request,sizeof request);
+    deliver(peer,cmd,request.bytes);
+    assert(recv(peer,&result,sizeof result,MSG_DONTWAIT)==sizeof result);
+    char reply[200]={0};
+    assert(result.type==WEB_EDITOR_REPLY && result.x==17 && result.bytes<sizeof reply);
+    assert(recv(peer,reply,result.bytes,MSG_DONTWAIT)==result.bytes);
+    assert(!strcmp(reply,i==6 ? (mode ? "{}" : sample_json) : "E\tunavailable"));
+    assert(sample_reads==(mode || i==6));
+    assert(transfer_reads==(mode>1 || (mode==1 && i==6)));
+    assert(prompt_reads==(mode>2 || (mode==2 && i==6)));
+    assert(analysis_reads==(mode>3 || (mode==3 && i==6)));
+    assert(storage_reads==(mode>4 || (mode==4 && i==6)));
+    assert(analysis_exports==(mode==5 && i==6));
+    locked_screen=false;
+    visible=true;
+    focused=WIN_CONTENT;
+    assert(app_view_can_close());
+    app_view_close();
+    close(peer);
+  }
+}
+
+static void check_log_access(void) {
+  const char *roles[]={"copy-only","frame-report","log-viewer","log-viewer","log-viewer","log-viewer","log-viewer","log-viewer","log-viewer"};
+  for (unsigned i=0;i<9;i++) {
+    app_view_message('o',"Frame");
+    app_view_message(APP_DOCUMENT_FRAME,roles[i]);
+    int peer=open_app(WEB_EDITOR_SUPPORT);
+    locked_screen=i==2;
+    visible=i!=3;
+    focused=i==4 ? WIN_MEDIA : WIN_CONTENT;
+    const char *cmd=i==5 ? "log-open\n/tmp/x" : i==7 ? "log-open" : i==8 ? "log-refresh" : "log-system";
+    struct WebPacket request={WEB_EDITOR_REQUEST,17,0,strlen(cmd)},result;
+    deliver(peer,&request,sizeof request);
+    deliver(peer,cmd,request.bytes);
+    assert(recv(peer,&result,sizeof result,MSG_DONTWAIT)==sizeof result);
+    char reply[200]={0};
+    assert(result.type==WEB_EDITOR_REPLY && result.x==17 && result.bytes<sizeof reply);
+    assert(recv(peer,reply,result.bytes,MSG_DONTWAIT)==result.bytes);
+    assert(!strcmp(reply,i>=6 ? "{}" : "E\tunavailable"));
+    assert(log_reads==(i>=6 ? i-5 : 0));
+    locked_screen=false;
+    visible=true;
+    focused=WIN_CONTENT;
+    assert(app_view_can_close());
+    app_view_close();
+    close(peer);
+  }
+}
+
 static void check_app_permissions(void) {
   assert(app_view_open_archive("/example.zip") && archive_launches==1);
   app_view_message('o',"Archive");
@@ -605,6 +785,20 @@ static void check_app_permissions(void) {
     {"calendar","clip\nmeeting"},
     {"copy-only","regex\n{}"}, {"regex","mail-lock"}, {"regex","regex\n{}"},
     {"copy-only","hex\n{}"}, {"rea","hex\n{}"}, {"copy-only","{}"}, {"uart","{}"},
+    {"copy-only","{\"op\":\"contacts_query\"}"}, {"contacts","ics\n{}"},
+    {"contacts","{\"op\":\"contacts_query\"}"}, {"contacts","clip\nphone"},
+    {"tasks","ics\n{}"}, {"tasks","mailto:test@example.test"}, {"copy-only","{\"op\":\"task_query\"}"},
+    {"tasks","{\"op\":\"task_query\"}"}, {"tasks","clip\nlist"},
+    {"inventory","mailto:fake@test"}, {"inventory","ics\n{}"}, {"copy-only","{\"op\":\"inventory_query\"}"},
+    {"inventory","{\"op\":\"inventory_query\"}"}, {"inventory","clip\nstock"},
+    {"lending","mailto:fake@test"}, {"lending","ics\n{}"}, {"copy-only","{\"op\":\"lending_query\"}"},
+    {"lending","{\"op\":\"lending_query\"}"}, {"lending","clip\nloans"},
+    {"daybook","daily-mail"}, {"daybook","mailto:test@example.test"}, {"copy-only","{\"op\":\"daybook_query\"}"},
+    {"tasks","daily-tasks"}, {"daybook","{\"op\":\"daybook_query\"}"}, {"daybook","clip\nagenda"}, {"daybook","daily-tasks"},
+    {"habits","mailto:fake@test"}, {"habits","ics\n{}"}, {"copy-only","{\"op\":\"habit_query\"}"},
+    {"habits","daily-habits"}, {"habits","{\"op\":\"habit_query\"}"}, {"habits","clip\nhabits"}, {"daybook","daily-habits"},
+    {"copy-only","matter-authorize"}, {"matter","clip\nsecret"}, {"matter","matter-authorize"},
+    {"matter","matter\n{\"action\":\"list\"}"},
   };
   for (size_t i = 0; i < sizeof pages/sizeof *pages; ++i) {
     app_view_message('o',"Workbench");
@@ -618,7 +812,14 @@ static void check_app_permissions(void) {
     assert(calendar_copies == (i>=3));
     assert(regex_requests == (i >= 6));
     assert(rea_requests == (i >= 8));
-    assert(uart_requests == (i == 10));
+    assert(uart_requests == (i >= 10));
+    assert(daybook_reads == (i>=34) && daybook_copies == (i>=35) && daybook_opens == (i>=36));
+    assert(matter_reads == (i>=47));
+    assert(habit_reads == (i>=41) && habit_copies == (i>=42) && habit_opens == (i>=43));
+    assert(lending_reads == (i>=28) && lending_copies == (i>=29));
+    assert(stock_reads == (i>=23) && stock_copies == (i>=24));
+    assert(task_reads == (i>=18) && task_copies == (i>=19));
+    assert(contact_reads == (i >= 13) && contact_copies == (i >= 14));
     app_view_close();
     close(peer);
   }
@@ -890,7 +1091,15 @@ static void check_mailto(void) {
   char result[180];
   assert(!app_view_open_mailto("https://example.test"));
   assert(!app_view_open_mailto("mailto:test@example.test\n"));
-  assert(app_view_open_mailto(uri) && !app_view_open_mailto(uri));
+  app_view_message('o',"Contacts");
+  app_view_message(APP_DOCUMENT_FRAME,"contacts");
+  int contacts = open_app(WEB_EDITOR_SUPPORT);
+  struct WebPacket compose = {WEB_EDITOR_REQUEST,7,0,strlen(uri)};
+  deliver(contacts,&compose,sizeof compose);
+  deliver(contacts,uri,compose.bytes);
+  assert(expect(contacts,WEB_EDITOR_REPLY).bytes==2 && mailed_serial && !app_view_open_mailto(uri));
+  app_view_close();
+  close(contacts);
   snprintf(result,sizeof result,"mail-draft\t%u\t%s",mailed_serial,draft);
   app_view_message('o',"Mail");
   app_view_message(APP_DOCUMENT_FRAME,result);
@@ -977,6 +1186,56 @@ static void check_layer_refresh(void) {
   accept_layer_refresh = false;
   app_view_close();
   assert(!indexed_layer);
+  close(peer);
+}
+
+static void check_paused_content(void) {
+  app_view_message('o',"Game");
+  app_view_message(APP_GAME_FRAME,"+");
+  int peer = open_app(0);
+  const struct WebPacket packet = {WEB_FRAME,4,4,16*sizeof(uint32_t)};
+  uint32_t pixels[16] = {1};
+  deliver(peer,&packet,sizeof packet);
+  deliver(peer,pixels,sizeof pixels);
+  expect(peer,WEB_ACK);
+  app_view_draw(4,4);
+  assert(indexed_layer);
+  for (unsigned i=0;i<4;i++) {
+    locked_screen = i==0;
+    shutting_down = i==1;
+    visible = i!=2;
+    focused = i==3 ? WIN_MEDIA : WIN_CONTENT;
+    unsigned before = invalidations, sent = game_requests;
+    if (i!=3) {
+      /* 隱藏期間仍可收完在途畫格，但不延續下一輪傳送。 */
+      pixels[0]++;
+      deliver(peer,&packet,sizeof packet);
+      deliver(peer,pixels,sizeof pixels);
+      app_view_poll();
+      assert(!webview_stats().visible && !indexed_layer && invalidations==before);
+      expect_quiet(peer);
+    }
+    const char request[] = "4294967295|000|2";
+    struct WebPacket move = {WEB_GAME_REQUEST,0,0,sizeof request-1}, answer;
+    deliver(peer,&move,sizeof move);
+    deliver(peer,request,sizeof request-1);
+    assert(game_requests==sent);
+    assert(recv(peer,&answer,sizeof answer,MSG_DONTWAIT)==sizeof answer);
+    char reply[16]={0};
+    assert(answer.type==WEB_GAME_REPLY && answer.bytes==13);
+    assert(recv(peer,reply,answer.bytes,MSG_DONTWAIT)==13 && !strcmp(reply,"4294967295|-2"));
+    expect_quiet(peer);
+    locked_screen = shutting_down = false;
+    visible = true;
+    focused = WIN_CONTENT;
+    app_view_poll();
+    if (i!=3) expect(peer,WEB_ACK);
+    app_view_poll();
+    expect_quiet(peer);
+    app_view_draw(4,4);
+    assert(webview_stats().visible && indexed_layer && shown[0]==pixels[0]);
+  }
+  app_view_close();
   close(peer);
 }
 
@@ -1220,6 +1479,9 @@ int main(void) {
   app_view_tap(7, 1, 8, 4);
   struct WebPacket tap = expect(peer, WEB_TAP);
   assert(tap.x == 7 && tap.y == 1);
+  /* 舊服務不能把未支援的右鍵誤當左鍵。 */
+  assert(!app_view_secondary_tap(7,1,8,4));
+  expect_quiet(peer);
   app_view_tap(2047, 1535, 2048, 1536);
   resize = expect(peer, WEB_RESIZE);
   tap = expect(peer, WEB_TAP);
@@ -1247,7 +1509,9 @@ int main(void) {
 
   app_view_message('o',"Game");
   app_view_message(APP_GAME_FRAME,"+");
-  peer = open_app(WEB_KEY_CONTROL_SUPPORT);
+  peer = open_app(WEB_KEY_CONTROL_SUPPORT | WEB_SECONDARY_TAP_SUPPORT);
+  assert(!app_view_secondary_tap(1,2,4,4));
+  expect_quiet(peer);
   deliver(peer,&move,sizeof move);
   deliver(peer,request,3);
   assert(game_requests == 0);
@@ -1268,8 +1532,16 @@ int main(void) {
   expect(peer, WEB_ACK);
   app_view_draw(4, 4);
   assert(images == 3 && errors == 1);
+  assert(!app_view_secondary_tap(-1,2,4,4));
+  assert(!app_view_secondary_tap(4,2,4,4));
+  assert(app_view_secondary_tap(2047,1535,2048,1536));
+  resize = expect(peer,WEB_RESIZE);
+  tap = expect(peer,WEB_SECONDARY_TAP);
+  assert(resize.x == 1024 && resize.y == 768 && tap.x == 1023 && tap.y == 767 && !tap.bytes);
+  expect_quiet(peer);
   app_view_close();
   close(peer);
+  check_paused_content();
   check_hidden();
   check_prewarmed_preview();
   check_stalled_guest();
@@ -1302,6 +1574,8 @@ int main(void) {
   check_office_editor();
   check_office_suite();
   check_table_editor();
+  check_frame_access();
+  check_log_access();
   check_app_permissions();
   check_mail_settings();
   check_mailto();

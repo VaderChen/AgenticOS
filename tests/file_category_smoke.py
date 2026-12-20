@@ -27,9 +27,21 @@ with tempfile.TemporaryDirectory() as temp:
     (root / "連結.jpg").symlink_to(samples["images"])
     for filename in samples.values():
         (root / filename).write_text("first\nmarker\n")
+    categories = json.loads(invoke("--storage-report", "--directory", root, "category"))
+    assert categories["skipped"] == 1 and categories["groups"] == len(samples)
+    assert {row["name"] for row in categories["items"]} == set(samples)
+    snapshot = json.loads(invoke("--storage-report", "--inventory", root))
+    assert "storage_report" in invoke("--find-tools", "按檔案類別統計容量", "--limit", "1")
     for category, filename in samples.items():
         result = json.loads(invoke("--files", "search-filtered-json", root, "type:" + category))
         assert names(result) == [filename], result
+        rank = json.loads(invoke("--storage-report", "--directory", root, "file", "--category", category))
+        assert [item["name"] for item in rank["items"]] == names(result)
+        assert rank["summary"]["bytes"] == str((root / filename).stat().st_size)
+        assert rank.pop("skipped") == 1 and rank["excluded"]["count"] == len(samples) - 1
+        args = dict(request=json.dumps(dict(snapshot, group="file", category=category)))
+        assert json.loads(invoke("--local-tool", "storage_report", data=json.dumps(args))) == rank
+    print("十種檔案類別的容量、搜尋清單與本機工具排行相符")
     for invalid in ("allocated:", "allocated:1MiB..0", "allocated:0 allocated:2",
                     "kind:link allocated:1", "allocated:1 kind:folder", "allocated:>18446744073709551615",
                     "suffix:", "suffix:unknown", "suffix:none suffix:present", "suffix:none ext:sh",
@@ -165,4 +177,55 @@ with tempfile.TemporaryDirectory() as temp:
     (root / "稀疏別名.dat").unlink()
     assert not invoke("--files","saved-search-run","儲存空間").strip()
     assert all(m["line"] == 2 for i in (3, 5) for m in replies[i]["structuredContent"]["matches"])
-    print("硬連結、配置空間、十種檔案類別、權限、衝突條件、儲存重開、內容及 MCP 搜尋通過")
+    # 標籤可跨越不符合條件的父目錄，排除任一色時也排除同時有其他色的項目。
+    tagged = root / "專案"
+    tagged.mkdir()
+    child = tagged / "子目錄"
+    child.mkdir()
+    colors = "red orange yellow green blue purple gray".split()
+    for color in colors:
+        file = tagged / (color + ".txt")
+        file.write_text("first\nmarker")
+        invoke("--files", "tag-add", file, color)
+    invoke("--files", "tag-add", tagged / "gray.txt", "red")
+    invoke("--files", "tag-add", child, "purple")
+    (child / "nested.txt").write_text("marker")
+    invoke("--files", "tag-add", child / "nested.txt", "blue")
+    (tagged / "plain.txt").write_text("marker")
+    (tagged / "alias.txt").symlink_to("red.txt")
+    (tagged / "alias-dir").symlink_to(child, target_is_directory=True)
+
+    def tagged_names(query):
+        return names(json.loads(invoke("--files", "search-filtered-json", tagged, query)))
+
+    filtered = "tag:red TAG:blue -tag:gray ext:txt"
+    wanted = ["blue.txt", "nested.txt", "red.txt"]
+    assert tagged_names(filtered) == wanted
+    assert tagged_names("scope:volume " + filtered) == wanted
+    assert tagged_names("tag:none") == ["plain.txt"]
+    assert tagged_names("tag:none tag:purple kind:file") == ["plain.txt", "purple.txt"]
+    assert tagged_names("kind:folder -tag:none") == ["子目錄"]
+    assert tagged_names("-tag:none depth:1 kind:file") == sorted(c + ".txt" for c in colors)
+    assert tagged_names("-tag:red -tag:none tag:gray") == []
+    for color in colors:
+        expected_color = [color + ".txt"] + (["gray.txt"] if color == "red" else [])
+        assert tagged_names("kind:file depth:1 tag:" + color) == sorted(expected_color)
+    for invalid in ("tag:", "-tag:bogus", "tag:red -tag:red", "kind:link tag:none"):
+        assert invoke("--files", "--ui", "select-filter", tagged, invalid) == "E\tsearch_criteria\n"
+    assert names(json.loads(invoke("--files", "search-content-json", tagged, "marker", "--filter", filtered))) == wanted
+    invoke("--files", "saved-search-add", "多色", "criteria", tagged, filtered, "visible")
+    assert sorted(Path(line).name for line in invoke("--files", "saved-search-run", "多色").splitlines()) == wanted
+    for tool, args, phrase in [
+        ("host_filtered_search", dict(query=filtered), "尋找未標記檔案"),
+        ("host_filtered_text_search", dict(query="marker", mode="literal", filter=filtered), "依標籤搜尋內文"),
+    ]:
+        assert tool in invoke("--find-tools", phrase, "--limit", "1")
+        args["path"] = str(tagged)
+        call = dict(id=2, method="tools/call", params=dict(name=tool, arguments=args))
+        wire = "".join(json.dumps(dict(jsonrpc="2.0", **msg)) + "\n" for msg in [*requests[:2], call])
+        result = json.loads(invoke("--mcp", "--allow", tool, data=wire).splitlines()[-1])["result"]
+        assert not result["isError"] and names(result["structuredContent"]) == wanted, result
+    invoke("--files", "tag-remove", tagged / "red.txt", "red")
+    assert tagged_names("tag:none") == ["plain.txt", "red.txt"]
+    assert sorted(Path(line).name for line in invoke("--files", "saved-search-run", "多色").splitlines()) == wanted[:2]
+    print("檔案類別、權限、配置空間、多色標籤、衝突條件、儲存重開、內容及 MCP 搜尋通過")

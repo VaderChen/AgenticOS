@@ -18,12 +18,17 @@ struct ScreenShare {
   uint8_t *pixels, *spare;
   unsigned idle_requests;
   uint64_t clip_revision;
-  size_t clip_read,clip_need,clip_sent,clip_size;
+  uint64_t clip_deadline;
+  size_t clip_read,clip_need,clip_total,clip_sent,clip_size;
+  unsigned clip_kind;
+  char *clip_data;
   char clip[CLIPBOARD_CAPACITY];
   unsigned char input[SCREEN_SHARE_PACKET_BYTES], output[SCREEN_SHARE_PACKET_BYTES];
   size_t received, header_sent, pixels_sent, pixel_bytes;
 };
 
+bool screen_share_receiving_attachment(void);
+unsigned screen_share_attachment_percent(void);
 bool screen_share_key_held(unsigned key);
 bool screen_share_remote_input(void);
 bool linux_physical_key_held(unsigned key);

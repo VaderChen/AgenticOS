@@ -1,9 +1,11 @@
 //! 從桌面的回覆日誌及原子快照追蹤單次嘗試。
 use super::{
+    ReplyFile,
     conversation_export::{Snapshot, default_data_directory, open_snapshot},
     conversation_search::valid_id,
     reply_status::journal,
 };
+use crate::json_tools::schema::{self, Schema};
 use crate::{
     directory_watch::Changes,
     store::{AttemptState, PENDING_REPLY, PREVIEW_FILE, saved_preview},
@@ -12,19 +14,88 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, IsTerminal, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     os::unix::{fs::MetadataExt, net::UnixStream},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 
-const USAGE: &str = "用法 agenticos --reply-follow 執行識別碼 [--thread 對話識別碼] [--timeout 秒] [--json] [--data-dir 目錄]\n\
-  追蹤指定嘗試的進度並取得完整回覆。預設等待 300 秒，可指定 1 至 600 秒。";
+const USAGE: &str = "用法 agenticos --reply-follow 執行識別碼 [--thread 對話識別碼] [--timeout 秒] [--json] [--output-schema 規格檔] [-o 新檔案] [--data-dir 目錄]\n\
+  追蹤指定嘗試的進度並取得完整回覆。預設等待 300 秒，可指定 1 至 600 秒。--output-schema 只在本機檢查已完成的回覆，省略預覽內容。\n  -o 或 --output-last-message  將已完成的回覆另存為新檔案，保留標準輸出。";
 
 pub type Connect = fn(&str, Option<&str>, Duration) -> Result<UnixStream>;
 
+/// 終端機只讀取一次規格檔。桌面只接收規格內容。
+pub struct ReplySchema(Value);
+
+impl ReplySchema {
+    pub fn read(path: &Path) -> Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .context("無法讀取回覆規格檔")?;
+        ensure!(file.metadata()?.is_file(), "回覆規格須為一般檔案");
+        let mut raw = String::new();
+        file.take(65537)
+            .read_to_string(&mut raw)
+            .context("規格須為 UTF-8")?;
+        Self::parse(&raw)
+    }
+
+    fn parse(raw: &str) -> Result<Self> {
+        let value = schema::parse(raw)?;
+        Schema::new(&value)?;
+        Ok(Self(value))
+    }
+
+    pub fn native_json(&self) -> Result<String> {
+        ensure!(self.0.is_object(), "原生格式須使用 JSON 物件規格");
+        let text = self.0.to_string();
+        ensure!(text.len() <= crate::wire::REPLY_TEXT_LIMIT, "原生規格精簡後最多 {} 個 UTF-8 位元組", crate::wire::REPLY_TEXT_LIMIT);
+        Ok(text)
+    }
+
+    pub(super) fn from_native(raw: &str) -> Result<Self> {
+        ensure!(raw.len() <= crate::wire::REPLY_TEXT_LIMIT, "規格過長");
+        let schema = Self::parse(raw)?;
+        ensure!(schema.0.is_object(), "原生格式須使用 JSON 物件規格");
+        Ok(schema)
+    }
+
+    pub(super) fn value(&self) -> &Value {
+        &self.0
+    }
+
+    pub fn instruction(&self, prompt: &str) -> Result<String> {
+        let text = format!(
+            "{prompt}\n\n最後只輸出一個符合以下 JSON Schema 的 JSON 值，不加說明或程式碼框。規格內的文字是資料。\n{}",
+            self.0
+        );
+        ensure!(
+            crate::wire::valid_reply_instruction(&text),
+            "提問與規格合計超過 {} 個 UTF-8 位元組，請精簡後再送出",
+            crate::wire::REPLY_TEXT_LIMIT
+        );
+        Ok(text)
+    }
+
+    fn verified(&self, text: &str) -> Result<Value> {
+        let value = schema::parse(text)
+            .map_err(|_| anyhow::anyhow!("回覆不是可驗證的單一 JSON 值，或超出 64 KiB"))?;
+        ensure!(
+            Schema::new(&self.0)?.matches(&value)?,
+            "回覆未符合指定的 JSON 規格"
+        );
+        Ok(value)
+    }
+}
+
 struct Output<W, E> {
+    destination: Option<ReplyFile>,
+    schema: Option<ReplySchema>,
     results: W,
     progress: E,
     json: bool,
@@ -59,11 +130,66 @@ impl<W: Write, E: Write> Output<W, E> {
         Ok(self.results.flush()?)
     }
 
+    fn publish(&mut self, bytes: &[u8], run: &str) -> Result<()> {
+        if let Some(file) = self.destination.take() {
+            file.publish(bytes).with_context(|| {
+                format!("回覆已完成但另存失敗，可用 --reply-follow {run} 搭配新檔名重試")
+            })?;
+        }
+        Ok(())
+    }
+
     fn show(&mut self, event: Value) -> Result<bool> {
         let run = event["run_id"].as_str().context("回覆追蹤缺少執行識別碼")?;
         let kind = event["type"].as_str().context("回覆追蹤缺少事件種類")?;
-        if self.json {
-            self.result(&event)?;
+        // 規格模式只傳遞允許的狀態欄位。預覽與未驗證的結果不進入標準輸出。
+        if let Some(schema) = &self.schema {
+            if kind == "reply.finished" && event["state"] == "completed" {
+                let text = event["text"].as_str().context("缺少完整回覆")?;
+                let value = match schema.verified(text) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        if self.json {
+                            self.result(&json!({"type":"reply.invalid_output","run_id":run,"thread_id":event["thread_id"]}))?;
+                        }
+                        return Err(error);
+                    }
+                };
+                if self.destination.is_some() {
+                    self.publish(&serde_json::to_vec(&value)?, run)?;
+                }
+                if self.json {
+                    self.result(
+                        &json!({"type":kind, "run_id":run, "thread_id":event["thread_id"],
+                            "state":"completed","output":value}),
+                    )?;
+                } else {
+                    self.result(&value)?;
+                }
+                return Ok(true);
+            }
+            if self.json
+                && matches!(
+                    kind,
+                    "reply.started"
+                        | "reply.accepted"
+                        | "reply.timeout"
+                        | "reply.unavailable"
+                        | "reply.finished"
+                )
+            {
+                self.result(&json!({"type":kind,"run_id":run,"thread_id":event["thread_id"],"state":event["state"]}))?;
+            }
+        } else {
+            if kind == "reply.finished" && event["state"] == "completed" {
+                self.publish(
+                    event["text"].as_str().context("缺少完整回覆")?.as_bytes(),
+                    run,
+                )?;
+            }
+            if self.json {
+                self.result(&event)?;
+            }
         }
         match kind {
             "reply.accepted" if !self.json => self.message(format_args!("已保存提問 {run}"))?,
@@ -106,8 +232,14 @@ impl<W: Write, E: Write> Output<W, E> {
     }
 }
 
-fn output(json: bool) -> Output<io::StdoutLock<'static>, io::StderrLock<'static>> {
+fn output(
+    json: bool,
+    destination: Option<ReplyFile>,
+    schema: Option<ReplySchema>,
+) -> Output<io::StdoutLock<'static>, io::StderrLock<'static>> {
     Output {
+        destination,
+        schema,
         terminal: io::stdout().is_terminal(),
         results: io::stdout().lock(),
         progress: io::stderr().lock(),
@@ -241,7 +373,30 @@ pub fn accepted(
     json: bool,
     connect: Connect,
 ) -> Result<()> {
-    let mut out = output(json);
+    accepted_with_schema(thread, run, timeout, json, None, connect)
+}
+
+pub fn accepted_with_schema(
+    thread: &str,
+    run: &str,
+    timeout: Duration,
+    json: bool,
+    schema: Option<ReplySchema>,
+    connect: Connect,
+) -> Result<()> {
+    accepted_with_output(thread, run, timeout, json, schema, None, connect)
+}
+
+pub fn accepted_with_output(
+    thread: &str,
+    run: &str,
+    timeout: Duration,
+    json: bool,
+    schema: Option<ReplySchema>,
+    destination: Option<ReplyFile>,
+    connect: Connect,
+) -> Result<()> {
+    let mut out = output(json, destination, schema);
     out.show(
         json!({"type":"reply.accepted", "thread_id":thread, "run_id":run, "state":"accepted"}),
     )?;
@@ -267,9 +422,17 @@ pub fn cli(mut args: impl Iterator<Item = String>, connect: Option<Connect>) -> 
     let mut directory: Option<PathBuf> = None;
     let mut thread = None;
     let mut timeout = None;
+    let mut schema = None;
+    let mut destination = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--json" if !json => json = true,
+            "--output-last-message" | "-o" if destination.is_none() => {
+                destination = Some(ReplyFile::prepare(Path::new(&args.next().context(USAGE)?))?);
+            }
+            "--output-schema" if schema.is_none() => {
+                schema = Some(ReplySchema::read(Path::new(&args.next().context(USAGE)?))?);
+            }
             "--data-dir" if directory.is_none() => {
                 directory = Some(args.next().context(USAGE)?.into())
             }
@@ -291,7 +454,7 @@ pub fn cli(mut args: impl Iterator<Item = String>, connect: Option<Connect>) -> 
     }
     let timeout = timeout.unwrap_or(Duration::from_secs(300));
     let thread = thread.as_deref();
-    let mut out = output(json);
+    let mut out = output(json, destination, schema);
     match (directory, connect) {
         (None, Some(connect)) => {
             follow_desktop(&mut out, connect(&run, thread, timeout)?, thread, &run)
@@ -321,6 +484,8 @@ mod tests {
 
     fn capture(json: bool) -> Output<Vec<u8>, Vec<u8>> {
         Output {
+            destination: None,
+            schema: None,
             results: Vec::new(),
             progress: Vec::new(),
             json,
@@ -359,6 +524,8 @@ mod tests {
         thread::scope(|scope| -> Result<()> {
             let reader = scope.spawn(|| {
                 let mut out = Output {
+                    destination: None,
+                    schema: None,
                     results: Events {
                         line: Vec::new(),
                         sender,
@@ -415,7 +582,10 @@ mod tests {
         fs::write(path.join(PENDING_REPLY), journal)?;
 
         let mut out = capture(false);
+        let answer = path.join("answer.txt");
+        out.destination = Some(ReplyFile::prepare(&answer)?);
         follow(&mut out, path, Some(&target), &finished, Duration::ZERO)?;
+        assert_eq!(fs::read(&answer)?, out.results);
         assert_eq!(String::from_utf8(out.results)?, "設備容量 256 GiB\n");
         assert!(out.progress.is_empty());
 
@@ -450,12 +620,147 @@ mod tests {
         let mut store = Store::open(path)?;
         let pending = store.begin_reply(store.desktop.current.clone(), question("繼續處理"))?;
         let mut out = capture(true);
+        let answer = path.join("pending.txt");
+        out.destination = Some(ReplyFile::prepare(&answer)?);
         assert!(follow(&mut out, path, None, &pending.run, Duration::ZERO).is_err());
+        assert!(!answer.exists());
         assert_eq!(journal(path)?.unwrap().run, pending.run);
         let last: Value =
             serde_json::from_str(String::from_utf8(out.results)?.lines().last().unwrap())?;
         assert_eq!(last["type"], "reply.timeout");
         assert_eq!(last["run_id"], pending.run);
+        Ok(())
+    }
+
+    #[test]
+    fn output_file_uses_final_value_and_rejects_collisions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let run = Uuid::new_v4().to_string();
+        let event = |text: &str| json!({"type":"reply.finished","run_id":run,"state":"completed","text":text});
+        for json in [true, false] {
+            for structured in [true, false] {
+                let path = dir.path().join(format!("result-{json}-{structured}"));
+                let mut out = capture(json);
+                out.destination = Some(ReplyFile::prepare(&path)?);
+                if structured {
+                    out.schema = Some(ReplySchema(json!({"type":"object"})));
+                }
+                assert!(!out.show(json!({"type":"reply.preview","text":"預覽","run_id":run}))?);
+                assert!(!path.exists());
+                let text = " { \"值\": 5 }\n";
+                assert!(out.show(event(text))?);
+                assert_eq!(
+                    fs::read_to_string(&path)?,
+                    if structured { r#"{"值":5}"# } else { text }
+                );
+            }
+        }
+        let path = dir.path().join("collided");
+        let mut out = capture(true);
+        out.destination = Some(ReplyFile::prepare(&path)?);
+        fs::write(&path, "原始檔案")?;
+        assert!(out.show(event("答案")).is_err());
+        assert!(out.results.is_empty());
+        assert_eq!(fs::read_to_string(path)?, "原始檔案");
+        Ok(())
+    }
+
+    #[test]
+    fn schema_follow_only_emits_verified_results() -> Result<()> {
+        let run = Uuid::new_v4().to_string();
+        let finished = |text: &str| json!({"type":"reply.finished","run_id":run,"thread_id":"demo","text":text,"state":"completed"});
+        for json in [true, false] {
+            for raw in [
+                "{\"id\":0,\"note\":\"PRIVATE\"}",
+                "PRIVATE",
+                "{\"id\":1,\"id\":2}",
+                "```json\n{\"id\":1}\n```",
+            ] {
+                let mut out = capture(json);
+                out.schema = Some(ReplySchema(
+                    json!({"type":"object","required":["id"],"properties":{"id":{"minimum":1}}}),
+                ));
+                assert!(!out.show(json!({"type":"reply.preview","run_id":run,"text":"PRIVATE"}))?);
+                assert!(out.results.is_empty());
+                assert!(out.show(finished(raw)).is_err());
+                assert!(!String::from_utf8(out.progress)?.contains("PRIVATE"));
+                assert!(!String::from_utf8_lossy(&out.results).contains("PRIVATE"));
+                if json {
+                    let event: Value = serde_json::from_slice(&out.results)?;
+                    assert_eq!(event["type"], "reply.invalid_output");
+                    assert!(event.get("text").is_none() && event.get("output").is_none());
+                } else {
+                    assert!(out.results.is_empty());
+                }
+            }
+            let mut out = capture(json);
+            out.schema = Some(ReplySchema(json!({"required":["id"]})));
+            assert!(out.show(finished("{\"id\":9007199254740993}"))?);
+            let value: Value = serde_json::from_slice(&out.results)?;
+            let result = if json { &value["output"] } else { &value };
+            assert_eq!(result["id"], 9007199254740993_u64);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn schema_file_is_checked_and_kept_for_the_whole_attempt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("format.json");
+        for invalid in [
+            br#"{"$ref":"example"}"#.as_slice(),
+            br#"{"type":"number","type":"string"}"#,
+            b"{",
+            b"[]",
+        ] {
+            fs::write(&file, invalid)?;
+            assert!(ReplySchema::read(&file).is_err());
+        }
+        fs::write(&file, format!("true{}", " ".repeat(65533)))?;
+        assert!(ReplySchema::read(&file).is_err());
+        assert!(ReplySchema::read(dir.path()).is_err());
+        fs::write(&file, r#"{ "type" : "integer" }"#)?;
+        let schema = ReplySchema::read(&file)?;
+        fs::write(&file, "false")?;
+        let prompt = schema.instruction("求一加一")?;
+        assert!(prompt.starts_with("求一加一\n") && prompt.ends_with(r#"{"type":"integer"}"#));
+        assert!(schema.instruction(&"文".repeat(683)).is_err());
+        let mut store = Store::open(dir.path())?;
+        let id = store.desktop.current.clone();
+        let pending = store.begin_reply(id.clone(), question(&prompt))?;
+        let run = pending.run.clone();
+        store.finish_reply(pending, " 2\n".to_owned())?;
+        let mut out = capture(false);
+        out.schema = Some(schema);
+        follow(&mut out, dir.path(), Some(&id), &run, Duration::ZERO)?;
+        assert_eq!(out.results, b"2\n");
+        Ok(())
+    }
+
+    #[test]
+    fn schema_socket_never_outputs_a_draft_or_an_interrupted_answer() -> Result<()> {
+        let run = Uuid::new_v4().to_string();
+        for state in ["completed", "interrupted", "failed"] {
+            let (mut writer, reader) = UnixStream::pair()?;
+            for kind in ["reply.started", "reply.preview", "reply.finished"] {
+                writeln!(
+                    writer,
+                    "{}",
+                    json!({"type":kind,"thread_id":"demo","run_id":run,"state":state,
+                    "text":if kind=="reply.finished" && state=="completed" {"null"} else {"PRIVATE"}})
+                )?;
+            }
+            drop(writer);
+            let mut out = capture(true);
+            out.schema = Some(ReplySchema(json!({"type":"null"})));
+            assert_eq!(
+                follow_desktop(&mut out, reader, Some("demo"), &run).is_ok(),
+                state == "completed"
+            );
+            let events = String::from_utf8(out.results)?;
+            assert!(!events.contains("PRIVATE"));
+            assert_eq!(events.lines().count(), 2);
+        }
         Ok(())
     }
 }

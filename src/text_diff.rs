@@ -12,10 +12,10 @@ use std::{
 const BYTES: usize = 256 * 1024;
 const LINES: usize = 16384;
 const MAX_EDITS: usize = 1024;
-const HELP: &str = "agenticos --text-diff [--patch-path 專案相對路徑] [--context 0..20] [--hunks 1,3] [--ignore-case] [--whitespace exact|leading|trailing|edges|tabs2|tabs4|tabs8|collapse|all] [--output patch|added|removed|merged|ranges] [--json] 舊檔 新檔
+const HELP: &str = "agenticos --text-diff [--patch-path 專案相對路徑] [--context 0..20] [--hunks 1,3] [--ignore-case] [--whitespace exact|leading|trailing|edges|tabs2|tabs4|tabs8|collapse|all] [--output patch|added|removed|merged|ranges|spans|segments] [--json] 舊檔 新檔
 任一側可用 - 讀取標準輸入。每側限 UTF-8、256 KiB、16384 行。
 --patch-path 僅供 patch 標頭使用，預設 text，不讀寫指定路徑。
---output 預設 patch，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文，ranges 以 JSONL 列出每段連續變更在兩份來源中的起始行與行數，不含內文。預設輸出統一格式差異，保留前後各 3 行。--hunks 指定要輸出的區塊編號，從 1 開始，可用 1-3,6 選取範圍，或用 !2-4 排除範圍。--hunks 也可用 changed:文字、added:文字、removed:文字 比對增刪行、新增行或刪除行，區分大小寫，命中時選取整個區塊，不搜尋前後文。old:2-5,8 依原文刪除行號、new:3-6 依新版新增行號選取完整區塊，從 1 起算。kind:insert、kind:delete、kind:replace 分別選取含純插入、純刪除、替換的區塊。連續變更中同時有增刪行即為替換。前置 ! 可排除命中區塊。--ignore-case 以小寫比對，輸出保留原字形。--whitespace 預設 exact。leading 只忽略行首空白。tabs2、tabs4、tabs8 只比對行首縮排的欄數，Tab 前進到下一個 2、4 或 8 欄定位點，保留行內和行尾空白。trailing 忽略行尾空白，edges 忽略行首尾空白，collapse 將連續空格和 Tab 視為一個空格並忽略行尾空白，all 忽略所有半形空格與 Tab。
+--output 預設 patch，added 只取新增行，removed 只取刪除行，merged 輸出套用所選區塊後的全文，ranges 以 JSONL 列出每段連續變更在兩份來源中的起始行與行數，不含內文。spans 以 JSONL 列出變更範圍，等行數替換逐行附 column（從 1 開始）、old_chars、new_chars（Unicode 碼點數，不含行末 LF）和 old_lf、new_lf。segments 另附各段的原文與新版欄位，coarse 表示超出細分上限。其他區段只列行號與行數。預設輸出統一格式差異，保留前後各 3 行。--hunks 指定要輸出的區塊編號，從 1 開始，可用 1-3,6 選取範圍，或用 !2-4 排除範圍。--hunks 也可用 changed:文字、added:文字、removed:文字 比對增刪行、新增行或刪除行，區分大小寫，命中時選取整個區塊，不搜尋前後文。old:2-5,8 依原文刪除行號、new:3-6 依新版新增行號選取完整區塊，從 1 起算。kind:insert、kind:delete、kind:replace 分別選取含純插入、純刪除、替換的區塊。連續變更中同時有增刪行即為替換。前置 ! 可排除命中區塊。--ignore-case 以小寫比對，輸出保留原字形。--whitespace 預設 exact。leading 只忽略行首空白。tabs2、tabs4、tabs8 只比對行首縮排的欄數，Tab 前進到下一個 2、4 或 8 欄定位點，保留行內和行尾空白。trailing 忽略行尾空白，edges 忽略行首尾空白，collapse 將連續空格和 Tab 視為一個空格並忽略行尾空白，all 忽略所有半形空格與 Tab。
 忽略空白時也忽略 CRLF 與 LF 差異，保留原文的相同行。只比較，不修改檔案。";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,6 +40,10 @@ fn insertion(previous: &[usize], i: usize) -> bool {
     i == 0 || (i < previous.len() && previous[i - 1] < previous[i])
 }
 fn changes<T: PartialEq>(a: &[T], b: &[T]) -> (Vec<Edit>, bool) {
+    bounded_changes(a, b, MAX_EDITS)
+}
+
+fn bounded_changes<T: PartialEq>(a: &[T], b: &[T], limit: usize) -> (Vec<Edit>, bool) {
     use Edit::*;
     let mut edits = Vec::with_capacity(a.len() + b.len());
     let prefix = a.iter().zip(b).take_while(|(l, r)| l == r).count();
@@ -53,9 +57,9 @@ fn changes<T: PartialEq>(a: &[T], b: &[T]) -> (Vec<Edit>, bool) {
         .count();
     let (a, b) = (&a[..a.len() - suffix], &b[..b.len() - suffix]);
     let mut coarse = false;
-    if !a.is_empty() && !b.is_empty() && a.len().abs_diff(b.len()) <= MAX_EDITS {
+    if !a.is_empty() && !b.is_empty() && a.len().abs_diff(b.len()) <= limit {
         let mut trace = vec![vec![0usize]];
-        'search: for d in 1..=MAX_EDITS.min(a.len() + b.len()) {
+        'search: for d in 1..=limit.min(a.len() + b.len()) {
             let previous = &trace[d - 1];
             let mut next = Vec::with_capacity(d + 1);
             for i in 0..=d {
@@ -259,6 +263,98 @@ struct ChangeRange {
     new_count: usize,
 }
 
+// 在原文上尋找不重疊的共同前後綴，不建立字元陣列，保持線性時間。
+#[derive(serde::Serialize)]
+struct InlineChange {
+    hunk: usize,
+    old_start: usize,
+    old_count: usize,
+    new_start: usize,
+    new_count: usize,
+    column: usize,
+    old_chars: usize,
+    new_chars: usize,
+    old_lf: bool,
+    new_lf: bool,
+}
+
+#[derive(serde::Serialize)]
+struct Segment {
+    old_column: usize,
+    new_column: usize,
+    old_chars: usize,
+    new_chars: usize,
+}
+
+#[derive(serde::Serialize)]
+struct SegmentLine {
+    #[serde(flatten)]
+    span: InlineChange,
+    segments: Vec<Segment>,
+    coarse: bool,
+}
+
+fn segment_line(span: InlineChange, a: &str, b: &str) -> SegmentLine {
+    use Edit::*;
+    let single = |coarse| {
+        let segment = Segment {
+            old_column: span.column,
+            new_column: span.column,
+            old_chars: span.old_chars,
+            new_chars: span.new_chars,
+        };
+        (vec![segment], coarse)
+    };
+    // 純增刪和行尾換行差異也保留一個定位點。
+    let (segments, coarse) = if span.old_chars == 0 || span.new_chars == 0 {
+        single(false)
+    } else if span.old_chars + span.new_chars > 4096 {
+        single(true)
+    } else {
+        let window = |s: &str, n| s.chars().skip(span.column - 1).take(n).collect::<Vec<_>>();
+        let (ops, coarse) = bounded_changes(&window(a, span.old_chars), &window(b, span.new_chars), 64);
+        if coarse {
+            single(true)
+        } else {
+            let (mut old_column, mut new_column) = (span.column, span.column);
+            let mut segments = Vec::new();
+            for run in ops.chunk_by(|x, y| (*x == Keep) == (*y == Keep)) {
+                if run[0] == Keep {
+                    old_column += run.len();
+                    new_column += run.len();
+                } else {
+                    let old_chars = run.iter().filter(|&&op| op == Remove).count();
+                    let new_chars = run.len() - old_chars;
+                    segments.push(Segment { old_column, new_column, old_chars, new_chars });
+                    old_column += old_chars;
+                    new_column += new_chars;
+                }
+            }
+            (segments, false)
+        }
+    };
+    SegmentLine { span, segments, coarse }
+}
+
+fn inline_change(hunk: usize, old: usize, new: usize, a: &str, b: &str) -> InlineChange {
+    let left = a.strip_suffix('\n').unwrap_or(a);
+    let right = b.strip_suffix('\n').unwrap_or(b);
+    let mut prefix = 0;
+    let mut bytes = 0;
+    for (x, y) in left.chars().zip(right.chars()) {
+        if x != y { break; }
+        prefix += 1;
+        bytes += x.len_utf8();
+    }
+    let (left, right) = (&left[bytes..], &right[bytes..]);
+    let suffix = left.chars().rev().zip(right.chars().rev()).take_while(|(x, y)| x == y).count();
+    InlineChange {
+        hunk, old_start: old + 1, old_count: 1, new_start: new + 1, new_count: 1,
+        column: prefix + 1, old_chars: left.chars().count() - suffix,
+        new_chars: right.chars().count() - suffix, old_lf: a.ends_with('\n'), new_lf: b.ends_with('\n'),
+    }
+}
+
 pub(crate) fn compare_selected(
     left: &str, right: &str, context: usize, selection: Option<&str>, whitespace: &str, output: &str, ignore_case: bool, patch_path: Option<&str>,
 ) -> Result<Value> {
@@ -275,10 +371,10 @@ pub(crate) fn compare_selected(
     );
     let merged = output == "merged";
     let side = match output {
-        "patch" | "merged" | "ranges" => None,
+        "patch" | "merged" | "ranges" | "spans" | "segments" => None,
         "added" => Some(Add),
         "removed" => Some(Remove),
-        _ => anyhow::bail!("輸出格式須為 patch、added、removed、merged 或 ranges"),
+        _ => anyhow::bail!("輸出格式須為 patch、added、removed、merged、ranges、spans 或 segments"),
     };
     let (a, b) = (lines(left)?, lines(right)?);
     ensure!(WHITESPACE.contains(&whitespace), "空白模式須為 exact、leading、trailing、edges、tabs2、tabs4、tabs8、collapse 或 all");
@@ -325,7 +421,7 @@ pub(crate) fn compare_selected(
         count += 1;
         added += chunk.len() - before;
         removed += chunk.len() - after;
-        if output == "ranges" {
+        if matches!(output, "ranges" | "spans" | "segments") {
             // 直接使用兩份來源的游標，略過區塊不改變後續行號。
             let mut i = 0;
             while i < chunk.len() {
@@ -340,6 +436,18 @@ pub(crate) fn compare_selected(
                     old += usize::from(chunk[i] == Remove);
                     new += usize::from(chunk[i] == Add);
                     i += 1;
+                }
+                if output != "ranges" && !coarse && old - x == new - y {
+                    for n in 0..old - x {
+                        let span = inline_change(index + 1, x + n, y + n, a[x + n], b[y + n]);
+                        let record = if output == "segments" {
+                            serde_json::to_string(&segment_line(span, a[x + n], b[y + n]))?
+                        } else {
+                            serde_json::to_string(&span)?
+                        };
+                        writeln!(patch, "{record}")?;
+                    }
+                    continue;
                 }
                 let range = ChangeRange {
                     hunk: index + 1,

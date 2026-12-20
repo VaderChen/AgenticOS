@@ -1,12 +1,17 @@
+#if defined(AGENTICOS_LINUX) && !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #if defined(AGENTICOS_LINUX) || defined(AGENTICOS_UEFI)
 #include "messages.h"
 #endif
 #ifdef AGENTICOS_LINUX
 #include "../linux/controls.h"
 #include "../linux/installer/view.h"
+#include <time.h>
 #include "../linux/theme-runtime.h"
 #include "../linux/collection.h"
 #include "../linux/clipboard.h"
+#include "../linux/screen-share.h"
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -16,6 +21,7 @@
 #include "../linux/keyboard.h"
 #include "../linux/display-size.h"
 #include "../linux/host-display.h"
+#include "../linux/hardware-status.h"
 #include "../linux/display-motion.h"
 #include "../linux/magnifier.h"
 #include "../linux/surface.h"
@@ -50,6 +56,7 @@
 #include "../linux/reply-question.h"
 #include "../linux/memory-view.h"
 #include "../linux/files-view.h"
+#include "../linux/git-view.h"
 #include "../linux/hardware-view.h"
 #include "../linux/monitor-view.h"
 #include "../linux/terminal.h"
@@ -143,6 +150,28 @@ static bool pointer_visible;
 static bool touch_title_armed;
 static uint64_t touch_title_started;
 static bool draft_focused;
+// 以游標後的位元組數定位，預設沿用從尾端輸入的行為。
+static size_t draft_tail;
+static struct {
+    bool dragging,selected;
+    size_t anchor;
+    int left,top,limit;
+} draft_mark;
+static bool draft_range(const char *text,size_t *lo,size_t *hi) {
+    if (!draft_mark.selected) return false;
+    size_t n=strlen(text),a=draft_mark.anchor;
+    if (a>n || draft_tail>n || ((unsigned char)text[a]&0xc0)==0x80) return false;
+    size_t b=n-draft_tail;
+    *lo=a<b?a:b; *hi=a<b?b:a;
+    return a!=b;
+}
+static size_t draft_offset(const char *text) {
+    size_t end=strlen(text);
+    if (draft_tail>end || ((unsigned char)text[end-draft_tail]&0xc0)==0x80) draft_tail=0;
+    return end-draft_tail;
+}
+
+
 enum { TOUCH_TITLE_HOLD_MS = 550 };
 static bool cursor_on_surface;
 static enum CursorShape pointer_shape, previous_shape;
@@ -210,30 +239,57 @@ static unsigned choices[256], choice_count, choice_page;
 /* 每塊皆可單獨排 Markdown，避免封包或單次排版上限截掉長回覆。 */
 enum { RICH_BLOCK_BYTES = 16384 };
 typedef struct RichBlock {
-    struct RichBlock *next;
+    struct RichBlock *next, *previous;
+    int capacity;
     int used, width, height, font;
     unsigned language;
 #ifdef AGENTICOS_LINUX
     uint64_t layout_id;
 #endif
-    char text[RICH_BLOCK_BYTES + 1];
+    char text[];
 } RichBlock;
 typedef struct { RichBlock *first, *last; bool incomplete; } RichMessage;
 static void rich_clear(RichMessage *message) {
     while (message->first) {
         RichBlock *block = message->first;
         message->first = block->next;
-        memset(block, 0, sizeof(*block));
+        memset(block, 0, sizeof(*block) + (size_t)block->used + 1);
         release_pages(block);
     }
     message->last = NULL;
     message->incomplete = false;
 }
+/* 短回覆從一頁開始。串流跨頁時只替換最後一塊，不改變 Markdown 分段。 */
+static RichBlock *rich_reserve(RichMessage *message, RichBlock *old, size_t needed) {
+    if (old && needed <= (size_t)old->capacity) return old;
+    size_t pages = (sizeof(RichBlock) + needed + 1 + 4095) / 4096;
+    RichBlock *block = allocate_pages(pages);
+    if (!block) {
+        message->incomplete = true;
+        set_status("out_of_memory");
+        return NULL;
+    }
+    *block = (RichBlock){.previous = old ? old->previous : message->last};
+    block->capacity = (int)(pages * 4096 - sizeof(*block) - 1);
+    if (old) {
+        block->used = old->used;
+        memcpy(block->text, old->text, old->used);
+#ifdef AGENTICOS_LINUX
+        block->layout_id = old->layout_id;
+#endif
+        memset(old, 0, sizeof(*old) + (size_t)old->used + 1);
+        release_pages(old);
+    }
+    if (block->previous) block->previous->next = block;
+    else message->first = block;
+    message->last = block;
+    return block;
+}
 static void rich_append(RichMessage *message, const char *s) {
     size_t remaining = length(s);
+    RichBlock *b = message->last;
     while (remaining) {
-        RichBlock *b = message->last;
-        size_t take = b ? RICH_BLOCK_BYTES - b->used : 0;
+        size_t take = b ? RICH_BLOCK_BYTES - b->used : RICH_BLOCK_BYTES;
         if (take > remaining) take = remaining;
         if (take < remaining) {
             while (take && ((unsigned char)s[take] & 0xc0) == 0x80) take--;
@@ -241,6 +297,8 @@ static void rich_append(RichMessage *message, const char *s) {
                 if (s[i-1] == '\n') { take = i; break; }
         }
         if (take) {
+            b = rich_reserve(message, b, (b ? b->used : 0) + take);
+            if (!b) return;
             memcpy(b->text + b->used, s, take);
             b->used += (int)take;
             b->text[b->used] = 0;
@@ -254,14 +312,7 @@ static void rich_append(RichMessage *message, const char *s) {
             s += take;
             remaining -= take;
         }
-        if (remaining) {
-            RichBlock *next = allocate_pages((sizeof(*next) + 4095) / 4096);
-            if (!next) { message->incomplete = true; set_status("out_of_memory"); return; }
-            memset(next, 0, sizeof(*next));
-            if (b) b->next = next;
-            else message->first = next;
-            message->last = next;
-        }
+        b = NULL;
     }
 }
 static int rich_message(RichMessage *message, int x, int y, int w, int top, int bottom, int font, bool dark) {
@@ -288,6 +339,7 @@ static int rich_message(RichMessage *message, int x, int y, int w, int top, int 
 }
 static struct {
     RichMessage reply;
+    unsigned long long timestamp_ms;
     char role;
     char text[8193];
     int measured_width, measured_height, measured_font, measured_text_width;
@@ -437,8 +489,8 @@ enum { CHAT_IMAGE_SIDE = 128, CHAT_IMAGE_WIRE_SIDE = 160, CHAT_IMAGE_ROWS = 20,
 struct ChatImage {
     struct ControlRect hit, edit;
     char path[1024];
-    unsigned parts;
-    uint32_t pixels[CHAT_IMAGE_SIDE*CHAT_IMAGE_SIDE];
+    unsigned parts,generation;
+    uint32_t *pixels;
 };
 struct ChatFileChip {
     char name[96];
@@ -467,6 +519,11 @@ static char resume_run[37];
 static bool reply_parked;
 static bool chat_history_page;
 static bool chat_history_overflow;
+#ifdef AGENTICOS_LINUX
+static int chat_scroll_max, chat_scroll_top, chat_scroll_bottom;
+static struct ScrollBar chat_bar;
+static struct ScrollBarInput chat_bar_input;
+#endif
 static char deleting_id[24], deleting_title[sizeof threads[0].title];
 static bool delete_selected;
 static enum HomeMode home_mode;
@@ -588,13 +645,19 @@ static const uint32_t *layer;
 static unsigned layer_count,layer_rgba;
 static uint64_t layer_revision, layer_fixed_revision;
 static struct LayerUpdate layer_update;
+static struct LayerPatch layer_patches[GFX_LAYER_PATCH_LIMIT];
 static bool layer_blended, layer_refresh_pending;
 static struct {
     const uint32_t *pixels;
     uint64_t used[(MEDIA_WIDTH*MEDIA_HEIGHT+63)/64];
 } wallpaper_samples;
 static struct DamageRegions retained_damage;
-static bool wallpaper_frame_pending;
+static bool retained_canvas_written;
+static void retain_canvas_damage(struct Region area) {
+    retained_canvas_written = true;
+    graphics_add_region(&retained_damage, area);
+}
+static bool dma_frame_pending;
 static const uint32_t dma_layer_key;
 static struct DamageRegions dma_layer_areas;
 static bool dma_needs_pixels;
@@ -633,15 +696,14 @@ struct DamageRegions linux_dma_frame_regions(void) {
 }
 bool linux_refresh_dma_layer(unsigned pixels) {
     if (dirty || !linux_layer_dma() || dma_needs_pixels || layer_count != pixels) return false;
-    /* Apple 共享桌布只改變 GPU 圖層。surface_frame 會依影片幀號重繪圖層區域，
-       不必把未改寫的桌面索引列為 CPU 畫布的變動。 */
-    if (linux_host_fullscreen_supported() && wallpaper_video_owns_dma() && wallpaper_video_frame()) {
-        wallpaper_frame_pending = true;
+    /* WebView 與影片使用各自的幀號投影可見區域，不必重掃未修改的桌面索引。 */
+    if (!wallpaper_video_owns_dma() || wallpaper_video_frame()) {
+        dma_frame_pending = true;
         return true;
     }
     struct DamageRegions regions = linux_dma_frame_regions();
     for (unsigned i=0; i<regions.count; ++i)
-        graphics_add_region(&retained_damage,regions.areas[i]);
+        retain_canvas_damage(regions.areas[i]);
     return true;
 }
 const uint32_t *linux_layer_info(unsigned *n, unsigned *rgba, uint64_t *revision) {
@@ -665,6 +727,10 @@ static void refresh_layer(const uint32_t *pixels,unsigned first,unsigned length)
         layer_update = (struct LayerUpdate){.base_revision=layer_fixed_revision ? layer_fixed_revision : layer_revision,
                                             .first=first,.end=first+length};
     } else if (layer_update.end) {
+        /* 同次提交前又收到畫格，須涵蓋兩次寫入，不能只採用最後的分區。 */
+        layer_update.projected = false;
+        layer_update.patch_count = 0;
+        layer_update.patches = NULL;
         if (first < layer_update.first) layer_update.first = first;
         if (first+length > layer_update.end) layer_update.end = first+length;
     }
@@ -679,6 +745,19 @@ bool linux_refresh_image_layer_range(const uint32_t *previous, const uint32_t *p
     if (dirty || !previous || !pixels || layer != previous || layer_count != count || layer_blended)
         return false;
     refresh_layer(pixels,first,length);
+    return true;
+}
+bool linux_refresh_image_patches(const uint32_t *previous,const uint32_t *pixels,unsigned count,
+                                 unsigned first,unsigned length,const struct LayerPatch *patches,unsigned n) {
+    /* 尚未提交的分區也要保留。任一幀缺少清單或超過容量就使用聯集範圍。 */
+    unsigned prior=layer_refresh_pending ? layer_update.patch_count : 0;
+    bool complete=!layer_refresh_pending || prior;
+    if (!linux_refresh_image_layer_range(previous,pixels,count,first,length)) return false;
+    if (complete && layer_update.end && n && n<=GFX_LAYER_PATCH_LIMIT-prior && patches) {
+        memcpy(layer_patches+prior,patches,n*sizeof *patches);
+        layer_update.patches=layer_patches;
+        layer_update.patch_count=prior+n;
+    }
     return true;
 }
 bool linux_refresh_image_layer(const uint32_t *previous, const uint32_t *pixels, unsigned count) {
@@ -1221,6 +1300,8 @@ bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned s
         return false;
     struct DamageRegions updates = *changed;
     bool indexed = layer && layer == browser_layer.pixels;
+    bool can_project = !layer_refresh_pending || layer_update.projected;
+    struct LayerPatch patches[GFX_DAMAGE_MAX_REGIONS];
     unsigned first = sw * sh, end = 0;
     for (unsigned i = 0; i < updates.count; ++i) {
         struct Region part = updates.areas[i];
@@ -1228,11 +1309,12 @@ bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned s
             part.w > sw - part.x || part.h > sh - part.y) return false;
         unsigned start_index = part.y * sw + part.x;
         unsigned end_index = (part.y + part.h - 1) * sw + part.x + part.w;
+        patches[i]=(struct LayerPatch){start_index,part.w,sw,part.h};
         if (start_index < first) first = start_index;
         if (end_index > end) end = end_index;
     }
     if (indexed && end > first &&
-        !linux_refresh_image_layer_range(browser_layer.pixels,browser_layer.pixels,sw*sh,first,end-first))
+        !linux_refresh_image_patches(browser_layer.pixels,browser_layer.pixels,sw*sh,first,end-first,patches,updates.count))
         return false;
     if (!indexed && updates.count > 1) {
         struct Region bounds = updates.areas[0];
@@ -1266,9 +1348,10 @@ bool linux_refresh_browser_frame(const uint32_t *pixels, unsigned sw, unsigned s
         if (!indexed) blit_rgb_clip(x, y, w, h, pixels, sw, sh, visible);
         struct Region area = {visible.left, visible.top + desktop_bar_height,
                               visible.right - visible.left, visible.bottom - visible.top};
-        graphics_add_region(&retained_damage, area);
+        if (indexed) graphics_add_region(&retained_damage, area);
+        else retain_canvas_damage(area);
     }
-    if (indexed && end > first) layer_update.projected = true;
+    if (indexed && end > first) layer_update.projected = can_project;
     return true;
 }
 static bool retain_image(const uint32_t *pixels, uint64_t count, bool rgba) {
@@ -1967,11 +2050,13 @@ static int caret_last_x, caret_last_y;
 static uint32_t caret_background[CARET_PIXELS], caret_color;
 static uint64_t caret_visible_pixels;
 static bool caret_drawn, caret_was_drawn, caret_on, caret_above_keyboard;
+static struct ControlRect chat_composition;
 static uint64_t caret_next;
 static char caret_preview[DRAFT];
 
 static void input_caret_frame(void) {
     caret_was_drawn = caret_drawn;
+    chat_composition=(struct ControlRect){0};
     caret_drawn = caret_above_keyboard = false;
     caret_rect.w = 0;
     caret_visible_pixels = 0;
@@ -2098,7 +2183,7 @@ static bool refresh_opaque_region(LinuxRegionPaint paint,bool update_caret,int f
     canvas_viewport(0,0,0,0,0,0);
     height -= extra_height;
     canvas = desktop_pixels;
-    graphics_add_region(&retained_damage,
+    retain_canvas_damage(
                         (struct Region){clip.left,clip.top+desktop_bar_height,w,h});
     return true;
 }
@@ -2272,18 +2357,31 @@ int wrap_highlight(int x,int y,int right,const char *text,int lo,int hi,uint32_t
     if (first_row) *first_row = mark.first_row;
     return y+extent.height;
 }
-void desktop_wrap_input(int x, int y, int right, const char *text, int top, int bottom, bool focused) {
+static void wrap_input_at(int x,int y,int right,const char *text,int top,int bottom,bool focused,size_t offset) {
     int limit = right - x - CARET_WIDTH;
     if (limit < 1)
         return;
     text_pointer_area(x,top,right,bottom);
     struct TextExtent size = wrapped_text(x, 0, limit, text, 1, 0, INK);
+    char prefix[DRAFT];
+    if (focused && offset<sizeof prefix && offset<strlen(text)) {
+        memcpy(prefix,text,offset);
+        prefix[offset]=0;
+        size=wrapped_text(x,0,limit,prefix,1,0,INK);
+    }
     if (y + size.height > bottom)
         y = bottom - size.height;
-    wrapped_text(x, y, limit, text, top, bottom, INK);
+    size_t lo,hi;
+    if (focused && offset!=(size_t)-1 && draft_range(text,&lo,&hi)) {
+        struct TextMark mark={.start=text+lo,.end=text+hi};
+        wrapped_text_marked(x,y,limit,text,top,bottom,INK,RICH_BODY,&mark);
+    } else wrapped_text(x, y, limit, text, top, bottom, INK);
     int caret_y = y + size.height - linux_font_pixels(RICH_BODY) - 8;
     if (focused && caret_y >= top - 3)
         input_caret(x + size.last_width, caret_y, CARET_WIDTH, CARET_HEIGHT, ACCENT, size.last_line);
+}
+void desktop_wrap_input(int x,int y,int right,const char *text,int top,int bottom,bool focused) {
+    wrap_input_at(x,y,right,text,top,bottom,focused,(size_t)-1);
 }
 #endif
 void button(int x, int y, int w, const char *s, bool primary) {
@@ -2320,7 +2418,16 @@ void button(int x, int y, int w, const char *s, bool primary) {
     label(x + 10, y + 8, s, primary ? PAPER : INK, 1, x + w - 4);
 #endif
 }
+#ifdef AGENTICOS_LINUX
+static unsigned chat_epoch,chat_serial;
+static uint64_t transcript_deadline;
+static bool chat_page_top;
+#endif
 static void add(char role, const char *text) {
+#ifdef AGENTICOS_LINUX
+    if (count==HISTORY) chat_epoch++;
+    chat_serial++;
+#endif
 #ifdef AGENTICOS_LINUX
     memset(chat_branch.copy_region,0,sizeof chat_branch.copy_region);
 #endif
@@ -2330,6 +2437,7 @@ static void add(char role, const char *text) {
             history[i - 1] = history[i];
         count--;
     }
+    history[count].timestamp_ms=0;
     history[count].role = role;
     history[count].measured_width = 0;
     history[count].reply = (RichMessage){0};
@@ -2618,10 +2726,14 @@ unsigned desktop_animation_wait(uint64_t now, unsigned idle_ms) {
     idle_ms = calculator_wait(idle_ms);
     idle_ms = screen_idle_wait(now, idle_ms);
     if (!desktop_observed || linux_surface_busy()) return idle_ms;
+    if (transcript_deadline) {
+        if (now>=transcript_deadline) return 0;
+        if (transcript_deadline-now<idle_ms) idle_ms=(unsigned)(transcript_deadline-now);
+    }
     idle_ms=screen_saver_wait(now,idle_ms);
     unsigned paint_ms = activity_wait(now, idle_ms);
     paint_ms = input_caret_wait(now, paint_ms);
-    if (dirty || moved || status_dirty || layer_refresh_pending || wallpaper_frame_pending ||
+    if (dirty || moved || status_dirty || layer_refresh_pending || dma_frame_pending ||
         retained_damage.count || windows_locker_animating() ||
         terminal_repaint_pending()) paint_ms = 0;
     else if (home_animating()) {
@@ -2858,6 +2970,7 @@ static char *editor(void) {
     if (window_focus()==WIN_REPLY_QUESTION && reply_question_editor()) return reply_question_editor();
     if (window_focus()==WIN_TIME && clock_timer_editor()) return clock_timer_editor();
     if (window_focus()==WIN_MONITOR && monitor_search_editor()) return monitor_search_editor();
+    if (window_focus()==WIN_GIT_STATUS && git_view_editor()) return git_view_editor();
     if (window_focus()==WIN_HARDWARE && hardware_search_editor()) return hardware_search_editor();
     if (window_focus()==WIN_WIFI && linux_network_name_editor()) return linux_network_name_editor();
     if (window_focus()==WIN_TOOL_LOG && tool_log_editor()) return tool_log_editor();
@@ -2918,10 +3031,9 @@ static struct ControlRect chat_right_tool(int right,int slot) {
     return control_quick_button(right-CONTROL_QUICK_WIDTH-slot*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP),
                                 chat_header_height(right+24)-CHAT_TOOL_INSET_Y-CONTROL_QUICK_HEIGHT);
 }
-enum ChatTool { CHAT_EXPORT, CHAT_COPY, CHAT_BRANCH, CHAT_DOWN, CHAT_UP, CHAT_STRENGTH, CHAT_VOICE, CHAT_TOOL_COUNT, CHAT_SIZE, CHAT_EFFORT };
+enum ChatTool { CHAT_EXPORT, CHAT_BRANCH, CHAT_DOWN, CHAT_UP, CHAT_STRENGTH, CHAT_VOICE, CHAT_TOOL_COUNT, CHAT_SIZE, CHAT_EFFORT };
 struct ChatToolbar { struct ControlRect box[CHAT_TOOL_COUNT]; int left, strength; };
 static bool chat_export_visible(void);
-static const RichMessage *chat_copyable_reply(void);
 static int chat_image_strength(const char **description);
 static const char *chat_image_ratio(void);
 static int chat_keep_flags(void);
@@ -3001,7 +3113,7 @@ static struct ChatToolbar chat_toolbar(int right) {
     bool image = online && !busy && !recording && !*answer_id && !*deleting_id && !chat_branch.pending;
     struct ChatToolbar result = {.left=right};
     if (image && !*composing) result.strength = chat_image_strength(NULL);
-    const bool visible[] = {chat_export_visible(),chat_copyable_reply() != NULL,count && (chat_branch_available() || chat_branch.pending),
+    const bool visible[] = {chat_export_visible(),count && (chat_branch_available() || chat_branch.pending),
                             chat_history_overflow,chat_history_overflow,
                             result.strength>0 && !chat_instruction_edit(),
                             image};
@@ -3021,7 +3133,6 @@ static struct ChatToolbar chat_toolbar(int right) {
     return result;
 }
 static struct ControlRect chat_branch_button(int right) { return chat_toolbar(right).box[CHAT_BRANCH]; }
-static struct ControlRect chat_copy_button(int right) { return chat_toolbar(right).box[CHAT_COPY]; }
 static struct ControlRect chat_scroll_button(int right,bool down) { return chat_toolbar(right).box[down ? CHAT_DOWN : CHAT_UP]; }
 static bool reply_queue_supported;
 enum { REPLY_QUEUE_WIDTH = 36 };
@@ -3075,22 +3186,24 @@ static const RichMessage *chat_copyable_reply(void) {
             return &history[index].reply;
     return NULL;
 }
-static void chat_copy_rich(const RichMessage *reply,const char *success) {
-    if (!reply || reply->incomplete) { set_status("chat_copy_unavailable"); return; }
+static bool chat_copy_rich(const RichMessage *reply,const char *success) {
+    if (!reply || reply->incomplete) { set_status("chat_copy_unavailable"); return false; }
     char text[CLIPBOARD_CAPACITY];
     size_t used = 0;
     for (const RichBlock *block = reply->first; block; block = block->next) {
         if ((size_t)block->used >= sizeof text-used) {
             set_status("chat_copy_too_long");
             memset(text,0,used);
-            return;
+            return false;
         }
         memcpy(text+used,block->text,(size_t)block->used);
         used += (size_t)block->used;
     }
     text[used] = 0;
-    set_status(clipboard_copy(text) ? success : "chat_copy_unavailable");
+    bool ok=clipboard_copy(text);
+    set_status(ok ? success : "chat_copy_unavailable");
     memset(text,0,used);
+    return ok;
 }
 static void chat_copy_reply(void) {
     chat_copy_rich(chat_copyable_reply(),"chat_copy_done");
@@ -3107,15 +3220,23 @@ static const char *chat_image_response(int i) {
         return NULL;
     bool edit=false;
     if (i>0 && history[i-1].role=='u') chat_image_body(history[i-1].text,&edit);
+    if (strstr(history[i].text," · edit-check=color_unconfirmed · ")) return tr(T_chat_color_unconfirmed);
+    if (strstr(history[i].text," · face-mask=0 · PNG")) {
+        static const char *notice[]={"Edited without a mask. No face detected.",
+            "已完成改圖。未偵測到臉部，未套用遮罩。","顔を検出できず、マスクなしで編集しました。","얼굴을 감지하지 못해 마스크 없이 편집했습니다."};
+        return notice[lang];
+    }
     return tr(edit ? T_chat_edited : T_chat_generated);
 }
-static void chat_copy_message(int i) {
-    if (!chat_can_copy_message(i)) return;
+static bool chat_copy_message(int i) {
+    if (!chat_can_copy_message(i)) return false;
     const char *plain=history[i].role=='u' ? chat_prompt_text(history[i].text) : chat_image_response(i);
-    if (plain)
-        set_status(clipboard_copy(plain) ? "chat_message_copied" : "chat_copy_unavailable");
-    else chat_copy_rich(&history[i].reply,"chat_message_copied");
+    if (!plain) return chat_copy_rich(&history[i].reply,"chat_message_copied");
+    bool ok=clipboard_copy(plain);
+    set_status(ok ? "chat_message_copied" : "chat_copy_unavailable");
+    return ok;
 }
+#include "../linux/chat-web/transcript.inc"
 static struct ControlRect chat_origin_button(int left,int bottom) {
     return (struct ControlRect){left,bottom-2,text_width(tr(T_chat_branch_origin))+28,32};
 }
@@ -3228,6 +3349,12 @@ static void draw_history(int left, int top, int right, int bottom) {
     }
     int excess = clamp(total - (bottom - top), 0, total);
 #ifdef AGENTICOS_LINUX
+    /* 往上翻閱時保持閱讀位置，串流新增的行數只改變離底端的距離。 */
+    if (scroll > 0 && excess > chat_scroll_max)
+        scroll += excess - chat_scroll_max;
+    chat_scroll_max = excess;
+    chat_scroll_top = top;
+    chat_scroll_bottom = bottom;
     if (chat_paging.top) {
         scroll = excess;
         chat_paging.top = false;
@@ -3341,7 +3468,15 @@ static void draw_history(int left, int top, int right, int bottom) {
     canvas_viewport(0, 0, 0, 0, 0, 0);
     chat_history_overflow = excess > 0;
     if (chat_history_overflow) {
-#ifndef AGENTICOS_LINUX
+#ifdef AGENTICOS_LINUX
+        int track = bottom - top;
+        chat_bar = scroll_bar((struct ControlRect){right,top,18,track},total,
+                              track > 0 ? (size_t)track : 0,excess-scroll);
+        if (chat_bar.last) {
+            struct ControlRect thumb = chat_bar.thumb;
+            rounded_box(thumb.x+6,thumb.y,6,thumb.h,3,chat_bar_input.dragging ? ACCENT : 0x828e9e);
+        }
+#else
         button(right - 76, 12, 32, "^", false);
         button(right - 38, 12, 32, "v", false);
 #endif
@@ -3864,13 +3999,29 @@ static void chat_files_frame(const char *text) {
         chips[row++].total = total;
         entry = end+1;
     }
-    memcpy(chat_branch.outputs,chips,sizeof chips);
+    for (int i=0;i<count;i++) {
+        struct ChatFileChip *old=&chat_branch.outputs[i];
+        if (old->total==chips[i].total && same(old->name,chips[i].name)) continue;
+        *old=chips[i];
+        transcript.assets_dirty=true;
+        if (!transcript.shown || transcript.epoch!=chat_epoch) dirty=true;
+    }
 }
 static int chat_image_digit(unsigned char ch) {
     if (ch >= 'A' && ch <= 'Z') return ch-'A';
     if (ch >= 'a' && ch <= 'z') return ch-'a'+26;
     if (ch >= '0' && ch <= '9') return ch-'0'+52;
     return ch == '+' ? 62 : ch == '/' ? 63 : -1;
+}
+static void chat_image_clear(struct ChatImage *image) {
+    if (image->pixels) {
+        linux_image_detach(image->pixels);
+        release_pages(image->pixels);
+    }
+    *image=(struct ChatImage){.generation=image->generation};
+}
+static void chat_images_clear(void) {
+    for (int row=0;row<HISTORY;row++) chat_image_clear(&chat_branch.images[row]);
 }
 static void chat_image_frame(const char *text) {
     char id[sizeof active];
@@ -3899,11 +4050,19 @@ static void chat_image_frame(const char *text) {
         data = end+1;
     }
     if (strlen(data) != PIXELS*4) return;
+    if (!part) {
+        size_t bytes=CHAT_IMAGE_SIDE*CHAT_IMAGE_SIDE*sizeof *picture->pixels;
+        picture->pixels=allocate_pages((bytes+4095)/4096);
+        if (!picture->pixels) return;
+    }
     for (unsigned i = 0; i < PIXELS; ++i) {
         uint32_t rgb = 0;
         for (unsigned j = 0; j < 4; ++j) {
             int digit = chat_image_digit(*data++);
-            if (digit < 0) return;
+            if (digit < 0) {
+                if (!part) chat_image_clear(picture);
+                return;
+            }
             rgb = (rgb << 6) | (unsigned)digit;
         }
         unsigned y=i/CHAT_IMAGE_WIRE_SIDE, x=i%CHAT_IMAGE_WIRE_SIDE;
@@ -3923,7 +4082,11 @@ static void chat_image_frame(const char *text) {
         }
         ++out;
     }
-    ++picture->parts;
+    if (++picture->parts==CHAT_IMAGE_PARTS) {
+        ++picture->generation;
+        transcript.assets_dirty=true;
+        if (!transcript.shown || transcript.epoch!=chat_epoch) dirty=true;
+    }
 }
 static void chat_choose_mode(int row);
 static char agent_provider[24];
@@ -3947,7 +4110,21 @@ static const char *chat_agent_caption(void) {
 const char *desktop_provider_name(void) {
     return *agent_provider ? chat_agent_caption() : tr(T_provider_unset);
 }
+static enum { HARNESS_UNKNOWN, HARNESS_STANDARD, HARNESS_FREE_HAND } chat_harness;
+static const char *chat_window_title(void) {
+    static char title[160];
+    const char *caption=chat_agent_caption();
+    if (!same(agent_provider,"local") || chat_harness==HARNESS_UNKNOWN) return caption;
+    snprintf(title,sizeof title,"%s · %s",caption,
+             provider_harness_label(desktop_locale(),chat_harness==HARNESS_FREE_HAND));
+    return title;
+}
 static void chat_edit_frame(const char *text) {
+    if (same(text,"desktop-harness\tstandard") || same(text,"desktop-harness\tfree-hand")) {
+        chat_harness=same(text,"desktop-harness\tfree-hand") ? HARNESS_FREE_HAND : HARNESS_STANDARD;
+        dirty=true;
+        return;
+    }
     if (same(text,"desktop-provider-host")) {
         linux_host_provider_settings=true;
         return;
@@ -3987,10 +4164,6 @@ static void chat_edit_frame(const char *text) {
         dirty=true;
         return;
     }
-    if (!strncmp(text,"image-page\t",11)) {
-        chat_image_frame(text+11);
-        return;
-    }
     const char *seed = skip_prefix(text,"fork-draft\t");
     if (seed) {
         const char *prompt = *active ? skip_prefix(seed,active) : NULL;
@@ -4027,7 +4200,7 @@ static void chat_edit_frame(const char *text) {
             older > 1 || newer > 1 || top > 1) return;
         chat_paging.older = older;
         chat_paging.newer = chat_history_page = newer;
-        chat_paging.top = top;
+        chat_paging.top = chat_page_top = top;
         return;
     }
     if (!strncmp(text,"history-rejected\t",17)) {
@@ -4048,10 +4221,6 @@ static void chat_edit_frame(const char *text) {
         conversation_images_remove(id);
         return;
     }
-    if (!strncmp(text,"output-page\t",12)) {
-        chat_files_frame(text+12);
-        return;
-    }
     if (!strncmp(text,"trace-page\t",11)) {
         char id[sizeof active];
         unsigned revision;
@@ -4065,6 +4234,25 @@ static void chat_edit_frame(const char *text) {
     }
     if (same(text,"reveal-branch") || same(text,"reveal-conversation")) {
         if (desktop_agent()) windows_reveal_conversation();
+        return;
+    }
+    if (!strncmp(text,"time-page\t",10)) {
+        char id[sizeof active];
+        unsigned revision;
+        int used=0;
+        if (sscanf(text+10,"%23[^\t]\t%u%n",id,&revision,&used)!=2 ||
+            !same(id,active) || !revision || revision!=chat_branch.revision) return;
+        const char *rest=text+10+used;
+        unsigned long long times[HISTORY];
+        for (int i=0;i<count;i++) {
+            if (*rest!='\t' || sscanf(rest+1,"%llu%n",&times[i],&used)!=1) return;
+            rest+=used+1;
+        }
+        if (*rest) return;
+        for (int i=0;i<count;i++) history[i].timestamp_ms=times[i];
+        transcript.reset_page=true;
+        chat_serial++;
+        dirty=true;
         return;
     }
     if (!strncmp(text,"branch-page\t",12)) {
@@ -4085,9 +4273,10 @@ static void chat_edit_frame(const char *text) {
         memset(chat_branch.trace,0,sizeof chat_branch.trace);
         memset(chat_branch.message_region,0,sizeof chat_branch.message_region);
         memset(chat_branch.outputs,0,sizeof chat_branch.outputs);
-        for (int row=0; row<HISTORY; ++row) chat_branch.images[row].parts = 0;
+        chat_images_clear();
         memcpy(chat_branch.index,indices,sizeof indices);
         chat_branch.revision = revision;
+        transcript.assets_dirty=true;
         chat_branch.origin = origin;
         return;
     }
@@ -4112,9 +4301,6 @@ static struct ControlRect sidebar_action(int side,bool create) {
     int search = room/2;
     return (struct ControlRect){create ? inset+search+gap : inset,CHAT_TOOL_INSET_Y,create ? room-search : search,CONTROL_QUICK_HEIGHT};
 }
-static struct ControlRect thread_pending_box(int side) {
-    return control_quick_button(side-50-36*(threads_prev+threads_next),THREAD_LABEL_Y-8);
-}
 static struct ControlRect thread_page_box(int side,bool next) {
     return (struct ControlRect){side-(next || !threads_next ? 42 : 78),THREAD_LABEL_Y-8,30,32};
 }
@@ -4128,6 +4314,7 @@ static void chat_size_caption(char *label,size_t capacity,int index);
 static int chat_size_index(const char **start,const char **end);
 static const char *chat_image_source(void);
 static bool chat_image_row(void) { return !*chat_file && chat_image_prompt(draft) && chat_image_ratio(); }
+#include "../linux/chat-web/attachment.inc"
 static bool chat_mode_enabled(void) {
     return online && !busy && !recording && !*answer_id && !*reply_instruction_pending &&
            !*deleting_id && !chat_branch.pending && !chat_paging.pending && !apps && !console && !details;
@@ -4168,15 +4355,13 @@ static struct ControlRect chat_compose_field(int w,int h) {
     int available = width-126-48*(reply_question_can_reveal()+followup_offer());
     if (chat_attach_box(w,h).w) {
         int rows=CHAT_MODE_ROW+24+clamp(2*(linux_font_pixels(RICH_BODY)+8)+10,62,110);
-        if (ime && *composing) rows+=24;
-        if (*chat_file) rows+=CHAT_FILE_ROW;
-        if (chat_image_row()) rows+=CHAT_IMAGE_ROW+chat_keep_extra(w,h);
+        rows+=chat_attachment_row(width,h)+chat_keep_extra(w,h);
         return (struct ControlRect){left,h-16-rows,width,rows};
     }
     bool multiline = *draft && (strchr(draft,'\n') || text_width(draft) > available);
     int rows = multiline ? 2 : 1;
     int line = linux_font_pixels(RICH_BODY)+8;
-    int field_h = clamp(rows*line+24,54,112)+(ime && *composing ? 24 : 0);
+    int field_h = clamp(rows*line+24,54,112);
     if (*chat_file) field_h+=CHAT_FILE_ROW;
     return (struct ControlRect){left,h-16-field_h,width,field_h};
 }
@@ -4184,6 +4369,24 @@ static struct ControlRect chat_file_remove_box(struct ControlRect field) {
     return (struct ControlRect){field.x+field.w-48,field.y+7,34,32};
 }
 static int chat_status_y(int w,int h) { return chat_compose_field(w,h).y-37-(followups.count ? 28 : 0); }
+static int chat_standard_size(void);
+static bool chat_source_error(void) {
+    return status_id==T_chat_source_access || status_id==T_chat_source_invalid ||
+           status_id==T_chat_paste_image_error;
+}
+// 錯誤列與原有的歷史、續答按鈕共用可用寬度。換圖或降解析度都只修改草稿。
+static struct ControlRect chat_recovery_box(int left,int right,int bottom) {
+    if ((!chat_source_error() && status_id!=T_chat_image_memory) ||
+        !chat_mode_enabled() || !chat_image_prompt(draft) || *composing || draft_save_failed ||
+        screen_share_receiving_attachment() || reply_parked || *tool_activity ||
+        desktop_waiting("NO<z")) return (struct ControlRect){0};
+    if (status_id==T_chat_image_memory && chat_standard_size()<0) return (struct ControlRect){0};
+    if (chat_branch.origin && chat_branch_available()) left+=chat_origin_button(left,bottom).w+12;
+    int title=chat_source_error() ? T_chat_image_replace : T_chat_image_smaller;
+    int w=text_width(tr(title))+28;
+    if (right-left<w+128) return (struct ControlRect){0};
+    return (struct ControlRect){right-w,bottom-2,w,32};
+}
 static struct ControlRect chat_choice_box(int w,int h) {
     struct ControlRect plus=chat_attach_box(w,h);
     if (!plus.w) return (struct ControlRect){0};
@@ -4213,7 +4416,7 @@ static struct ControlRect chat_source_remove_box(struct ControlRect choice) {
 }
 static struct ControlRect chat_text_box(int w,int h) {
     struct ControlRect field=chat_compose_field(w,h);
-    int inset=12+(*chat_file ? CHAT_FILE_ROW : chat_image_row() ? CHAT_IMAGE_ROW : 0);
+    int inset=12+chat_attachment_row(field.w,h);
     return (struct ControlRect){field.x+12,field.y+inset,field.w-24,field.h-inset-12-CHAT_MODE_ROW-chat_keep_extra(w,h)};
 }
 static struct ControlRect chat_question_box(int w,int h) {
@@ -4323,9 +4526,39 @@ static struct ControlHint hovered_control(void) {
     return hit.text ? (struct ControlHint){0} : hit;
 }
 enum { AGENT_BAR=52, AGENT_PREFS, AGENT_KEYBOARD, AGENT_RESTART };
-// 終端的組字預覽會在游標上、下方切換，候選窗需避開兩者。
-static int agent_preview_top(int cursor,int cell,int h) {
-    return clamp(cursor>=AGENT_BAR+48 ? cursor-44 : cursor+cell+4,AGENT_BAR+4,h-44);
+// 所有組字窗和候選清單都從插入點右側開始，靠近右緣時切到左側。
+enum { COMPOSITION_GAP=8, COMPOSITION_HEIGHT=40, COMPOSITION_EDGE=0xe44554 };
+static void composition_face(struct ControlRect box) {
+    linux_protect_retained_rect(box.x+tx,box.y+ty,box.w,box.h);
+    rounded_box(box.x,box.y,box.w,box.h,9,COMPOSITION_EDGE);
+    rounded_box(box.x+1,box.y+1,box.w-2,box.h-2,8,PAPER);
+}
+static int composition_x(int caret,int span,int left,int right) {
+    if (caret+COMPOSITION_GAP+span<=right) return caret+COMPOSITION_GAP;
+    return clamp(caret-COMPOSITION_GAP-span,left,right-span);
+}
+static struct ControlRect composition_window(int caret_x,int caret_y,int cell,struct ControlRect area,bool paint) {
+    char preview[IME_CANDIDATE_BYTES+128]={0};
+    candidate_label(preview,sizeof preview);
+    if (!*preview || area.w<64 || area.h<48) return (struct ControlRect){0};
+    int span=clamp(text_width_pixels(preview,16)+28,44,area.w-20);
+    int x=composition_x(caret_x,span,area.x+10,area.x+area.w-10);
+    int y=caret_y+(cell-COMPOSITION_HEIGHT)/2;
+    // 長字串左右都放不下才換到上、下方，以免蓋住游標。
+    if (x<caret_x+COMPOSITION_GAP && x+span>caret_x-COMPOSITION_GAP)
+        y=caret_y>=area.y+48 ? caret_y-44 : caret_y+cell+4;
+    y=clamp(y,area.y+4,area.y+area.h-44);
+    struct ControlRect box={x,y,span,COMPOSITION_HEIGHT};
+    if (paint) {
+        composition_face(box);
+        control_fit_caption((struct ControlRect){x+10,y,span-20,box.h},preview,INK,16,false);
+    }
+    return box;
+}
+static bool chat_composition_visible(void) {
+    return chat_composition.w && caret_drawn && *composing && ime && !keyboard_visible() &&
+        window_focus()==WIN_NONE && !mode_menu && !*deleting_id && !shell_menu_active() &&
+        !linux_context_menu_active() && !windows_switcher_active() && !windows_adjusting();
 }
 // 以文字插入點定位，單列高度與點擊範圍共用。螢幕鍵盤已有候選列。
 struct SmartPanel {
@@ -4343,35 +4576,61 @@ static struct SmartPanel smart_panel(void) {
     if (!rows) return (struct SmartPanel){0};
     int x=caret_drawn ? caret_last_x : width/2-58;
     int y=caret_drawn ? caret_last_y : height-56;
-    int cell=22;
+    int cell=CARET_HEIGHT;
+    struct ControlRect preview={0};
     if (agent_focused()) {
         struct DockWorkspace a=desktop_chat_workspace(width,height);
         if (terminal_agent_cursor(&x,&y,&cell)) {
             x+=a.x;
-            y+=AGENT_BAR;
-            int preview=agent_preview_top(y,cell,a.h);
-            if (preview<y) {
-                cell+=y-preview;
-                y=preview;
-            } else cell=preview+40-y;
-            y+=a.y;
+            y+=a.y+AGENT_BAR;
+            preview=composition_window(x,y,cell,(struct ControlRect){a.x,a.y+AGENT_BAR,a.w,a.h-AGENT_BAR},false);
         }
+    } else if (chat_composition_visible()) preview=chat_composition;
+    if (preview.w) {
+        int end=preview.y+preview.h>y+cell ? preview.y+preview.h : y+cell;
+        if (preview.y<y) y=preview.y;
+        cell=end-y;
     }
     // 末頁候選不足時仍固定翻頁按鈕位置。
     int slots=choice_count<SMART_PAGE ? (int)choice_count : SMART_PAGE;
     int step=clamp((height-52)/slots,16,34);
+    if (chat_composition_visible()) {
+        // 優先在組字窗上方完整列出候選，避免遮住生圖設定或輸入區。
+        int fit=(y-52)/slots;
+        if (fit>=20 && fit<step) step=fit;
+    }
     int h=step*slots+40, w=112;
     int below=y+cell+6, above=y-h-6;
     int top=below+h<=height-6 ? below : above;
-    if (top<6 && below+h>height-6) x=x+w+20<=width ? x+12 : x-w-12;
-    return (struct SmartPanel){{clamp(x-4,6,width-w-6),clamp(top,6,height-h-6),w,h},step,rows};
+    int caret=x;
+    x=composition_x(caret,w,6,width-6);
+    if (top<6 && below+h>height-6 && preview.w) {
+        int right=preview.x+preview.w+COMPOSITION_GAP;
+        int left=preview.x-w-COMPOSITION_GAP;
+        if (right>=caret+COMPOSITION_GAP && right+w<=width-6) x=right;
+        else if (left>=6 && left+w<=caret-COMPOSITION_GAP) x=left;
+        else {
+            // 狹小畫面縮短候選列，保持選單與組字窗的點擊區分離。
+            int space=(height-below>y-6 ? height-below : y-6)-6;
+            if (space>=slots*16+40) {
+                step=(space-40)/slots;
+                h=step*slots+40;
+                top=below+h<=height-6 ? below : y-h-6;
+            }
+        }
+    }
+    return (struct SmartPanel){{x,clamp(top,6,height-h-6),w,h},step,rows};
 }
 static void draw_smart_panel(void) {
+    if (chat_composition_visible()) {
+        struct DockWorkspace a=chat_viewport;
+        chat_composition=composition_window(caret_last_x,caret_last_y,CARET_HEIGHT,
+            (struct ControlRect){a.x+agent_sidebar_width(a.w),a.y,a.w-agent_sidebar_width(a.w),a.h},true);
+    }
     struct SmartPanel panel=smart_panel();
     if (!panel.rows) return;
     struct ControlRect b=panel.box;
-    linux_protect_retained_rect(b.x,b.y,b.w,b.h);
-    control_face(b.x,b.y,b.w,b.h,false);
+    composition_face(b);
     for (unsigned i=0;i<panel.rows;++i) {
         const int y=b.y+5+(int)i*panel.step;
         bool selected=choice_page+i==smart_choice;
@@ -4482,7 +4741,7 @@ static void draw_chat_frame(struct DockWorkspace inner,bool framed) {
         rounded(x+1,y+1,w-2,h-2,r-1,TITLE_SURFACE);
     }
     rect(inner.x,inner.y-1,inner.w,1,LINE);
-    row_label_pixels(inner.x+84,y+1,inner.w-168,cap-2,chat_agent_caption(),INK,linux_font_pixels(15),true);
+    row_label_pixels(inner.x+84,y+1,inner.w-168,cap-2,chat_window_title(),INK,linux_font_pixels(15),true);
     windows_chat_controls();
 }
 static const struct { enum Icon icon; unsigned label, prompt; } chat_starters[] = {
@@ -4588,8 +4847,6 @@ static void draw_chat_header(int x,int end,int width,int height) {
         row_label_pixels(b.x,b.y,b.w,b.h,label,ACCENT,linux_font_pixels(15),true);
         control_hint(b,T_chat_image_strength);
     }
-    if (tools.box[CHAT_COPY].w)
-        control_icon_action(tools.box[CHAT_COPY],IC_COPY,T_chat_copy_reply,false);
     if (tools.box[CHAT_UP].w) {
         control_icon_action(tools.box[CHAT_UP],IC_UP,T_hint_scroll_up,false);
         control_icon_action(tools.box[CHAT_DOWN],IC_DOWN,T_hint_scroll_down,false);
@@ -4610,17 +4867,8 @@ static void draw_official_agent(int w,int h) {
     if (running && *composing && agent_focused() && w>64 && h>AGENT_BAR+48) {
         // 組字跟隨官方終端游標，不讓上方標題或底部輸入提示遮住候選字。
         int x,y,cell;
-        char preview[IME_CANDIDATE_BYTES+128]={0};
-        candidate_label(preview,sizeof preview);
-        if (*preview && terminal_agent_cursor(&x,&y,&cell)) {
-            int width=clamp(text_width_pixels(preview,16)+28,44,w-20);
-            x=clamp(x-8,10,w-10-width);
-            y+=AGENT_BAR;
-            y=agent_preview_top(y,cell,h);
-            rounded_box(x,y,width,40,9,ACCENT);
-            rounded_box(x+1,y+1,width-2,38,8,PAPER);
-            control_fit_caption((struct ControlRect){x+10,y,width-20,40},preview,INK,16,false);
-        }
+        if (terminal_agent_cursor(&x,&y,&cell))
+            composition_window(x,y+AGENT_BAR,cell,(struct ControlRect){0,AGENT_BAR,w,h-AGENT_BAR},true);
     }
     if (running && terminal_agent_notice())
         snprintf(line,sizeof line,"%s · %s",chat_agent_caption(),tr(terminal_agent_notice()));
@@ -4639,6 +4887,7 @@ static void draw(void) {
     uint32_t *destination = desktop_pixels;
     chat_history_overflow = false;
 #ifdef AGENTICOS_LINUX
+    transcript.visible=transcript.shown=false;
     bool saving=screen_saver_active();
     bool fullscreen = saving || window_fullscreen_id() != WIN_NONE;
     screen_saver_begin_frame();
@@ -4718,6 +4967,7 @@ static void draw(void) {
 #ifdef AGENTICOS_LINUX
     windows_size(width,height);
     chat_viewport = desktop_chat_workspace(width,height);
+    chat_thumb_sync(!desktop_official_agent() && chat_attach_box(chat_viewport.w,chat_viewport.h).w);
     announce_visible_rows(chat_viewport.h);
     draw_chat_frame(chat_viewport,chat_is_framed(shell_dock_workspace(width,height)));
     capture_status_backdrop();
@@ -4746,8 +4996,6 @@ static void draw(void) {
     control_action(create.x,create.y,create.w,IC_ADD,new_text,false);
     control_hint(create,T_newchat);
     label(17,THREAD_LABEL_Y,tr(T_threads),DIM,1,side-84);
-    if (desktop_pending_reply_search())
-        control_icon_action(thread_pending_box(side),IC_RESTORE,T_chat_pending_title,false);
     if (threads_prev) control_icon_action(thread_page_box(side,false),IC_BACK,T_previous,false);
     if (threads_next) control_icon_action(thread_page_box(side,true),IC_FORWARD,T_next,false);
 #else
@@ -4847,7 +5095,12 @@ static void draw(void) {
         label(x,y+50,tr(T_intro),DIM,1,end);
 #endif
     } else {
-        draw_history(x,header+14,end,bottom-6);
+#ifdef AGENTICOS_LINUX
+        // 短視窗保留縮圖與按鈕的完整高度，原生備援仍使用原來的留白。
+        bool compact_transcript=bottom-header<180;
+        if (!transcript_draw(x,header+(compact_transcript ? 3 : 14),end,bottom-(compact_transcript ? 2 : 6)))
+#endif
+            draw_history(x,header+14,end,bottom-6);
     }
     int status_x = x;
 #ifdef AGENTICOS_LINUX
@@ -4887,9 +5140,22 @@ static void draw(void) {
         control_icon_action(reply.resume,IC_PLAY,T_resume_reply,false);
     else if (reply.resume.w)
         button(reply.resume.x,reply.resume.y,reply.resume.w,tr(T_resume_reply),false);
+    struct ControlRect recovery=chat_recovery_box(x,reply.status_end,bottom);
+    if (recovery.w) {
+        button(recovery.x,recovery.y,recovery.w,tr(chat_source_error() ? T_chat_image_replace : T_chat_image_smaller),false);
+        reply.status_end=recovery.x-CONTROL_QUICK_GAP;
+    }
     if (draft_save_failed && !busy) status = tr(T_chat_draft_save_failed);
-    if (status_id != T_ready || busy || *tool_activity || draft_save_failed || reply_queue_visible() || chat_branch.pending)
-        label(status_x,bottom+4,status,DIM,1,reply.status_end);
+    bool receiving=chat_mode_enabled() && screen_share_receiving_attachment();
+    if (receiving) status=tr(T_chat_receiving_attachment);
+    if (receiving || status_id != T_ready || busy || *tool_activity || draft_save_failed || reply_queue_visible() || chat_branch.pending)
+    {
+        bool warning=!receiving && !busy && !draft_save_failed && status==tr(status_id) &&
+            (chat_source_error() || status_id==T_chat_image_memory || status_id==T_chat_image_failed);
+        label(status_x,bottom+4,status,warning ? DANGER_INK : DIM,1,reply.status_end);
+        if (warning && reply.status_end>status_x && text_width(status)>reply.status_end-status_x)
+            control_hint((struct ControlRect){status_x,bottom,reply.status_end-status_x,28},status_id);
+    }
 #else
     bool resume = resume_available(), latest = chat_history_page && !details;
     int status_end = (resume || latest) ? end-RESUME_WIDTH-10 : end;
@@ -4902,7 +5168,7 @@ static void draw(void) {
     struct ControlRect field = chat_compose_field(width,height);
     int input_x = field.x+18, input_y = field.y+13;
     int text_end = chat_text_right(width,height);
-    int input_bottom = field.y+field.h-9-(ime && *composing ? 24 : 0);
+    int input_bottom = field.y+field.h-9;
     struct ControlRect mode=chat_mode_box(width,height),attach=chat_attach_box(width,height);
     if (attach.w) input_bottom-=CHAT_MODE_ROW;
     int radius = attach.w ? 18 : field.h < 80 ? field.h/2 : 24;
@@ -4917,7 +5183,7 @@ static void draw(void) {
         rounded(input.x+1,input.y+1,input.w-2,input.h-2,7,PAPER);
         input_x=input.x+9;
         input_y=input.y+6;
-        input_bottom=input.y+input.h-4-(ime && *composing ? 24 : 0);
+        input_bottom=input.y+input.h-4;
         text_end=input.x+input.w-9;
         control_face(mode.x,mode.y,mode.w,mode.h,false);
         row_label_pixels(mode.x+6,mode.y,mode.w-28,mode.h,tr(chat_image_prompt(draft) ? T_chat_mode_image : T_chat_mode_text),INK,linux_font_pixels(16),true);
@@ -4931,13 +5197,14 @@ static void draw(void) {
             if (image) {
                 const char *source=chat_image_source();
                 int right=choice.x-8;
-                if (source) {
+                if (source && !chat_has_thumb()) {
                     struct ControlRect remove=chat_source_remove_box(choice);
                     linux_icon(IC_CLOSE,remove.x+9,remove.y+9,16,DIM,0);
                     control_hint(remove,T_chat_drop_file);
                     right=remove.x;
                 }
-                row_label_pixels_weight(input.x,choice.y,right-input.x,choice.h,source ? source : tr(T_chat_image_help),INK,linux_font_pixels(14),false,true);
+                if (!chat_has_thumb())
+                    row_label_pixels_weight(input.x,choice.y,right-input.x,choice.h,source ? source : tr(T_chat_image_help),INK,linux_font_pixels(14),false,true);
                 int flags=chat_image_strength(NULL) ? chat_keep_flags() : pending_keep;
                 for (int row=0;row<2;++row) {
                     struct ControlRect box=chat_keep_box(width,height,row);
@@ -4961,7 +5228,9 @@ static void draw(void) {
             control_hint(choice,image ? T_chat_image_size : T_chat_effort);
         }
     }
-    if (*chat_file) {
+    if (attach.w && chat_has_thumb()) {
+        chat_thumb_draw(chat_thumb_box(field,height));
+    } else if (*chat_file) {
         struct ControlRect remove=chat_file_remove_box(field);
         const char *name=strrchr(chat_file,'/');
         rounded(field.x+12,remove.y,field.w-24,remove.h,9,ROW_SURFACE);
@@ -4973,15 +5242,12 @@ static void draw(void) {
         }
         if (!attach.w) input_y+=CHAT_FILE_ROW;
     }
-    if (*visible) desktop_wrap_input(input_x,input_y,text_end,visible,input_y-2,input_bottom,focused);
+    if (*visible) wrap_input_at(input_x,input_y,text_end,visible,input_y-2,input_bottom,focused,draft_offset(visible));
     else input_draw_line(input_x,input_y+3,text_end,visible,
                          tr(reply_instruction_editable() ? T_reply_instruction_draft :
                             attach.w ? chat_image_row() ? T_chat_image_prompt : T_chat_text_prompt : T_draft),focused);
-    if (ime && composing[0]) {
-        char buf[160] = "";
-        candidate_label(buf,sizeof buf);
-        label(input_x,input_bottom+2,buf,ACCENT,1,text_end);
-    }
+    if (focused && caret_drawn && *composing)
+        chat_composition=(struct ControlRect){caret_last_x,caret_last_y,1,CARET_HEIGHT};
 #else
     rect(x,bottom+31,end-x,99,LINE);
     rect(x+1,bottom+32,end-x-2,97,PAPER);
@@ -5022,10 +5288,23 @@ static void draw(void) {
     }
     if (attach.w) {
         struct ControlRect send=chat_compose_box(width,height,false);
-        rounded(send.x,send.y,send.w,send.h,10,ACCENT);
-        if (send.w>48) row_label_pixels_weight(send.x+6,send.y,send.w-28,send.h,tr(T_send),ON_ACCENT,linux_font_pixels(15),true,true);
-        linux_icon(IC_PATH_UP,send.x+(send.w>48 ? send.w-25 : 12),send.y+12,18,ON_ACCENT,0);
-        control_hint(send,T_send);
+        if (receiving) {
+            rounded(send.x,send.y,send.w,send.h,10,ROW_SURFACE);
+            unsigned progress=screen_share_attachment_percent();
+            char percent[12];
+            snprintf(percent,sizeof percent,"%u%%",progress);
+            row_label_pixels_weight(send.x,send.y-2,send.w,send.h,percent,ACCENT,linux_font_pixels(13),true,true);
+            int track=send.w-16;
+            rounded(send.x+8,send.y+send.h-9,track,3,1,LINE);
+            int filled=track*(int)progress/100;
+            if (filled>=2) rounded(send.x+8,send.y+send.h-9,filled,3,1,ACCENT);
+            control_hint(send,T_chat_receiving_attachment);
+        } else {
+            rounded(send.x,send.y,send.w,send.h,10,ACCENT);
+            if (send.w>48) row_label_pixels_weight(send.x+6,send.y,send.w-28,send.h,tr(T_send),ON_ACCENT,linux_font_pixels(15),true,true);
+            linux_icon(IC_PATH_UP,send.x+(send.w>48 ? send.w-25 : 12),send.y+12,18,ON_ACCENT,0);
+            control_hint(send,T_send);
+        }
     } else {
         if (*reply_instruction_pending || desktop_open_steer_pending()) {
             control_face(secondary.x,secondary.y,secondary.w,secondary.h,false);
@@ -5037,7 +5316,7 @@ static void draw(void) {
             control_hint(secondary,instructing ? T_reply_instruction_send : recording ? T_stop : T_voice);
         }
         struct ControlRect send = chat_compose_box(width,height,false);
-        bool actionable = *answer_id || *draft || *composing;
+        bool actionable = !receiving && (*answer_id || *draft || *composing);
         rounded(send.x+2,send.y,send.h,send.h,send.h/2,actionable ? ACCENT : ROW_SURFACE);
         linux_icon(*answer_id ? IC_STOP : IC_SEND,send.x+9,send.y+8,20,actionable ? ON_ACCENT : DIM,0);
         control_hint(send,*answer_id ? T_stop_reply : T_send);
@@ -5082,6 +5361,7 @@ present:
     }
 #ifdef AGENTICOS_LINUX
 finish_linux:
+    transcript_visibility(hal.millis());
     screen_saver_end_frame();
     collecting_hints = false;
     input_caret_finish();
@@ -5230,7 +5510,14 @@ static void cursor_edge_changes(struct Region from,struct Region to,const uint32
 }
 #else
 static int last_x, last_y;
+#ifdef DESKTOP_DAMAGE_ROWS
+static void damage_screen(void) { DESKTOP_DAMAGE_ROWS(0, display->height); }
+#endif
 static void cursor(void) {
+#ifdef DESKTOP_DAMAGE_ROWS
+    DESKTOP_DAMAGE_ROWS(last_y, 18);
+    DESKTOP_DAMAGE_ROWS(my, 16);
+#endif
     for (int y = 0; y < 18 && y + last_y < height; y++)
         for (int x = 0; x < 13 && x + last_x < width; x++)
             desktop_pixels[(last_y + y) * display->stride + last_x + x] =
@@ -5323,6 +5610,28 @@ static void candidates(void) {
     while (lo < end && cj_table[lo].key == key && choice_count < 64)
         choices[choice_count++] = cj_table[lo++].code;
 }
+#ifdef AGENTICOS_LINUX
+static bool draft_remove_selection(void) {
+    const char *text=chat_image_row() ? chat_visible_prompt() : draft;
+    size_t lo,hi;
+    if (!draft_range(text,&lo,&hi)) return false;
+    draft_tail=strlen(text)-hi;
+    char *start=draft+(text-draft)+lo;
+    memmove(start,text+hi,draft_tail+1);
+    draft_mark.selected=draft_mark.dragging=false;
+    return true;
+}
+static void editor_insert(char *out,const char *text) {
+    if (out==draft && *text) draft_remove_selection();
+    if (out!=draft || !draft_tail) { clipboard_append(out,DRAFT,text); return; }
+    size_t at=draft_offset(out);
+    char added[DRAFT]="";
+    clipboard_append(added,DRAFT-at-draft_tail,text);
+    size_t bytes=strlen(added);
+    memmove(out+at+bytes,out+at,draft_tail+1);
+    memcpy(out+at,added,bytes);
+}
+#endif
 static void commit_index(unsigned n) {
 #ifdef AGENTICOS_LINUX
     if (ime == IME_JAPANESE || ime == IME_KOREAN || ime == IME_SMART_ZHUYIN) {
@@ -5338,7 +5647,7 @@ static void commit_index(unsigned n) {
             if (desktop_followup_editor()) followup_insert(text);
         }
         else if (agent_focused()) terminal_agent_text(text,false);
-        else append(editor(), DRAFT, text);
+        else editor_insert(editor(),text);
         composing[0] = 0;
         choice_count = choice_page = smart_choice = 0;
         smart_edit=(struct ZhuyinEdit){0};
@@ -5354,9 +5663,14 @@ static void commit_index(unsigned n) {
         if (agent_focused()) terminal_agent_text(text,false);
         else if (window_focus() == WIN_TEXT_EDITOR) text_editor_insert(text);
         else if (desktop_followup_editor()) followup_insert(text);
-    } else
+    } else {
+        char text[5]="";
+        append_unicode(text,sizeof text,choices[choice_page+n]);
+        editor_insert(editor(),text);
+    }
+#else
+    append_unicode(editor(), DRAFT, choices[choice_page + n]);
 #endif
-        append_unicode(editor(), DRAFT, choices[choice_page + n]);
     composing[0] = 0;
     candidates();
 }
@@ -5450,11 +5764,60 @@ static const char *chat_prompt_text(const char *message) {
     const char *text=chat_find_option(body,"");
     return text && *text ? text : message;
 }
-static bool chat_attach_image(const char *path,void *thread);
 static bool chat_image_extension(const char *path) {
     const char *ext=strrchr(path,'.');
     return ext && (!strcasecmp(ext,".png") || !strcasecmp(ext,".jpeg") ||
                    !strcasecmp(ext,".jpg") || !strcasecmp(ext,".webp"));
+}
+// 僅記錄介面選項，原圖與框選範圍只屬於當前草稿。
+static struct { int size,strength; char model[64],edit_model[64]; } image_options;
+static const struct ChatModel *chat_auto_edit_model(void) {
+    for (int i=0;i<picture_models.count;i++)
+        if (picture_models.items[i].auto_edit) return &picture_models.items[i];
+    return NULL;
+}
+static void chat_save_options(void) {
+    if (!conversation_draft_enabled()) return;
+    char buf[192];
+    snprintf(buf,sizeof buf,"v2 %d %d %s %s %s",pending_keep,image_options.strength,
+             image_sizes[image_options.size].size,*image_options.model ? image_options.model : "-",
+             *image_options.edit_model ? image_options.edit_model : "-");
+    if (!conversation_image_options_save(buf)) set_status("chat_draft_save_failed");
+}
+static void chat_load_options(void) {
+    if (!conversation_draft_enabled()) return;
+    char buf[192],size[16],model[64],edit[64]="-",extra;
+    int flags,strength;
+    conversation_image_options_load(buf,sizeof buf);
+    if (sscanf(buf,"v2 %1d %2d %15s %63s %63s%c",&flags,&strength,size,model,edit,&extra)!=5 &&
+        sscanf(buf,"v1 %1d %2d %15s %63s%c",&flags,&strength,size,model,&extra)!=4) return;
+    if (flags<0 || flags>3 || (strength && strength!=25 && strength!=45 && strength!=65 && strength!=80 && strength!=95)) return;
+    for (int i=0;i<=IMAGE_AUTO_INDEX;i++) if (same(size,image_sizes[i].size)) {
+        pending_keep=flags;
+        image_options.size=i;
+        image_options.strength=strength;
+        copy(image_options.model,sizeof image_options.model,same(model,"-") ? "" : model);
+        copy(image_options.edit_model,sizeof image_options.edit_model,same(edit,"-") ? "" : edit);
+        break;
+    }
+}
+static const struct ChatModel *chat_saved_model(bool edit) {
+    const char *saved=edit ? image_options.edit_model : image_options.model;
+    for (int i=0;i<picture_models.count;i++) {
+        const struct ChatModel *m=&picture_models.items[i];
+        if ((edit || !m->edit_only) && same(m->name,saved)) return m;
+        // v1 僅有一個偏好。只限改圖的模型仍可沿用，其餘視為生圖偏好。
+        if (edit && !*saved && m->edit_only && same(m->name,image_options.model)) return m;
+    }
+    return NULL;
+}
+static void chat_saved_prefix(char *prefix,size_t capacity,bool edit) {
+    const struct ChatModel *m=chat_saved_model(edit);
+    int size=image_options.size;
+    bool fixed=size>0 && (edit || size!=IMAGE_AUTO_INDEX);
+    snprintf(prefix,capacity,"%s%s%s%s%s%s%s",edit ? "" : "/generate ",
+             m ? "--model " : "",m ? m->name : "",m ? " " : "",
+             fixed ? "--size " : "",fixed ? image_sizes[size].size : "",fixed ? " " : "");
 }
 static void chat_choose_mode(int row) {
     if (!chat_mode_enabled() || *composing || row<0 || row>1) return;
@@ -5465,7 +5828,9 @@ static void chat_choose_mode(int row) {
                 chat_attach_image(chat_file,active);
                 return;
             }
-            const char *prefix=*parked_image_prefix ? parked_image_prefix : "/generate";
+            char saved[128];
+            chat_saved_prefix(saved,sizeof saved,false);
+            const char *prefix=*parked_image_prefix ? parked_image_prefix : saved;
             size_t n=strlen(prefix), len=strlen(draft)+1;
             bool space=n && !strchr(" \t\r\n",prefix[n-1]);
             if (n+space+len>sizeof draft) { set_status("chat_image_path_error"); return; }
@@ -5488,7 +5853,8 @@ static void chat_choose_mode(int row) {
         }
         save_conversation_draft();
         input_caret_reset();
-        if (status_id==T_chat_image_path_error || status_id==T_chat_image_missing) set_status("ready");
+        if (status_id==T_chat_image_path_error || status_id==T_chat_image_missing ||
+            chat_source_error() || status_id==T_chat_image_memory || status_id==T_chat_image_failed) set_status("ready");
     }
     draft_focused=true;
     desktop_invalidate();
@@ -5535,7 +5901,10 @@ static int chat_image_strength(const char **description) {
     if (*body == '"' && text == body) return 0;
     if (description) *description = text;
     const char *value = skip_prefix(text,"--strength");
-    if (!value || (*value && !strchr("= \t\r\n",*value))) return 65;
+    if (!value || (*value && !strchr("= \t\r\n",*value))) {
+        int keep=chat_keep_flags();
+        return keep>0 && (keep&1) ? 32 : keep>0 && (keep&2) ? 42 : 65;
+    }
     if (*value == '=') ++value;
     else value += strspn(value," \t\r\n");
     if (strspn(value,"0123456789") != 2 || value[2] != '%' ||
@@ -5544,13 +5913,13 @@ static int chat_image_strength(const char **description) {
     if (description) *description = value+3+strspn(value+3," \t\r\n");
     return percent>=10 && percent<=95 ? percent : 0;
 }
-static void chat_replace_option(const char *start,const char *description,const char *value) {
+static bool chat_replace_option(const char *start,const char *description,const char *value) {
     size_t offset = start-draft;
     char option[80];
     int n = !*value ? 0 : snprintf(option,sizeof option,"%s%s ",offset && !strchr(" \t\r\n",start[-1]) ? " " : "",value);
-    if (n<0 || (size_t)n>=sizeof option) return;
+    if (n<0 || (size_t)n>=sizeof option) return false;
     size_t length = strlen(description)+1;
-    if (offset+n+length > sizeof draft) { set_status("chat_image_path_error"); return; }
+    if (offset+n+length > sizeof draft) { set_status("chat_image_path_error"); return false; }
     memmove(draft+offset+n,description,length);
     memcpy(draft+offset,option,n);
     draft_focused = true;
@@ -5558,16 +5927,23 @@ static void chat_replace_option(const char *start,const char *description,const 
     save_conversation_draft();
     if (status_id == T_chat_image_path_error) set_status("ready");
     desktop_invalidate();
+    return true;
 }
 static void chat_select_size(int index) {
     const char *start,*end;
     bool edit=false;
-    if (*composing || chat_size_index(&start,&end)<0) return;
+    if (*composing) return;
+    int previous=chat_size_index(&start,&end);
+    if (previous<0) return;
     chat_image_body(draft,&edit);
     if (index<0 || index>=IMAGE_AUTO_INDEX+edit) return;
     char option[24];
     snprintf(option,sizeof option,"--size %s",image_sizes[index].size);
-    chat_replace_option(start,end,option);
+    if (chat_replace_option(start,end,option)) {
+        image_options.size=index;
+        chat_save_options();
+    }
+    if (status_id==T_chat_image_memory && previous!=index && chat_size_index(NULL,NULL)==index) set_status("ready");
 }
 static const char *chat_option_value(const char *start,const char *key,const char **end) {
     *end=start;
@@ -5618,6 +5994,13 @@ static void chat_remember_generation(void) {
             if (!picture_models.items[i].edit_only && same(selected,picture_models.items[i].name))
                 name=picture_models.items[i].name;
     }
+    bool editing=false;
+    chat_image_body(draft,&editing);
+    if (editing) {
+        const struct ChatModel *generate=chat_saved_model(false);
+        if (generate || chat_auto_edit_model() || *image_options.edit_model)
+            name=generate ? generate->name : "";
+    }
     bool fixed=size>0 && size<IMAGE_AUTO_INDEX;
     snprintf(next_image_prefix,sizeof next_image_prefix,"/generate %s%s%s%s%s%s",
              *name ? "--model " : "",name,*name ? " " : "",fixed ? "--size " : "",
@@ -5643,23 +6026,27 @@ static void chat_choose_picture(int row) {
         const struct ChatModel *m=&picture_models.items[picture_rows[row]];
         if (m->edit_only && !edit) return;
         snprintf(option,sizeof option,"--model %s",m->name);
-        if (m->edit_only) {
-            // 指令改圖不接受重繪強度。先檢查容量再一次更新草稿。
-            const char *strength=chat_option_start("--strength"),*after;
-            if (!strength || !chat_image_strength(NULL)) return;
-            if (chat_option_value(strength,"--strength",&after)) {
-                if (strlen(draft)-(end-start)-(after-strength)+strlen(option)+2>=sizeof draft) {
-                    set_status("chat_image_path_error");
-                    return;
-                }
-                memmove(draft+(strength-draft),after,strlen(after)+1);
-                start=chat_option_start("--model");
-                if (!start) return;
-                chat_option_value(start,"--model",&end);
+    }
+    if (edit && (row ? picture_models.items[picture_rows[row]].edit_only : chat_auto_edit_model()!=NULL)) {
+        // 改回自動指令編輯時，移除重繪強度，避免後端誤用一般生圖模型。
+        const char *strength=chat_option_start("--strength"),*after;
+        if (!strength || !chat_image_strength(NULL)) return;
+        if (chat_option_value(strength,"--strength",&after)) {
+            if (strlen(draft)-(end-start)-(after-strength)+strlen(option)+2>=sizeof draft) {
+                set_status("chat_image_path_error");
+                return;
             }
+            memmove(draft+(strength-draft),after,strlen(after)+1);
+            start=chat_option_start("--model");
+            if (!start) return;
+            chat_option_value(start,"--model",&end);
         }
     }
-    chat_replace_option(start,end,option);
+    if (chat_replace_option(start,end,option)) {
+        char *saved=edit ? image_options.edit_model : image_options.model;
+        copy(saved,sizeof image_options.model,row ? picture_models.items[picture_rows[row]].name : "");
+        chat_save_options();
+    }
 }
 static void chat_model_menu(int x,int y) {
     bool edit=false;
@@ -5713,9 +6100,16 @@ static void chat_toggle_keep(int row) {
     chat_option_value(start,"--preserve",&end);
     char option[24]="";
     if (flags) snprintf(option,sizeof option,"--preserve %s",keep_values[flags]);
-    chat_replace_option(start,end,option);
+    if (chat_replace_option(start,end,option)) {
+        pending_keep=flags;
+        chat_save_options();
+    }
 }
 enum { SIZE_GROUP=IMAGE_AUTO_INDEX/2, HD_HEADING=SIZE_GROUP+1 };
+static int chat_standard_size(void) {
+    int index=chat_size_index(NULL,NULL);
+    return index>=SIZE_GROUP && index<IMAGE_AUTO_INDEX ? index-SIZE_GROUP : -1;
+}
 static void chat_choose_size_row(int row) {
     if (online && !busy && row!=0 && row!=HD_HEADING)
         chat_select_size(row-1-(row>HD_HEADING));
@@ -5724,7 +6118,7 @@ static const char *chat_visible_prompt(void) {
     const char *text=chat_option_start("");
     return text ? text : draft;
 }
-static const char *chat_image_source(void) {
+static const char *chat_image_path(void) {
     bool edit=false;
     const char *body=chat_image_body(draft,&edit);
     if (!edit) return NULL;
@@ -5735,24 +6129,30 @@ static const char *chat_image_source(void) {
     if (*body=='"' && end>body+1) { ++body; --end; }
     size_t n=0;
     for (const char *p=body;p<end;++p) {
-        if (*p=='/') { n=0; continue; }
         if (*p=='"' && p+1<end && p[1]=='"') ++p;
         name[n++]=*p;
     }
     name[n]=0;
     return name;
 }
+static const char *chat_image_source(void) {
+    const char *path=chat_image_path();
+    const char *slash=path ? strrchr(path,'/') : NULL;
+    return slash ? slash+1 : path;
+}
 static void chat_file_changed(void);
 static void chat_remove_source(void) {
     const char *prompt=chat_option_start("");
     if (!prompt || *composing) return;
     char next[DRAFT]="/image ";
+    const struct ChatModel *generate=chat_saved_model(false);
+    if (generate) snprintf(next,sizeof next,"/image --model %s ",generate->name);
     size_t used=strlen(next);
     const char *keys[]={"--model","--size","--seed"};
     for (unsigned i=0;i<3;++i) {
         const char *start=chat_option_start(keys[i]),*end;
         if (!start || !chat_option_value(start,keys[i],&end)) continue;
-        if ((!i && chat_instruction_edit()) || (i==1 && chat_size_index(NULL,NULL)==IMAGE_AUTO_INDEX)) continue;
+        if ((!i && (generate || chat_instruction_edit() || *image_options.edit_model || chat_auto_edit_model())) || (i==1 && chat_size_index(NULL,NULL)==IMAGE_AUTO_INDEX)) continue;
         if (used+(end-start)>=sizeof next) return;
         memcpy(next+used,start,end-start);
         used+=end-start;
@@ -5760,6 +6160,7 @@ static void chat_remove_source(void) {
     if (used+strlen(prompt)>=sizeof next) return;
     memcpy(next+used,prompt,strlen(prompt)+1);
     copy(draft,sizeof draft,next);
+    if (chat_source_error()) set_status("ready");
     chat_file_changed();
 }
 static void chat_size_caption(char *label,size_t capacity,int i) {
@@ -5811,16 +6212,55 @@ static void chat_cycle_strength(void) {
     if (!start) return;
     char option[24];
     snprintf(option,sizeof option,"--strength %d%%",next);
-    chat_replace_option(start,description,option);
+    if (chat_replace_option(start,description,option)) {
+        image_options.strength=next;
+        chat_save_options();
+    }
 }
 static bool chat_attach_image(const char *path,void *thread) {
     if (!same(active,thread) || !desktop_agent() || apps || console || details || busy ||
         recording || *composing || *deleting_id || chat_branch.pending || chat_paging.pending ||
         screen_guard_active() || power_waiting()) return false;
     const char *prefix = tr(T_chat_prompt_edit_image), *description = chat_image_description();
-    int keep=chat_image_strength(NULL) ? 0 : pending_keep;
-    char option[24]="";
-    if (keep) snprintf(option,sizeof option,"--preserve %s ",keep_values[keep]);
+    char option[192]="",clean[sizeof draft];
+    if (chat_image_strength(NULL)) {
+        const char *box=chat_option_start("--face-box"),*rest;
+        if (box && chat_option_value(box,"--face-box",&rest)) {
+            size_t offset=box-description;
+            memcpy(clean,description,offset);
+            copy(clean+offset,sizeof clean-offset,rest);
+            description=clean;
+        }
+    } else {
+        const struct ChatModel *m=chat_saved_model(true);
+        const struct ChatModel *automatic=chat_auto_edit_model();
+        if (!chat_image_prompt(draft)) chat_saved_prefix(option,sizeof option,true);
+        else {
+            const char *end,*start=chat_option_start("--model");
+            if (start && chat_option_value(start,"--model",&end)) {
+                // 切換到有原圖的工作時移除生圖選單帶入的模型。手打的不同模型仍照原文。
+                if ((automatic || m) && same(chat_picture_model(),image_options.model)) {
+                    size_t offset=start-description;
+                    memcpy(clean,description,offset);
+                    copy(clean+offset,sizeof clean-offset,end);
+                    description=clean;
+                } else {
+                    m=NULL;
+                    automatic=NULL;
+                }
+            }
+            if (m) snprintf(option,sizeof option,"--model %s ",m->name);
+            start=chat_option_start("--size");
+            if (image_options.size==IMAGE_AUTO_INDEX && start && !chat_option_value(start,"--size",&end))
+                strcat(option,"--size auto ");
+        }
+        bool instruction=m ? m->edit_only : automatic || chat_instruction_edit();
+        size_t used=strlen(option);
+        if (!instruction && image_options.strength)
+            snprintf(option+used,sizeof option-used,"--strength %d%% ",image_options.strength);
+        used=strlen(option);
+        if (pending_keep) snprintf(option+used,sizeof option-used,"--preserve %s ",keep_values[pending_keep]);
+    }
     size_t length = strlen(prefix)+strlen(path)+strlen(description)+strlen(option)+4;
     for (const char *p=path; *p; ++p) if (*p == '"') ++length;
     if (*path != '/' || length >= sizeof draft || strpbrk(path,"\r\n\t")) {
@@ -5840,13 +6280,14 @@ static bool chat_attach_image(const char *path,void *thread) {
     draft[n++] = '"';
     draft[n++] = ' ';
     memcpy(draft+n,option,strlen(option));
-    pending_keep=0;
+    if (path!=chat_file) chat_thumb_reset();
     chat_file[0]=parked_image_prefix[0]=0;
     windows_reveal_conversation();
     draft_focused = true;
     input_caret_reset();
     save_conversation_draft();
-    if (status_id==T_chat_image_path_error || status_id==T_chat_file_mode ||
+    if (chat_source_error() || status_id==T_chat_image_missing || status_id==T_chat_image_failed ||
+        status_id==T_chat_image_path_error || status_id==T_chat_file_mode ||
         status_id==T_chat_bad_file || status_id==T_chat_file_limit) set_status("ready");
     desktop_invalidate();
     return true;
@@ -5879,6 +6320,7 @@ static bool chat_attach_file(const char *path,const char *thread) {
     if (!same(active,thread) || !chat_mode_enabled() || !desktop_agent() || *composing ||
         screen_guard_active() || power_waiting() || chat_image_prompt(draft) ||
         !chat_file_valid(path,draft)) return false;
+    chat_thumb_reset();
     copy(chat_file,sizeof chat_file,path);
     parked_image_prefix[0]=0;
     chat_file_changed();
@@ -5922,22 +6364,32 @@ bool desktop_share_attach(int x,int y,const char *path,bool drop) {
     return accepted;
 }
 bool desktop_chat_can_paste_file(void) {
-    return (clipboard_image(NULL) || *clipboard_files.path) && chat_mode_enabled() &&
+    return (clipboard_image(NULL) || clipboard_files.attachment || *clipboard_files.path) && chat_mode_enabled() &&
            desktop_conversation_search_allowed() && desktop_clipboard_editor()==draft &&
            !screen_guard_active() && !power_waiting();
 }
 bool desktop_chat_paste_file(void) {
+    if (screen_share_receiving_attachment() && chat_mode_enabled() && desktop_clipboard_editor()==draft)
+        return true;
     if (!desktop_chat_can_paste_file()) return false;
     if (*composing) desktop_commit_input();
     char path[CLIPBOARD_PATH_CAPACITY];
     bool snapshot=clipboard_image(NULL)!=NULL;
-    if (snapshot) {
-        size_t length;
-        uint8_t *png=clipboard_read_png(&length);
-        if (!png) { set_status("chat_paste_image_error"); return true; }
-        bool saved=conversation_image_save(active,png,length,path,sizeof path);
-        memset(png,0,length);
-        free(png);
+    if (clipboard_files.attachment) {
+        const char *name=clipboard_files.attachment;
+        size_t offset=strlen(name)+1;
+        if (chat_image_prompt(draft) && !chat_image_extension(name)) {
+            set_status("chat_paste_image_error");
+            return true;
+        }
+        if (!conversation_attachment_save(active,name,name+offset,clipboard_files.attachment_size-offset,path,sizeof path)) {
+            set_status("chat_bad_file");
+            return true;
+        }
+        snapshot=true;
+    } else if (snapshot) {
+        if (!clipboard_png_size()) { set_status("chat_paste_image_error"); return true; }
+        bool saved=conversation_image_save(active,clipboard_write_png,path,sizeof path);
         if (!saved) { set_status("chat_image_path_error"); return true; }
     } else {
         if (!clipboard_single_file(path,sizeof path) || path[0]!='/' ||
@@ -5946,8 +6398,8 @@ bool desktop_chat_paste_file(void) {
             return true;
         }
     }
-    if (status_id==T_chat_paste_image_error || status_id==T_chat_image_missing) set_status("ready");
     bool attached=chat_image_prompt(draft) ? chat_attach_image(path,active) : chat_attach_file(path,active);
+    if (attached && (status_id==T_chat_paste_image_error || status_id==T_chat_image_missing)) set_status("ready");
     if (!attached && snapshot) unlink(path);
     return true;
 }
@@ -6250,30 +6702,33 @@ static int followup_editor_origin(int w,int h,struct TextExtent *before) {
     return 23-clamp(before->height-(h-110),0,before->height);
 }
 
-static void followup_place_caret(int x,int y,int w,int h) {
-    desktop_commit_input();
-    struct TextExtent extent;
-    int origin = followup_editor_origin(w,h,&extent);
+static size_t wrapped_offset(const char *text,int x,int y,int limit) {
     int row_height = linux_font_pixels(RICH_BODY)+5;
-    int row = origin, column = 27;
-    const char *text = followup_view.input, *at = text;
+    int row = 0, column = 0;
+    const char *at = text;
     while (*at) {
         const char *start = at;
         unsigned ch = next_unicode(&at);
         if (ch=='\r') continue;
         int step = ch=='\n' ? 0 : advance(ch);
-        if (y < row+row_height && (ch=='\n' || column+step>w-27 || x<column+step/2)) {
+        if (y < row+row_height && (ch=='\n' || column+step>limit || x<column+step/2)) {
             at = start;
             break;
         }
-        if (ch=='\n' || column+step>w-27) {
+        if (ch=='\n' || column+step>limit) {
             row += row_height;
-            column = 27;
+            column = 0;
             if (ch!='\n' && y<row+row_height && x<column+step/2) { at = start; break; }
         }
         column += step;
     }
-    followup_view.caret = (size_t)(at-text);
+    return (size_t)(at-text);
+}
+static void followup_place_caret(int x,int y,int w,int h) {
+    desktop_commit_input();
+    struct TextExtent extent;
+    int origin = followup_editor_origin(w,h,&extent);
+    followup_view.caret=wrapped_offset(followup_view.input,x-27,y-origin,w-54);
     input_caret_reset();
 }
 
@@ -6601,6 +7056,8 @@ static void submit(void) {
     bool agent_input = desktop_agent();
 #ifdef AGENTICOS_LINUX
     agent_input |= home_mode == HOME_DESKTOP;
+    if (agent_input && chat_mode_enabled() && screen_share_receiving_attachment() &&
+        !linux_edit_target() && window_focus()==WIN_NONE) return;
 #endif
     if (agent_input && !console && !apps && global_memory_command(draft)
 #ifdef AGENTICOS_LINUX
@@ -6762,6 +7219,19 @@ void desktop_chat_copy_reference(const struct ChatMessageTarget *target) {
     if (size>0 && (size_t)size<sizeof text && clipboard_copy(text))
         set_status("chat_reference_copied");
 }
+const char *desktop_chat_selection(void) {
+    if (!desktop_agent() || apps || console || details || desktop_official_agent() ||
+        window_focus()!=WIN_NONE || windows_desktop_showing() || screen_guard_active()) return NULL;
+    if (!draft_focused) return transcript.shown && transcript.epoch==chat_epoch &&
+        *transcript_selection ? transcript_selection : NULL;
+    const char *text=chat_image_row() ? chat_visible_prompt() : draft;
+    size_t lo,hi;
+    static char selected[DRAFT];
+    if (!draft_range(text,&lo,&hi) || hi-lo>=sizeof selected) return NULL;
+    memcpy(selected,text+lo,hi-lo);
+    selected[hi-lo]=0;
+    return selected;
+}
 char *desktop_clipboard_editor(void) {
     enum WinId target = window_focus();
     if (target == WIN_MEMORY) return memory_view_editor();
@@ -6779,6 +7249,7 @@ char *desktop_clipboard_editor(void) {
     if (target == WIN_FOLLOWUPS) return desktop_followup_editor();
     if (target == WIN_TIME) return clock_timer_editor();
     if (target == WIN_MONITOR) return monitor_search_editor();
+    if (target == WIN_GIT_STATUS) return git_view_editor();
     if (target == WIN_HARDWARE) return hardware_search_editor();
     if (target == WIN_WIFI) return linux_network_name_editor();
     if (target == WIN_TOOL_LOG) return tool_log_editor();
@@ -6800,12 +7271,12 @@ void desktop_clipboard_paste(const char *text) {
     }
     char *out = desktop_clipboard_editor();
     if (!out) return;
-    composing[0] = 0;
+    if (*composing) commit_choice(0);
     if (window_focus()==WIN_FOLLOWUPS) { followup_insert(text); return; }
-    clipboard_append(out, DRAFT, text);
+    editor_insert(out,text);
     if (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_INPUT || window_focus() == WIN_TOOL_LOG ||
         window_focus() == WIN_CLIPBOARD_HISTORY || window_focus() == WIN_THREAD_OPTIONS ||
-        window_focus() == WIN_CHARACTERS || window_focus() == WIN_HARDWARE ||
+        window_focus() == WIN_CHARACTERS || window_focus() == WIN_HARDWARE || window_focus() == WIN_GIT_STATUS ||
         (window_focus() == WIN_APPS && app_search_editor()))
         for (char *p = out; *p; ++p) if (*p == '\n' || *p == '\t') *p = ' ';
     draft_focused = true;
@@ -7171,8 +7642,57 @@ static bool native_input_key(char c) {
 const char *desktop_account_label(void) { return account; }
 const char *desktop_thread_id(void) { return active; }
 const char *desktop_running_tools(void) { return tool_activity; }
+/* 只有最後一次繪出的訊息區接收滾輪。輸入列、工具列和側欄各自處理。 */
+static enum ChatPageDirection chat_history_wheel(int y,int lines,int step) {
+    if (!lines || y < chat_scroll_top || y >= chat_scroll_bottom || chat_paging.pending)
+        return CHAT_PAGE_DIRECTIONS;
+    /* 抵達邊界時先停在本頁，下一次同方向滾動才翻頁。短頁仍可直接翻頁。 */
+    if (chat_history_overflow) {
+        int next = clamp(scroll - clamp(lines,-20,20) * step, 0, chat_scroll_max);
+        if (next != scroll) {
+            scroll = next;
+            dirty = true;
+            return CHAT_PAGE_DIRECTIONS;
+        }
+    }
+    if (lines < 0 && chat_paging.older) return CHAT_PAGE_OLDER;
+    if (lines > 0 && chat_paging.newer) return CHAT_PAGE_NEWER;
+    return CHAT_PAGE_DIRECTIONS;
+}
+static bool chat_bar_pointer(int x,int y,bool down,uint64_t now) {
+    if (!chat_history_overflow || !chat_bar.last) {
+        chat_bar_input.dragging = false;
+        return false;
+    }
+    size_t first = (size_t)clamp(chat_scroll_max-scroll,0,chat_scroll_max);
+    if (chat_bar_input.dragging) {
+        if (!scroll_bar_motion(chat_bar,&chat_bar_input,y,down,now,&first) && down) return true;
+    } else if (!down || !scroll_bar_press(chat_bar,&chat_bar_input,x,y,now,&first)) return false;
+    scroll = chat_scroll_max - (int)first;
+    dirty = true;
+    return true;
+}
 void desktop_home_scroll(int x,int y,int lines) {
     if (desktop_official_agent()) { terminal_agent_scroll(-clamp(lines,-20,20)*3); return; }
+    if (desktop_agent() && !apps && !console && !mode_menu && !details && lines) {
+        struct DockWorkspace area = desktop_chat_workspace(width,height);
+        x -= area.x;
+        y -= area.y;
+        if (x < 0 || x >= area.w || y < 0 || y >= area.h) return;
+        if (x < agent_sidebar_width(area.w)) {
+            if (y >= THREAD_LIST_Y && y < area.h - SIDE_BOTTOM &&
+                (lines < 0 ? threads_prev : threads_next))
+                action('<', lines < 0 ? "prev" : "next");
+        } else {
+            if (transcript.shown && control_contains(transcript.bounds,x,y)) {
+                transcript_scroll(clamp(lines,-20,20)*linux_font_pixels(24));
+                return;
+            }
+            enum ChatPageDirection page = chat_history_wheel(y, lines, linux_font_pixels(24));
+            if (page != CHAT_PAGE_DIRECTIONS) chat_page_request(page);
+        }
+        return;
+    }
     if (!desktop_simple() || apps || console || mode_menu || !home_reading() ||
         y < home_read_top() || y >= home_read_bottom()) return;
     if (!home_classic() && (x < home_read_left() || x >= width-home_read_left())) return;
@@ -7199,7 +7719,24 @@ bool desktop_edit_hit(int x, int y) {
     if (*chat_file) { field.y+=CHAT_FILE_ROW; field.h-=CHAT_FILE_ROW; }
     if (chat_attach_box(width,height).w) field=chat_text_box(width,height);
     bool hit = control_contains(field,x,y);
-    if (hit) draft_focused = true;
+    if (hit) {
+        draft_focused=true;
+        if (*composing) desktop_commit_input();
+        const char *text=chat_image_row() ? chat_visible_prompt() : draft;
+        bool boxed=chat_attach_box(width,height).w!=0;
+        int left=field.x+(boxed ? 9 : 18),limit=field.w-18-CARET_WIDTH;
+        int top=field.y+(boxed ? 6 : 13),bottom=field.y+field.h-(boxed ? 4 : 9);
+        char before[DRAFT];
+        size_t pos=draft_offset(text);
+        memcpy(before,text,pos);
+        before[pos]=0;
+        int row=bottom-wrapped_text(0,0,limit,before,1,0,INK).height;
+        if (row>top) row=top;
+        size_t start=wrapped_offset(text,x-left,y-row,limit);
+        draft_tail=strlen(text)-start;
+        draft_mark=(__typeof__(draft_mark)){held,false,start,left,row,limit};
+        input_caret_reset();
+    }
     return hit;
 }
 void linux_pointer_middle(void) {
@@ -7265,6 +7802,47 @@ void linux_pointer_wheel(int lines) {
 static void pointer_event(int x, int y, bool pressed) {
     pointer_x = clamp(x, 0, width - 1);
     pointer_y = clamp(y, 0, height + LINUX_STATUS_HEIGHT - 1);
+    if (pressed && !held) {
+        transcript_selection[0]=0;
+        draft_mark.selected=draft_mark.dragging=false;
+    }
+    if (held && (transcript_drag || draft_mark.dragging)) {
+        int px=pointer_x-chat_viewport.x,py=pointer_y-LINUX_STATUS_HEIGHT-chat_viewport.y;
+        if (desktop_agent() && !screen_guard_active() && !power_waiting() && window_focus()==WIN_NONE) {
+            if (transcript_drag)
+                transcript_pointer(pressed ? WEB_EDITOR_POINTER_MOVE : WEB_EDITOR_POINTER_UP,px,py);
+            else if (draft_focused) {
+                const char *text=chat_image_row() ? chat_visible_prompt() : draft;
+                size_t end=wrapped_offset(text,px-draft_mark.left,py-draft_mark.top,draft_mark.limit);
+                draft_tail=strlen(text)-end;
+                draft_mark.selected=end!=draft_mark.anchor;
+                dirty=true;
+            }
+        }
+        if (!pressed) draft_mark.dragging=transcript_drag=false;
+        held=pressed;
+        return;
+    }
+    if (transcript.shown && chat_web && chat_web->hover) {
+        struct ControlRect b=transcript.bounds;
+        int hx=pointer_x-chat_viewport.x-b.x,hy=pointer_y-LINUX_STATUS_HEIGHT-chat_viewport.y-b.y;
+        bool over=hx>=0 && hy>=0 && hx<b.w && hy<b.h && !windows_desktop_showing() &&
+                  !screen_guard_active() && !shell_menu_active() && !linux_context_menu_active();
+        chat_web->bind(true);
+        chat_web->hover(over ? hx*(int)transcript.sw/b.w : -1,over ? hy*(int)transcript.sh/b.h : -1);
+        chat_web->bind(false);
+    }
+    if (chat_bar_input.dragging) {
+        if (held && desktop_agent() && !power_waiting() && !screen_guard_active() && !mode_menu &&
+            !*deleting_id && !screenshot_selecting() && !color_meter_selecting() &&
+            window_fullscreen_id() == WIN_NONE && !windows_desktop_showing() &&
+            chat_bar_pointer(pointer_x-chat_viewport.x,pointer_y-LINUX_STATUS_HEIGHT-chat_viewport.y,
+                             pressed,hal.millis())) {
+            held = pressed;
+            return;
+        }
+        chat_bar_input.dragging = false;
+    }
     if (color_meter_selecting() && !screen_guard_active() && !power_waiting()) {
         color_meter_pointer(pointer_x,pointer_y,pressed && !held,width,height+LINUX_STATUS_HEIGHT);
         held = pressed;
@@ -7287,7 +7865,9 @@ static void pointer_event(int x, int y, bool pressed) {
         held = pressed;
         return;
     }
-    if (pressed && !held && smart_panel_hit(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,true)) {
+    if (pressed && !held && ((chat_composition_visible() &&
+        control_contains(chat_composition,pointer_x,pointer_y-LINUX_STATUS_HEIGHT)) ||
+        smart_panel_hit(pointer_x,pointer_y-LINUX_STATUS_HEIGHT,true))) {
         held=true;
         return;
     }
@@ -7323,6 +7903,8 @@ static void pointer_event(int x, int y, bool pressed) {
     on_mouse(x - mx, y - LINUX_STATUS_HEIGHT - my, pressed);
 }
 void desktop_release_pointer(void){
+    transcript_drag=draft_mark.dragging=false;
+    chat_bar_input.dragging=false;
     pointer_frame=(struct PointerFrame){0};
     keyboard_drag_cancel();
     desktop_design_cancel_press();
@@ -7512,6 +8094,7 @@ void on_mouse(int dx, int dy, bool pressed) {
         }
     }
 #ifdef AGENTICOS_LINUX
+    if (!apps && !console && !details && desktop_agent() && (transcript_tap(mx,my) || chat_bar_pointer(mx,my,true,hal.millis()))) return;
     bool send_hit = control_contains(chat_compose_box(width,height,false),mx,my);
     bool second_hit = !chat_attach_box(width,height).w && control_contains(chat_compose_box(width,height,true),mx,my);
     if (!apps && !console && reply_question_can_reveal() && control_contains(chat_question_box(width,height),mx,my)) {
@@ -7582,7 +8165,10 @@ void on_mouse(int dx, int dy, bool pressed) {
         chat_open_choices(chat_image_row() ? CHAT_SIZE : CHAT_EFFORT,area.x+choice.x,area.y+choice.y);
         return;
     }
-    if (choice.w && chat_image_row() && chat_image_source() && control_contains(chat_source_remove_box(choice),mx,my)) {
+    bool thumb=chat_mode_enabled() && chat_has_thumb();
+    struct ControlRect remove=thumb ? chat_thumb_remove(chat_thumb_box(chat_compose_field(width,height),height)) :
+                              chat_source_remove_box(choice);
+    if (choice.w && chat_image_row() && chat_image_source() && control_contains(remove,mx,my)) {
         chat_remove_source();
         return;
     }
@@ -7591,14 +8177,14 @@ void on_mouse(int dx, int dy, bool pressed) {
         for (int row=0;row<2;++row) {
             if (!control_contains(chat_keep_box(width,height,row),mx,my)) continue;
             if (chat_image_strength(NULL)) chat_toggle_keep(row);
-            else if (!*composing) { pending_keep^=1<<row; desktop_invalidate(); }
+            else if (!*composing) { pending_keep^=1<<row; chat_save_options(); desktop_invalidate(); }
             return;
         }
     }
     if (control_contains(tools.box[CHAT_STRENGTH],mx,my)) { chat_cycle_strength(); return; }
     struct ControlRect mode=chat_mode_box(width,height);
     if (mode.w && control_contains(mode,mx,my)) { chat_mode_menu(area.x+mode.x,area.y+mode.y); return; }
-    if (*chat_file && chat_mode_enabled() && control_contains(chat_file_remove_box(chat_compose_field(width,height)),mx,my)) {
+    if (*chat_file && chat_mode_enabled() && control_contains(thumb ? remove : chat_file_remove_box(chat_compose_field(width,height)),mx,my)) {
         chat_file[0]=0;
         chat_file_changed();
         return;
@@ -7612,10 +8198,6 @@ void on_mouse(int dx, int dy, bool pressed) {
             chat_copy_message(i);
             return;
         }
-    }
-    if (chat_copyable_reply() && control_contains(chat_copy_button(end),mx,my)) {
-        chat_copy_reply();
-        return;
     }
     if (chat_branch_available()) {
         if (count && control_contains(chat_branch_button(end),mx,my)) {
@@ -7646,6 +8228,12 @@ void on_mouse(int dx, int dy, bool pressed) {
 #endif
 #ifdef AGENTICOS_LINUX
     struct ReplyControls reply = chat_reply_controls(x,end,status_y);
+    struct ControlRect recovery=chat_recovery_box(x,reply.status_end,status_y);
+    if (recovery.w && control_contains(recovery,mx,my)) {
+        if (chat_source_error()) chat_pick_file(true);
+        else chat_select_size(chat_standard_size());
+        return;
+    }
     for (int i=0; i<CHAT_PAGE_DIRECTIONS; ++i) {
         if (!control_contains(reply.history[i],mx,my)) continue;
         chat_page_request(i);
@@ -7696,10 +8284,6 @@ void on_mouse(int dx, int dy, bool pressed) {
 #ifdef AGENTICOS_LINUX
         if (control_contains(sidebar_action(side,false),mx,my)) {
             linux_open_conversation_search();
-            return;
-        }
-        if (desktop_pending_reply_search() && control_contains(thread_pending_box(side),mx,my)) {
-            linux_open_pending_reply_search();
             return;
         }
         bool previous = threads_prev && control_contains(thread_page_box(side,false),mx,my);
@@ -7773,7 +8357,9 @@ void on_mouse(int dx, int dy, bool pressed) {
         details = false;
 #ifdef AGENTICOS_LINUX
     else if (chat_history_overflow && desktop_conversation_search_allowed()) {
-        if (control_contains(chat_scroll_button(end,false),mx,my)) scroll += 100;
+        if (transcript.shown && control_contains(chat_scroll_button(end,false),mx,my)) transcript_scroll(-100);
+        else if (transcript.shown && control_contains(chat_scroll_button(end,true),mx,my)) transcript_scroll(100);
+        else if (control_contains(chat_scroll_button(end,false),mx,my)) scroll += 100;
         else if (control_contains(chat_scroll_button(end,true),mx,my)) scroll -= 100;
     }
 #else
@@ -7830,9 +8416,48 @@ static void type_input(char c, unsigned scan) {
     if (length(editor()) >= DRAFT - 1)
         set_status("full");
     else if (c >= 32 && c < 127) {
+#ifdef AGENTICOS_LINUX
+        editor_insert(editor(),(char[]){c,0});
+#else
         append_unicode(editor(), DRAFT, c);
+#endif
     }
 }
+#ifdef AGENTICOS_LINUX
+// 系統和編輯器快捷鍵已優先處理。保留終端的 Control 序列及數字鍵盤。
+static bool chinese_modified_input(unsigned scan) {
+    if ((ime!=IME_ZHUYIN && ime!=IME_SMART_ZHUYIN && ime!=IME_CANGJIE) ||
+        (!shifts && !shortcut_modifiers) || (shortcut_modifiers & ~3u) ||
+        (shortcut_modifiers && (agent_focused() || shifts)) || keypad_character(scan)) return false;
+    char c=text_key(scan,shifts!=0);
+    if (c<'!' || c>'~') return false;
+    unsigned code;
+    if (c>='a' && c<='z') {
+        if (window_focus()!=WIN_NONE || strchr("acvxzy",c)) return false;
+        code=c-'a'+'A';
+    } else if (c>='A' && c<='Z') code=c;
+    else if (c>='0' && c<='9') return false;
+    else switch (c) {
+        case '.': code=0x3002; break;
+        case '/': code=0x3001; break;
+        case '[': code=0x300c; break;
+        case ']': code=0x300d; break;
+        case '<': code=0x300a; break;
+        case '>': code=0x300b; break;
+        default: code=c+0xfee0;
+    }
+    if (*composing) commit_choice(0);
+    if (*composing) return true;
+    char text[5]="";
+    append_unicode(text,sizeof text,code);
+    if (agent_focused()) terminal_agent_text(text,false);
+    else if (window_focus()==WIN_TEXT_EDITOR) text_editor_insert(text);
+    else if (window_focus()==WIN_FOLLOWUPS) {
+        if (desktop_followup_editor()) followup_insert(text);
+    } else editor_insert(editor(),text);
+    return true;
+}
+#endif
 void on_key(unsigned scan, bool down) {
     bool raw_keypad = false;
 #ifdef AGENTICOS_LINUX
@@ -7959,6 +8584,11 @@ void on_key(unsigned scan, bool down) {
         if (down && scan == KEY_ESCAPE) windows_desktop_toggle();
         return;
     }
+    if (down && input_active && chinese_modified_input(scan)) {
+        input_caret_reset();
+        dirty=true;
+        return;
+    }
     if (agent_focused()) {
         if (down && !guard && !shift) {
             char c=text_key(scan,shifts!=0);
@@ -8027,6 +8657,7 @@ void on_key(unsigned scan, bool down) {
                  (window_focus() == WIN_MEDIA && media_view_editor()) ||
                  (window_focus() == WIN_FILE_PICKER && file_picker_editor()) ||
                  (window_focus() == WIN_MONITOR && monitor_search_editor()) ||
+                 (window_focus() == WIN_GIT_STATUS && git_view_editor()) ||
                  (window_focus() == WIN_HARDWARE && hardware_search_editor()) ||
                  (window_focus() == WIN_WIFI && linux_network_name_editor()) ||
                  (window_focus() == WIN_TOOL_LOG && tool_log_editor()) ||
@@ -8157,6 +8788,34 @@ void on_key(unsigned scan, bool down) {
     if (!list_input && apps && !app_opened())
         return;
 edit_draft:
+#ifdef AGENTICOS_LINUX
+    if (!*composing && !shortcut_modifiers && window_focus()==WIN_NONE && editor()==draft &&
+        (scan==KEY_LEFT || scan==KEY_RIGHT || scan==KEY_HOME || scan==KEY_END ||
+         scan==KEY_DELETE || (scan==KEY_BACKSPACE && (draft_tail || draft_mark.selected)))) {
+        if ((scan==KEY_BACKSPACE || scan==KEY_DELETE) && draft_remove_selection()) {
+            dirty=true;
+            input_caret_reset();
+            return;
+        }
+        draft_mark.selected=false;
+        const char *visible=chat_image_row() ? chat_visible_prompt() : draft;
+        size_t pos=draft_offset(visible),end=strlen(visible),prev=pos,next=pos;
+        if (prev) do {--prev;} while (prev && ((unsigned char)visible[prev]&0xc0)==0x80);
+        if (next<end) do {++next;} while (next<end && ((unsigned char)visible[next]&0xc0)==0x80);
+        char *at=draft+strlen(draft)-draft_tail;
+        switch (scan) {
+        case KEY_LEFT: draft_tail=end-prev; break;
+        case KEY_RIGHT: draft_tail=end-next; break;
+        case KEY_HOME: draft_tail=end; break;
+        case KEY_END: draft_tail=0; break;
+        case KEY_BACKSPACE: memmove(at-(pos-prev),at,draft_tail+1); break;
+        case KEY_DELETE: draft_tail=end-next; memmove(at,at+(next-pos),draft_tail+1); break;
+        }
+        draft_focused=dirty=true;
+        input_caret_reset();
+        return;
+    }
+#endif
     if (scan == KEY_ENTER) {
 #ifdef AGENTICOS_LINUX
         if (followup_offer() && shifts && (shortcut_modifiers & 3u) && !(shortcut_modifiers & ~3u)) {
@@ -8197,9 +8856,28 @@ edit_draft:
 }
 void on_frame(char type, const char *text) {
 #ifdef AGENTICOS_LINUX
+    if (type=='C') {
+        transcript_selection[0]=0;
+        draft_mark.selected=draft_mark.dragging=transcript_drag=false;
+        if (!same(active,text)) draft_tail=0;
+        chat_epoch++; chat_page_top=false; }
+    if (type=='D' || type==0x1e || type==0x1d || type=='E') chat_serial++;
+    /* 分段圖片尚未收齊時沒有可顯示的變化。由附件處理函式判斷是否重繪。 */
+    if (type==CONVERSATION_EDIT_FRAME && !strncmp(text,"image-page\t",11)) {
+        chat_image_frame(text+11);
+        return;
+    }
+    if (type==CONVERSATION_EDIT_FRAME && !strncmp(text,"output-page\t",12)) {
+        chat_files_frame(text+12);
+        return;
+    }
     if (type == (char)HOST_SHARE_FRAME) {
         if (linux_host_fullscreen_supported() && !screen_guard_active() && !screen_guard_authorizing())
             clipboard_share_snapshot(text);
+        return;
+    }
+    if (type == (char)HOST_BATTERY_FRAME) {
+        if (linux_host_fullscreen_supported()) linux_battery_host(text);
         return;
     }
     if (type == (char)HOST_DISPLAY_VISIBILITY_FRAME) {
@@ -8216,7 +8894,12 @@ void on_frame(char type, const char *text) {
         return;
     }
 #endif
-    if(type!=',')dirty=true;
+    /* WebView 會在串流畫格就緒後提交損傷，避免先重繪一次舊畫面。 */
+    if (type!=','
+#ifdef AGENTICOS_LINUX
+        && !(transcript.shown && transcript.epoch==chat_epoch && stream && (type=='D' || type==0x1e))
+#endif
+    ) dirty=true;
     switch (type) {
 #ifdef AGENTICOS_LINUX
     case INPUT_METHOD_FRAME: restore_input_method(text); break;
@@ -8369,12 +9052,14 @@ void on_frame(char type, const char *text) {
         context_compaction_available = false;
         reply_queue_supported = false;
         reply_outcome_status = 0;
+        chat_images_clear();
         chat_branch.revision = chat_branch.pending = 0;
         chat_branch.origin = false;
         if (window_get(WIN_THREAD_OPTIONS)->open) window_close(WIN_THREAD_OPTIONS);
         send_frame(REPLY_QUESTION_FRAME,"enable");
         begin_live_reply("");
         send_frame(TOOL_ACTIVITY_FRAME,"enable");
+        send_frame(TOOL_ACTIVITY_FRAME,"enable-v2");
         send_frame(ANSWER_CONTROL,"enable-live");
         if (window_get(WIN_FOLLOWUPS)->open) window_close(WIN_FOLLOWUPS);
         followups.enabled = followups.ready = followups.manage = false;
@@ -8414,6 +9099,7 @@ void on_frame(char type, const char *text) {
     case 'S':
         set_status(text);
 #ifdef AGENTICOS_LINUX
+        if (status_id==T_out_of_memory && desktop_agent() && !apps && !console && chat_image_prompt(draft)) status_id=T_chat_image_memory;
         if (same(text,"memory_saved") || same(text,"memory_removed")) memory_view_changed();
 #endif
         break;
@@ -8451,6 +9137,9 @@ void on_frame(char type, const char *text) {
                 if (flag[1] == '1') {
 #ifdef AGENTICOS_LINUX
                     if (!preserve_reply_draft) chat_remember_generation();
+#endif
+#ifdef AGENTICOS_LINUX
+                    draft_tail=0;
 #endif
                     draft[0] = composing[0] = 0;
 #ifdef AGENTICOS_LINUX
@@ -8512,6 +9201,9 @@ void on_frame(char type, const char *text) {
         clear_reply_preview();
         incomplete_reply.truncated = payload[1] == '1';
         rich_append(&incomplete_reply.text,payload+3);
+#ifdef AGENTICOS_LINUX
+        transcript.assets_dirty=true;
+#endif
         break;
     }
     case 'T':
@@ -8538,7 +9230,7 @@ void on_frame(char type, const char *text) {
     case 'C':
 #ifdef AGENTICOS_LINUX
         if (!same(active,text)) {
-            pending_keep=0;
+            chat_load_options();
             next_image_prefix[0]=parked_image_prefix[0]=0;
             linux_close_chat_choices();
             if (window_get(WIN_FOLLOWUPS)->open) window_close(WIN_FOLLOWUPS);
@@ -8560,6 +9252,7 @@ void on_frame(char type, const char *text) {
 #ifdef AGENTICOS_LINUX
         reply_outcome_status = 0;
         chat_read = delivered_read = (struct ChatReadState){0};
+        if (chat_branch.revision) chat_images_clear();
         chat_branch.revision = 0;
         chat_branch.origin = false;
         memset(&chat_paging,0,sizeof chat_paging);
@@ -8569,12 +9262,19 @@ void on_frame(char type, const char *text) {
 #endif
         for (int i=0; i<count; ++i) rich_clear(&history[i].reply);
         count = scroll = 0;
+#ifdef AGENTICOS_LINUX
+        chat_bar_input = (struct ScrollBarInput){0};
+        chat_scroll_max = 0;
+#endif
         stream = false;
         details = false;
         break;
     case 'u':
         clear_reply_preview();
         add('u', text);
+#ifdef AGENTICOS_LINUX
+        if (status_id==T_working) history[count-1].timestamp_ms=(unsigned long long)time(NULL)*1000;
+#endif
         break;
     case 'a':
         add('a', text);
@@ -8582,10 +9282,14 @@ void on_frame(char type, const char *text) {
     case 'D':
         clear_reply_preview();
 #ifdef AGENTICOS_LINUX
+        if (chat_branch.revision) chat_images_clear();
         chat_branch.revision = 0;
 #endif
         if (!stream || !count) {
             add('a', "");
+#ifdef AGENTICOS_LINUX
+            history[count-1].timestamp_ms=(unsigned long long)time(NULL)*1000;
+#endif
             stream = true;
         }
         /* fall through */
@@ -8596,6 +9300,9 @@ void on_frame(char type, const char *text) {
         break;
     case 0x1d:
         if (stream && count && history[count-1].role == 'a') {
+#ifdef AGENTICOS_LINUX
+            transcript.reset_tail=true;
+#endif
             rich_clear(&history[count - 1].reply);
             history[count - 1].measured_width = 0;
         }
@@ -8607,6 +9314,10 @@ void on_frame(char type, const char *text) {
         copy(tool_activity, sizeof tool_activity, text);
         break;
     case 'E':
+#ifdef AGENTICOS_LINUX
+        if (stream && count && history[count-1].role=='a')
+            history[count-1].timestamp_ms=(unsigned long long)time(NULL)*1000;
+#endif
         stream = false;
         break;
     case 'K':
@@ -8616,6 +9327,7 @@ void on_frame(char type, const char *text) {
 #endif
         if (!preserve_reply_draft) draft[0] = composing[0] = 0;
 #ifdef AGENTICOS_LINUX
+        if (!preserve_reply_draft) draft_tail=0;
         if (!preserve_reply_draft) parked_image_prefix[0]=chat_file[0]=0;
         if (!*text && *next_image_prefix && !*draft && !*composing && !*chat_file)
             copy(draft,sizeof draft,next_image_prefix);
@@ -8636,7 +9348,11 @@ void on_frame(char type, const char *text) {
             break;
         }
 #endif
+#ifdef AGENTICOS_LINUX
+        editor_insert(editor(),text);
+#else
         append(editor(), DRAFT, text);
+#endif
         break;
     default:
         app_frame(type, text);
@@ -8701,6 +9417,7 @@ static void present_screen(void) {
     }
     if (chat_branch.pending && now-chat_branch.sent >= THREAD_EDIT_TIMEOUT) {
         chat_branch.pending = 0;
+        if (chat_branch.revision) chat_images_clear();
         chat_branch.revision = 0;
         set_status("chat_branch_unconfirmed");
     }
@@ -8708,7 +9425,11 @@ static void present_screen(void) {
         chat_paging.pending = 0;
         set_status("chat_history_failed");
     }
+    if (*chat_thumb.path && (!linux_screen_awake() || screen_guard_active() ||
+        !desktop_agent() || !same(active,chat_thumb.thread))) chat_thumb_reset();
+    chat_thumb_poll(now);
     if(!linux_screen_awake()){
+        transcript_poll(now,false);
         wallpaper_set_active(false,width,height);
         release_browser_layer(); color_meter_cancel(false); return;
     }
@@ -8718,6 +9439,7 @@ static void present_screen(void) {
         screen_idle_poll(now,recording || screen_guard_authorizing() || screenshot_pending() ||
                          (!screen_guard_active() && media_view_keep_screen_awake()));
         if (!linux_screen_awake()) {
+            transcript_poll(now,false);
             wallpaper_set_active(false,width,height);
             release_browser_layer(); color_meter_cancel(false); return;
         }
@@ -8737,6 +9459,7 @@ static void present_screen(void) {
         desktop_frame_at = orb_at = 0;
     }
     if (!observed) {
+        transcript_poll(now,false);
         startup_apps_poll();
         return;
     }
@@ -8756,6 +9479,7 @@ static void present_screen(void) {
     }
     if(!screen_saver_wait(now,1) && !screen_saver_refresh(now))dirty=true;
     windows_locker_tick(now);
+    transcript_poll(now,true);
     color_meter_prepare(pointer_x,pointer_y,width,height+LINUX_STATUS_HEIGHT);
     terminal_flush_repaint();
     bool caret_changed = input_caret_tick(now);
@@ -8788,7 +9512,7 @@ static void present_screen(void) {
     bool redraw_bar = bar_areas.count != 0;
     uint32_t *activity_surface = desktop_bar_height ? desktop_pixels : display->pixels;
     bool activity_changed = !dirty && activity_animate(activity_surface, display->stride, now);
-    bool image_changed = layer_refresh_pending || wallpaper_frame_pending || retained_damage.count;
+    bool image_changed = layer_refresh_pending || dma_frame_pending || retained_damage.count;
     bool capture=screenshot_pending() && !screen_guard_active() && !power_waiting();
     bool draw_pointer=!screen_saver_active() && pointer_visible && !capture && !color_meter_selecting() &&
         (window_fullscreen_id() != WIN_MEDIA || windows_switcher_active() || screenshot_selecting() ||
@@ -8815,12 +9539,16 @@ static void present_screen(void) {
     unsigned first_edge = redraw_bar ? status_edge_split(bar_parts,&bar_areas) : 0;
     if (baseline && (drawing || redraw_bar)) old=save_edges(last_pointer,first_edge,redraw_bar);
 #endif
-    if (dirty)
+    if (dirty) {
+#ifdef DESKTOP_DAMAGE_ROWS
+        damage_screen();
+#endif
         draw();
+    }
 #ifdef AGENTICOS_LINUX
     if (redraw_bar) {
         refresh_status_bar(bar_parts,&bar_areas,first_edge);
-        for (unsigned i=0; i<bar_areas.count; ++i) graphics_add_region(&retained_damage,bar_areas.areas[i]);
+        for (unsigned i=0; i<bar_areas.count; ++i) retain_canvas_damage(bar_areas.areas[i]);
     }
     if (changed || moved) {
         desktop_frame_at = linux_ui_next_frame(now);
@@ -8850,7 +9578,10 @@ static void present_screen(void) {
                 area.y += desktop_bar_height;
                 graphics_add_region(&source, area);
             }
+            layer_update.canvas_unchanged = layer_update.projected && !retained_canvas_written &&
+                !cursor_damage && !caret_changed && !activity_changed && !redraw_bar && !draw_pointer && !orb_changed;
             linux_surface_changed(&source,orb_changed);
+            layer_update.canvas_unchanged = false;
         } else if (!(activity_only && linux_surface_activity_frame())) {
             linux_surface_frame(orb_changed);
         }
@@ -8861,8 +9592,9 @@ static void present_screen(void) {
         previous_y=pointer_y;
         moved = cursor_output == CURSOR_PREPARED || (capture && pointer_visible);
         layer_refresh_pending = false;
-        wallpaper_frame_pending = false;
+        dma_frame_pending = false;
         retained_damage.count = 0;
+        retained_canvas_written = false;
         if (capture) screenshot_presented(width,height+LINUX_STATUS_HEIGHT);
         color_meter_presented();
         if (drawing) acknowledge_drawn_reply();
@@ -8932,6 +9664,10 @@ void desktop(Display *screen) {
         (uint8_t *)screen->pixels, (size_t)screen->stride*4, screen->width, screen->height, 4, 0,
         {screen->rgb ? 0u : 16u, 8}, {8, 8}, {screen->rgb ? 16u : 0u, 8}, {0, 0}, 0
     };
+#ifdef DESKTOP_DAMAGE_ROWS
+    display = screen;
+    firmware.present = damage_screen;
+#endif
     boot_splash_start(&firmware,hal.millis());
 #endif
     fs_mount(platform_disk());

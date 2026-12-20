@@ -672,11 +672,13 @@ void plan_submit(void) {
 }
 
 static void budget_frame(const char *text) {
-  if (!strncmp(text,"usage-v1\t",9)) {
-    const char *id = text+9, *end = strchr(id,'\t');
+  bool output=!strncmp(text,"output-v1\t",10);
+  if (output || !strncmp(text,"usage-v1\t",9)) {
+    const char *id = text+(output ? 10 : 9), *end = strchr(id,'\t');
     if (!*current.id || !end || (size_t)(end-id) != strlen(current.id) ||
         strncmp(id,current.id,(size_t)(end-id))) return;
-    if (!strcmp(end+1,"-")) plan_usage = (struct PromptUsage){0};
+    if (output) linux_prompt_output_read(end+1,&plan_usage);
+    else if (!strcmp(end+1,"-")) plan_usage = (struct PromptUsage){0};
     else linux_prompt_usage_read(end+1,&plan_usage);
     return;
   }
@@ -1885,14 +1887,14 @@ void plan_view_draw(int w, int h) {
   if (view == MODEL_USAGE) {
     label(52,16,tr(T_plan_model_usage),INK,1,w-18);
     row_label(18,48,w-36,32,current.goal,INK,1,false);
-    control_card(10,86,w-20,plan_usage.valid ? 117 : 45);
+    control_card(10,86,w-20,plan_usage.valid ? 128 : 45);
     linux_prompt_usage_rows(&plan_usage,98,w-24,T_plan_no_usage);
     if (plan_usage.valid) {
       char coverage[36];
       snprintf(coverage,sizeof coverage,"%u / %u",plan_usage.cache_reported,plan_usage.rounds);
       int x=w-24-text_width(coverage);
-      label(22,167,tr(T_plan_cache_rounds),DIM,1,x-8);
-      label(x,167,coverage,INK,1,w-24);
+      label(22,178,tr(T_plan_cache_rounds),DIM,1,x-8);
+      label(x,178,coverage,INK,1,w-24);
     }
     return;
   }

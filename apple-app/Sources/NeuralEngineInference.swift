@@ -170,7 +170,7 @@ final class NeuralEngineInference {
         evaluated = restored?.evaluated ?? []
     }
 
-    private func prefill(_ tokens: [Int32], conversation: String) throws -> Int32 {
+    private func prefill(_ tokens: [Int32], conversation: String) throws -> (Int32, Int) {
         selectContext(for: conversation)
         // 同一個對話仍須核對 token。歷史編輯或長度截斷時，從第一個不同的 token 重算。
         let prefix = zip(tokens.dropLast(), evaluated).prefix { $0 == $1 }.count
@@ -204,7 +204,7 @@ final class NeuralEngineInference {
             next = end
         }
         guard let result else { throw LocalModelError.inference }
-        return result
+        return (result, prefix)
     }
 
     private func decode(_ token: Int32, skipping forbidden: Set<Int32>) throws -> Int32 {
@@ -283,10 +283,11 @@ final class NeuralEngineInference {
     }
 
     func generate(_ tokens: [Int32], vocabulary: OpaquePointer, conversation: String, limit: Int,
-                  preview: (@Sendable (String) -> Void)?) throws -> String {
+                  preview: (@Sendable (String) -> Void)?) throws -> TranscriptEntry {
         var complete = false
         defer { if !complete { clearCurrentContext() } }
-        var token = try prefill(tokens, conversation: conversation)
+        let (first, prefix) = try prefill(tokens, conversation: conversation)
+        var token = first
         var bytes = [UInt8]()
         var piece = [CChar](repeating: 0, count: 256)
         var generated = [Int32]()
@@ -310,7 +311,8 @@ final class NeuralEngineInference {
         let reply = String(decoding: bytes, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reply.isEmpty else { throw ProviderError.emptyResponse }
         complete = true
-        return reply
+        let usage = ModelRound(input: tokens.count, prefix: prefix, output: generated.count)
+        return TranscriptEntry(kind: .assistant, text: reply, usage: [usage])
     }
 
     private static func repeatedSuccessors(in tokens: [Int32]) -> Set<Int32> {

@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>物品借還</title>
+<script defer src="/app.js"></script>
+<style>
+:root{
+ color-scheme:var(--aos-color-scheme,light);
+ --canvas:var(--aos-canvas,#f5f8fc);--surface:var(--aos-surface,#fff);
+ --ink:var(--aos-text,#182735);--muted:var(--aos-secondary,#526679);--line:var(--aos-border,#d2ddea);
+ --tint:var(--aos-selection,#dfeefe);--accent:var(--aos-accent,#1666b8);--on:var(--aos-on-accent,#fff);
+ --side:var(--aos-title-surface,#edf3fa);--danger:var(--aos-danger,#b52d34);
+ font:15px/1.45 system-ui,sans-serif;color:var(--ink);background:var(--canvas);
+ font-variant-numeric:tabular-nums
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body,h1,h2,h3,p,ol{margin:0}
+h1{font-size:21px}h2{font-size:18px}h3{font-size:16px}
+button,input,select{font:inherit;color:inherit;min-width:0;min-height:36px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+button{cursor:pointer;font-weight:550}
+button:hover:enabled,button[aria-pressed=true]{background:var(--tint);color:var(--accent)}
+button.primary{background:var(--accent);color:var(--on);border-color:var(--accent)}
+button.danger,[role=alert],.late{color:var(--danger)}
+button:disabled{opacity:.52;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+input:user-invalid,input[aria-invalid=true]{border-color:var(--danger)}
+input,select{width:100%;font-size:16px}
+label,.muted,small,footer,#message{color:var(--muted);font-size:14px}
+label{display:block;margin-bottom:4px}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+main{height:100vh;height:100dvh;display:grid;grid-template-columns:181px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+header,nav button,search,.row,footer,.actions{display:flex;align-items:center;gap:9px}
+header{grid-column:1/-1;padding:12px 16px;background:var(--surface);border-bottom:1px solid var(--line);flex-wrap:wrap}
+header svg{width:28px;height:28px;color:var(--accent)}
+.fill,h1{flex:1;min-width:0}
+aside{background:var(--side);padding:14px 10px;border-right:1px solid var(--line);overflow:auto}
+nav{display:grid;gap:4px}
+nav button{border-color:transparent;background:transparent;text-align:start;padding:9px}
+nav b{margin-left:auto}
+.period{margin:18px 4px}
+section{padding:15px;display:flex;flex-direction:column;gap:12px;overflow:auto;min-width:0}
+search{align-items:end;flex-wrap:wrap}
+search .fill{flex:1 1 13rem}
+search div:not(.fill){max-width:100%}
+.row,footer,.actions{flex-wrap:wrap}
+#tableBox{container-type:inline-size;overflow:auto;flex:1;min-height:145px;background:var(--surface);border:1px solid var(--line);border-radius:11px}
+table{border-spacing:0;width:100%;text-align:left;font-size:15px}
+th,td{padding:11px 12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;vertical-align:middle}
+thead th{position:sticky;top:0;background:var(--side);font-weight:550;color:var(--muted);font-size:14px}
+tbody th{width:31%}
+tbody td:last-child{width:1%;white-space:nowrap}
+tbody tr:hover{background:var(--canvas)}
+.link{display:block;border:none;padding:1px 3px;min-height:30px;background:transparent;color:var(--accent);text-align:left;overflow-wrap:anywhere;max-width:100%;font-weight:650}
+td small,th small{display:block;font-weight:400}
+th small{margin:3px}
+td .late{font-weight:600}
+progress{display:block;margin-top:5px;width:75px;max-width:100%;height:7px;accent-color:var(--accent)}
+#empty{text-align:center;padding:40px 14px}
+#empty svg{width:44px;height:44px;color:var(--accent);margin-bottom:9px}
+#empty p{margin:6px 0 14px}
+footer button{min-width:40px;font-size:16px}
+#page{white-space:nowrap}
+dialog{width:min(510px,94vw);max-width:none;max-height:90vh;max-height:90dvh;color:var(--ink);background:var(--surface);padding:20px;border-radius:14px;border:1px solid var(--line);box-shadow:0 12px 34px #0002;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+dialog::backdrop{background:#0b1a304f}
+dialog h2{margin-bottom:12px}
+dialog p{margin:8px 0}
+dialog .actions{justify-content:flex-end;margin-top:16px}
+dialog .row{justify-content:space-between}
+dialog ol{list-style:none;padding:0;margin:12px 0}
+dialog li{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+dialog .note{padding:10px;background:var(--canvas);border-radius:9px}
+dialog .lead{margin-right:auto}
+.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.span{grid-column:1/-1}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@container (max-width:550px){
+ table,tbody{display:block}
+ thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:9px 12px;border-bottom:1px solid var(--line);gap:5px 12px}
+ tbody th,tbody td,tbody td:last-child{width:auto;padding:0;border:none}
+ tbody td:last-child{grid-area:1/2;justify-self:end}
+ tbody td:nth-child(2){grid-column:1/-1}
+ tbody td:nth-child(4){text-align:right}
+ td small{display:inline;margin-left:6px}
+ td::before{content:attr(data-caption);color:var(--muted);margin-right:6px;font-size:13px}
+}
+@container (max-width:405px){
+ tbody td:nth-child(3),tbody td:nth-child(4){grid-column:1/-1;text-align:left}
+ tbody td:last-child{max-width:132px;white-space:normal}
+}
+@media(max-width:750px){
+ main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr)}
+ header{padding:9px 12px}
+ aside{display:flex;align-items:center;gap:6px;border:0;border-bottom:1px solid var(--line);padding:6px 8px;flex-wrap:wrap}
+ nav{display:flex;flex-wrap:wrap;gap:3px}
+ nav button{white-space:nowrap;padding:7px;gap:5px;font-size:14px}
+ nav svg{display:none}
+ .period{position:relative;margin:0 0 0 auto;flex:none}
+ .period label{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ section{padding:12px}
+}
+@media(max-width:600px){
+ aside{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+ nav{grid-area:1/1/3/4;display:grid;grid-template-columns:subgrid;grid-template-rows:subgrid;gap:4px}
+ nav button{min-width:0;white-space:normal;overflow-wrap:anywhere;font-size:13px;padding:5px}
+ .period{grid-area:2/3/3/4;margin:0;min-width:0}
+ #days{padding:4px;font-size:14px}
+}
+@media(max-width:500px){
+ header time,header svg{display:none}
+ h1{font-size:18px}
+ header{gap:5px}header button{font-size:14px;padding:6px 8px}
+ .fields{grid-template-columns:minmax(0,1fr)}
+ dialog{padding:15px}
+ search .fill{flex-basis:100%}
+ search div:not(.fill){flex:1}
+ #message{flex-basis:100%}
+}
+@media(pointer:coarse){button,input,select,.link{min-height:44px;min-width:44px}}
+</style>
+</head>
+<body>
+<main aria-busy="true">
+<header>
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17m-5-5 5 5-5 5M21 17H4m5 5-5-5 5-5"/></svg>
+<h1 data-t="title"></h1><time class="muted" id="today"></time>
+<button id="refresh" data-t="refresh"></button><button id="add" class="primary" data-t="add" disabled></button>
+</header>
+<aside>
+<nav id="views" aria-labelledby="heading"></nav>
+<div class="period"><label for="days" data-t="period"></label><select id="days"></select></div>
+</aside>
+<section aria-labelledby="heading">
+<search>
+<div class="fill"><label for="search" data-t="search"></label><input type="search" id="search" maxlength="100" autocomplete="off"></div>
+<div><label for="direction" data-t="direction"></label><select id="direction"><option value="" data-t="both"></option><option value="lent" data-t="lent"></option><option value="borrowed" data-t="borrowed"></option></select></div>
+<button id="copy" data-t="copy" disabled></button>
+</search>
+<div class="row"><h2 class="fill" id="heading"></h2><span class="muted" id="total"></span></div>
+<div id="tableBox" role="region" aria-labelledby="heading" tabindex="0">
+<table id="table" hidden>
+<caption class="sr" data-t="title"></caption>
+<thead><tr><th scope="col" data-t="name"></th><th scope="col" data-t="person"></th><th scope="col" data-t="balance"></th><th scope="col" data-t="due"></th><th scope="col" data-t="action"></th></tr></thead>
+<tbody id="items"></tbody>
+</table>
+<div id="empty" hidden>
+<svg viewBox="0 0 48 48" aria-hidden="true"><rect x="7" y="6" width="34" height="36" rx="6"/><path d="M14 17h20m-5-5 5 5-5 5m5 9H14m5-5-5 5 5 5"/></svg>
+<h3 id="emptyTitle"></h3><p class="muted" id="emptyHint"></p><button id="start" data-t="add"></button>
+</div>
+</div>
+<footer><span id="message" role="status" class="fill"></span><button id="prev">‹</button><span id="page"></span><button id="next">›</button></footer>
+</section>
+</main>
+<dialog id="editor" aria-labelledby="editTitle">
+<h2 id="editTitle"></h2>
+<form method="dialog" id="editForm" aria-labelledby="editTitle" autocomplete="off">
+<div class="fields">
+<div><label for="side" data-t="direction"></label><select name="direction" id="side"><option value="lent" data-t="lent"></option><option value="borrowed" data-t="borrowed"></option></select></div>
+<div><label for="name" data-t="name"></label><input name="name" id="name" required maxlength="120" autofocus></div>
+<div class="span"><label for="person" data-t="person"></label><input name="person" id="person" required maxlength="100"></div>
+<div><label for="quantity" data-t="quantity"></label><input name="quantity" type="number" id="quantity" inputmode="numeric" required min="1" max="1000000" value="1"></div>
+<div><label for="unit" data-t="unit"></label><input name="unit" id="unit" maxlength="24" required></div>
+<div><label for="begin" data-t="begin"></label><input name="start" type="date" id="begin" required></div>
+<div><label for="due" data-t="optionalDue"></label><input name="due" type="date" id="due"></div>
+<div class="span"><label for="note" data-t="note"></label><input id="note" name="note" maxlength="320"></div>
+</div>
+<p role="alert"></p>
+<div class="actions"><button type="button" data-cancel data-t="cancel"></button><button id="save" class="primary" type="submit" data-t="save"></button></div>
+</form>
+</dialog>
+<dialog id="details" aria-labelledby="detailName">
+<h2 id="detailName"></h2><p id="about"></p><p id="detailNote" class="note"></p>
+<div class="row"><h3 data-t="history"></h3><span class="muted" id="range"></span></div>
+<ol id="log"></ol>
+<div class="row"><button id="undo" data-t="undo"></button><div><button id="back">‹</button> <button id="more">›</button></div></div>
+<p role="alert"></p>
+<div class="actions"><button id="remove" class="danger lead" data-t="delete"></button><button data-cancel data-t="close" autofocus></button><button id="edit" data-t="edit"></button><button id="giveBack" data-t="return" class="primary"></button></div>
+</dialog>
+<dialog id="returnBox" aria-labelledby="returnTitle">
+<h2 id="returnTitle" data-t="return"></h2><p class="note" id="outstanding"></p>
+<form method="dialog" id="returnForm" aria-labelledby="returnTitle">
+<div class="fields">
+<div><label for="amount" data-t="amount"></label><input type="number" name="amount" inputmode="numeric" id="amount" required min="1" autofocus></div>
+<div><label for="date" data-t="returnDate"></label><input type="date" name="date" id="date" required></div>
+</div><p role="alert"></p>
+<div class="actions"><button type="button" data-cancel data-t="cancel"></button><button id="record" class="primary" type="submit" data-t="record"></button></div>
+</form>
+</dialog>
+<dialog id="confirm" aria-labelledby="confirmTitle">
+<h2 id="confirmTitle"></h2><p id="confirmText"></p><p role="alert"></p>
+<div class="actions"><button data-cancel data-t="cancel" autofocus></button><button id="proceed" class="danger"></button></div>
+</dialog>
+</body></html>

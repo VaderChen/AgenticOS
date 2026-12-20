@@ -56,3 +56,17 @@ agenticos --raid-capacity '{"size":"4","unit":"TB","drives":9,"spares":1,"parity
 ```
 
 範例中 8 顆參與碟分成 2 組，每組 4 顆。RAID 50 可用 24 TB，RAID 60 可用 16 TB。這兩列會回傳 `parity_groups` 和 `drives_per_group`。若每組僅三顆，分組結果只列 RAID 50。備援容量是空間估計，實際容錯取決於故障磁碟在各組的分布。
+
+## 從目標容量推算增購數量
+
+在「目標可用容量」輸入需要的空間，單位與單碟容量相同。結果會列出各個目前可用配置的容量缺口與最少增購顆數，複製比較表時也會帶入。留空可回到原本的容量比較。
+
+計算假設新增磁碟的容量等於最小參與碟，原有磁碟、預留顆數和分組數都維持不變。RAID 10 以一對為單位增加，RAID 50 和 60 每次對所有組各加一顆。RAID 1 採全組鏡像，增加同容量磁碟無法提高可用容量。這是容量規劃，實際擴充方式仍須確認設備支援情形。
+
+CLI 與本機 MCP 工具 `raid_capacity` 接受相同的 `target` 正數字串，整數最多 12 位、小數最多 3 位。
+
+```sh
+agenticos --raid-capacity '{"unit":"TB","size":"4","drives":9,"spares":1,"parity_groups":2,"target":"25"}'
+```
+
+例如這 8 顆參與碟在 RAID 6 與 RAID 50 都可用 24 TB，距離目標各差 1 TB。RAID 6 至少要加 1 顆，RAID 50 須在兩組各加 1 顆。各列的 `meets_target` 表示目前是否達標，`shortfall` 為容量缺口，`additional_drives` 為最少增購顆數。已達標回傳 0，全組鏡像無法達標或含預留碟將超過 128 顆時回傳 `null`。省略 `target` 時維持原回覆格式。

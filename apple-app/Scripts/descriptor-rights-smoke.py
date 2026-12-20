@@ -26,6 +26,7 @@ def main():
                     guest.load(elf, ["/descriptor-rights-smoke"], ["LANG=C"], "/descriptor-rights-smoke")
                     status = guest.run()
                     assert guest.seqpacket_budget.inflight == 0
+                    assert not guest.shared_files
                     log.seek(0)
                     assert status == 0 and "AOS_ARM64_RIGHTS_PASS" in log.read().splitlines(), status
                     print("AOS_ARM64_RIGHTS_PASS")

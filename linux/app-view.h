@@ -25,6 +25,7 @@ const char *app_view_title(void);
 bool app_view_prepare_web(int w, int h);
 void app_view_draw(int w, int h);
 void app_view_tap(int x, int y, int w, int h);
+bool app_view_secondary_tap(int x, int y, int w, int h);
 void app_view_hover(int x,int y,bool active);
 bool app_view_motion(int x,int y,int w,int h,bool down);
 void app_view_scroll(int x,int y,int w,int h,int lines);

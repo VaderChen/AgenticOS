@@ -3,7 +3,8 @@ use super::{
     PREVIEW, Sort, SortKey, association, hex, label, show_name,
     tags::{self, Tag},
 };
-use agenticos::{file_category::Category, mount_scope::MountScope};
+pub(super) use agenticos::file_range::Bounds;
+use agenticos::{file_category::Category, file_range::size_bounds, mount_scope::MountScope};
 #[cfg(test)]
 use agenticos::mount_scope::mount_id;
 use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate};
@@ -99,82 +100,6 @@ enum Filter<'a> {
     Tag(Tag),
 }
 
-pub(super) struct Bounds<T> {
-    low: Option<T>,
-    high: Option<T>,
-}
-
-impl<T: Copy + Ord> Bounds<T> {
-    fn parse(token: &str, parse_value: impl Fn(&str) -> io::Result<T>) -> io::Result<Self> {
-        let (low, high) = if let Some((low, high)) = token.split_once("..") {
-            (
-                (!low.is_empty()).then(|| parse_value(low)).transpose()?,
-                (!high.is_empty()).then(|| parse_value(high)).transpose()?,
-            )
-        } else {
-            let exact = parse_value(token)?;
-            (Some(exact), Some(exact))
-        };
-        if (low.is_none() && high.is_none()) || low.zip(high).is_some_and(|(from, to)| from > to) {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        Ok(Self { low, high })
-    }
-
-    pub(super) fn contains(&self, value: T) -> bool {
-        self.low.is_none_or(|low| value >= low) && self.high.is_none_or(|high| value <= high)
-    }
-}
-
-// 將比較式轉成含端點的位元組範圍，精度與範圍語法相同。
-fn size_bounds(value: &str) -> io::Result<Bounds<u64>> {
-    for operator in [">=", "<=", ">", "<", "="] {
-        if let Some(raw) = value.strip_prefix(operator) {
-            let bytes = parse_size(raw)?;
-            let (low, high) = match operator {
-                ">=" => (Some(bytes), None),
-                "<=" => (None, Some(bytes)),
-                ">" => (Some(bytes.checked_add(1).ok_or(ErrorKind::InvalidInput)?), None),
-                "<" => (None, Some(bytes.checked_sub(1).ok_or(ErrorKind::InvalidInput)?)),
-                _ => (Some(bytes), Some(bytes)),
-            };
-            return Ok(Bounds { low, high });
-        }
-    }
-    Bounds::parse(value, parse_size)
-}
-
-fn parse_size(token: &str) -> io::Result<u64> {
-    let boundary = token.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(token.len());
-    let (number, unit) = token.split_at(boundary);
-    let multiplier: u128 = match unit {
-        "" | "b" => 1,
-        "kb" => 1_000,
-        "mb" => 1_000_000,
-        "gb" => 1_000_000_000,
-        "tb" => 1_000_000_000_000,
-        "kib" => 1 << 10,
-        "mib" => 1 << 20,
-        "gib" => 1 << 30,
-        "tib" => 1 << 40,
-        _ => return Err(ErrorKind::InvalidInput.into()),
-    };
-    let (whole, fraction) = match number.split_once('.') {
-        Some((whole, fraction)) if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) => {
-            (whole, fraction)
-        }
-        Some(_) => return Err(ErrorKind::InvalidInput.into()),
-        None => (number, ""),
-    };
-    let whole: u64 = whole.parse().map_err(|_| ErrorKind::InvalidInput)?;
-    // 從最右位乘起，任何小數位有餘數都表示結果並非整數位元組。
-    let fractional_bytes = fraction.bytes().rev().try_fold(0, |carry, digit| {
-        let scaled = u128::from(digit - b'0') * multiplier + carry;
-        (scaled % 10 == 0).then_some(scaled / 10).ok_or(ErrorKind::InvalidInput)
-    })?;
-    (u128::from(whole) * multiplier + fractional_bytes).try_into().map_err(|_| ErrorKind::InvalidInput.into())
-}
-
 fn parse_day(token: &str) -> io::Result<NaiveDate> {
     if token.len() != 10 || !token.bytes().enumerate().all(|(i, b)| {
         if matches!(i, 4 | 7) { b == b'-' } else { b.is_ascii_digit() }
@@ -185,7 +110,7 @@ fn parse_day(token: &str) -> io::Result<NaiveDate> {
 }
 
 // 同一個搜尋只取一次當地日期，以日曆日為單位，跨越夏令時間仍包含完整日期。
-fn calendar_days(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate>> {
+pub(super) fn calendar_days(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate>> {
     // 比較一段期間時，早於取起日之前，晚於取迄日之後。
     for op in [">=", "<=", ">", "<", "="] {
         if let Some(raw) = value.strip_prefix(op) {
@@ -356,6 +281,7 @@ impl FileTraits {
 
 pub(super) struct Criteria {
     traits: FileTraits,
+    tags: tags::Filter,
     kind: Option<char>,
     categories: Vec<Category>,
     extensions: Extensions,
@@ -369,10 +295,24 @@ pub(super) struct Criteria {
     size: Option<Bounds<u64>>,
     modified: Option<Bounds<NaiveDate>>,
     accessed: Option<Bounds<NaiveDate>>,
+    created: Option<Bounds<NaiveDate>>,
     sort: Option<Sort>,
 }
 
 impl Criteria {
+    pub(super) fn for_selection(query: &OsStr) -> io::Result<Self> {
+        if query.len() > 1024 || !query.to_str().is_some_and(|s| !s.chars().any(char::is_control)) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let c = Self::parse(query)?;
+        if c.depth.is_some() || c.same_mount || c.sort.is_some()
+            || !c.included_dirs.is_empty() || !c.excluded_dirs.is_empty()
+        {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        Ok(c)
+    }
+
     pub(super) fn for_content(query: &OsStr) -> io::Result<Self> {
         if query.len() > CONTENT_FILTER_LIMIT || !query.to_str().is_some_and(|query| !query.chars().any(char::is_control)) {
             return Err(ErrorKind::InvalidInput.into());
@@ -389,6 +329,7 @@ impl Criteria {
         let mut name = normalized.as_str();
         let mut kind = None;
         let mut traits = FileTraits::default();
+        let mut tags = tags::Filter::default();
         let mut categories = Vec::new();
         let mut extensions = Extensions::default();
         let mut included_dirs = Vec::new();
@@ -400,6 +341,7 @@ impl Criteria {
         let mut size = None;
         let mut modified = None;
         let mut accessed = None;
+        let mut created = None;
         let today = std::cell::LazyCell::new(|| Local::now().date_naive());
         let mut sort = None;
         loop {
@@ -422,6 +364,7 @@ impl Criteria {
                         _ => return Err(ErrorKind::InvalidInput.into()),
                     });
                 }
+                Some((key @ ("tag" | "-tag"), value)) => tags.add(value, key == "-tag")?,
                 Some(("suffix", value)) => {
                     let present = match value {
                         "none" => false,
@@ -477,25 +420,28 @@ impl Criteria {
                 Some(("modified", value)) if modified.is_none() => {
                     modified = Some(calendar_days(value, *today)?);
                 }
+                Some(("created", value)) if created.is_none() => {
+                    created = Some(calendar_days(value, *today)?);
+                }
                 Some(("accessed", value)) if accessed.is_none() => {
                     accessed = Some(calendar_days(value, *today)?);
                 }
                 Some(("sort", value)) if sort.is_none() => {
                     sort = Some(Sort::parse_search(OsStr::new(value)).ok_or(ErrorKind::InvalidInput)?);
                 }
-                Some(("kind" | "ext" | "-ext" | "scope" | "depth" | "size" | "allocated" | "modified" | "accessed" | "sort", _)) => {
+                Some(("kind" | "ext" | "-ext" | "scope" | "depth" | "size" | "allocated" | "modified" | "accessed" | "created" | "sort", _)) => {
                     return Err(ErrorKind::InvalidInput.into());
                 }
                 _ => break,
             }
             name = name[boundary..].trim_start();
         }
-        if (kind.is_none() && !traits.active() && categories.is_empty() && extensions.is_empty() && included_dirs.is_empty() && excluded_dirs.is_empty()
+        if (kind.is_none() && !tags.active() && !traits.active() && categories.is_empty() && extensions.is_empty() && included_dirs.is_empty() && excluded_dirs.is_empty()
             && include.is_empty() && exclude.is_empty() && depth.is_none() && !same_mount
-            && size.is_none() && modified.is_none() && accessed.is_none() && sort.is_none())
+            && size.is_none() && modified.is_none() && accessed.is_none() && created.is_none() && sort.is_none())
             || (kind == Some('d') && !extensions.is_empty())
             || (extensions.suffix == Some(false) && !extensions.include.is_empty())
-            || (extensions.suffix.is_some() && kind == Some('l'))
+            || ((extensions.suffix.is_some() || tags.active()) && kind == Some('l'))
             || ((size.is_some() || traits.active() || !categories.is_empty()) && kind.is_some_and(|kind| kind != 'f'))
         {
             return Err(ErrorKind::InvalidInput.into());
@@ -503,6 +449,7 @@ impl Criteria {
         Ok(Self {
             kind,
             traits,
+            tags,
             categories,
             extensions,
             included_dirs,
@@ -515,12 +462,14 @@ impl Criteria {
             size,
             modified,
             accessed,
+            created,
             sort,
         })
     }
 
     fn matches(&self, name: &OsStr, kind: char) -> bool {
         self.kind.is_none_or(|expected| kind == expected)
+            && (!self.tags.active() || matches!(kind, 'f' | 'd'))
             && ((self.size.is_none() && !self.traits.active()) || kind == 'f')
             && (self.categories.is_empty()
                 || (kind == 'f' && self.categories.contains(&Category::for_name(name.as_bytes()))))
@@ -543,7 +492,52 @@ impl Criteria {
     }
 
     fn needs_stat(&self) -> bool {
-        self.traits.active() || self.size.is_some() || self.modified.is_some() || self.accessed.is_some()
+        self.tags.active() || self.traits.active() || self.size.is_some() || self.modified.is_some() || self.accessed.is_some() || self.created.is_some()
+    }
+
+    // 標籤與中繼資料必須取自同一個項目。沿用磁碟範圍檢查已開啟的描述符。
+    fn candidate_stat(
+        &self,
+        parent: BorrowedFd<'_>,
+        name: &CStr,
+        pinned: &mut Option<OwnedFd>,
+        cached: Option<Stat>,
+    ) -> rustix::io::Result<Stat> {
+        if (self.tags.active() || self.created.is_some()) && pinned.is_none() {
+            *pinned = Some(openat(parent, name, MountScope::ENTRY, Mode::empty())?);
+        } else if let Some(stat) = cached {
+            return Ok(stat);
+        }
+        match pinned {
+            Some(fd) => fstat(fd),
+            None => statat(parent, name, AtFlags::SYMLINK_NOFOLLOW),
+        }
+    }
+
+    fn matches_metadata(&self, stat: &Stat, pinned: Option<&OwnedFd>) -> io::Result<bool> {
+        if !self.matches_stat(stat) {
+            return Ok(false);
+        }
+        // 僅在其他條件吻合時查詢建立時間。缺值時搜尋列入略過數，勾選則保留原選取。
+        if let Some(bounds) = &self.created {
+            let (seconds, _) = super::creation_time(pinned.ok_or(ErrorKind::InvalidData)?)?
+                .ok_or(ErrorKind::Unsupported)?;
+            if !Self::matches_date(bounds, seconds) {
+                return Ok(false);
+            }
+        }
+        if !self.tags.active() {
+            return Ok(true);
+        }
+        if !matches!(FileType::from_raw_mode(stat.st_mode), FileType::RegularFile | FileType::Directory) {
+            return Ok(false);
+        }
+        self.tags.matches(pinned.ok_or(ErrorKind::InvalidData)?)
+    }
+
+    fn matches_date(bounds: &Bounds<NaiveDate>, seconds: i64) -> bool {
+        DateTime::from_timestamp(seconds, 0)
+            .is_some_and(|time| bounds.contains(time.with_timezone(&Local).date_naive()))
     }
 
     fn matches_stat(&self, stat: &Stat) -> bool {
@@ -551,11 +545,63 @@ impl Criteria {
             u64::try_from(stat.st_size).is_ok_and(|bytes| bounds.contains(bytes))
         }) && [(self.modified.as_ref(), stat.st_mtime), (self.accessed.as_ref(), stat.st_atime)]
             .into_iter()
-            .all(|(filter, seconds)| filter.is_none_or(|bounds| {
-                DateTime::from_timestamp(seconds, 0)
-                    .is_some_and(|time| bounds.contains(time.with_timezone(&Local).date_naive()))
-            }))
+            .all(|(filter, seconds)| filter.is_none_or(|bounds| Self::matches_date(bounds, seconds)))
     }
+}
+
+pub(super) fn select(path: &Path, query: &OsStr, view: super::Listing, out: &mut impl Write) -> io::Result<()> {
+    let Ok(criteria) = Criteria::for_selection(query) else {
+        return writeln!(out, "E\tsearch_criteria");
+    };
+    let mut dir = Dir::new(openat(CWD, path, OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::RDONLY, Mode::empty())?)?;
+    let mut entries = Vec::new();
+    let sort = view.order();
+    let needs_stat = criteria.needs_stat() || matches!(sort.key, SortKey::Modified | SortKey::Size);
+    let kind_of = |ty| match ty {
+        FileType::Directory => 'd',
+        FileType::RegularFile => 'f',
+        FileType::Symlink => 'l',
+        _ => 'o',
+    };
+    while let Some(item) = dir.next() {
+        let item = item?;
+        let raw = item.file_name();
+        let name = OsStr::from_bytes(raw.to_bytes());
+        if matches!(raw.to_bytes(), b"." | b"..") || !show_name(name, view.hide_dotfiles) {
+            continue;
+        }
+        let ty = item.file_type();
+        let mut kind = kind_of(ty);
+        if ty != FileType::Unknown && (kind == 'o' || !criteria.matches(name, kind)) {
+            continue;
+        }
+        // 名稱或類型排序時，目錄已提供項目類型即可省去逐項讀取中繼資料。
+        let mut size = 0;
+        let mut modified = None;
+        if needs_stat || ty == FileType::Unknown {
+            let mut pinned = None;
+            let stat = match criteria.candidate_stat(dir.fd()?, raw, &mut pinned, None) {
+                Ok(stat) => stat,
+                Err(rustix::io::Errno::NOENT) => continue,
+                Err(err) => return Err(err.into()),
+            };
+            let actual = FileType::from_raw_mode(stat.st_mode);
+            kind = kind_of(actual);
+            if kind == 'o' || (actual != ty && !criteria.matches(name, kind)) || !criteria.matches_metadata(&stat, pinned.as_ref())? {
+                continue;
+            }
+            if kind == 'f' {
+                size = stat.st_size.max(0) as u64;
+            }
+            modified = Some((stat.st_mtime, stat.st_mtime_nsec as i64));
+        }
+        entries.push(super::Entry { name: name.to_owned(), kind, size, modified });
+        if entries.len() > super::SELECTION_LIMIT {
+            return writeln!(out, "E\tselection_limit");
+        }
+    }
+    entries.sort_unstable_by(|a, b| sort.compare(a, b));
+    super::write_selection(entries.iter().map(|e| e.name.as_os_str()), None, out)
 }
 
 fn pin_on_mount(
@@ -581,7 +627,8 @@ fn pin_on_mount(
     }
 }
 
-fn matches(name: &OsStr, query: &str) -> bool {
+pub(super) fn matches(name: &OsStr, query: &str) -> bool {
+    if query.is_empty() { return true; }
     let name = name.to_string_lossy();
     if name.is_ascii() && query.is_ascii() {
         name.as_bytes()
@@ -663,8 +710,12 @@ fn first_line(
     criteria: Option<&Criteria>,
 ) -> io::Result<Option<(usize, Stat)>> {
     let stat = fstat(&fd)?;
-    if criteria.is_some_and(|criteria| !criteria.matches_stat(&stat)) ||
-        !read_candidate(bytes, fd, &stat)? {
+    if let Some(criteria) = criteria
+        && !criteria.matches_metadata(&stat, Some(&fd))?
+    {
+        return Ok(None);
+    }
+    if !read_candidate(bytes, fd, &stat)? {
         return Ok(None);
     }
     if let TextQuery::Folded(query) = query
@@ -1120,11 +1171,18 @@ fn scan(
                     if !pin_on_mount(mount, parent, name, &mut scoped_entry, &mut summary) {
                         continue;
                     }
-                    let stat = metadata.map_or_else(|| entry_stat(scoped_entry.as_ref()), Ok);
+                    let stat = criteria.candidate_stat(parent, name, &mut scoped_entry, metadata);
                     match stat {
                         Ok(stat) if FileType::from_raw_mode(stat.st_mode) == file_type => {
                             metadata = Some(stat);
-                            criteria.matches_stat(&stat).then_some(None)
+                            match criteria.matches_metadata(&stat, scoped_entry.as_ref()) {
+                                Ok(true) => Some(None),
+                                Ok(false) => None,
+                                Err(_) => {
+                                    summary.skipped += 1;
+                                    None
+                                }
+                            }
                         }
                         Ok(_) | Err(_) => {
                             summary.skipped += 1;
@@ -1697,8 +1755,9 @@ mod tests {
             assert_eq!(names, expected, "{query}");
             assert_eq!(report["skipped"], 0);
         }
-        assert_eq!(parse_size("0.0000000000009094947017729282379150390625tib")?, 1);
+        assert_eq!(size_bounds("0.0000000000009094947017729282379150390625tib")?.low, Some(1));
         for invalid in [
+            "created:today created:today", "created:", "created:>today..", "created:2026-02-29",
             "accessed:today accessed:today", "accessed:", "modified:>today..", "accessed:==today",
             "size:<0", "size:>18446744073709551615", "size:>=", "size:=>2", "size:>=1..3", "size:==1",
             "size:", "size:..", "size:0.5B", "size:15XB", "size:18446744073709551616B",

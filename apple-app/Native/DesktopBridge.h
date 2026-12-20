@@ -24,6 +24,11 @@ bool aos_desktop_key(unsigned key);
 bool aos_desktop_text(const char *text);
 bool aos_desktop_scroll(int lines);
 bool aos_desktop_message(char type, const char *text);
+// 單一原型桌面由主執行緒接收通知。回呼在桌面執行緒執行，不得直接操作 UI。
+void aos_desktop_observe(void (*wake)(void));
+bool aos_desktop_has_messages(void);
+uint64_t aos_desktop_revision(void);
+void aos_desktop_acknowledge(uint64_t displayed);
 int aos_desktop_receive(char *payload, size_t capacity);
 // destination 必須保有 after 版內容，新緩衝區傳 0。更新列範圍為 [top, bottom)。
 uint64_t aos_desktop_sync_pixels(uint32_t *destination, uint64_t after, size_t *top, size_t *bottom);
@@ -43,22 +48,31 @@ void *aos_wallpaper_mailbox_create(void);
 void aos_wallpaper_mailbox_destroy(void *mailbox);
 uint32_t aos_wallpaper_begin(void *mailbox);
 uint32_t aos_wallpaper_offer(void *mailbox, uint32_t stream, void *buffer);
+bool aos_wallpaper_accepted(void *mailbox, uint32_t stream, uint32_t ticket);
 void aos_wallpaper_end(void *mailbox, uint32_t stream);
-AOSMetalFrames *aos_metal_frames_create(void *first, void *second, void *third,
+enum { AOS_METAL_FRAME_SLOTS = 2 };
+AOSMetalFrames *aos_metal_frames_create(void *first, void *second,
                                      unsigned width, unsigned height, size_t pitch);
-void aos_metal_frames_bind_buffers(AOSMetalFrames *frames, void *first, void *second, void *third);
+void aos_metal_frames_bind_buffers(AOSMetalFrames *frames, void *first, void *second);
 void aos_metal_frames_set_update(AOSMetalFrames *frames, AOSMetalFrameUpdate update, void *context);
 void aos_metal_frames_destroy(AOSMetalFrames *frames);
 typedef struct {
     uint64_t published, presented, published_1s, presented_1s;
+    uint64_t metal_snapshots, cpu_snapshots, fifo_presented, fifo_waits;
+    unsigned fifo_depth, fifo_peak;
     double p95_ms, longest_ms;
+    uint64_t gpu_failures;
+    unsigned gpu_samples_1s, gpu_p95_us, gpu_max_us;
 } AOSFrameStats;
 AOSFrameStats aos_metal_frame_stats(AOSMetalFrames *frames);
 bool aos_metal_frame_available(AOSMetalFrames *frames, uint64_t after);
 bool aos_metal_copy_pixels(AOSMetalFrames *frames, void *destination, size_t capacity);
 int aos_metal_frame_acquire(AOSMetalFrames *frames, uint64_t after, uint64_t *sequence);
+// 送出前以同一把鎖確認最新畫格與呈現方式。回傳目前持有的槽，負值表示未持有。
+int aos_metal_frame_prepare(AOSMetalFrames *frames, int held, uint64_t *sequence, bool *fifo);
 void aos_metal_frame_release(AOSMetalFrames *frames, int slot);
-bool aos_metal_frame_is_fifo(AOSMetalFrames *frames, int slot, uint64_t sequence);
+// 指令完成後取代一般釋放。失敗及沒有硬體時間的指令不列入耗時分位數。
+void aos_metal_frame_completed(AOSMetalFrames *frames, int slot, bool success, double start, double end);
 void aos_metal_frame_submit_fifo(AOSMetalFrames *frames, int slot, uint64_t attempt);
 void aos_metal_frame_presented(AOSMetalFrames *frames, int slot, uint64_t sequence,
                               uint64_t attempt, bool fifo, double time);

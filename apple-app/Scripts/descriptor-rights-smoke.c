@@ -34,6 +34,27 @@ static int transfer(int channel, int *fds, int count, int flags, int sending) {
     return count;
 }
 
+/* 同一檔案的不同偏移共用頁面，關閉描述符後仍可存取。 */
+static int check_offset(void) {
+    const char *path = "/dev/shm/offset";
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    int ro = open(path, O_RDONLY);
+    CHECK(fd >= 0 && ro >= 0 && !unlink(path) && !ftruncate(fd, 8192));
+    volatile uint8_t *all = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    CHECK(all != MAP_FAILED);
+    CHECK(mmap(NULL, 4096, PROT_WRITE, MAP_SHARED, ro, 4096) == MAP_FAILED && errno == EACCES);
+    volatile uint8_t *tail = mmap(NULL, 4096, PROT_READ, MAP_SHARED, ro, 4096);
+    CHECK(tail != MAP_FAILED && !close(ro));
+    all[4096] = 71;
+    all[8191] = 93;
+    CHECK(tail[0] == 71 && tail[4095] == 93);
+    CHECK(!munmap((void *)all, 8192));
+    CHECK(ftruncate(fd, 4096) < 0 && errno == EBUSY);
+    CHECK(!close(fd) && tail[0] == 71 && tail[4095] == 93);
+    CHECK(!munmap((void *)tail, 4096));
+    return 0;
+}
+
 static int check_pair(int type) {
     int pair[2], back[2];
     CHECK(!socketpair(AF_UNIX, type, 0, pair));
@@ -80,7 +101,8 @@ static int check_pair(int type) {
 
 int main(void) {
     CHECK(!mkdir("/dev/shm", 0700) || errno == EEXIST);
-    int code = check_pair(SOCK_SEQPACKET);
+    int code = check_offset();
+    if (!code) code = check_pair(SOCK_SEQPACKET);
     if (!code) code = check_pair(SOCK_STREAM);
     if (code) return code;
     int pid = fork();

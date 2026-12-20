@@ -13,12 +13,13 @@ resolver = "3"
 
 [dependencies]
 quick-xml = "0.42"
+roxmltree = "0.21"
 anyhow = "1"
 base64 = "0.22"
 bytes = "1"
 capstone = { version = "0.14", default-features = false, features = ["std", "full", "arch_x86", "arch_arm64", "arch_arm"] }
 object = { version = "0.37", default-features = false, features = ["read", "std"] }
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
 crc32fast = "1"
 flate2 = "1"
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-always"] }

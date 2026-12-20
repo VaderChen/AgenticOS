@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>欄位遮蔽</title>
+<script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);--surface:var(--aos-surface,#fff);--line:var(--aos-border,#cbd9e7);--canvas:var(--aos-canvas,#f2f6fa);--muted:var(--aos-secondary,#496179);--accent:var(--aos-accent,#125eaf);--soft:color-mix(in srgb,var(--accent) 9%,var(--surface));--radius:var(--aos-radius,8px);background:var(--canvas);color:var(--aos-text,#1a3146);font:15px/1.5 system-ui,sans-serif}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{max-width:1320px;margin:auto;padding:16px}
+h1,h2,p,dl,dd{margin:0}
+h1{font-size:1.35rem;flex:auto}
+h2{font-size:1.04rem;font-weight:650;flex:auto}
+header,.line,.buttons{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+header svg{color:var(--accent);width:30px;height:32px}
+button,textarea,select{font:inherit;font-size:.92rem;border:1px solid var(--aos-control-boundary,var(--line));border-radius:var(--radius);background:var(--surface);color:inherit;padding:5px 10px;min-height:35px;max-width:100%}
+button,select{cursor:pointer}
+button:hover:enabled,select:hover{border-color:var(--accent)}
+button:disabled{cursor:default;opacity:.5}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.primary{background:var(--accent);border-color:transparent;color:var(--aos-on-accent,#fff);font-weight:650;padding-inline:16px}
+header{margin-bottom:12px}
+small,p,dt,.line>label{font-size:.87rem;color:var(--muted)}
+.edit{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+section{background:var(--surface);border:1px solid var(--line);border-radius:calc(var(--radius) + 4px);padding:14px;display:flex;flex-direction:column;gap:10px}
+textarea{width:100%;min-height:10rem;flex:auto;resize:vertical;line-height:1.6;tab-size:4;background:var(--canvas);font-family:ui-monospace,monospace;padding:11px;white-space:pre;overflow:auto}
+#source[aria-invalid=true]{border-color:var(--aos-danger,#b63332)}
+#inputBox{display:flex;flex:auto;min-height:10rem}
+#concealed,.empty{display:grid;align-content:center;justify-items:center;gap:8px;background:var(--canvas);text-align:center;padding:14px;border-radius:var(--radius);width:100%;color:var(--muted)}
+.buttons{margin-top:auto}
+.buttons>:first-child,.line>:first-child{margin-inline-end:auto}
+#rules{overflow:auto;max-height:16rem;padding:3px;margin:-3px;flex:auto}
+.rule{display:flex;gap:8px;align-items:center;padding:5px 0}
+.rule+.rule{border-top:1px solid var(--line)}
+.rule label{overflow-wrap:anywhere;flex:auto}
+.rule span{font-variant-numeric:tabular-nums;color:var(--muted);font-size:.82rem;min-width:2ch}
+.rule select{min-width:7.4rem}
+.rule select[data-action=keep]{font-weight:600;background:var(--soft)}
+#message{min-height:1.6em;margin:8px 3px;overflow-wrap:anywhere}
+#message.error{color:var(--aos-danger,#ae2b32);font-weight:600}
+dl{display:flex;flex-wrap:wrap;background:var(--soft);border-radius:var(--radius);padding:9px 0;gap:8px 0}
+dl div{flex:1 0 7.5rem;padding-inline:14px}
+dd{font-size:1.28rem;font-weight:650;font-variant-numeric:tabular-nums}
+.scroll{overflow:auto;max-height:min(38vh,24rem);container-type:inline-size;border:1px solid var(--line);border-radius:var(--radius)}
+table{width:100%;border-spacing:0;font-size:.92rem;text-align:start;white-space:pre;tab-size:4}
+th,td{padding:8px 12px;text-align:start;border-bottom:1px solid var(--line)}
+tbody tr:last-child>*{border-bottom:0}
+thead{position:sticky;inset-block-start:0;z-index:1;background:var(--canvas)}
+tr>*:first-child{position:sticky;inset-inline-start:0;background:var(--canvas);color:var(--muted);width:3rem;text-align:end;font-variant-numeric:tabular-nums}
+@container (width < 440px){th,td{padding:8px}tr>*:first-child{width:2.3rem}}
+#raw{min-height:10rem}
+footer{padding:10px 3px 0;color:var(--muted);font-size:.86rem}
+.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+@media(max-width:780px){.edit{grid-template-columns:minmax(0,1fr)}body{padding:10px}section{padding:11px}h2{flex-basis:auto}}
+@media(max-width:440px){header h1{flex-basis:calc(100% - 42px)}.line h2{flex-basis:100%}.buttons button{flex:auto}select{padding:5px}}
+@media(pointer:coarse){button,select{min-height:44px}}
+</style>
+</head>
+<body>
+<header>
+<svg aria-hidden="true" viewBox="0 0 32 34" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M16 2 29 7v9c0 8-7 13-13 16C10 29 3 24 3 16V7Z" fill="var(--soft)"/><path d="M10 16h12v8H10zM12.5 16v-3.5a3.5 3.5 0 0 1 7 0V16"/></svg>
+<h1>欄位遮蔽</h1><button id="demo">載入範例</button><button id="clear">清除</button>
+</header>
+<main aria-busy="false">
+<div class="edit">
+<section>
+<div class="line"><h2><label for="source">原始表格</label></h2>
+<label for="format">來源格式</label>
+<select id="format"><option value="csv">CSV</option><option value="tsv">TSV</option><option value="records">JSON 物件陣列</option><option value="jsonl">JSONL</option><option value="json">二維字串陣列</option></select>
+</div>
+<p id="hint">貼上含欄名的表格。讀取欄名後可逐欄設定處理方式。</p>
+<div id="inputBox">
+<textarea id="source" required aria-invalid="false" aria-describedby="hint" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" rows="7" placeholder="客戶,電話,地區,金額&#10;小安,分機 101,北區,280"></textarea>
+<div id="concealed" hidden><strong>原文已收起</strong><p>展開後可重新編輯。</p></div>
+</div>
+<div class="buttons"><button id="hide" disabled>收起原文</button><button id="read">讀取欄名</button></div>
+</section>
+<section>
+<div class="line"><h2>處理方式</h2><button id="all" disabled>全部遮蔽</button><button id="policy" disabled>複製規則</button></div>
+<p>同一欄裡的相同內容會用同一個代號。空白格維持空白。</p>
+<div id="waiting" class="empty">讀取後預設遮蔽所有欄位</div>
+<div id="rules" hidden></div>
+<div class="buttons"><label for="to">輸出格式</label><select id="to"><option value="csv">CSV</option><option value="tsv">TSV</option></select>
+<button class="primary" id="run" disabled>產生結果</button></div>
+</section>
+</div>
+<p id="message" role="status"></p>
+<section id="result" hidden>
+<div class="line"><h2 id="title">輸出預覽</h2><button id="view">查看全文</button><button class="primary" id="copy">複製結果</button></div>
+<dl id="summary"></dl>
+<div class="scroll" tabindex="0" role="region" aria-labelledby="title" id="grid">
+<table><caption class="sr">處理後的表格</caption><thead><tr id="head"></tr></thead><tbody id="rows"></tbody></table>
+</div>
+<textarea id="raw" spellcheck="false" readonly aria-label="處理後的完整表格" hidden></textarea>
+</section>
+</main>
+<footer>只在本機處理。複製規則會包含欄名。分享前請檢查保留欄位及可相互關聯的代號。</footer>
+</body>
+</html>

@@ -136,6 +136,19 @@ static EGLBoolean destroy_context(EGLDisplay d, EGLContext ctx) {
 #undef main
 #undef writev
 
+static void drain_frame(int peer, uint8_t *received, size_t size) {
+  size_t pos = 0;
+  for (unsigned attempt = 0; pos < size && attempt < 4096; attempt++) {
+    ssize_t n = read(peer, received + pos, size - pos);
+    if (n > 0)
+      pos += (size_t)n;
+    else
+      assert(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+    g_main_context_iteration(NULL, FALSE);
+  }
+  assert(pos == size && !output_source && !output_storage && !output_borrows_raw);
+}
+
 static void check_transport(void) {
   int sockets[2], capacity = 4096;
   assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets));
@@ -173,20 +186,33 @@ static void check_transport(void) {
   assert(input(sockets[0], G_IO_IN, NULL));
   assert(script && !strcmp(script, source) && output_source);
 
-  size_t size = sizeof frame + frame.bytes, pos = 0;
+  size_t size = sizeof frame + frame.bytes;
   g_autofree uint8_t *received = g_malloc(size);
-  for (unsigned attempt = 0; pos < size && attempt < 4096; attempt++) {
-    ssize_t n = read(sockets[1], received + pos, size - pos);
-    if (n > 0)
-      pos += (size_t)n;
-    else
-      assert(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
-    g_main_context_iteration(NULL, FALSE);
-  }
-  assert(pos == size && !output_source && !output_storage);
+  drain_frame(sockets[1], received, size);
   assert(!memcmp(&frame, received, sizeof frame));
   for (size_t i = sizeof frame; i < size; i++)
     assert(received[i] == 0x51);
+
+  size_t saved = 0;
+  for (int drop = 0; drop < 2; ++drop) {
+    last_raw = g_memdup2(pixels, frame.bytes);
+    guint32 *base = last_raw;
+    assert(send_frame(frame, last_raw, NULL));
+    assert(output_source && !output_storage && output_borrows_raw);
+    assert(output.remaining >= frame.bytes / 2);
+    assert(output.body == (const guint8 *)base + (frame.bytes - output.remaining));
+    saved = output.remaining;
+    if (drop) {
+      clear_raw_frame();
+      assert(!last_raw && output_storage == base && !output_borrows_raw);
+      clear_raw_frame();
+    }
+    drain_frame(sockets[1], received, size);
+    assert(!memcmp(&frame, received, sizeof frame));
+    assert(!memcmp(received + sizeof frame, pixels, frame.bytes));
+    if (!drop) assert(last_raw == base && !memcmp(last_raw, pixels, frame.bytes));
+    clear_raw_frame();
+  }
 
   assert(dup2(stdout_fd, 1) >= 0);
   close(stdout_fd);
@@ -195,6 +221,7 @@ static void check_transport(void) {
   g_clear_pointer(&script, g_free);
   g_clear_pointer(&loop, g_main_loop_unref);
   allow_runs = FALSE;
+  printf("完整畫格短寫省下 %zu 位元組副本，保留及提早回收基底均通過。\n", saved);
   printf("畫格通道仍滿載時，完成輸入指令需 %" G_GINT64_FORMAT " 微秒；分段輸入及畫素交接通過。\n", elapsed);
 }
 
@@ -265,19 +292,42 @@ static void check_encoding_storage(void) {
     if (expected) assert(runs && !memcmp(runs, reference, words * sizeof *runs));
     else assert(!runs);
   }
-  assert(dense_frame_pixels == COUNT);
+  assert(web_run_capacity(COUNT, run_hint) == COUNT / 2);
+  /* 連續高色差後仍須準確辨識剛好能減半的影格。 */
+  guint repeated = 0;
+  assert(!pack_frame(pixels, COUNT, &repeated));
+  for (unsigned j = COUNT / 4; j < COUNT; ++j) pixels[j] = pixels[COUNT / 4 - 1];
+  g_autofree guint32 *exact = pack_frame(pixels, COUNT, &repeated);
+  assert(exact && repeated == COUNT / 2);
+  assert(web_pack_runs(reference, pixels, COUNT) == repeated);
+  assert(!memcmp(exact, reference, repeated * sizeof *exact));
   /* 色段剛好超過初始配置時，從原進度續編，封包仍可用舊協定讀取。 */
-  dense_frame_pixels = 0;
+  run_hint = (struct WebRunHint){0};
   for (unsigned j = 0; j < COUNT; ++j) pixels[j] = (j / 7) & 1u;
   guint words = 0, expected = web_pack_runs(reference, pixels, COUNT);
   assert(expected > WEB_RUN_SCRATCH_BYTES / sizeof(guint32));
   g_autofree guint32 *runs = pack_frame(pixels, COUNT, &words);
   assert(runs && words == expected && !memcmp(runs, reference, words * sizeof *runs));
-  assert(dense_frame_pixels == COUNT);
+  assert(web_run_capacity(COUNT, run_hint) == expected + expected / 4);
   memset(pixels, 0, COUNT * sizeof *pixels);
   g_free(g_steal_pointer(&runs));
   runs = pack_frame(pixels, COUNT, &words);
-  assert(runs && words == 2 && !dense_frame_pixels);
+  assert(runs && words == 2 && run_hint.words == 2);
+  /* 上半部純色讓首次推估偏小，第二次擴充仍須接續原本的色段。 */
+  enum { MIXED = 512 * 1024 };
+  g_autofree guint32 *mixed = g_new0(guint32, MIXED);
+  g_autofree guint32 *full = g_new(guint32, MIXED / 2);
+  for (unsigned j = MIXED / 2; j < MIXED; ++j) mixed[j] = j / 3;
+  expected = web_pack_runs(full, mixed, MIXED);
+  struct WebRunPack staged = {0};
+  guint initial = web_run_capacity(MIXED, run_hint);
+  assert(!web_pack_into(full, mixed, MIXED, initial, &staged));
+  assert(expected > web_run_growth(MIXED, initial, staged));
+  for (unsigned i = 0; i < 2; ++i) {
+    g_autofree guint32 *encoded = pack_frame(mixed, MIXED, &words);
+    assert(encoded && words == expected && !memcmp(encoded, full, words * sizeof *full));
+    assert(web_run_capacity(MIXED, run_hint) == expected + expected / 4);
+  }
   puts("壓縮暫存涵蓋初始容量、擴充續編及回退原始畫格。");
 }
 
@@ -393,6 +443,34 @@ static void check_sparse_transport(void) {
   assert(read(sockets[1],patch,sizeof patch) == sizeof patch);
   assert(web_apply_raw_spans(previous,COUNT,patch,sizeof patch / sizeof *patch,NULL) == WEB_SPANS_CHANGED);
   assert(!memcmp(previous,pixels,bytes));
+  /* 每列只改左右各一點。第 65 列會耗盡 128 段，但兩個矩形即可表示。
+   * 舊協定不應改寫基底，支援分組時則需重建出完全一致的像素。 */
+  enum { LINES = WEB_RAW_MAX_SPANS/2+1 };
+  for (unsigned y=0; y<LINES; ++y) {
+    pixels[(y*W+76)*4] ^= 1;
+    pixels[(y*W+W-82)*4] ^= 1;
+  }
+  for (unsigned mode=0; mode<3; ++mode) {
+    if (mode==1) features.x |= WEB_RAW_ROWS_SUPPORT;
+    if (mode==2) features.x |= WEB_ROW_GROUPS_SUPPORT;
+    assert(handle_input(features,NULL));
+    last_raw = g_memdup2(previous,bytes);
+    last_raw_width = W;
+    last_raw_height = H;
+    assert(try_raw_delta(frame,pixels) == (mode==2));
+    assert(!memcmp(last_raw,mode==2 ? (const void *)pixels : (const void *)previous,bytes));
+  }
+  assert(read(sockets[1],&received,sizeof received) == sizeof received);
+  assert(received.type == (WEB_FRAME_DMA|WEB_RAW_ROWS_FLAG) && web_valid_frame(&received));
+  uint32_t grouped[2*(LINES+3)];
+  assert(received.bytes==sizeof grouped && read(sockets[1],grouped,sizeof grouped)==sizeof grouped);
+  struct WebPixelSpan extent, parts[WEB_RAW_MAX_SPANS];
+  uint16_t heights[WEB_RAW_MAX_SPANS];
+  unsigned changed;
+  assert(web_apply_rows(previous,W,H,grouped,sizeof grouped/4,1,&extent,parts,heights,&changed)
+         == WEB_SPANS_CHANGED);
+  assert(changed==2 && !memcmp(previous,pixels,bytes));
+  clear_raw_frame();
   assert(dup2(stdout_fd,1) >= 0);
   close(stdout_fd);
   close(sockets[0]);
@@ -687,6 +765,12 @@ static void check_native_dma(void) {
 }
 
 int main(void) {
+  assert(raw_idle_ms(960,600)==2000);
+  emulated_cpu=TRUE;
+  assert(raw_idle_ms(960,600)==12000 && raw_idle_ms(1024,1024)==12000);
+  assert(raw_idle_ms(1024,1025)==2000);
+  check_raw_delta_storage();
+  emulated_cpu=FALSE;
   check_transport();
   check_delta_transport();
   check_encoding_storage();

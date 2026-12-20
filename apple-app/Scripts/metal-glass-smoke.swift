@@ -59,7 +59,7 @@ func reference(width: Int, height: Int, columns: Int, rows: Int, source: [UInt32
 }
 
 func check(device: MTLDevice, queue: MTLCommandQueue, pipeline: MTLComputePipelineState,
-           width: Int, height: Int, refract: Bool, opacity: UInt32) throws {
+           width: Int, height: Int, refract: Bool, opacity: UInt32, video: Bool = false) throws {
     let cols = (width + 7) / 8 + 3, rows = (height + 7) / 8 + 3
     let count = rows * cols, pixels = width * height
     let tint: UInt32 = 0x445912, left: UInt32 = 91, top: UInt32 = 205
@@ -69,7 +69,15 @@ func check(device: MTLDevice, queue: MTLCommandQueue, pipeline: MTLComputePipeli
           let command = queue.makeCommandBuffer(),
           let encoder = command.makeComputeCommandEncoder() else { throw GlassTestError(message: "Metal 緩衝區或命令無法建立") }
     let words = memory.contents().bindMemory(to: UInt32.self, capacity: count + pixels + 8)
-    for (i, value) in source.enumerated() { words[i] = value }
+    // 影片與先前特效各提供一個有效索引，輸出則接在輸入格點之後。
+    var encoded = source
+    if video {
+        for i in 2..<count {
+            if i % 3 == 1 { encoded[i] = 0xfe000001 }
+            if i % 3 == 2 { encoded[i] = 0xfc000000 }
+        }
+    }
+    for (i, value) in encoded.enumerated() { words[i] = value }
     for i in count..<(count + pixels + 8) { words[i] = guardValue }
     // FrameSpec 為 24 個 UInt32，tile 與 raster 緊接後面。
     var args = [UInt32](repeating: 0, count: 39)
@@ -80,33 +88,46 @@ func check(device: MTLDevice, queue: MTLCommandQueue, pipeline: MTLComputePipeli
     args.replaceSubrange(16..<18, with: [left, top])
     args.replaceSubrange(19..<22, with: [refract ? 1 : 0, opacity, tint])
     args[36] = UInt32(count)
+    if video {
+        args.replaceSubrange(28..<32, with: [2, 1, 0, UInt32(count)])
+        encoder.setBuffer(memory, offset: 0, index: 2)
+        encoder.setBuffer(memory, offset: 0, index: 3)
+    }
     encoder.setComputePipelineState(pipeline)
     encoder.setBuffer(memory, offset: 0, index: 0)
     args.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length: $0.count, index: 1) }
-    encoder.dispatchThreadgroups(MTLSize(width: (width + 7) / 8, height: (height + 7) / 8, depth: 1),
-                                 threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+    let iterations = CommandLine.arguments.last == "--bench" && width >= 900 ? 100 : 1
+    for _ in 0..<iterations {
+        encoder.dispatchThreadgroups(MTLSize(width: (width + 7) / 8, height: (height + 7) / 8, depth: 1),
+                                     threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+    }
     encoder.endEncoding()
     command.commit()
     command.waitUntilCompleted()
     guard command.status == .completed else { throw command.error ?? GlassTestError(message: "GPU 命令失敗") }
-    let expected = reference(width: width, height: height, columns: cols, rows: rows, source: source,
+    if iterations > 1 {
+        let us = (command.gpuEndTime - command.gpuStartTime) * 1e6 / Double(iterations)
+        print("\(width)x\(height) 折射=\(refract) \(us) 微秒")
+    }
+    let resolved = video ? encoded.map { $0 == 0xfe000001 ? source[1] : $0 == 0xfc000000 ? source[0] : $0 } : source
+    let expected = reference(width: width, height: height, columns: cols, rows: rows, source: resolved,
                              opacity: opacity, tint: tint, left: left, top: top, refract: refract)
     for (i, value) in expected.enumerated() where words[count + i] != value {
         throw GlassTestError(message: "\(width)×\(height) 折射 \(refract) 的像素 \(i) 不符")
     }
-    guard (0..<count).allSatisfy({ words[$0] == source[$0] }),
+    guard (0..<count).allSatisfy({ words[$0] == encoded[$0] }),
           (count + pixels..<(count + pixels + 8)).allSatisfy({ words[$0] == guardValue })
     else { throw GlassTestError(message: "GPU 改寫了輸入或輸出邊界外的資料") }
 }
 
-guard CommandLine.arguments.count == 2, let device = MTLCreateSystemDefaultDevice(),
+guard CommandLine.arguments.count == 2 || (CommandLine.arguments.count == 3 && CommandLine.arguments.last == "--bench"), let device = MTLCreateSystemDefaultDevice(),
       let queue = device.makeCommandQueue() else { throw GlassTestError(message: "請提供包含磨砂 shader 的 metallib") }
 let library = try device.makeLibrary(URL: URL(fileURLWithPath: CommandLine.arguments[1]))
 guard let glass = library.makeFunction(name: "compose_agenticos_glass") else {
     throw GlassTestError(message: "找不到 Metal 磨砂合成 shader")
 }
 let pipeline = try device.makeComputePipelineState(function: glass)
-let extents = [(1, 1), (1, 18), (2, 3), (7, 7), (8, 8), (9, 11), (31, 16), (259, 71), (1287, 693)]
+let extents = [(1, 1), (1, 18), (2, 3), (7, 7), (8, 8), (9, 11), (16, 17), (18, 19), (31, 16), (49, 51), (259, 71), (1287, 693)]
 for (width, height) in extents {
     for refract in [false, true] {
         for opacity: UInt32 in [0, 137, 255] {
@@ -116,6 +137,18 @@ for (width, height) in extents {
     }
 }
 print("\(extents.count * 6) 組 Metal 與整數參考結果逐像素一致。")
+guard let videoGlass = library.makeFunction(name: "compose_agenticos_video_glass") else {
+    throw GlassTestError(message: "找不到 Metal 影片磨砂合成 shader")
+}
+let videoPipeline = try device.makeComputePipelineState(function: videoGlass)
+for (width, height) in extents where width < 900 {
+    for refract in [false, true] {
+        try check(device: device, queue: queue, pipeline: videoPipeline,
+                  width: width, height: height, refract: refract, opacity: 142, video: true)
+    }
+}
+print("影片及先前特效的格點引用與整數參考結果逐像素一致。")
+
 
 // 同一個著色器分別寫入傳統讀回區及 Metal 私有桌布，逐像素檢查位移與相位。
 guard let theme = library.makeFunction(name: "compose_agenticos") else {

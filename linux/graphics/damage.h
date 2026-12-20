@@ -11,11 +11,17 @@ struct DamageHistory {
   struct OrbSpec orb;
 };
 /* 只有前一個已呈現的版本一致時，可限縮到這段可能變更的圖層索引。 */
+enum { GFX_LAYER_PATCH_LIMIT = 128 };
+/* 圖層本身的像素索引，不受視窗遮擋或縮放影響。 */
+struct LayerPatch { unsigned first, width, stride, rows; };
 struct LayerUpdate {
   uint64_t base_revision;
   unsigned first, end;
   /* 呼叫端已把變動來源投影到 source 的邏輯桌面矩形。 */
   bool projected;
+  bool canvas_unchanged; /* 僅投影圖層更新，桌面索引與覆蓋內容均未變動。 */
+  unsigned patch_count;
+  const struct LayerPatch *patches; /* 由桌面保留到本次合成結束。 */
 };
 struct LayerRow {
   unsigned left, right, first_index;

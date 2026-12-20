@@ -369,6 +369,41 @@ impl Scanner {
     }
 }
 
+// 從候選欄位最少的紀錄開始，避免第一筆很寬時為其他稀疏紀錄反覆建立索引。
+pub(crate) fn suggest_record_keys(groups: &[Vec<Value>], prefix: &str) -> Vec<String> {
+    fn visit(value: &Value, path: &mut String, groups: &[Vec<Value>], prefix: &str, out: &mut Vec<String>) {
+        let Some(fields) = value.as_object() else { return };
+        for (key, child) in fields {
+            let start = path.len();
+            if start + segment_bytes(key) > super::FIELD_POINTER_BYTES || key.chars().any(char::is_control) {
+                continue;
+            }
+            append_segment(path, key);
+            if child.is_object() {
+                if path.starts_with(prefix) || prefix.starts_with(path.as_str()) {
+                    visit(child, path, groups, prefix, out);
+                }
+            } else if path.starts_with(prefix) && (child.is_string() || child.is_i64() || child.is_u64())
+                && groups.iter().all(|rows| index_rows(rows, std::slice::from_ref(path), "").is_ok())
+            {
+                out.push(path.clone());
+            }
+            path.truncate(start);
+        }
+    }
+    let mut out = Vec::new();
+    fn candidates(value: &Value) -> usize {
+        match value {
+            Value::Object(fields) => fields.values().map(candidates).sum(),
+            _ => usize::from(value.is_string() || value.is_i64() || value.is_u64()),
+        }
+    }
+    if let Some(first) = groups.iter().flatten().min_by_key(|row| candidates(row)) {
+        visit(first, &mut String::new(), groups, prefix, &mut out);
+    }
+    out
+}
+
 pub(crate) fn compare_records(
     before: &str,
     after: &str,

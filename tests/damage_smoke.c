@@ -448,6 +448,42 @@ static void check_ordered_layer_rows(void) {
     free(d.layer);
 }
 
+/* 一列含重複索引和跳號。以未顯示的兩端撐開差分範圍，驗證縮放、
+   分帶及旋轉後仍涵蓋所有實際改色的像素，且各塊互不重疊。 */
+static void check_scaled_layer_strips(void) {
+    enum { W=960, H=512, S=640, N=S*H+2 };
+    static uint32_t screen[W*H], layer[N], old[N];
+    for (unsigned y=0;y<H;y++) for (unsigned x=0;x<W;x++)
+        screen[y*W+x]=GFX_LAYER_TAG+1+y*S+((x/3)*2);
+    for (unsigned angle=0;angle<360;angle+=90) {
+        struct DamageHistory d={0};
+        struct FrameSpec f={.sw=W,.sh=H,.dw=angle%180?H:W,.dh=angle%180?W:H,
+                            .rotation=angle,.layer_pixels=N};
+        graphics_damage(&d,&f,screen,layer);
+        for (unsigned step=0;step<5;step++) {
+            memcpy(old,layer,sizeof old);
+            layer[0]++; layer[N-1]++;
+            for (unsigned y=0;y<H;y++) {
+                unsigned left=y/4+step*9, right=S-y/3;
+                for (unsigned x=left;x<right;x++)
+                    if (!step ? x%2 : (x+step)%7==0) layer[1+y*S+x]++;
+            }
+            struct DamageRegions parts;
+            struct Region bound=graphics_damage_regions(&d,&f,screen,layer,&parts);
+            check_regions(parts,bound);
+            assert((step!=0)==(parts.count!=0));
+            for (unsigned y=0;y<f.dh;y++) for (unsigned x=0;x<f.dw;x++) {
+                if (sample(&f,screen,layer,x,y)==sample(&f,screen,old,x,y)) continue;
+                unsigned i=0;
+                while (i<parts.count && !contains(parts.areas[i],x,y)) i++;
+                assert(i<parts.count);
+            }
+            assert(!memcmp(d.layer,layer,sizeof layer));
+        }
+        free(d.screen);free(d.layer);
+    }
+}
+
 static void check_sparse_layer_rows(void) {
     enum { W=137, H=3, N=32, Y=1 };
     uint32_t pixels[W*H]={0}, layer[N]={0};
@@ -1296,7 +1332,226 @@ static void check_mixed_margins(void) {
     }
 }
 
+static void check_aligned_source_merge(void) {
+    /* 兩塊各 64 像素，交集 32。合併前後均佔兩個對齊單位。 */
+    struct BatchLayout layout = {.input_bytes=768, .source_copies=3};
+    layout.tiles[0].source = (struct Region){0,0,8,8};
+    layout.tiles[1].source = (struct Region){4,0,8,8};
+    assert(!graphics_batch_share_sources(&layout,2,767));
+    assert(layout.source_copies==3);
+    assert(graphics_scanout_share_sources(&layout,2));
+    assert(layout.source_copies==1 && layout.input_bytes==768);
+    for(unsigned i=0;i<2;i++){
+        struct BatchTile tile=layout.tiles[i];
+        assert(tile.source.x==0 && tile.source.y==0 && tile.source.w==12 && tile.source.h==8);
+        assert(tile.input_offset==256);
+    }
+}
+static void check_projected_canvas(void) {
+    enum { W=512, H=256, S=W/2, N=W*H/4 };
+    static uint32_t pixels[W*H], layer[N];
+    for (unsigned y=0;y<H;y++) for (unsigned x=0;x<W;x++)
+        pixels[y*W+x]=GFX_LAYER_TAG+(y/2)*S+x/2;
+    struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H,.layer_pixels=N};
+    struct DamageHistory a={0},b={0};
+    graphics_damage_refresh(&a,&f,pixels,layer,1,(struct LayerUpdate){0});
+    graphics_damage_refresh(&b,&f,pixels,layer,1,(struct LayerUpdate){0});
+    struct LayerPatch parts[]={{2,30,S,20},{N-8,8,S,1}};
+    struct DamageRegions source={.count=2,.areas={{4,0,60,40},{W-16,H-2,16,2}}},out,ref;
+    struct LayerUpdate u={.base_revision=1,.first=2,.end=N,.projected=true,.patch_count=2,.patches=parts};
+    layer[2]=88;
+    layer[N-1]=99;
+    struct Region expected=graphics_damage_with_layer_update(&a,&f,pixels,layer,&ref,&source,2,u);
+    u.canvas_unchanged=true;
+    struct Region actual=graphics_damage_with_layer_update(&b,&f,pixels,layer,&out,&source,2,u);
+    assert(!memcmp(&actual,&expected,sizeof actual) && out.count==2 && out.count==ref.count);
+    assert(!memcmp(out.areas,ref.areas,out.count*sizeof *out.areas));
+    assert(!memcmp(b.layer,layer,sizeof layer) && !memcmp(b.screen,pixels,sizeof pixels));
+    /* 混合桌面寫入，以及漏掉一幀時，都不能沿用純圖層的捷徑。 */
+    pixels[4]=123;
+    u.base_revision=2;
+    u.canvas_unchanged=false;
+    graphics_damage_with_layer_update(&b,&f,pixels,layer,&out,&source,3,u);
+    assert(b.screen[4]==123);
+    layer[N/2]=66;
+    pixels[5]=456;
+    u.canvas_unchanged=true;
+    graphics_damage_with_layer_update(&b,&f,pixels,layer,&out,&source,5,u);
+    assert(!memcmp(b.layer,layer,sizeof layer) && !memcmp(b.screen,pixels,sizeof pixels));
+    free(a.screen); free(a.layer); free(b.screen); free(b.layer);
+}
+static void check_layer_patches(void) {
+    enum { W=640, H=360, N=W*H };
+    static uint32_t pixels[N],layer[N];
+    for (unsigned i=0;i<N;i++) pixels[i]=GFX_LAYER_TAG+i;
+    struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H,.layer_pixels=N};
+    struct DamageHistory d={0};
+    graphics_damage_refresh(&d,&f,pixels,layer,1,(struct LayerUpdate){0});
+    struct LayerPatch parts[]={{2,3,W,30},{N-9,4,4,1}};
+    struct LayerUpdate u={.base_revision=1,.first=2,.end=N-5,.projected=true,.patch_count=2,.patches=parts};
+    struct DamageRegions source={.count=2,.areas={{2,0,3,30},{W-9,H-1,4,1}}},out;
+    for (unsigned y=0;y<30;y++) for (unsigned x=2;x<5;x++) layer[y*W+x]=88;
+    for (unsigned i=N-9;i<N-5;i++) layer[i]=99;
+    graphics_damage_with_layer_update(&d,&f,pixels,layer,&out,&source,2,u);
+    assert(out.count && !memcmp(layer,d.layer,sizeof layer));
+    /* 舊版本留下的中段差異也要同步。 */
+    layer[N/2]=17;
+    graphics_damage_with_layer_update(&d,&f,pixels,layer,&out,NULL,3,u);
+    assert(!memcmp(layer,d.layer,sizeof layer));
+    /* 清單越界就退回完整區間。 */
+    parts[1].rows=UINT32_MAX;
+    u.base_revision=3;
+    layer[N/2]=23;
+    graphics_damage_refresh(&d,&f,pixels,layer,4,u);
+    assert(!memcmp(layer,d.layer,sizeof layer));
+    /* 首尾都變動時仍要避開中間的列，即使已有整層可見區快取。 */
+    struct LayerCoverage cache={.revision=4,.visible={.count=1,.areas={{0,0,W,H}}}};
+    source.count=0;
+    parts[0]=(struct LayerPatch){0,1,1,1};
+    parts[1]=(struct LayerPatch){N-1,1,1,1};
+    u=(struct LayerUpdate){.base_revision=4,.first=0,.end=N,.patch_count=2,.patches=parts};
+    layer[0]=33;
+    layer[N-1]=44;
+    graphics_frame_regions(&d,&f,pixels,layer,&out,&source,5,u,&cache);
+    unsigned area=0;
+    for(unsigned i=0;i<out.count;i++) area+=out.areas[i].w*out.areas[i].h;
+    assert(area && area<N && !memcmp(layer,d.layer,sizeof layer));
+    /* 縮放後一個來源像素對應兩個輸出像素。反向清單應與有序清單結果相同。 */
+    for(unsigned i=0;i<N;i++) pixels[i]=GFX_LAYER_TAG+i/2;
+    graphics_damage_refresh(&d,&f,pixels,layer,6,(struct LayerUpdate){0});
+    for(unsigned k=0;k<2;k++) {
+        unsigned last=N/2-1;
+        parts[k]=(struct LayerPatch){0,1,1,1};
+        parts[1-k]=(struct LayerPatch){last,1,1,1};
+        u.base_revision=6+k;
+        u.end=last+1;
+        layer[0]++;
+        layer[last]++;
+        graphics_damage_with_layer_update(&d,&f,pixels,layer,&out,&source,7+k,u);
+        assert(!memcmp(layer,d.layer,sizeof layer));
+        for(unsigned i=0;i<N;i++) if(i<2 || i>=N-2) {
+            bool found=false;
+            for(unsigned j=0;j<out.count;j++) {
+                struct Region r=out.areas[j];
+                if(i%W-r.x<r.w && i/W-r.y<r.h) found=true;
+            }
+            assert(found);
+        }
+    }
+    free(d.screen);
+    free(d.layer);
+}
+
+/* 來源步距與可見列寬不同，跨列區段之間可能完全沒有變更。 */
+static void check_strided_bounds(void) {
+    enum {W=97,H=72,N=W*H};
+    uint32_t pixels[N],layer[N]={0};
+    struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H,.layer_pixels=N};
+    struct DamageHistory d={0};
+    struct LayerPatch p[]={{15,3,173,20},{3500,7,107,30}};
+    struct LayerUpdate update={.first=15,.end=3500+107*29+7,.patch_count=2,.patches=p};
+    for(unsigned scale=1;scale<=2;scale++) {
+        for(unsigned i=0;i<N;i++) pixels[i]=GFX_LAYER_TAG+i/scale;
+        update.base_revision=scale*2;
+        graphics_damage_refresh(&d,&f,pixels,layer,scale*2,(struct LayerUpdate){0});
+        for(unsigned j=0;j<2;j++)for(unsigned y=0;y<p[j].rows;y++)
+          for(unsigned x=0;x<p[j].width;x++) layer[p[j].first+y*p[j].stride+x]++;
+        struct DamageRegions out={0},src={0};
+        graphics_damage_with_layer_update(&d,&f,pixels,layer,&out,&src,scale*2+1,update);
+        assert(!memcmp(d.layer,layer,sizeof layer));
+        for(unsigned i=0;i<N;i++)if(layer[i/scale]){
+          bool found=false;
+          for(unsigned j=0;j<out.count;j++)found|=contains(out.areas[j],i%W,i/W);
+          assert(found);
+        }
+    }
+    free(d.layer);free(d.screen);
+}
+
+/* 將相同步距的多個矩形與逐像素結果比對。含重疊、換序、遮擋、縮放、
+   跨越來源列、同一幀只改其中一欄，以及需要回退的一組不同步距。 */
+static void check_interleaved_columns(void) {
+    enum { W=271,H=25,S=257,N=S*38 };
+    uint32_t pixels[W*H],layer[N],old[N];
+    struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H,.layer_pixels=N};
+    struct DamageHistory d={0};
+    for (unsigned k=0;k<420;k++) {
+        struct LayerPatch p[]={{2*S+202,9,S,18},{31,7,S,24},{7*S+120,21,S,11},{54,13,S,23}};
+        unsigned count=2+k%3;
+        switch ((k/3)%7) {
+        case 1: p[1].first=199; break;
+        case 2: p[0].stride-=3; break;
+        case 3: p[0].first=3*S-3; break;
+        case 4: p[0].width=210; p[0].first=29; count=1; break;
+        case 5: p[0].first=23; p[0].stride=83; p[0].width=8; p[0].rows=80; count=1; break;
+        case 6: p[0].rows=1; break;
+        }
+        for (unsigned y=0;y<H;y++) for (unsigned x=0;x<W;x++) {
+            unsigned i=y*W+x,a=x;
+            switch ((k/21)%5) {
+            case 0: a=x*9/10; break;
+            case 1: a=x*2; break;
+            case 2: a=x<80?100-x:x; break;
+            case 3: a=x+83; break;
+            default: break;
+            }
+            pixels[i]=x<7 || x>W-9 || (y%6==1 && x>=85 && x<170) ? 9 : GFX_LAYER_TAG+y*S+a;
+        }
+        for (unsigned i=0;i<N;i++) layer[i]=old[i]=i+100;
+        unsigned rev=2*k+1;
+        graphics_damage_refresh(&d,&f,pixels,layer,rev,(struct LayerUpdate){0});
+        struct LayerUpdate u={.first=N,.patches=p,.patch_count=count,.base_revision=rev};
+        for (unsigned j=0;j<count;j++) {
+            struct LayerPatch a=p[j];
+            unsigned end=a.first+(a.rows-1)*a.stride+a.width;
+            if (a.first<u.first) u.first=a.first;
+            if (end>u.end) u.end=end;
+            if (k/105==1 && j==1) continue;
+            for (unsigned y=0;y<a.rows;y++) for (unsigned x=0;x<a.width;x++)
+                if (k/105!=2 || (x+y)%4==0) ++layer[a.first+y*a.stride+x];
+        }
+        struct DamageRegions out={0},empty={0};
+        struct Region whole=graphics_damage_with_layer_update(&d,&f,pixels,layer,
+            k/105==3?NULL:&out,&empty,rev+1,u);
+        assert(!memcmp(d.layer,layer,sizeof layer));
+        check_regions(out,whole);
+        for (unsigned y=0;y<H;y++) for (unsigned x=0;x<W;x++) {
+            if (sample(&f,pixels,layer,x,y)==sample(&f,pixels,old,x,y)) continue;
+            assert(contains(whole,x,y));
+            if (k/105==3) continue;
+            bool found=false;
+            for (unsigned j=0;j<out.count;j++) found|=contains(out.areas[j],x,y);
+            assert(found);
+        }
+    }
+    free(d.layer);
+    free(d.screen);
+}
+static void check_retained_damage(void) {
+    struct DamageRegions regions={0};
+    for (unsigned i=0;i<4;i++) {
+        graphics_add_region(&regions,(struct Region){i*450,30,300,300});
+        assert(regions.count==i+1);
+        const struct DamageRegions before=regions;
+        for(unsigned j=0;j<regions.count;j++) {
+            graphics_add_region(&regions,regions.areas[j]);
+            graphics_add_region(&regions,(struct Region){j*450+292,322,8,8});
+            assert(!memcmp(regions.areas,before.areas,before.count*sizeof(struct Region)));
+            assert(regions.count==before.count);
+        }
+    }
+    graphics_add_region(&regions,(struct Region){292,322,9,9});
+    const struct DamageRegions patch={.count=1,.areas={{292,322,9,9}}};
+    assert(graphics_regions_cover(&regions,&patch));
+}
+
 int main(void){
+    check_retained_damage();
+    check_interleaved_columns();
+    check_strided_bounds();
+    check_layer_patches();
+    check_projected_canvas();
+    check_aligned_source_merge();
     check_refresh_spans();
     check_mixed_margins();
     check_combined_coverage();
@@ -1322,6 +1577,7 @@ int main(void){
     check_sparse_layer_rows();
     check_contiguous_layer_rows();
   check_ordered_layer_rows();
+  check_scaled_layer_strips();
     check_history_between_spans();
     check_known_source();
     check_layer_rows_after_native_damage();

@@ -6,7 +6,7 @@ use super::{
 };
 use rustix::{
     fd::{AsFd, OwnedFd},
-    fs::{self, AtFlags, CWD, FileType, Mode, OFlags, StatxFlags, XattrFlags},
+    fs::{self, CWD, FileType, Mode, OFlags, XattrFlags},
     io::Errno,
 };
 use sha2::{Digest, Sha256};
@@ -22,6 +22,45 @@ const COLORS: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "purple",
 
 #[derive(Clone, Copy)]
 pub(super) struct Tag(usize);
+
+#[derive(Default)]
+pub(super) struct Filter {
+    include: u8,
+    exclude: u8,
+}
+
+impl Filter {
+    // 七個顏色各佔一位，剩下一位代表沒有任何標籤。
+    const NONE: u8 = 1 << COLORS.len();
+
+    pub(super) fn add(&mut self, value: &str, exclude: bool) -> io::Result<()> {
+        let bit = match value {
+            "none" => Self::NONE,
+            _ => 1 << Tag::parse(OsStr::new(value))?.0,
+        };
+        if exclude {
+            self.exclude |= bit;
+        } else {
+            self.include |= bit;
+        }
+        if self.include & self.exclude != 0 {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.include | self.exclude != 0
+    }
+
+    pub(super) fn matches(&self, file: &OwnedFd) -> io::Result<bool> {
+        let colors = match mask(file)? {
+            0 => Self::NONE,
+            bits => bits,
+        };
+        Ok((self.include == 0 || self.include & colors != 0) && self.exclude & colors == 0)
+    }
+}
 
 impl Tag {
     pub(super) fn parse(value: &OsStr) -> io::Result<Self> {
@@ -176,10 +215,7 @@ struct EntryIdentity {
 
 impl EntryIdentity {
     fn read(file: &OwnedFd, stat: &fs::Stat) -> Self {
-        let birth = fs::statx(file, c"", AtFlags::EMPTY_PATH, StatxFlags::BTIME)
-            .ok()
-            .filter(|stat| stat.stx_mask & StatxFlags::BTIME.bits() != 0)
-            .map(|stat| (stat.stx_btime.tv_sec, stat.stx_btime.tv_nsec));
+        let birth = super::creation_time(file).ok().flatten();
         Self {
             device: stat.st_dev.into(),
             inode: stat.st_ino.into(),

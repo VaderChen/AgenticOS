@@ -56,3 +56,42 @@ try:
 finally:
     child.terminate()
     child.wait(timeout=5)
+
+# 讓可比對的活躍程序數超出前十名。系統呼叫合計必須包含榜外程序。
+children = []
+try:
+    for _ in range(13):
+        child = subprocess.Popen([sys.executable, "-c", worker],stdout=subprocess.PIPE,text=True)
+        children.append(child)
+        assert child.stdout.readline().strip() == "ready"
+    for key, unit, suffix in [("calls","calls/s","calls_per_sec"), ("logical_read","B/s","bytes_per_sec")]:
+        params = dict(name="process-io",arguments=dict(metric=key))
+        messages = [dict(id=1,method="initialize",params=dict(protocolVersion="2025-11-25")),
+                    dict(method="notifications/initialized"),
+                    dict(id=2,method="agenticos/runPrompt",params=params)]
+        wire = "".join(json.dumps(dict(jsonrpc="2.0",**msg))+"\n" for msg in messages)
+        result = json.loads(invoke(agent,"--mcp","--allow",tool,data=wire).splitlines()[-1])["result"]
+        assert result["results"][0]["name"] == tool
+        data = json.loads(result["results"][0]["result"]["stdout"])
+        rates = data["compared_rates"]
+        assert rates["unit"] == unit
+        assert data["active_processes"] >= 13 and len(data["processes"]) == 10
+        for direction in ("read","write"):
+            field = ("logical_" if key.startswith("logical") else "")+direction+"_"+suffix
+            assert rates[direction] > sum(r[field] for r in data["processes"])
+        print(key,"已核對榜外程序讀寫合計",data["active_processes"])
+finally:
+    for child in children:
+        child.terminate()
+        child.wait(timeout=5)
+
+assert "可比對程序速率合計" in invoke(monitor,"top-io","--sort","write")
+query = dict(ref={"type":"ref/prompt","name":"process-io"},argument={"name":"metric","value":"logical_"})
+messages = [dict(id=1,method="initialize",params=dict(protocolVersion="2025-11-25")),
+            dict(method="notifications/initialized"),
+            dict(id=2,method="completion/complete",params=query)]
+wire = "".join(json.dumps(dict(jsonrpc="2.0",**msg))+"\n" for msg in messages)
+for flags in ([],["--defer-tools"]):
+    answer = json.loads(invoke(agent,"--mcp","--allow",tool,*flags,data=wire).splitlines()[-1])
+    assert set(answer["result"]["completion"]["values"]) == {"logical_read","logical_write","logical_total"}, answer
+print("讀寫純文字、一般與按需 MCP 指標補全通過")

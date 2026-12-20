@@ -271,21 +271,29 @@ void notification_banner_clear(void) {}
 void screen_idle_woke(uint64_t now) { (void)now; }
 void linux_orb_frame(struct OrbSpec *orb) { *orb = shown_orb; }
 unsigned linux_desktop_bar_height(void) { return shown_bar; }
+static uint64_t web_generation;
+static const struct DamageRegions web_rect = {.count=1,.areas={{114,86,432,364}}};
+uint64_t graphics_dma_generation(void) { return web_generation; }
 const uint32_t *linux_layer_info(unsigned *count, unsigned *rgba, uint64_t *revision) {
-  *count = *rgba = 0;
+  *rgba = 0;
+  *count = web_generation ? 432*364 : 0;
   *revision = 0;
   return NULL;
 }
 struct LayerUpdate linux_layer_update(void) { return (struct LayerUpdate){0}; }
-bool linux_layer_dma(void) { return false; }
+bool linux_layer_dma(void) { return web_generation != 0; }
 bool linux_layer_dma_needs_pixels(void) { return false; }
-bool graphics_dma_active(void) { return false; }
+bool graphics_dma_active(void) { return web_generation != 0; }
+bool graphics_supports_dma_panel(void) { return false; }
+bool graphics_frame_dma_panel(const struct FrameSpec *f,const uint32_t *p,bool same) {
+  (void)f; (void)p; (void)same; assert(false); return false;
+}
 void webview_fallback_dma(void) { assert(false); }
 bool wallpaper_video_owns_dma(void) { return false; }
 uint64_t wallpaper_video_frame(void) { return 0; }
 void wallpaper_video_fallback(void) { assert(false); }
 bool linux_upload_video_effects(void) { return true; }
-struct DamageRegions linux_dma_frame_regions(void) { return (struct DamageRegions){0}; }
+struct DamageRegions linux_dma_frame_regions(void) { return web_generation ? web_rect : (struct DamageRegions){0}; }
 void linux_video_effect_counts(unsigned *glass,unsigned *previews) { *glass = *previews = 0; }
 const uint32_t *graphics_frame_dma(const struct FrameSpec *frame,const uint32_t *src,
                                    GraphicsEdgeWriter edges,bool *applied) {
@@ -746,6 +754,27 @@ static void read_two_shared_regions(const struct BootPanel *front,void *context)
   ++pixels->calls;
 }
 
+static void check_large_batch(void) {
+  struct FrameSpec frame={.sw=W,.sh=H,.dw=W,.dh=H};
+  struct DamageRegions areas={.count=2,.areas={{0,0,400,400},{480,0,400,400}}};
+  assert(!kms && open_kms(&frame));
+  scanout_batch_enabled=true;
+  for (unsigned i=0;i<3;i++) {
+    scanout_tiles.count=0;
+    assert(present_kms(frame,&areas,NULL,NULL,0));
+    if (linux_surface_busy()) poll_kms(POLLIN,scanout.deadline);
+  }
+  assert(last_display_work.pixels==320000 && last_display_work.vulkan.requests==1);
+  assert(last_display_work.vulkan.input_bytes==1280000 && graphics_regions_cover(&scanout_tiles,&areas));
+  scanout_batch_enabled=false;
+  scanout_tiles.count=0;
+  assert(present_kms(frame,&areas,NULL,NULL,0));
+  assert(last_display_work.pixels==352000 && last_display_work.vulkan.requests==1);
+  assert(graphics_regions_cover(&scanout_tiles,&areas));
+  poll_kms(POLLIN,scanout.deadline);
+  close_kms();
+}
+
 static void check_retained_scanout(void) {
   struct FrameSpec frame = {.sw=W,.sh=H,.dw=W,.dh=H};
   struct DamageRegions left = {.count=1,.areas={{32,40,128,72}}};
@@ -776,6 +805,25 @@ static void check_retained_scanout(void) {
   size_t prior = display_info_line(previous,sizeof previous,5);
   assert(prior > 2 && size == prior + strlen(suffix) - 1 && !strncmp(line,"v6\t",3) && !strncmp(previous,"v5\t",3));
   assert(!strncmp(line+2,previous+2,prior-3) && !strcmp(line+prior-1,suffix));
+  struct DisplaySubmissions saved = submissions;
+  uint64_t refresh = display_refresh_millihertz;
+  display_refresh_millihertz = 60000;
+  submissions = (struct DisplaySubmissions){0};
+  sample_submit(UINT64_MAX);
+  char samples[3072];
+  assert(!display_sample_line(samples,sizeof samples));
+  assert(display_info_line(line,sizeof line,7) && strstr(line,"\t0\t0\t0\t0\t0\n"));
+  for (unsigned i=0;i<125;i++) sample_submit((125-i)*1000);
+  size_t bytes=display_sample_line(samples,sizeof samples);
+  assert(bytes && bytes==strlen(samples));
+  assert(strstr(samples,"[120000,119000,118000,") && strstr(samples,",3000,2000,1000]}"));
+  assert(!display_sample_line(samples,bytes));
+  assert(display_info_line(line,sizeof line,7) && !strncmp(line,"v7\t",3));
+  assert(strstr(line,"\t120\t60000\t114000\t120000\t104\n"));
+  display_refresh_millihertz = 0;
+  assert(display_info_line(line,sizeof line,7) && strstr(line,"\t120\t60000\t114000\t120000\t0\n"));
+  display_refresh_millihertz = refresh;
+  submissions = saved;
   scanout_tiles.count = 0;
   assert(present_kms(frame,&right,NULL,NULL,0));
   assert(!scanout_patches_reused && last_display_work.pixels == 9216 && !last_display_work.reused_pixels);
@@ -949,6 +997,29 @@ static void check_cursor_scanout(void) {
   puts("原生解析度的硬體游標只更新獨立圖層，錄影、放大鏡及旋轉會使用桌面繪製。");
 }
 
+/* GPU 畫格已更換，桌面索引逐位元不變。驗證一般重繪與局部重繪都會翻頁。 */
+static void check_web_dma_frames(void) {
+  kms_retry_at = 0;
+  force_present = true;
+  web_generation = 1;
+  linux_surface_frame(false);
+  assert(kms && !linux_surface_busy());
+  for (unsigned i = 0; i < 4; ++i) {
+    unsigned before = scanout_flips;
+    ++web_generation;
+    scanout_tiles.count = 0;
+    if (i & 1) linux_surface_frame(false);
+    else linux_surface_changed(&web_rect,false);
+    assert(scanout_flips == before+1 && graphics_regions_cover(&scanout_tiles,&web_rect));
+    if (i) assert(last_display_work.pixels == 432*364);
+    if (linux_surface_busy()) poll_kms(POLLIN,scanout.deadline);
+    linux_surface_frame(false);
+    assert(scanout_flips == before+1);
+  }
+  web_generation = 0;
+  close_kms();
+  puts("WebView 同尺寸 DMA 換幀可在沒有 CPU 像素修改時獨立更新");
+}
 int main(int argc, char **argv) {
   assert(argc == 3 || (argc == 4 && !strcmp(argv[3], "startup")));
   check_refresh();
@@ -1202,9 +1273,11 @@ int main(int argc, char **argv) {
   if (var.bits_per_pixel == 32 && angle == 0) {
     check_scanout();
     check_retained_scanout();
+    check_large_batch();
     check_recording_scanout();
     check_shared_scanout();
     check_cursor_scanout();
+    check_web_dma_frames();
   }
   free(previous.screen); free(map_x); free(map_y); free(panel);
   assert(munmap(source, desktop_frame_bytes()) == 0);

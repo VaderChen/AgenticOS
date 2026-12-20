@@ -18,15 +18,15 @@ static void archive_pack_folder(const char *path,void *unused) {
   char *args[]={"agenticos","--files","zip",(char *)path,NULL};
   launch_document_job(ARCHIVE_PACK,args);
 }
-static void archive_pack_files(const char *dir,const char *const *names,size_t count,void *unused) {
-  (void)unused;
+static void archive_pack_files(const char *dir,const char *const *names,size_t count,void *context) {
   if (ds->doc.operation!=PICK_PACK) return;
   if (!archive_path(dir) || !count || count>FILE_PICKER_CHOICE_LIMIT || screen_guard_active() || power_waiting()) {
     reply("E\tinvalid"); return;
   }
-  bool add=unused!=NULL;
-  size_t start=add?5:3;
-  char *args[FILE_PICKER_CHOICE_LIMIT+6]={"agenticos","--files",add?"archive-add":"zip"};
+  bool add=context==ds, volumes=context==ds->doc.archive_index;
+  size_t start=add?5:volumes?4:3;
+  char *args[FILE_PICKER_CHOICE_LIMIT+6]={"agenticos","--files",add?"archive-add":volumes?"zip-volumes":"zip"};
+  if (volumes) args[3]=ds->doc.archive_index;
   if (add) { args[3]=ds->doc.path; args[4]=ds->doc.version; }
   bool valid=true;
   for (size_t i=0;i<count;i++) {
@@ -82,6 +82,16 @@ void app_document_archive_request(unsigned id,const char *request,const char *pa
     ds->doc.operation=PICK_ARCHIVE;
     if (path) archive_list_path(path,NULL);
     else file_picker_open(owner,".","zip,tar,gz,tgz,zst,tzst,7z,xz,txz,bz2,tbz,tbz2",archive_list_path,NULL);
+    return;
+  }
+  if (!strncmp(request,"volumes ",8)) {
+    const char *size=request+8;
+    size_t len=strlen(size);
+    if (!len || len>10 || size[0]=='0' || strspn(size,"0123456789")!=len ||
+        strtoull(size,NULL,10)>UINT32_MAX) { reply("E\tinvalid"); return; }
+    strcpy(ds->doc.archive_index,size);
+    ds->doc.operation=PICK_PACK;
+    file_picker_open_many(owner,".","*",FILE_PICKER_CHOICE_LIMIT,archive_pack_files,ds->doc.archive_index);
     return;
   }
   if (!strcmp(request,"pack") || !strcmp(request,"folder")) {

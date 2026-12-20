@@ -28,38 +28,68 @@ function detail() {
     if (levels.value === "system") return label.connected;
     return go ? label.goRules : label.gomokuRules;
 }
+let painted, marked = -1, blackCaptures = 0, whiteCaptures = 0;
+const gameStatus = $("status"), moveSummary = document.createElement("span");
+moveSummary.id = "move-summary";
+gameStatus.after(moveSummary);
+const capturedSummary = document.createElement("span");
+capturedSummary.id = "capture-summary";
+if (go) moveSummary.after(capturedSummary);
+function updateText(element, text) {
+    if (element.textContent !== text) element.textContent = text;
+}
+function makeBoard(container,n,name,activate) {
+    const buttons = makeGrid(container,n,n,name,activate);
+    const edge = n === 19 ? 3 : 2, middle = (n-1)/2;
+    const stars = [edge,middle,n-1-edge];
+    buttons.forEach((button,index) => {
+        const x=index%n, y=Math.floor(index/n);
+        if (go && stars.includes(x) && stars.includes(y) &&
+            (n === 19 || (x === middle) === (y === middle))) button.classList.add("star");
+    });
+    return buttons;
+}
 function show() {
     undo.disabled = turns.length === 0;
     reviewButton.disabled = thinking;
     const turn = twoPlayers() ? (nextSide === 1 ? label.blackTurn : label.whiteTurn) : label.turn;
     const passed = passes ? (nextSide === 1 ? label.white : label.black) + " " + label.passed + " · " : "";
-    $("status").textContent = over ? outcome : passed + (thinking ? label.thinking : turn);
-    $("working").hidden = !thinking;
-    $("detail").textContent = detail();
+    updateText(gameStatus, over ? outcome : passed + (thinking ? label.thinking : turn));
+    gameStatus.dataset.turn = over ? "" : nextSide;
+    updateText(moveSummary, moves.length ? "#"+moves.length+" · "+(last < 0 ? label.passed : notation(last,size)) : label.start);
+    if (go) updateText(capturedSummary, label.captured+" · "+label.black+" "+blackCaptures+" / "+label.white+" "+whiteCaptures);
+    updateText($("detail"), detail());
     boardElement.setAttribute("aria-busy",String(thinking));
     $("pass").disabled = over || thinking;
+    // 暫停操作由棋盤統一宣告，避免每次等待白棋時改寫所有交叉點。
+    if (boardElement.getAttribute("aria-disabled") !== String(over || thinking))
+        boardElement.setAttribute("aria-disabled",String(over || thinking));
     for (let index = 0; index < board.length; index++) {
-        const button = points[index], side = board[index];
+        const side = board[index];
+        if (painted[index] === side) continue;
+        painted[index] = side;
+        const button = points[index];
         button.dataset.side = side;
-        button.dataset.last = index === last;
-        const coordinate = notation(index,size);
-        button.setAttribute("aria-label",coordinate + " · " + (side === 1 ? label.black : side === 2 ? label.white : label.empty));
-        button.setAttribute("aria-disabled",String(Boolean(side || over || thinking)));
+        if (side) button.setAttribute("aria-disabled","true");
+        else button.removeAttribute("aria-disabled");
+        button.setAttribute("aria-label",notation(index,size)+" · "+[label.empty,label.black,label.white][side]);
+    }
+    if (marked !== last) {
+        if (marked >= 0) points[marked].dataset.last = false;
+        if (last >= 0) points[last].dataset.last = true;
+        marked = last;
     }
 }
 function restart() {
     nextSide = 1;
+    blackCaptures = whiteCaptures = 0;
     turns.length = moves.length = 0;
     generation++;
     if (size !== Number(sizes.value)) {
         size = Number(sizes.value);
-        points = makeGrid(boardElement,size,size,title,human);
-        for (const button of points) {
-            const stone = document.createElement("span");
-            stone.className = "stone";
-            stone.setAttribute("aria-hidden","true");
-            button.append(stone);
-        }
+        points = makeBoard(boardElement,size,title,human);
+        painted = new Uint8Array(size*size).fill(255);
+        marked = -1;
     }
     board = new Uint8Array(size * size);
     history = new Set([board.join("")]);
@@ -84,6 +114,8 @@ function play(at, side) {
     if (go) {
         const move = goMove(board,history,at,side,size);
         if (!move) return false;
+        if (side === 1) blackCaptures += move.captured;
+        else whiteCaptures += move.captured;
         board = move.next;
         history.add(move.key);
     } else {
@@ -103,7 +135,16 @@ async function systemMove(ranked) {
 }
 async function computer(expected) {
     if (expected !== generation) return;
-    const ranked = choices(board,history,kind,2,size,passes);
+    // 每批沿用同一份評分進度，讓繪圖、悔棋與切換對手能在思考時執行。
+    const ranking = rankMoves(board,history,kind,2,size,passes);
+    let deadline = performance.now() + 4, state;
+    while (!(state = ranking.next()).done) {
+        if (performance.now() < deadline) continue;
+        await new Promise(resolve => setTimeout(resolve,0));
+        if (expected !== generation) return;
+        deadline = performance.now() + 4;
+    }
+    const ranked = state.value;
     const mode = levels.value;
     let move = ranked[0]?.at ?? -1;
     if (mode === "easy" && ranked.length > 1 && ranked[0].score < 20000) {
@@ -123,7 +164,7 @@ async function computer(expected) {
 }
 // 每手保存一次，雙人可逐手撤回，電腦對局則回到上次黑棋落子前。
 function place(at) {
-    const turn = {board:board.slice(),last,passes,note:aiNote,historySize:history.size,at,side:nextSide};
+    const turn = {board:go ? board : board.slice(),last,passes,note:aiNote,historySize:history.size,blackCaptures,whiteCaptures,at,side:nextSide};
     if (!play(at,nextSide)) return false;
     turns.push(turn);
     moves.push(at);
@@ -141,6 +182,8 @@ function undoTurn() {
     generation++;
     nextSide = turn.side;
     board = turn.board;
+    blackCaptures = turn.blackCaptures;
+    whiteCaptures = turn.whiteCaptures;
     last = turn.last;
     passes = turn.passes;
     aiNote = levels.value === "system" ? turn.note : "";
@@ -295,8 +338,8 @@ function seek(index) {
     tiles.forEach((button,i)=>{
         const side = frame.cells[i];
         const available = trial && !frame.winner && step<4096 && !side;
-        button.setAttribute("aria-disabled",String(!available));
-        button.style.cursor = available ? "pointer" : "default";
+        if (button.getAttribute("aria-disabled") !== String(!available))
+            button.setAttribute("aria-disabled",String(!available));
         if (button.dataset.side !== String(side)) {
             button.dataset.side = side;
             button.setAttribute("aria-label",notation(i,replay.n)+" · "+[label.empty,label.black,label.white][side]);
@@ -317,10 +360,7 @@ function loadRecord(source = record.value) {
     loaded = record.value = prefix(replay.frames.length-1);
     trialMode();
     if (tiles?.length !== replay.n*replay.n) {
-        tiles = makeGrid($("review-grid"),replay.n,replay.n,label.review,tryMove);
-        for (const button of tiles) {
-            button.innerHTML = '<span class="stone" aria-hidden="true"></span>';
-        }
+        tiles = makeBoard($("review-grid"),replay.n,label.review,tryMove);
     }
     scrub.max = replay.frames.length-1;
     seek(replay.frames.length-1);
@@ -335,6 +375,8 @@ $("review-close").onclick = ()=>review.close();
 review.onclose = ()=>{
     original = replay = tiles = null;
     loaded = "";
+    // 放開鍵盤導覽保存的棋格，避免關閉後仍持有整座棋盤。
+    $("review-grid").onkeydown = null;
     $("review-grid").replaceChildren();
     record.value = "";
 };

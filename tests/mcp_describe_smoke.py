@@ -69,6 +69,12 @@ expected = dict(next_offset=None,indexes=[0, None, 1, None, 0, None, None, None,
                 transformable=["text_stats"])
 invalid = [{"names":[]}, {"names": ["text_stats"]*17}, {"names": [""]},
            {"names": ["a"*65]}, {"names": [False]}, {"names": ["text_stats"], "execute":True}]
+schema_page = dict(expected, tools=[{k:v for k,v in t.items() if k!="description"} for t in expected["tools"]])
+options_page = dict(expected, tools=[
+    dict(id=t["name"] if "." in t["name"] else "cli."+t["name"], name=t["name"],
+         options={k:v.get("enum",[]) for k,v in t["inputSchema"]["properties"].items()})
+    for t in expected["tools"]])
+invalid.extend(dict(names=requested, detail=bad) for bad in ["", "brief", 1, False, None, {}])
 for deferred in (False, True):
     flags = ["--allow", "text_stats,calculate,desktop.local_time,system.offline", "--deny", "calculate"]
     if deferred:
@@ -76,6 +82,9 @@ for deferred in (False, True):
     command = [*cli, "--describe-batch", *flags]
     payload = dict(names=requested)
     assert json.loads(subprocess.check_output(command, input=json.dumps(payload).encode())) == expected
+    for detail, page in [("schema", schema_page), ("options", options_page), ("full", expected)]:
+        raw = subprocess.check_output(command,input=json.dumps(dict(payload, detail=detail)).encode())
+        assert secret.encode() not in raw and json.loads(raw)==page
     for params in invalid:
         failure = subprocess.run(command, input=json.dumps(params).encode(), capture_output=True)
         assert failure.returncode and not failure.stdout
@@ -83,7 +92,7 @@ for deferred in (False, True):
         options = flags + (["--parallel-queries"] if parallel else [])
         messages = [dict(id=1,method="initialize",params={"protocolVersion":"2025-11-25"}),
                     dict(method="notifications/initialized")]
-        groups = [payload, dict(names=["text_stats"]*16), *invalid]
+        groups = [payload, dict(names=["text_stats"]*16), dict(payload,detail="schema"), dict(payload,detail="options"), *invalid]
         messages.extend(dict(id=i,method=method,params=p) for i,p in enumerate(groups,2))
         wire = "".join(json.dumps(dict(m,jsonrpc="2.0"))+"\n" for m in messages)
         raw = subprocess.check_output([binary,"--mcp",*options],input=wire,text=True,timeout=15)
@@ -93,5 +102,34 @@ for deferred in (False, True):
         assert answers[2]["result"]==expected
         assert answers[3]["result"]==dict(next_offset=None,tools=[tools["text_stats"]], indexes=[0]*16,
                                           transformable=["text_stats"])
-        assert all(answers[i]["error"]["code"]==-32602 for i in range(4,4+len(invalid)))
+        assert answers[1]["result"]["capabilities"]["experimental"][method]["detail"]==["full","schema","options"]
+        assert answers[4]["result"]==schema_page
+        assert answers[5]["result"]==options_page
+        assert all(answers[i]["error"]["code"]==-32602 for i in range(6,6+len(invalid)))
 print("批次規格查詢、重複索引、未授權與離線工具、筆數限制及平行模式通過。")
+
+# 逐一從原始規格取得參照，避免工具增刪或選項順序改變後預覽悄悄失真。
+entries = list(tools.values())
+lengths = {"schema": 0, "options": 0}
+for start in range(0, len(entries), 16):
+    batch = entries[start:start+16]
+    names = [t["name"] for t in batch]
+    for detail in lengths:
+        wire = json.dumps(dict(names=names, detail=detail)).encode()
+        raw = subprocess.check_output([*cli, "--describe-batch"], input=wire, timeout=15)
+        lengths[detail] += len(raw)
+        result = json.loads(raw)
+        assert result["indexes"] == list(range(len(batch))) and result["next_offset"] is None
+        assert len(result["tools"]) == len(batch)
+        for item, original in zip(result["tools"], batch):
+            spec = original["inputSchema"]
+            key = original["name"]
+            if detail == "schema":
+                assert item["inputSchema"] == spec and item["name"] == key
+                continue
+            assert set(spec["required"]) == set(spec["properties"])
+            assert all(v["type"] == "string" for v in spec["properties"].values())
+            assert item == dict(name=key, id=key if "." in key else "cli."+key,
+                                options={k:v.get("enum", []) for k,v in spec["properties"].items()})
+assert lengths["options"] < lengths["schema"]
+print(f"核對 {len(entries)} 項工具，批次輸入規格 {lengths['schema']} 位元組，選項 {lengths['options']} 位元組。")

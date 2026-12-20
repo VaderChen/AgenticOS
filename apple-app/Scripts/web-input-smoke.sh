@@ -9,6 +9,7 @@ import WebKit'
     sed -n '/^final class SnapshotWebView:/,/^}/p' Sources/GuestWebViewHost.swift
     echo 'enum Probe {'
     sed -n '/^    private static let pointerScript = """/,/^        """$/p' Sources/GuestWebViewHost.swift | sed 's/private static/static/'
+    sed -n '/^    private static let keyboardScript = """/,/^        """$/p' Sources/GuestWebViewHost.swift | sed 's/private static/static/'
     cat <<'SWIFT'
 }
 @main struct InputTest {
@@ -51,6 +52,52 @@ import WebKit'
             precondition(changed as? String == "C")
             _ = try await web.evaluateJavaScript("document.querySelector('select').selectedIndex=0;delete document.querySelector('select').dataset.changed")
         }
+        func check(_ script: String, _ label: String) async throws {
+            let result = try await web.evaluateJavaScript(script)
+            precondition(result as? Bool == true, label)
+        }
+        func key(_ symbol: Int, ctrl: Bool = false) async throws {
+            _ = try await web.callAsyncJavaScript(Probe.keyboardScript,
+                arguments: ["down":true,"symbol":symbol,"flags":ctrl ? 65536 : 0], in:nil, in:.page)
+        }
+        func typeText(_ value: String) async throws {
+            try await key(97, ctrl:true)
+            for code in value.utf8 { try await key(Int(code)) }
+        }
+        func tapField() async throws {
+            _ = try await web.callAsyncJavaScript("""
+                const r=document.getElementById('field').getBoundingClientRect()
+                agenticosPointerEvent(k,r.left+12,r.top+10)
+                """,arguments:["k":WEB_TAP],in:nil,in:.defaultClient)
+        }
+        for (type, original, next) in [
+            ("datetime-local","2028-02-29T22:00","2028-03-01T01:05"),
+            ("date","2028-02-29","2028-03-01"), ("time","22:00","01:05")] {
+            _ = try await web.evaluateJavaScript("""
+                document.body.innerHTML='<input id="field" aria-label="排班" type="\(type)" required value="\(original)">'
+                window.updates=[]
+                for(const name of ['input','change'])field.addEventListener(name,()=>window.updates.push(name))
+                """)
+            try await tapField()
+            try await check("document.activeElement.matches('dialog[open] input')","日期欄位應開啟文字編輯器")
+            try await typeText("2028-02-30")
+            try await key(65293)
+            try await check("document.activeElement.matches('input[aria-invalid=true]') && field.value==='\(original)' && !updates.length","無效日期不可覆蓋原值")
+            try await typeText(next.replacingOccurrences(of:"T",with:" "))
+            try await key(65293)
+            try await check("!document.querySelector('dialog[open]') && field.value==='\(next)' && updates.join(',')==='input,change'","套用日期和時間")
+            try await tapField()
+            try await typeText("0")
+            try await key(65307)
+            try await check("!document.querySelector('dialog[open]') && updates.length===2 && field.value==='\(next)'","取消應保留原值")
+            _ = try await web.evaluateJavaScript("field.readOnly=true")
+            try await tapField()
+            try await check("!document.querySelector('dialog[open]')","唯讀欄位不得編輯")
+        }
+        _ = try await web.evaluateJavaScript("document.body.innerHTML='<input id=field type=number value=23>';field.focus()")
+        try await typeText("45")
+        try await check("field.value==='45'","人數欄位的鍵盤輸入")
+        print("跨夜、日期、時間、驗證、取消、唯讀和數字輸入通過")
         print("快照不攔截滑鼠，懸停、點擊與離開座標測試通過")
     }
 }

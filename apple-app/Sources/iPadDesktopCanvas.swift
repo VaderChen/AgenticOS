@@ -158,6 +158,8 @@ final class AppleMetalFrames: @unchecked Sendable {
     let queue: OpaquePointer
     let updates: DispatchSourceUserDataOr
     private let storage: [MTLBuffer]
+    let rowBytes: Int
+    var storageBytes: Int { storage.reduce(0) { $0 + $1.length } }
 
     init?(mode: DesktopDisplayMode) {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
@@ -170,17 +172,17 @@ final class AppleMetalFrames: @unchecked Sendable {
         format.usage = .shaderRead
         var buffers: [MTLBuffer] = []
         var views: [MTLTexture] = []
-        for _ in 0..<3 {
+        for _ in 0..<Int(AOS_METAL_FRAME_SLOTS) {
             guard let buffer = device.makeBuffer(length: bytes, options: .storageModeShared),
                   let view = buffer.makeTexture(descriptor: format, offset: 0, bytesPerRow: stride) else { return nil }
             buffers.append(buffer)
             views.append(view)
         }
-        guard let queue = aos_metal_frames_create(buffers[0].contents(), buffers[1].contents(), buffers[2].contents(),
+        guard let queue = aos_metal_frames_create(buffers[0].contents(), buffers[1].contents(),
                                                   UInt32(mode.width), UInt32(mode.height), stride) else { return nil }
         aos_metal_frames_bind_buffers(queue, Unmanaged.passUnretained(buffers[0] as AnyObject).toOpaque(),
-                                     Unmanaged.passUnretained(buffers[1] as AnyObject).toOpaque(),
-                                     Unmanaged.passUnretained(buffers[2] as AnyObject).toOpaque())
+                                     Unmanaged.passUnretained(buffers[1] as AnyObject).toOpaque())
+        rowBytes = stride
         self.device = device
         self.queue = queue
         storage = buffers
@@ -335,7 +337,11 @@ final class AppleDesktopPresenter {
     private let firstFrame: (Double) -> Void
     private var submitted: UInt64 = 0
     private var submissionID: UInt64 = 0
-    private var drawing = false
+    private var drawing = false {
+        didSet {
+            if !drawing && trimPending { trimDrawable() }
+        }
+    }
     private var updateWhileDrawing = false
     private var needsRedraw = true
     private var suspended = true
@@ -359,6 +365,10 @@ final class AppleDesktopPresenter {
     }
     private var rasterTarget = CGSize.zero
     private var rasterResize: Task<Void, Never>?
+    private var trimTask: Task<Void, Never>?
+    private var trimPending = false
+    private(set) var drawableTrims: UInt64 = 0
+    var drawableSize: CGSize { layer.drawableSize }
 
     func layout(in bounds: CGRect, scale: CGFloat, fillsScreen: Bool) {
         guard !bounds.isEmpty, scale > 0 else { return }
@@ -386,7 +396,8 @@ final class AppleDesktopPresenter {
         rasterTarget = size
         rasterResize?.cancel()
         rasterResize = nil
-        guard layer.drawableSize != size else { return }
+        // 隱藏期間只記錄最新目標，避免縮放或換螢幕時重新配置可繪製表面。
+        guard !suspended, layer.drawableSize != size else { return }
         if newSource {
             layer.drawableSize = size
             invalidate()
@@ -425,16 +436,43 @@ final class AppleDesktopPresenter {
     }
 
     func suspend() {
+        guard !suspended else { return }
         suspended = true
+        rasterResize?.cancel()
+        rasterResize = nil
         delayedDraw?.cancel()
         delayedDraw = nil
         retry?.cancel()
         retry = nil
         retryDelay = 0
         needsRedraw = true
+        guard rasterTarget != .zero else { return }
+        // 略過短暫遮蔽。只縮小輸出圖層，保留客體共用緩衝區與最後一張畫格。
+        trimTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            trimTask = nil
+            trimDrawable()
+        }
+    }
+
+    private func trimDrawable() {
+        // nextDrawable 或 GPU 命令未完成時，由 drawing 結束後接手。
+        trimPending = drawing && suspended
+        guard suspended, !drawing, drawableSize.width > 1 || drawableSize.height > 1 else { return }
+        layer.drawableSize = CGSize(width: 1, height: 1)
+        drawableTrims &+= 1
     }
 
     func resume() {
+        if suspended {
+            trimTask?.cancel()
+            trimTask = nil
+            trimPending = false
+            if rasterTarget != .zero && layer.drawableSize != rasterTarget {
+                layer.drawableSize = rasterTarget
+            }
+        }
         suspended = false
         invalidate()
     }
@@ -531,17 +569,12 @@ final class AppleDesktopPresenter {
         guard let nearest = nearest ?? linear, let linear = linear ?? self.nearest,
               let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
 
-        // 等待 drawable 時，只有即時更新可以換成較新的畫格。
-        var fifo = aos_metal_frame_is_fifo(video.queue, slot, sequence)
-        if !fifo {
-            var newer: UInt64 = 0
-            let latest = aos_metal_frame_acquire(video.queue, acquired, &newer)
-            if latest >= 0 {
-                aos_metal_frame_release(video.queue, slot)
-                slot = latest
-                sequence = newer
-                fifo = aos_metal_frame_is_fifo(video.queue, slot, sequence)
-            }
+        // 只在送出前替換即時畫格，同時確認替換後是否需依 FIFO 呈現。
+        var fifo = false
+        slot = aos_metal_frame_prepare(video.queue, acquiredSlot, &sequence, &fifo)
+        guard slot >= 0 else {
+            encoder.endEncoding()
+            return
         }
         let source = video.textures[Int(slot)]
         let filter = scaling.needsFilter(width: source.width, height: source.height,
@@ -576,12 +609,12 @@ final class AppleDesktopPresenter {
             command.present(drawable)
         }
         command.addCompletedHandler { [weak self, video, fifo] result in
-            let duration = (result.gpuEndTime - result.gpuStartTime) * 1000
+            let start = result.gpuStartTime, end = result.gpuEndTime
             let completed = result.status == .completed
             if fifo && !completed {
                 aos_metal_frame_presented(video.queue, rendered, frame, attempt, true, 0)
             }
-            aos_metal_frame_release(video.queue, rendered)
+            aos_metal_frame_completed(video.queue, rendered, completed, start, end)
             Task { @MainActor in
                 guard let self else { return }
                 guard video === self.video else {
@@ -594,7 +627,7 @@ final class AppleDesktopPresenter {
                     self.drawing = false
                     if !self.recordedGPU {
                         self.recordedGPU = true
-                        self.firstFrame(duration)
+                        self.firstFrame((end - start) * 1000)
                     }
                     // FIFO 可能已累積多張畫格。即時模式只需處理繪製期間收到的更新。
                     if fifo || self.updateWhileDrawing || self.needsRedraw {
@@ -745,6 +778,7 @@ final class iPadDesktopCanvas: UIView {
             return
         }
         let screen = scene.screen
+        desktop.presenter = presenter
         desktop.setDisplayVisible(scene.activationState == .foregroundActive)
         refreshRate.configure(maximum: screen.maximumFramesPerSecond) { target, selector in
             screen.displayLink(withTarget: target, selector: selector)

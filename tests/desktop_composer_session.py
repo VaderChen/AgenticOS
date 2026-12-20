@@ -22,15 +22,22 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
     (root / "passwd").write_text("agenticos:x:1000:1000:Test:/tmp:/bin/sh\n")
     (root / "engine").write_text("""#!/bin/sh
 set -eu
+test "$(id -u)" = 1000
+input=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -o) output=$2 ;;
         -W) test "$2" = 768 ;;
         -H) test "$2" = 432 ;;
-        --init-img) exit 1 ;;
+        --init-img) input=$2 ;;
     esac
     shift
 done
+if [ -f /private-edit ]; then
+    test -s "$input"
+else
+    test -z "$input"
+fi
 cp /wide.png "$output"
 """)
     (root / "engine").chmod(0o755)
@@ -65,4 +72,11 @@ cp /wide.png "$output"
                                'umask 077; cp /provider /tmp/provider.json; exec /unit "$@"',
                                "sh", "--ignored", "--exact",
                                "session::tests::desktop_composer_session", "--nocapture"],
+                   check=True, timeout=90)
+
+    # 模擬站台由系統帳號保存私人附件，生圖程序必須降權。
+    command[command.index("1000:1000")] = "0:0"
+    command.extend(["-v", f"{(root / 'wide.png').resolve()}:/private-edit:ro"])
+    subprocess.run(command + ["alpine:3.24.4", "/unit", "--ignored", "--exact",
+                               "session::tests::private_image_retry", "--nocapture"],
                    check=True, timeout=90)

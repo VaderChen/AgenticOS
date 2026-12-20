@@ -114,7 +114,7 @@ pub(super) fn render(
 
 pub(super) fn output(request: Value, path: Option<&Path>) -> Result<()> {
     ensure!(request.get("icalendar").is_some(), "請提供 icalendar.ids");
-    let result = super::agenda::tool("calendar_query", &serde_json::to_string(&request)?)?;
+    let result = super::tool("calendar_query", &serde_json::to_string(&request)?)?;
     if let Some(error) = result["error"].as_str() {
         if path.is_some() {
             serde_json::to_writer(io::stdout().lock(), &result)?;

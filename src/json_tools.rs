@@ -2,8 +2,10 @@
 mod apply;
 mod columns;
 mod scalar_order;
+pub(crate) mod schema;
 mod entries;
 mod jsonc;
+mod infer;
 mod reports;
 mod profile;
 pub(crate) use apply::{apply, merge};
@@ -17,7 +19,7 @@ use std::io::{Read, Write};
 
 pub(crate) const ID: &str = "development.json";
 pub(crate) const MODES: &[&str] = &[
-    "number-range", "percentiles",
+    "number-range", "percentiles", "infer-schema", "infer-schema-jsonl",
     "sort-asc", "sort-desc", "argsort-asc", "argsort-desc",
     "flat",
     "flat-deep",
@@ -62,8 +64,8 @@ pub(crate) fn validation(mode: &str) -> bool {
 
 const LIMIT: usize = 1024 * 1024;
 const OUTPUT_LIMIT: usize = LIMIT * 4;
-const HELP: &str = "agenticos --json-tools validate|camel-keys|snake-keys|pascal-keys|kebab-keys|constant-keys|strip-nulls|pretty|compact|from-jsonc|sort|entries|from-entries|transpose|flat|flat-deep|number-range|percentiles|sort-asc|sort-desc|argsort-asc|argsort-desc|to-matrix|from-matrix|to-columns|from-columns|reverse|unique|frequency|duplicates|flatten|summary|profile [檔案|-]
-agenticos --json-tools validate-jsonl|camel-keys-jsonl|snake-keys-jsonl|pascal-keys-jsonl|kebab-keys-jsonl|constant-keys-jsonl|strip-nulls-jsonl|reverse-jsonl|unique-jsonl|frequency-jsonl|summary-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
+const HELP: &str = "agenticos --json-tools validate|camel-keys|snake-keys|pascal-keys|kebab-keys|constant-keys|strip-nulls|pretty|compact|from-jsonc|sort|entries|from-entries|transpose|flat|flat-deep|number-range|percentiles|infer-schema|sort-asc|sort-desc|argsort-asc|argsort-desc|to-matrix|from-matrix|to-columns|from-columns|reverse|unique|frequency|duplicates|flatten|summary|profile [檔案|-]
+agenticos --json-tools validate-jsonl|camel-keys-jsonl|snake-keys-jsonl|pascal-keys-jsonl|kebab-keys-jsonl|constant-keys-jsonl|strip-nulls-jsonl|reverse-jsonl|unique-jsonl|frequency-jsonl|summary-jsonl|infer-schema-jsonl|profile-jsonl|duplicates-jsonl|flatten-jsonl|from-jsonl|to-jsonl [檔案|-]
 agenticos --json-tools rank|rank-jsonl asc|desc|text-asc|text-desc 筆數 JSON指標 [--rows 陣列路徑] [--group 分組指標] [檔案|-]
 排名保留完整紀錄，同分依輸入順序，筆數 1 至 4096，輸入與輸出各限 256 KiB。數字採十進位，不接受指數。
 agenticos --json-tools page JSON指標 頁碼 [檔案|-]\nagenticos --json-tools select|keys JSON指標 [檔案|-]
@@ -80,6 +82,8 @@ entries 將物件依原順序轉為鍵值對陣列，from-entries 將每組 [字
 to-matrix 將物件陣列轉成首列為欄名的二維陣列，from-matrix 依首列唯一字串欄名還原等寬資料列。
 to-columns 依首筆欄序把同欄物件陣列轉為欄陣列物件，from-columns 還原等長非空欄。最多 4096 欄。
 transpose 互換二維陣列的行與列，每列需等長且非空。
+infer-schema-jsonl 逐行合併樣本，產生每筆資料共用的規格，略過空白行。
+infer-schema 從 JSON 樣本推導型別與必填欄位，合併陣列元素，最多 20 層、4096 個欄位。
 percentiles 回傳非空數字陣列的筆數與 p50、p90、p95、p99，升冪排序後按百分比乘筆數向上取整取樣，名次從 1 起算。
 number-range 回傳非空數字陣列的筆數、最小值、最大值和各自首次出現的索引（從 0 起算）。
 argsort-asc 和 argsort-desc 回傳排序後各項在原陣列的索引（從 0 起算），等值保留原順序。
@@ -101,7 +105,7 @@ JSONL 驗證與匯入會略過空白行。from-jsonl 合併為陣列，to-jsonl 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::parse(
         &json!({
-            "format":1,"revision":28,"id":ID,"category":"development",
+            "format":1,"revision":30,"id":ID,"category":"development",
             "name":{"en":"JSON Tools","zh-TW":"JSON 工具","ja":"JSON ツール","ko":"JSON 도구"},
             "fields":[],"actions":[],
             "view":{"type":"web","html":include_str!("../apps/json-tools/index.html"),
@@ -274,6 +278,9 @@ pub(crate) fn transform(text: &str, mode: &str) -> Result<String> {
     ensure!(MODES.contains(&mode), "{HELP}");
     ensure!(text.len() <= LIMIT, "JSON 輸入超過 1 MiB");
     let mut out = String::new();
+    if matches!(mode, "infer-schema" | "infer-schema-jsonl") {
+        return infer::infer(text, mode.ends_with("-jsonl"));
+    }
     if mode == "percentiles" {
         return scalar_order::percentiles(text);
     }

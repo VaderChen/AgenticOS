@@ -1,4 +1,5 @@
 #include "DesktopBridge.h"
+#include "PresentationTiming.h"
 #include "../../linux/webview/protocol.h"
 #include "../../linux/webview/theme-style.h"
 #include "../../linux/media/protocol.h"
@@ -110,27 +111,74 @@ static inline struct WebPixelSpan aos_web_changed_pixels(const void *previous, c
     return span;
 }
 
-/* 先用協定的區塊掃描跳過空白，再裁掉各段兩端不變的像素。
- * 每段至多多掃兩個 64 像素區塊，封包上限仍以裁切後的實際大小檢查。 */
+/* 與 Linux 共用精確區段和裁切後的封包預算。 */
 static inline uint32_t aos_web_sparse_pixels(const void *previous, const void *next,
                                               struct WebPixelSpan outer, uint32_t maxWords,
                                               struct WebPixelSpan spans[WEB_RAW_MAX_SPANS],
                                               uint32_t *words) {
-    const uint8_t *a = previous, *b = next;
     *words = 0;
     if (maxWords > WEB_RAW_DELTA_MAX / 4) return 0;
     // 小視窗的半幀上限可能低於 16 KiB，單段放不下時仍需嘗試分段。
     if (outer.count < 4096 && outer.count < maxWords) return 0;
     const uint32_t budget = outer.count < maxWords ? (outer.count + 1) / 2 : maxWords;
-    uint32_t used = 0;
-    const uint32_t count = web_split_pixels(a, b, outer, budget + 126 * WEB_RAW_MAX_SPANS, spans, &used);
-    if (!count) return 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        const size_t offset = (size_t)spans[i].start * 4;
-        struct WebPixelSpan exact = web_changed_pixels(a + offset, b + offset, spans[i].count);
-        spans[i].start += exact.start;
-        spans[i].count = exact.count;
-        *words += 2 + exact.count;
+    return web_split_pixels(previous, next, outer, budget, spans, words);
+}
+
+/* 常見的靜止畫面與小區域更新。每次略過 512 個相同像素，兩端不要求對齊。 */
+#if !TARGET_OS_SIMULATOR && defined(__aarch64__)
+static inline bool aos_web_mask_empty16(const uint32_t *mask) {
+    uint32x4_t a = vorrq_u32(vld1q_u32(mask), vld1q_u32(mask + 4));
+    uint32x4_t b = vorrq_u32(vld1q_u32(mask + 8), vld1q_u32(mask + 12));
+    return vmaxvq_u32(vorrq_u32(a, b)) == 0;
+}
+#endif
+
+static inline uint32_t aos_web_skip_empty(const uint32_t *mask, uint32_t first, uint32_t end) {
+#if !TARGET_OS_SIMULATOR && defined(__aarch64__)
+    while (end - first >= 16 && aos_web_mask_empty16(mask + first)) first += 16;
+#endif
+    while (first < end && !mask[first]) ++first;
+    return first;
+}
+
+/* Metal 每 32 個像素回傳一個位元遮罩。首尾精確到單一像素，不掃描整張原圖。 */
+static inline struct WebPixelSpan aos_web_mask_span(const uint32_t *mask, uint32_t pixels) {
+    if (!pixels) return (struct WebPixelSpan){0, 0};
+    uint32_t end = 1 + (pixels - 1) / 32;
+    // 捲動畫面常會直接改變第一和最後一組，此時兩次讀取即可定位。
+    uint32_t first = mask[0] ? 0 : aos_web_skip_empty(mask, 1, end);
+    if (first == end) return (struct WebPixelSpan){pixels, 0};
+    if (!mask[end - 1]) {
+        --end;
+#if !TARGET_OS_SIMULATOR && defined(__aarch64__)
+        while (end - first >= 16 && aos_web_mask_empty16(mask + end - 16)) end -= 16;
+#endif
+        while (!mask[end - 1]) --end;
     }
-    return *words <= budget ? count : 0;
+    uint32_t start = first * 32 + __builtin_ctz(mask[first]);
+    uint32_t stop = end * 32 - __builtin_clz(mask[end - 1]);
+    return (struct WebPixelSpan){start, stop - start};
+}
+
+/* 只合併相鄰的非空區塊。每段仍須計入起點與長度兩個欄位。 */
+static inline uint32_t aos_web_mask_spans(const uint32_t *mask, struct WebPixelSpan outer,
+                                          uint32_t maxWords, struct WebPixelSpan spans[WEB_RAW_MAX_SPANS],
+                                          uint32_t *words) {
+    *words = 0;
+    if (maxWords > WEB_RAW_DELTA_MAX / 4 ||
+        (outer.count < 4096 && outer.count < maxWords)) return 0;
+    const uint32_t budget = outer.count < maxWords ? (outer.count + 1) / 2 : maxWords;
+    uint32_t count = 0, used = 0, end = (outer.start + outer.count + 31) / 32;
+    for (uint32_t i = outer.start / 32; i < end;) {
+        if (!mask[i]) { i = aos_web_skip_empty(mask, i, end); continue; }
+        if (count == WEB_RAW_MAX_SPANS) return 0;
+        uint32_t start = i * 32 + __builtin_ctz(mask[i]);
+        do { ++i; } while (i < end && mask[i]);
+        uint32_t length = i * 32 - __builtin_clz(mask[i - 1]) - start;
+        used += 2 + length;
+        if (used > budget) return 0;
+        spans[count++] = (struct WebPixelSpan){start, length};
+    }
+    *words = used;
+    return count;
 }

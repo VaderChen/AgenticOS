@@ -33,6 +33,29 @@ dialog h2{font-size:1.1rem;margin:0 0 15px}dialog::backdrop{background:#15243888
 #grid thead tr.pane-extra th{top:auto}
 #grid .pane-extra[data-source-row]:hover{background:var(--selected)}
 /* AGENTIC_OFFICE_CHROME */
+#paste-special{--aos-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='7' y='2' width='8' height='4' rx='1'/%3E%3Cpath d='M7 4H4a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h5m6-17h3v4M6 10h5M6 14h2m9-3v10m-5-5h10'/%3E%3C/svg%3E")}
+#special-dialog{width:400px;max-width:94vw;max-height:94vh;padding:0;box-shadow:0 12px 48px #12203242}
+#special-form{display:grid;gap:12px;padding:18px;min-width:0;grid-template-columns:minmax(0,1fr)}
+#special-dialog h2{font-size:18px;margin:0}
+#special-range{display:block;color:var(--sub);font-size:13px;margin-top:4px;overflow-wrap:anywhere}
+#special-form fieldset{border:0;padding:0;margin:0;min-width:0}
+#special-form legend{padding:0;font-weight:600;margin-bottom:6px}
+#special-operation{width:100%;font-size:15px}
+#special-options{display:grid;gap:3px 8px;grid-template-columns:repeat(2,minmax(0,1fr))}
+#special-options>div{display:flex;align-items:center;gap:7px;min-height:30px}
+#special-options input{margin:0;accent-color:#137448;width:17px;height:17px;flex:none}
+#special-options label{line-height:1.4;cursor:pointer;overflow-wrap:anywhere}
+#special-options input:disabled+label{color:var(--sub);cursor:default}
+#special-preview{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:10px;overflow-wrap:anywhere}
+#special-message{display:block;font-weight:600;color:var(--ink)}
+#special-list{font-size:13px;line-height:1.5;font-variant-numeric:tabular-nums}
+#special-list>div{display:grid;grid-template-columns:4em minmax(0,1fr) 1em minmax(0,1fr);gap:6px;margin-top:6px}
+#special-list span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#special-list span:first-child,#special-list span:nth-child(2){color:var(--sub)}
+#special-form .actions{justify-content:flex-end}
+#special-apply{background:#137448;color:white;border-color:#137448;min-width:6em}
+#special-apply:enabled:hover{background:#085534}
+@media(max-width:390px){#special-form{padding:13px}#special-options{grid-template-columns:1fr}}
 #filter-panel{width:92vw;max-width:1060px;padding:14px}
 #filter-panel[open],#filter-menu[open]{display:flex;flex-direction:column;gap:10px;max-height:85vh}
 #filter-bar,#filter-foot,#filter-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
@@ -55,6 +78,17 @@ dialog h2{font-size:1.1rem;margin:0 0 15px}dialog::backdrop{background:#15243888
 #filter-panel #filter-unsort:disabled{display:none}
 #filter-menu{overflow:auto}
 #filter-menu #filter-values:not(:empty){min-height:40px}
+#filter-search-bar[hidden],#filter-values[hidden]{display:none}
+#filter-bounds:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#filter-bounds label{min-width:0;font-size:13px;color:var(--sub)}
+#filter-bounds input{display:block;margin-top:4px;width:100%;font:inherit;border:1px solid var(--line);background:var(--paper);color:var(--ink);padding:8px;border-radius:6px}
+#filter-ranking:not([hidden]){display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#filter-ranking input,#filter-ranking select{flex:1;min-width:66px;font:inherit;border:1px solid var(--line);background:var(--paper);color:var(--ink);padding:7px;border-radius:6px}
+#filter-ranking #filter-unit{flex:1.5;min-width:104px}
+#filter-ranking input[aria-invalid=true]{border-color:var(--accent)}
+#filter-ranking button{font-size:13px;margin-inline-start:auto}
+#filter-search-bar{flex-wrap:wrap}
+#filter-operator{width:100%;padding:6px;border-radius:6px;border:1px solid var(--line);background:var(--paper);color:inherit}
 #filter-search-bar,#filter-search-bar label{display:flex;align-items:center;gap:5px;flex:none}
 #filter-search-bar label{font-size:13px;cursor:pointer}
 #filter-search{flex:1;min-width:0;padding:8px;background:var(--paper);border:1px solid var(--line);border-radius:6px;color:inherit}
@@ -90,6 +124,7 @@ dialog h2{font-size:1.1rem;margin:0 0 15px}dialog::backdrop{background:#15243888
 
 <button id="cut" data-aos-icon="cut">Cut</button><button id="copy" data-aos-icon="copy">Copy</button><button id="paste" data-aos-icon="paste">Paste</button>
 <button id="values" data-aos-icon="values" aria-keyshortcuts="Control+Shift+V Meta+Shift+V"></button>
+<button id="paste-special" type="button" data-aos-icon="paste-special" aria-keyshortcuts="Control+Alt+V Meta+Alt+V" aria-haspopup="dialog"></button>
 <button id="manage-names" aria-keyshortcuts="Control+F3"></button>
 <button id="sheet-rename" data-aos-icon="rename-sheet">Rename sheet</button>
 <button id="find" data-aos-icon="find" aria-keyshortcuts="Control+F Meta+F" disabled>Find</button>
@@ -117,6 +152,23 @@ dialog h2{font-size:1.1rem;margin:0 0 15px}dialog::backdrop{background:#15243888
 </div>
 <output id="file-state" role="status"></output>
 </footer>
+<dialog id="special-dialog" aria-labelledby="special-title" aria-describedby="special-range">
+<form id="special-form" aria-labelledby="special-title">
+<div><h2 id="special-title"></h2><span id="special-range"></span></div>
+<div><label for="special-operation" id="special-label"></label>
+<select id="special-operation" autofocus aria-describedby="special-message"></select></div>
+<fieldset>
+<legend id="special-options-title"></legend>
+<div id="special-options">
+<div><input type="checkbox" id="special-values" checked><label for="special-values"></label></div>
+<div><input type="checkbox" id="special-skip"><label for="special-skip"></label></div>
+<div><input type="checkbox" id="special-transpose"><label for="special-transpose"></label></div>
+<div><input type="checkbox" id="special-tile"><label for="special-tile"></label></div>
+</div></fieldset>
+<div id="special-preview"><output id="special-message" role="status"></output><div id="special-list"></div></div>
+<div class="actions"><button type="button" id="special-cancel"></button><button class="primary" type="submit" id="special-apply" disabled></button></div>
+</form>
+</dialog>
 <dialog id="confirm" aria-labelledby="confirm-title">
 <h2 id="confirm-title">Discard unsaved changes?</h2>
 <div class="actions"><button id="cancel" autofocus type="button">Cancel</button><button id="discard" type="button">Discard</button></div>

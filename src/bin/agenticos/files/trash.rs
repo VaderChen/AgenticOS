@@ -1,6 +1,7 @@
 //! Linux 垃圾桶。檔案與原始位置分開保存，移入及還原皆用同磁碟更名。
 use super::transfer::{fd_path, mount_id, open_dir};
-use chrono::Local;
+use super::search::{self, Bounds};
+use chrono::{Local, NaiveDate};
 use rustix::{
     fs::{
         AtFlags, CWD, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, fstat,
@@ -209,7 +210,7 @@ impl Trash {
         path
     }
 
-    fn metadata(&self, name: &OsStr) -> io::Result<(PathBuf, String)> {
+    fn metadata(&self, name: &OsStr) -> io::Result<(PathBuf, String, Option<NaiveDate>)> {
         let mut text = String::new();
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let file: File =
@@ -231,10 +232,11 @@ impl Trash {
             return Err(ErrorKind::InvalidData.into());
         }
         let original = self.base.join(path);
-        let date = field("DeletionDate=")
-            .filter(|date| chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%dT%H:%M:%S").is_ok())
-            .unwrap_or("");
-        Ok((original, date.to_owned()))
+        let raw = field("DeletionDate=").unwrap_or("");
+        let day = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S")
+            .ok().map(|stamp| stamp.date());
+        let date = if day.is_some() { raw.to_owned() } else { String::new() };
+        Ok((original, date, day))
     }
 
     fn key(&self, name: &OsStr, staged: bool) -> String {
@@ -395,12 +397,74 @@ fn collect_matching(
     Ok(items)
 }
 
+enum Deleted {
+    Unknown,
+    Period(Bounds<NaiveDate>),
+}
+
+#[derive(Default)]
+struct Filter<'a> {
+    kind: Option<char>,
+    deleted: Option<Deleted>,
+    text: &'a str,
+}
+
+impl<'a> Filter<'a> {
+    // 僅辨識最前方的條件。其餘文字視為單一片段，保留路徑內的空白。
+    fn parse(mut query: &'a str) -> io::Result<Self> {
+        let mut filter = Self::default();
+        loop {
+            if let Some(text) = query.strip_prefix("text:") {
+                if text.is_empty() {
+                    return Err(ErrorKind::InvalidInput.into());
+                }
+                filter.text = text;
+                break;
+            }
+            let (token, rest) = query.split_once(' ').unwrap_or((query, ""));
+            if let Some(value) = token.strip_prefix("kind:") {
+                if filter.kind.is_some() { return Err(ErrorKind::InvalidInput.into()); }
+                filter.kind = Some(match value {
+                    "file" => 'f',
+                    "folder" => 'd',
+                    "link" => 'l',
+                    "other" => 'o',
+                    _ => return Err(ErrorKind::InvalidInput.into()),
+                });
+            } else if let Some(value) = token.strip_prefix("deleted:") {
+                if filter.deleted.is_some() { return Err(ErrorKind::InvalidInput.into()); }
+                filter.deleted = Some(if value == "unknown" {
+                    Deleted::Unknown
+                } else {
+                    Deleted::Period(search::calendar_days(value, Local::now().date_naive())?)
+                });
+            } else {
+                filter.text = query;
+                break;
+            }
+            query = rest.trim_start_matches(' ');
+        }
+        Ok(filter)
+    }
+
+    fn accepts_day(&self, day: Option<NaiveDate>) -> bool {
+        match &self.deleted {
+            None => true,
+            Some(Deleted::Unknown) => day.is_none(),
+            Some(Deleted::Period(bounds)) => day.is_some_and(|d| bounds.contains(d)),
+        }
+    }
+}
+
 fn visit_matching(
     trash: &[Trash],
     matches: impl Fn(&OsStr) -> bool,
     query: &str,
     mut visit: impl FnMut(Item) -> bool,
 ) -> io::Result<()> {
+    let normalized = query.to_lowercase();
+    let filter = Filter::parse(&normalized)
+        .map_err(|_| io::Error::new(ErrorKind::InvalidInput, "垃圾桶日期或類型條件無效"))?;
     for (index, directory) in trash.iter().enumerate() {
         let staging = directory.staging(false).ok().flatten();
         for (stored, staged) in [(&directory.files, false)]
@@ -413,6 +477,24 @@ fn visit_matching(
                 if matches!(raw, b"." | b"..") {
                     continue;
                 }
+                let entry_type = match entry.file_type() {
+                    // 部分檔案系統未在目錄項目提供類型，須查詢連結本身。
+                    FileType::Unknown => match statat(stored, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(stat) => FileType::from_raw_mode(stat.st_mode),
+                        Err(Errno::NOENT) => continue,
+                        Err(error) => return Err(error.into()),
+                    },
+                    kind => kind,
+                };
+                let kind = match entry_type {
+                    FileType::Directory => 'd',
+                    FileType::RegularFile => 'f',
+                    FileType::Symlink => 'l',
+                    _ => 'o',
+                };
+                if filter.kind.is_some_and(|wanted| wanted != kind) {
+                    continue;
+                }
                 let stored_name = OsString::from_vec(raw.to_vec());
                 let key = directory.key(&stored_name, staged);
                 if !matches(OsStr::new(&key)) {
@@ -423,23 +505,16 @@ fn visit_matching(
                 } else {
                     directory.metadata(&stored_name)
                 };
-                let (original, date) =
-                    metadata.map_or((None, String::new()), |(path, date)| (Some(path), date));
-                let name = original
-                    .as_ref()
-                    .and_then(|path| path.file_name())
-                    .unwrap_or(&stored_name);
-                if !query.is_empty() && !name.to_string_lossy().to_lowercase().contains(query)
-                    && !original.as_ref().is_some_and(|path| path.to_string_lossy().to_lowercase().contains(query))
-                {
+                let (original, date, day) = metadata
+                    .map(|(path, date, day)| (Some(path), date, day)).unwrap_or_default();
+                if !filter.accepts_day(day) {
                     continue;
                 }
-                let kind = match entry.file_type() {
-                    FileType::Directory => 'd',
-                    FileType::RegularFile => 'f',
-                    FileType::Symlink => 'l',
-                    _ => 'o',
-                };
+                let path = original.as_deref().map(Path::as_os_str).unwrap_or(&stored_name);
+                if !search::matches(path, filter.text) {
+                    continue;
+                }
+                let name = original.as_ref().and_then(|path| path.file_name()).unwrap_or(&stored_name);
                 if !visit(Item {
                     name: name.to_os_string(),
                     key,
@@ -469,7 +544,7 @@ pub(super) fn search_prefix(query: &str, keep: usize) -> io::Result<(Vec<Item>, 
     let mut items = Vec::new();
     let mut total = 0;
     let threshold = keep.saturating_mul(2);
-    visit_matching(&locations()?, |_| true, &query.to_lowercase(), |item| {
+    visit_matching(&locations()?, |_| true, query, |item| {
         total += 1;
         items.push(item);
         if items.len() >= threshold && items.len() > keep {
@@ -483,8 +558,43 @@ pub(super) fn search_prefix(query: &str, keep: usize) -> io::Result<(Vec<Item>, 
     Ok((items, total))
 }
 
-pub(super) fn search(query: &str) -> io::Result<Vec<Item>> {
-    Ok(search_prefix(query, usize::MAX)?.0)
+// 先以不透明識別碼定位範圍端點，只讀取兩筆中繼資料。第二次走訪才套用搜尋條件，
+// 至多保留上限加一筆，排序後再核對兩端仍在結果內。超限時不傳回部分選取。
+pub(super) fn selection(
+    query: &str,
+    excluded: &HashSet<&OsStr>,
+    range: Option<(&OsStr, &OsStr)>,
+) -> io::Result<Vec<Item>> {
+    let trash = locations()?;
+    let mut edges = Vec::new();
+    if let Some((a, b)) = range {
+        let count = if a == b { 1 } else { 2 };
+        edges = collect_matching(&trash, |key| key == a || key == b, count, "")?;
+        if edges.len() != count {
+            return Err(ErrorKind::NotFound.into());
+        }
+        edges.sort_unstable_by(display_order);
+    }
+    let mut items = Vec::new();
+    visit_matching(&trash, |key| !excluded.contains(key), query, |item| {
+        if let (Some(first), Some(last)) = (edges.first(), edges.last()) {
+            if display_order(&item, first).is_lt() || display_order(&item, last).is_gt() {
+                return true;
+            }
+        }
+        items.push(item);
+        items.len() <= super::SELECTION_LIMIT
+    })?;
+    if items.len() <= super::SELECTION_LIMIT {
+        items.sort_unstable_by(display_order);
+        if let Some((a, b)) = range {
+            let contains = |key: &OsStr| items.iter().any(|item| OsStr::new(&item.key) == key);
+            if !contains(a) || !contains(b) {
+                return Err(ErrorKind::NotFound.into());
+            }
+        }
+    }
+    Ok(items)
 }
 
 pub(super) fn open_item(key: &OsStr) -> io::Result<(File, Option<PathBuf>, String)> {
@@ -598,7 +708,7 @@ fn restore_item(trash: &[Trash], item: Item, destination: Option<&OwnedFd>) -> i
     let original = directory
         .metadata(&item.stored_name)
         .ok()
-        .map(|(path, _)| path);
+        .map(|(path, _, _)| path);
     if original != item.original {
         return Err(ErrorKind::InvalidData.into());
     }

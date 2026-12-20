@@ -14,7 +14,14 @@ static uint64_t read_frame(uint32_t *pixels, uint64_t after, size_t first, size_
     return next;
 }
 
+static unsigned notifications;
+static void notified(void) { ++notifications; }
+
 int main(void) {
+    Display screen = {.width=AOS_DESKTOP_WIDTH,.height=AOS_DESKTOP_HEIGHT,
+                      .stride=AOS_DESKTOP_WIDTH,.pixels=panel_pixels};
+    display = &screen; width = screen.width; height = screen.height;
+    desktop_pixels = panel_pixels; canvas = slow;
     // 同時涵蓋跨區塊的連續變更、短尾列與未對齊的列距。
     uint8_t a[67*7]={0}, b[67*7]={0}, changed[68];
     memset(changed, 9, sizeof changed);
@@ -23,6 +30,7 @@ int main(void) {
     for (int y=0; y<67; ++y) assert(changed[y] == (y==63 || y==64 || y==66));
     assert(changed[67]==9);
     assert(!publish_desktop_snapshot() && revision == 0);
+    damage_screen();
     panel_pixels[0] = 1;
     assert(publish_desktop_snapshot() == sizeof snapshot);
     uint64_t recent = read_frame(fast, 0, 0, AOS_DESKTOP_HEIGHT);
@@ -31,6 +39,8 @@ int main(void) {
     read_frame(fast, recent, AOS_DESKTOP_HEIGHT, 0);
 
     for (size_t y = 100; y < 124; ++y) panel_pixels[y*AOS_DESKTOP_WIDTH+952] = 42;
+    damage_rows(100, 16);
+    damage_rows(108, 16);
     size_t written = publish_desktop_snapshot();
     assert(written == 24 * stride);
     size_t top, bottom;
@@ -43,6 +53,9 @@ int main(void) {
     recent = read_frame(fast, recent, 100, 124);
     panel_pixels[PIXELS-1] = 99;
     panel_pixels[0] = 0;
+    damage_rows(0, 1);
+    damage_rows(AOS_DESKTOP_HEIGHT-1, 18);
+    damage_rows(AOS_DESKTOP_HEIGHT, 1);
     assert(publish_desktop_snapshot() == 2 * stride);
     recent = read_frame(fast, recent, 0, AOS_DESKTOP_HEIGHT);
     previous = read_frame(slow, previous, 0, AOS_DESKTOP_HEIGHT);
@@ -55,6 +68,7 @@ int main(void) {
         seed = seed * 1664525u + 1013904223u;
         size_t pos = seed % PIXELS, row = pos / AOS_DESKTOP_WIDTH;
         panel_pixels[pos] ^= 0xff;
+        damage_rows(row, 1);
         assert(publish_desktop_snapshot() == stride);
         recent = read_frame(fast, recent, row, row+1);
         if (!(n % 7)) {
@@ -62,9 +76,51 @@ int main(void) {
             assert(!memcmp(slow, fast, sizeof slow));
         }
     }
+    damage_screen();
     memset(panel_pixels, 0x33, sizeof panel_pixels);
     assert(publish_desktop_snapshot() == sizeof snapshot);
-    read_frame(fast, recent, 0, AOS_DESKTOP_HEIGHT);
+    recent = read_frame(fast, recent, 0, AOS_DESKTOP_HEIGHT);
     read_frame(slow, previous, 0, AOS_DESKTOP_HEIGHT);
+    aos_desktop_observe(notified);
+    aos_desktop_acknowledge(recent);
+    for (int i=0; i<600; ++i) {
+        assert(!publish_desktop_snapshot());
+        notify_reader();
+    }
+    assert(!notifications);
+    // 真實游標來回跨越上下邊界。每輪僅掃描清除和重畫範圍。
+    for (int i=0; i<100; ++i) {
+        mx = (i * 53) % width;
+        my = i % 2 ? height-1 : 0;
+        cursor();
+        unsigned rows = 0;
+        for (int y=0; y<height; ++y) rows += pending_rows[y];
+        assert(rows > 0 && rows <= 34);
+        assert(publish_desktop_snapshot() > 0);
+        assert(!memcmp(snapshot, panel_pixels, sizeof snapshot));
+        notify_reader();
+    }
+    assert(notifications == 1);
+    aos_desktop_acknowledge(recent);
+    notify_reader();
+    assert(notifications == 2);
+    aos_desktop_acknowledge(aos_desktop_revision());
+    notify_reader();
+    assert(notifications == 2);
+    // UI 每輪只收 32 筆，驗證即使停止繪圖，剩餘訊息仍會喚醒讀者。
+    for (int i=0; i<33; ++i) send_frame('^', "test");
+    char payload[16];
+    notify_reader();
+    assert(notifications == 3);
+    for (int i=0; i<32; ++i) assert(aos_desktop_receive(payload,sizeof payload) == '^');
+    aos_desktop_acknowledge(revision);
+    notify_reader();
+    assert(notifications == 4 && aos_desktop_has_messages());
+    assert(aos_desktop_receive(payload,sizeof payload) == '^');
+    assert(!aos_desktop_has_messages());
+    aos_desktop_acknowledge(revision);
+    notify_reader();
+    assert(notifications == 4);
+    puts("靜止零通知、跨界游標、通知合併、跳幀重試及訊息續讀通過");
     puts("跳幀、分散列、首尾像素、完整截圖及全畫面比對通過");
 }

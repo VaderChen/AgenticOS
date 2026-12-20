@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>網路效能分析</title>
+<script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);--paper:var(--aos-surface,#fff);--line:var(--aos-border,#cfdae6);--accent:var(--aos-accent,#1367b4);--soft:var(--aos-selection,#e5f1ff);--dim:var(--aos-secondary,#4e6479);--radius:var(--aos-radius,10px);--danger:var(--aos-danger,#b53141);--bar:var(--aos-title-surface,#edf3fb);--canvas:var(--aos-canvas,#f3f6fb);--mono:ui-monospace,monospace;color:var(--aos-text,#152e46);background:var(--canvas);font:15px/1.42 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box;min-width:0}
+body{margin:auto;padding:16px;container-type:inline-size;max-width:1260px}
+[hidden]{display:none!important}
+h1,h2,p,dl,dd{margin:0}
+h1{font-size:1.29rem}
+h2{font-size:1rem}
+header,.row,footer,.actions,label,.tabs,.stat,.legend{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+header,footer,.row{justify-content:space-between}
+.logo{width:40px;height:40px;color:var(--aos-on-accent,#fff);background:var(--accent);border-radius:11px;padding:7px}
+button,input,textarea,select{font:inherit;font-size:.91rem;color:inherit;border:1px solid var(--line);border-radius:8px;padding:6px 12px;background:var(--paper)}
+button,select{cursor:pointer;min-height:34px;font-weight:560}
+button:disabled{opacity:.52;cursor:default}
+button:hover:enabled,button[aria-pressed=true]{background:var(--soft);border-color:var(--accent)}
+.primary,.primary:hover:enabled{background:var(--accent);color:var(--aos-on-accent,#fff);border-color:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#sample{background:var(--bar);color:var(--dim);font-size:.82rem;padding:3px 8px;border-radius:6px}
+small,footer,#notice,.legend,.hint{font-size:.85rem;color:var(--dim)}
+form,.panel{border:1px solid var(--line);background:var(--paper);border-radius:var(--radius);margin-top:12px}
+form{padding:14px;display:grid;gap:10px}
+.sources{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+label{font-weight:550;font-size:.9rem;gap:6px}
+textarea{width:100%;height:116px;background:var(--canvas);font:.82rem/1.5 var(--mono);padding:8px;resize:vertical}
+input[type=number]{width:92px;padding:6px}
+input[type=checkbox]{accent-color:var(--accent);margin:0;width:17px;height:17px}
+input[type=search]{width:13rem}
+.error,[data-fail=true],.bad{color:var(--danger)!important}
+#metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:14px}
+.stat{background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);display:grid;gap:4px;padding:9px 14px;text-align:start;overflow-wrap:anywhere}
+.stat small{font-weight:550}
+strong{font-size:1.43rem;line-height:1.25}
+#metrics [data-filter=failed] strong:not(:empty){color:var(--danger)}
+#metrics [aria-pressed=true] strong{color:var(--accent)}
+.panel>.row{padding:11px 13px}
+.tabs{background:var(--bar);border-radius:9px;padding:3px;gap:2px}
+.tabs button{min-height:29px;box-shadow:none;background:transparent;border-color:transparent;padding:3px 12px;color:var(--dim)}
+.tabs button[aria-pressed=true]{background:var(--paper);border-color:var(--line);color:inherit}
+#scope{margin:0 13px 8px}
+.legend{gap:6px 13px;padding:0 14px 11px}
+.legend span{display:flex;align-items:center;gap:5px}
+i{display:block}
+.legend i{border-radius:3px;width:10px;height:10px}
+.blocked{background:#8999ae}
+.dns{background:#a46bcc}
+.connect{background:#267eae}
+.send{background:#e2a33f}
+.wait{background:#3779df}
+.receive{background:#139f8d}
+.tablebox{overflow:auto;max-height:clamp(198px,calc(100vh - 340px),690px);border-block:1px solid var(--line)}
+table{border-collapse:separate;border-spacing:0;text-align:right;width:100%;font-size:.9rem}
+th,td{padding:5px 12px;white-space:nowrap;border-bottom:1px solid var(--line)}
+th{font-weight:550}
+thead th{position:sticky;top:0;z-index:2;background:var(--bar);color:var(--dim);font-size:.84rem}
+th:first-child{text-align:start}
+tbody th{text-align:start;background:var(--paper);position:sticky;left:0;z-index:1}
+thead th:first-child{left:0;z-index:3}
+tbody tr:last-child>*{border-bottom:0}
+tbody tr:hover,tbody tr:hover th{background:color-mix(in srgb,var(--soft) 45%,var(--paper))}
+tbody button{display:flex;align-items:center;text-align:start;gap:8px;min-height:25px;padding:0;border:0;box-shadow:none;color:var(--accent);background:transparent}
+tbody button small{font-size:.78rem;font-weight:450}
+code{font:.78rem var(--mono);color:var(--dim);background:var(--bar);padding:2px 5px;border-radius:4px}
+.target{max-width:19rem;font:.78rem/1.5 var(--mono);white-space:normal;overflow-wrap:anywhere;margin-top:3px;color:var(--dim)}
+.plot{width:52%;text-align:start}
+.axis{position:relative;height:17px;background:repeating-linear-gradient(to right,var(--line) 0 1px,transparent 1px 25%);border-right:1px solid var(--line)}
+.band{display:flex;position:absolute;top:3px;height:11px;border-radius:3px;overflow:hidden;background:var(--line);min-width:1px}
+.band i{flex:none}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(95px,1fr));gap:8px;text-align:left;padding:8px}
+dt{font-size:.82rem;color:var(--dim)}dd{font-weight:600}
+.extra,.extra:hover{background:var(--canvas)}
+.extra td{white-space:normal}
+footer{padding:9px 13px}
+footer button{min-height:29px;padding:3px 9px}
+#notice{min-height:1.3rem;margin-top:8px;overflow-wrap:anywhere}
+@container(max-width:790px){
+ #metrics{gap:5px}.stat{padding:9px 7px}strong{font-size:1.19rem}
+ th,td{padding:6px 8px}.plot{width:44%}
+ .tablebox{max-height:46vh}
+ header{gap:10px}
+}
+@container(max-width:660px){
+ #metrics{grid-template-columns:repeat(3,1fr)}
+ #metrics .stat:last-child{grid-column:span 2}
+ .sources{grid-template-columns:1fr}
+ .tablebox{max-height:54vh}
+ .panel .actions,input[type=search]{flex:1 1 100%}
+ table,tbody{display:block}
+ thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ tbody tr{display:flex;flex-wrap:wrap;gap:6px 12px;padding:9px 12px;border-bottom:1px solid var(--line)}
+ tbody th,tbody td{border:0;padding:0;position:static}
+ tbody th,.plot,.extra td{flex-basis:100%}
+ tbody td:not(.plot):not([colspan])::before{content:attr(data-label) " ";font-size:.81rem;color:var(--dim)}
+ .plot{order:1}header .actions:last-child{gap:5px}
+ button{padding:6px 9px}
+}
+@media(min-width:700px) and (min-height:430px){
+ body:has(#editor[hidden]){height:100vh;display:flex;flex-direction:column}
+ #editor[hidden]~main,#editor[hidden]~main .panel{display:flex;flex-direction:column;min-height:0}
+ #editor[hidden]~main .tablebox{max-height:none;min-height:110px}
+ #editor[hidden]~main .panel>.row,#legend,footer,#scope,#metrics{flex-shrink:0}
+ #scope{align-self:flex-start}
+}
+@media(min-width:700px) and (max-height:590px){
+ body{padding:9px 12px}.logo{width:34px;height:34px}
+ #notice{margin-top:4px}#metrics,.panel{margin-top:7px}
+ .stat{padding:6px 10px;gap:1px}strong{font-size:1.21rem}
+ .panel>.row,footer{padding:5px 10px}.legend{padding:1px 11px 6px}
+ th,td{padding:2px 10px}thead th{padding-block:4px}
+}
+@media(max-width:420px){body{padding:10px}.logo{width:32px;height:32px}h1{font-size:1.1rem}}
+</style>
+</head>
+<body>
+<header><div class="actions"><svg class="logo" viewBox="0 0 28 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="3"><path d="M4 5h7M8 11h12M12 17h5M14 23h10"/><path d="M4 10v14" stroke-width="1.5" opacity=".6"/></svg><h1 data-t="title"></h1><span id="sample" data-t="sample"></span></div>
+<div class="actions"><button id="copy" disabled data-t="copy"></button><button id="open" aria-expanded="false" aria-controls="editor" class="primary" data-t="import"></button></div></header>
+<form id="editor" hidden autocomplete="off">
+<div class="sources"><label><span data-t="now"></span><textarea id="current" required spellcheck="false" aria-describedby="privacy"></textarea></label>
+<label><span data-t="baseline"></span><textarea id="baseline" spellcheck="false" aria-describedby="privacy"></textarea></label></div>
+<div class="actions"><label><span data-t="threshold"></span><input type="number" id="slow" min="1" max="86400000" value="1000" required></label>
+<label><span data-t="increase"></span><input type="number" id="increase" min="1" max="86400000" value="100" required></label></div>
+<label><input type="checkbox" id="paths"><span data-t="paths"></span></label>
+<p class="hint" id="privacy" data-t="privacy"></p>
+<div class="row"><div class="actions"><button type="button" id="example" data-t="example"></button><button type="button" id="clear" data-t="clear"></button></div>
+<div class="actions"><button type="button" id="swap" data-t="swap"></button><button type="submit" class="primary" id="run" data-t="run"></button></div></div>
+</form>
+<div class="row"><p id="notice" role="status"></p><small id="p95"></small></div>
+<main>
+<div id="metrics"></div>
+<section class="panel">
+<div class="row"><div class="tabs" role="group" id="tabs"><button data-view="requests" data-t="requests"></button><button data-view="endpoints" data-t="endpoints"></button></div>
+<div class="actions"><label><span data-t="filter"></span><select id="filter"></select></label><input type="search" id="query" maxlength="64"></div></div>
+<button id="scope" hidden></button>
+<div class="legend" id="legend"></div>
+<div class="tablebox" role="region" tabindex="0" aria-labelledby="caption">
+<table role="table"><caption id="caption" hidden></caption><thead role="rowgroup"><tr role="row"></tr></thead><tbody role="rowgroup"></tbody></table>
+</div>
+<footer><span id="range"></span><div class="actions"><button id="prev" data-t="prev" disabled></button><button id="next" data-t="next" disabled></button></div></footer>
+</section>
+</main>
+</body>
+</html>

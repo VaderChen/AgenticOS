@@ -127,8 +127,9 @@ button.aos-icon-action[aria-pressed="true"] {
   button.aos-icon-action { min-block-size: 40px; }
 }
 
+/* 系統預設不能覆蓋 hidden 的原生隱藏行為，避免背景持續送出動畫畫格。 */
 /* 無 value 的 progress 表示正在等待。具備數值的進度條沿用瀏覽器的百分比語意。 */
-:where(progress:indeterminate) {
+:where(progress:indeterminate:not([hidden])) {
   appearance: none;
   display: inline-block;
   box-sizing: border-box;
@@ -142,9 +143,9 @@ button.aos-icon-action[aria-pressed="true"] {
   background: transparent;
   animation: aos-wait var(--aos-spinner-period) linear infinite;
 }
-progress:indeterminate::-webkit-progress-bar { display: none; }
+progress:indeterminate:not([hidden])::-webkit-progress-bar { display: none; }
 @supports (mask-image: radial-gradient(black, transparent)) {
-  :where(progress:indeterminate) {
+  :where(progress:indeterminate:not([hidden])) {
     border: 0;
     background: conic-gradient(from 30deg, transparent, currentColor);
     mask-image: radial-gradient(farthest-side, transparent 64%, black 77%, black 86%, transparent 96%);
@@ -152,10 +153,10 @@ progress:indeterminate::-webkit-progress-bar { display: none; }
 }
 @keyframes aos-wait { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) {
-  :where(progress:indeterminate) { animation-duration: 6s; }
+  :where(progress:indeterminate:not([hidden])) { animation: none; }
 }
 @media (forced-colors: active) {
-  :where(progress:indeterminate) {
+  :where(progress:indeterminate:not([hidden])) {
     forced-color-adjust: none;
     color: CanvasText;
     background: transparent;
@@ -181,7 +182,7 @@ progress:indeterminate::-webkit-progress-bar { display: none; }
   border: 1px solid var(--aos-border);
   border-radius: var(--aos-radius);
 }
-:where(.aos-card > footer) {
+:where(.aos-card > footer:not([hidden])) {
   display: flex;
   justify-content: flex-end;
   flex-wrap: wrap;

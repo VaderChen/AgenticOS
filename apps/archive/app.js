@@ -13,7 +13,27 @@ $("preview").textContent=previewLabels[0];
 $("dismiss").setAttribute("aria-label",previewLabels[2]);
 $("dismiss").onclick=()=>$("reader").close();
 $("reader").onclose=()=>{$("plain").textContent=""};
+const volumes=({
+ zh:["分卷備份","每卷上限","選擇檔案","選取同一資料夾內最多 64 個檔案。每卷為獨立 ZIP，保留原始大小並計入標頭。備份與 SHA256SUMS 會儲存在來源旁的新資料夾。","無法建立備份。請確認每個檔案加上標頭均放得進一卷、來源未變更，且有足夠空間及寫入權限。"],
+ ja:["分割バックアップ","上限","ファイルを選択","同じフォルダーのファイルを最大 64 個選択。ヘッダーを含む無圧縮の独立した ZIP と SHA256SUMS を元の場所の新規フォルダーに保存します。","各ファイルとヘッダーのサイズ、変更の有無、空き容量と権限を確認してください。"],
+ ko:["분할 백업","용량 한도","파일 선택","같은 폴더에서 파일을 최대 64개 선택하세요. 헤더를 포함한 독립적인 무압축 ZIP 파일과 SHA256SUMS를 원본 옆의 새 폴더에 저장합니다.","헤더를 포함한 파일 크기, 원본 변경, 여유 공간과 권한을 확인하세요."]
+})[lang]||["Backup volumes","Limit per volume","Choose files","Select up to 64 files in one folder. Each independent ZIP stores files without compression. Headers count toward the limit. A new folder beside the originals holds the ZIPs and SHA256SUMS.","Check that each file fits with its headers, sources are unchanged, and you have space and write access."];
+$("volumeTitle").textContent=$("volumes").textContent=volumes[0];
+$("volumeLimit").textContent=volumes[1];
+$("volumePick").textContent=volumes[2];
+$("volumeNote").textContent=volumes[3];
+$("volumeCancel").textContent=t[32];
+$("volumes").onclick=()=>{$("volumeDialog").showModal();$("mib").select()};
+$("volumeCancel").onclick=()=>$("volumeDialog").close();
+$("volumeForm").onsubmit=e=>{
+ e.preventDefault();
+ const limit=$("mib").valueAsNumber;
+ if(!Number.isInteger(limit)||limit<1||limit>4294967295)return;
+ $("volumeDialog").close();
+ run("volumes "+limit);
+};
 const paths={
+ volumes:"M3 4h13v13H3z M7 8h5 M7 12h3 M20 8v13H7",
  pack:"M3 7h18v14H3z M2 3h20v4H2z M12 10v8 M8 14h8",
  folder:"M2 5h8l2 3h10v13H2z M12 11v7 M9 14h6",
  open:"M3 19V5h7l2 3h8v3 M2 20l3-9h17l-3 9z",
@@ -28,6 +48,7 @@ function icon(key){
  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
  const path=document.createElementNS(svg.namespaceURI,"path");path.setAttribute("d",paths[key]);svg.append(path);return svg;
 }
+$("volumes").prepend(icon("volumes"));
 document.querySelectorAll("[data-i]").forEach(el=>{el.textContent=t[el.dataset.i];if(paths[el.id])el.prepend(icon(el.id))});
 $("filter").placeholder=t[13];$("filter").setAttribute("aria-label",t[13]);
 $("folder").title=$("pack").title=t[24];
@@ -40,10 +61,10 @@ function status(message,error=false){$("status").textContent=message;$("status")
 function controls(){
  $("accept").disabled=$("reject").disabled=busy;
  if(offer){
-   for(const el of document.querySelectorAll("header button,nav button,footer button,#filter"))el.disabled=true;
+   for(const el of document.querySelectorAll("body>header button,nav button,section footer button,#filter"))el.disabled=true;
    return;
  }
- for(const key of ["open","folder","pack"])$(key).disabled=busy;
+ for(const key of ["open","folder","pack","volumes"])$(key).disabled=busy;
  const editable=/\.(zip|7z)$/i.test(page?.name||"");
  $("add").hidden=$("remove").hidden=!editable;
  $("clear").hidden=!selected.size;
@@ -107,6 +128,7 @@ function render(){
 async function run(op){
  if(busy){if(op==="selected")queuedOpen=true;return}
  if(offer && !["selected","drop","discard-drop"].includes(op))return;
+ if($("volumeDialog").open)$("volumeDialog").close();
  if($("reader").open)$("reader").close();
  const serial=offer;
  offer="";$("dropPanel").hidden=true;$("dropNames").replaceChildren();
@@ -139,8 +161,8 @@ async function run(op){
    }
    if(raw==="C"){status("");return}
    if(!raw||raw.startsWith("E\t"))throw Error();
-   if(op==="pack"||op==="folder"||op==="one"||op==="extract"){
-     status(t[op==="pack"||op==="folder"?18:19]+" · "+raw);return;
+   if(op==="pack"||op==="folder"||op==="one"||op==="extract"||op.startsWith("volumes ")){
+     status(t[op==="one"||op==="extract"?19:18]+" · "+raw);return;
    }
    const result=JSON.parse(raw);
    if(op==="preview"){
@@ -164,7 +186,7 @@ async function run(op){
    page=result;render();status(edited?t[35]:"");
  }catch{
    if(searching&&$("filter").value===term)$("filter").value=query;
-   status(op==="preview"?previewLabels[3]:t[22],true);
+   status(op==="preview"?previewLabels[3]:op.startsWith("volumes ")?volumes[4]:t[22],true);
  }finally{
    busy=searching=false;controls();
    if(queuedOpen){queuedOpen=false;run("selected")}

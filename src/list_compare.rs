@@ -28,6 +28,16 @@ enum Filter {
     Equal,
     BothDifferent,
     Unmatched,
+    Paired,
+    Retained,
+    Discarded,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Keep {
+    First,
+    Last,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +66,10 @@ struct Request {
     #[serde(default)]
     filter: Filter,
     unmatched_side: Option<Side>,
+    source_side: Option<Side>,
+    keep: Option<Keep>,
+    #[serde(default)]
+    include_text: bool,
     #[serde(default)]
     largest_gap_first: bool,
     #[serde(default)]
@@ -80,11 +94,12 @@ impl Item<'_> {
             Filter::Different | Filter::Unmatched => a != b,
             Filter::LeftOnly => b == 0,
             Filter::RightOnly => a == 0,
-            Filter::Both => a > 0 && b > 0,
+            Filter::Both | Filter::Paired => a > 0 && b > 0,
             Filter::LeftMore => a > b,
             Filter::RightMore => b > a,
             Filter::Equal => a == b,
             Filter::BothDifferent => a > 0 && b > 0 && a != b,
+            Filter::Retained | Filter::Discarded => unreachable!("去重清單依原始列號分頁"),
             Filter::Duplicates => a > 1 || b > 1,
         }
     }
@@ -104,6 +119,40 @@ fn columns(single: Option<usize>, multiple: Option<Vec<usize>>) -> Result<Vec<us
     Ok(cols)
 }
 
+fn source_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .split_terminator('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+}
+
+fn row_page(
+    rows: impl Iterator<Item = Value>,
+    offset: usize,
+    limit: usize,
+    matched: usize,
+    unmatched: [usize; 2],
+    totals: [usize; 2],
+    skipped: [usize; 2],
+) -> Result<Value> {
+    let mut page = Vec::new();
+    let mut bytes = 0;
+    for row in rows.skip(offset).take(limit) {
+        bytes += serde_json::to_vec(&row)?.len() + 1;
+        if bytes > 12 * 1024 {
+            let line = row.get("line").unwrap_or(&row["left_line"]);
+            ensure!(!page.is_empty(), "第 {line} 列過長，無法在單頁回傳完整內容");
+            break;
+        }
+        page.push(row);
+    }
+    let end = offset + page.len();
+    Ok(json!({
+        "unmatched":unmatched,"totals":totals,"skipped":skipped,"matched":matched,
+        "rows":page,"next_offset":(end<matched).then_some(end)
+    }))
+}
+
 fn compare(q: Request) -> Result<Value> {
     let limit = q.limit.unwrap_or(50);
     ensure!((1..=100).contains(&limit), "每頁筆數須為 1 至 100");
@@ -111,6 +160,29 @@ fn compare(q: Request) -> Result<Value> {
     let right = columns(q.right_column, q.right_columns)?;
     ensure!(left.len() == right.len(), "兩側比對欄數須相同");
     let show_unmatched = matches!(q.filter, Filter::Unmatched);
+    let show_pairs = matches!(q.filter, Filter::Paired);
+    let clean = matches!(q.filter, Filter::Retained | Filter::Discarded);
+    let selected_side = match q.source_side {
+        Some(Side::Left) => Some(0),
+        Some(Side::Right) => Some(1),
+        None => None,
+    };
+    ensure!(
+        clean == selected_side.is_some() && (clean || q.keep.is_none()),
+        "retained 或 discarded 需指定 source_side，其他模式不可設定 source_side 或 keep"
+    );
+    ensure!(
+        !clean || (!q.largest_gap_first && q.unmatched_side.is_none()),
+        "去重時不可指定 unmatched_side 或差距排序"
+    );
+    ensure!(
+        !q.include_text || show_pairs || clean,
+        "include_text 僅適用於 paired、retained 或 discarded"
+    );
+    ensure!(
+        !show_pairs || (!q.largest_gap_first && q.unmatched_side.is_none()),
+        "paired 不可指定 unmatched_side 或差距排序"
+    );
     let mut items = Vec::new();
     let mut index = HashMap::<String, usize>::new();
     let mut totals = [0usize; 2];
@@ -124,13 +196,11 @@ fn compare(q: Request) -> Result<Value> {
     {
         let mut parts = Vec::with_capacity(column.len());
         ensure!(text.len() <= MAX_BYTES, "每份清單最多 1 MiB");
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        for (i, line) in text.split_terminator('\n').enumerate() {
+        for (i, line) in source_lines(text).enumerate() {
             ensure!(i < MAX_ROWS, "每份清單最多 50000 列");
             if i == 0 && header {
                 continue;
             }
-            let line = line.strip_suffix('\r').unwrap_or(line);
             if line.trim().is_empty() {
                 skipped[side] += 1;
                 continue;
@@ -182,7 +252,10 @@ fn compare(q: Request) -> Result<Value> {
             let item = &mut items[position];
             totals[side] += 1;
             item.counts[side] += 1;
-            if show_unmatched || item.lines[side].len() < LINE_SAMPLE {
+            if selected_side.map_or_else(
+                || show_unmatched || show_pairs || item.lines[side].len() < LINE_SAMPLE,
+                |chosen| side == chosen,
+            ) {
                 item.lines[side].push(i + 1)
             }
         }
@@ -195,10 +268,72 @@ fn compare(q: Request) -> Result<Value> {
         unmatched[0] += a.saturating_sub(b);
         unmatched[1] += b.saturating_sub(a);
     }
+    if let Some(side) = selected_side {
+        let source = [&q.left, &q.right][side];
+        let retained = matches!(q.filter, Filter::Retained);
+        let last = matches!(q.keep, Some(Keep::Last));
+        // 原始列號不超過五萬。零表示標題、空白或未選中，無須複製整列文字或另行排序。
+        let mut kept = vec![0u16; source_lines(source).count()];
+        let mut matched = 0;
+        for item in &items {
+            let lines = &item.lines[side];
+            let Some(&chosen) = (if last { lines.last() } else { lines.first() }) else {
+                continue;
+            };
+            for &line in lines {
+                if (line == chosen) == retained {
+                    kept[line - 1] = chosen as u16;
+                    matched += 1;
+                }
+            }
+        }
+        drop(items);
+        let rows = source_lines(source)
+            .zip(kept)
+            .enumerate()
+            .filter(|(_, (_, kept))| *kept != 0)
+            .map(|(i, (text, kept))| {
+                let mut row = json!({"line":i+1,"kept_line":kept});
+                if q.include_text {
+                    row["text"] = json!(text);
+                }
+                row
+            });
+        return row_page(rows, q.offset, limit, matched, unmatched, totals, skipped);
+    }
+    if show_pairs {
+        // 以 A 的列號索引 B，避免排序或把重複鍵展開成笛卡兒積。
+        let mut right_by_left = vec![0; source_lines(&q.left).count()];
+        for item in &items {
+            for (&a, &b) in item.lines[0].iter().zip(&item.lines[1]) {
+                right_by_left[a - 1] = b;
+            }
+        }
+        drop(items);
+        let matched = totals[0] - unmatched[0];
+        let right = q
+            .include_text
+            .then(|| source_lines(&q.right).collect::<Vec<_>>());
+        let pairs = source_lines(&q.left)
+            .zip(right_by_left)
+            .enumerate()
+            .filter(|(_, (_, b))| *b != 0)
+            .map(|(i, (text, b))| {
+                let mut row = json!({"left_line":i+1,"right_line":b});
+                if let Some(right) = &right {
+                    row["left_text"] = json!(text);
+                    row["right_text"] = json!(right[b - 1]);
+                }
+                row
+            });
+        return row_page(pairs, q.offset, limit, matched, unmatched, totals, skipped);
+    }
     // 僅在明確指定來源時回傳完整欄位。依原列號輸出，不受分組順序影響。
     if let Some(side) = q.unmatched_side {
-        ensure!(show_unmatched && !q.largest_gap_first,
-                "unmatched_side 須搭配 unmatched 且不可依差距排序");
+        ensure!(
+            show_unmatched && !q.largest_gap_first,
+            "unmatched_side 須搭配 unmatched 且不可依差距排序"
+        );
         let (side, source) = match side {
             Side::Left => (0, &q.left),
             Side::Right => (1, &q.right),
@@ -210,26 +345,19 @@ fn compare(q: Request) -> Result<Value> {
                 selected[line - 1] = true;
             }
         }
-        let matched = unmatched[side];
-        let mut page = Vec::new();
-        let mut bytes = 0;
-        for (i, line) in source.strip_prefix('\u{feff}').unwrap_or(source)
-            .split_terminator('\n').enumerate().filter(|(i, _)| selected[*i])
-            .skip(q.offset).take(limit)
-        {
-            let row = json!({"line":i+1,"text":line.strip_suffix('\r').unwrap_or(line)});
-            bytes += serde_json::to_vec(&row)?.len() + 1;
-            if bytes > 12 * 1024 {
-                ensure!(!page.is_empty(), "第 {} 列過長，無法在單頁回傳完整內容", i+1);
-                break;
-            }
-            page.push(row);
-        }
-        let end = q.offset + page.len();
-        return Ok(json!({
-            "unmatched":unmatched,"totals":totals,"skipped":skipped,"matched":matched,
-            "rows":page,"next_offset":(end<matched).then_some(end)
-        }));
+        let rows = source_lines(source)
+            .enumerate()
+            .filter(|(i, _)| selected[*i])
+            .map(|(i, text)| json!({"line":i+1,"text":text}));
+        return row_page(
+            rows,
+            q.offset,
+            limit,
+            unmatched[side],
+            unmatched,
+            totals,
+            skipped,
+        );
     }
     if q.largest_gap_first {
         items.sort_by_key(|item| std::cmp::Reverse(item.counts[0].abs_diff(item.counts[1])));
@@ -248,7 +376,11 @@ fn compare(q: Request) -> Result<Value> {
         let extra = show_unmatched.then(|| {
             let paired = item.counts[0].min(item.counts[1]);
             item.lines.each_ref().map(|lines| {
-                lines[paired..].iter().take(LINE_SAMPLE).copied().collect::<Vec<_>>()
+                lines[paired..]
+                    .iter()
+                    .take(LINE_SAMPLE)
+                    .copied()
+                    .collect::<Vec<_>>()
             })
         });
         for lines in &mut item.lines {
@@ -290,7 +422,7 @@ pub fn cli(args: &[String]) -> Result<()> {
     let result = match args {
         [flag] if flag == "--help" || flag == "-h" => {
             println!(
-                "agenticos --compare-lists [JSON|-]\nagenticos --compare-lists --files A.tsv B.tsv [選項 JSON]\n每行一項，Tab 分欄。left、right 為清單文字，left_column、right_column 從 1 起算。多欄改用 left_columns、right_columns 陣列，依序配對 1 至 8 欄，例如 [1,2] 和 [2,1]。可設 left_header、right_header、trim、ignore_case。filter 可選 all、different、left_only、right_only、both、duplicates、left_more、right_more、equal（數量相同）、both_different（共有但數量不同）、unmatched（數量不同，另回傳 unmatched_lines，依出現順序配對後兩側各前八個剩餘列號）。指定 filter 為 unmatched 並加 unmatched_side 為 left 或 right，可依原始順序分頁取得該側未配對整列 rows（line、text，含未比對欄位、不含標題），不可同時依差距排序。largest_gap_first 為 true 時依筆數差距由大到小排列。unmatched 為左右未配對總筆數。以 offset、limit 翻頁。"
+                "agenticos --compare-lists [JSON|-]\nagenticos --compare-lists --files A.tsv B.tsv [選項 JSON]\n每行一項，Tab 分欄。left、right 為清單文字，left_column、right_column 從 1 起算。多欄改用 left_columns、right_columns 陣列，依序配對 1 至 8 欄，例如 [1,2] 和 [2,1]。可設 left_header、right_header、trim、ignore_case。filter 可選 all、different、left_only、right_only、both、duplicates、left_more、right_more、equal（數量相同）、both_different（共有但數量不同）、unmatched（數量不同，另回傳 unmatched_lines，依出現順序配對後兩側各前八個剩餘列號）。paired（已配對列）依同一鍵值出現順序一對一對齊，按 A 原始順序分頁，rows 包含 left_line、right_line。僅在需要兩側完整原文時設 include_text=true 加入 left_text、right_text。paired 不可依差距排序。去重時 filter 選 retained（保留列）或 discarded（排除列），source_side 必填 left 或 right，keep 可選 first（預設）或 last。只在該側依比對欄去重，未使用的清單可填空字串。rows 依原順序回傳 line 與保留列號 kept_line，include_text=true 才附原文 text。不可搭配差距排序或 unmatched_side。指定 filter 為 unmatched 並加 unmatched_side 為 left 或 right，可依原始順序分頁取得該側未配對整列 rows（line、text，含未比對欄位、不含標題），不可同時依差距排序。largest_gap_first 為 true 時依筆數差距由大到小排列。unmatched 為左右未配對總筆數。以 offset、limit 翻頁。"
             );
             return Ok(());
         }
