@@ -2816,6 +2816,197 @@ static void verify_virtual_desktops(void) {
   puts("虛擬桌面的原生選單、快捷鍵、視窗隔離、貼齊比例及關閉後的視窗合併通過。");
 }
 
+static void verify_desktop_names(void) {
+  draw(HEIGHT,NULL);
+  window_open(WIN_TERMINAL);
+  unsigned revision=windows_desktop_revision();
+  open_virtual_desktop_menu();
+  struct MenuLayout layout=menu_layout(HEIGHT);
+  struct ControlRect edit=desktop_edit_box(list_view_row(layout.list,0));
+  assert(shell_menu_tap(edit.x+12,edit.y+16,HEIGHT));
+  assert(window_focus()==WIN_DESKTOP_NAME && !shell_menu_active());
+  assert(desktop_clipboard_editor()==shell_desktop_name_editor() && !*shell_desktop_name_editor());
+  desktop_clipboard_paste("開發");
+  key(KEY_2);
+  assert(!strcmp(shell_desktop_name_editor(),"開發2"));
+  key(KEY_BACKSPACE);
+  draw(HEIGHT,getenv("AOS_DESKTOP_NAME_EDITOR"));
+  key(KEY_ENTER);
+  assert(shell_menu_active() && menu.selection==0 && window_focus()==WIN_TERMINAL);
+  assert(!strcmp(windows_desktop_name(1),"開發") && windows_desktop_revision()!=revision);
+  assert(windows_desktop_create_background());
+  assert(windows_desktop_create_background());
+  assert(windows_desktop_rename(3,"會議",windows_desktop_revision()));
+  key(KEY_DOWN);
+  key(KEY_F2);
+  assert(window_focus()==WIN_DESKTOP_NAME && !*desktop_clipboard_editor());
+  desktop_clipboard_paste("客戶 A");
+  key(KEY_ESCAPE);
+  assert(menu.selection==1 && !*windows_desktop_name(2) && !shell_desktop_name_editor());
+  layout=menu_layout(HEIGHT);
+  edit=desktop_edit_box(list_view_row(layout.list,1));
+  assert(shell_menu_motion(edit.x+16,edit.y+10,true,HEIGHT));
+  assert(shell_menu_motion(edit.x+16,edit.y+10,false,HEIGHT));
+  assert(window_focus()==WIN_DESKTOP_NAME);
+  desktop_clipboard_paste("企劃");
+  const struct Window *editor=window_get(WIN_DESKTOP_NAME);
+  int w=editor->w-4;
+  struct ControlRect save=name_action(w,true);
+  draw(HEIGHT,NULL);
+  tap(editor->x+2+save.x+save.w/2,editor->y+36+save.y+save.h/2);
+  assert(shell_menu_active() && menu.selection==1 && !strcmp(windows_desktop_name(2),"企劃"));
+  assert(window_focus()==WIN_TERMINAL && windows_desktop_current()==1);
+  draw(HEIGHT,getenv("AOS_DESKTOP_NAME_MENU"));
+  // 在對話框按下取消，拖到另一個桌面上方才放開，不可切換或改變選取列。
+  key(KEY_F2);
+  struct ControlRect cancel=name_action(w,false), third=list_view_row(layout.list,2);
+  pointer(editor->x+2+cancel.x+12,editor->y+36+cancel.y+12,true,true);
+  pointer(third.x+46,third.y+12,true,true);
+  pointer(third.x+46,third.y+12,false,true);
+  assert(menu.open && menu.selection==1 && windows_desktop_current()==1);
+  pointer(third.x+47,third.y+12,false,true);
+  assert(menu.selection==2);
+  key(KEY_UP);
+  // 編輯到一半，另一個本機工具以相同版本先改名。不得覆寫或悄悄變更目標。
+  key(KEY_F2);
+  assert(!strcmp(desktop_clipboard_editor(),"企劃"));
+  key(KEY_1);
+  char raw[512], reply[WINDOWS_REPLY_LIMIT], stamp[DESKTOP_STAMP_BYTES], seq[ORDER_BYTES];
+  desktop_order(seq);
+  desktop_stamp(stamp);
+  snprintf(raw,sizeof raw,"desktop\tv3\trename\t2\t%s\t書房",stamp);
+  assert(windows_request(raw,reply,sizeof reply) && !strncmp(reply,"d3\t1\t3\t",7));
+  assert(strstr(reply,"\t開發\t書房\t會議\n"));
+  key(KEY_ENTER);
+  assert(window_focus()==WIN_DESKTOP_NAME && !strcmp(windows_desktop_name(2),"書房"));
+  draw(HEIGHT,getenv("AOS_DESKTOP_NAME_STALE"));
+  key(KEY_ESCAPE);
+  assert(menu.selection==0 && windows_desktop_current()==1);
+  assert(windows_request(raw,reply,sizeof reply) && !strcmp(reply,"E\tdesktop-changed\n"));
+  desktop_stamp(stamp);
+  snprintf(raw,sizeof raw,"desktop\tv3\trename\t1\t%s\tbad\tname",stamp);
+  assert(windows_request(raw,reply,sizeof reply) && !strcmp(reply,"E\tdesktop-name\n"));
+  assert(windows_request("desktop\tv3\trename\t2\t",reply,sizeof reply) && !strcmp(reply,"E\tdesktop-changed\n"));
+  assert(windows_request("desktop\tv2\tlist",reply,sizeof reply) && !strstr(reply,"開發"));
+  assert(windows_request("desktop\tlist",reply,sizeof reply) && !strstr(reply,"開發"));
+  assert(windows_desktop_reorder(3,1));
+  assert(!strcmp(windows_desktop_name(1),"會議") && !strcmp(windows_desktop_name(2),"開發"));
+  assert(windows_desktop_current()==2);
+  key(KEY_HOME);
+  key(KEY_F2);
+  draw(HEIGHT,NULL);
+  struct ControlRect clear=name_clear(w);
+  tap(editor->x+2+clear.x+16,editor->y+36+clear.y+16);
+  assert(!*desktop_clipboard_editor());
+  desktop_clipboard_paste("前面有字但最後有空格 ");
+  key(KEY_ENTER);
+  assert(!strcmp(windows_desktop_name(1),"會議") && window_focus()==WIN_DESKTOP_NAME);
+  tap(editor->x+2+clear.x+16,editor->y+36+clear.y+16);
+  key(KEY_ENTER);
+  assert(!*windows_desktop_name(1) && window_focus()==WIN_TERMINAL);
+  key(KEY_F2);
+  desktop_clipboard_paste("遠端");
+  assert(windows_desktop_reorder(1,2));
+  key(KEY_ENTER);
+  assert(!strcmp(windows_desktop_name(1),"開發") && !*windows_desktop_name(2));
+  key(KEY_ESCAPE);
+  assert(windows_desktop_close(3) && windows_desktop_create_background());
+  assert(!*windows_desktop_name(3));
+  puts("單一及多桌面改名、中文輸入、鉛筆按鈕、F2、取消、清除、舊版相容、重排與編輯衝突通過。");
+}
+
+static void verify_desktop_order(void) {
+  char before[ORDER_BYTES], after[ORDER_BYTES], reply[WINDOWS_REPLY_LIMIT];
+  draw(HEIGHT,NULL);
+  window_open(WIN_TERMINAL);
+  assert(window_place(WIN_TERMINAL,WINDOW_MAXIMIZED));
+  assert(windows_desktop_create());
+  window_open(WIN_TIME);
+  assert(windows_desktop_create());
+  window_open(WIN_MONITOR);
+  assert(windows_desktop_switch(1));
+  assert(window_focus()==WIN_TERMINAL);
+  desktop_order(before);
+  struct LayoutHistory first=desktops[0].history;
+  assert(first.cursor && first.steps[0]);
+  int split=split_position(SPLIT_COLUMNS);
+  assert(window_set_pinned(WIN_TERMINAL,true));
+  assert(window_fullscreen_set(WIN_TERMINAL,true));
+  assert(windows_desktop_reorder(1,3) && window_fullscreen_id()==WIN_TERMINAL);
+  assert(windows_desktop_switch(1) && window_focus()==WIN_TIME && window_fullscreen_id()==WIN_NONE);
+  assert(window_minimize(WIN_TIME));
+  assert(windows_desktop_reorder(3,1) && windows_desktop_current()==2 && window_get(WIN_TIME)->minimized);
+  assert(windows_desktop_switch(1) && window_fullscreen_id()==WIN_TERMINAL && window_get(WIN_TERMINAL)->pinned);
+  assert(window_fullscreen_set(WIN_TERMINAL,false));
+  assert(window_set_pinned(WIN_TERMINAL,false));
+  desktop_shortcut(KEY_G,false);
+  assert(shell_menu_active() && menu.page==MENU_VIRTUAL_DESKTOPS);
+  draw(HEIGHT,getenv("AOS_DESKTOP_ORDER_BEFORE"));
+  on_key(KEY_LEFT_SHIFT,true);
+  key(KEY_UP);
+  assert(menu.selection==0 && windows_desktop_current()==1);
+  key(KEY_DOWN);
+  on_key(KEY_LEFT_SHIFT,false);
+  draw(HEIGHT,getenv("AOS_DESKTOP_ORDER_AFTER"));
+  assert(menu.selection==1 && windows_desktop_current()==2 && window_focus()==WIN_TERMINAL);
+  assert(window_desktop(WIN_TIME)==1 && window_desktop(WIN_MONITOR)==3);
+  assert(desktops[1].history.steps[0]==first.steps[0] && split_position(SPLIT_COLUMNS)==split);
+  struct MenuLayout layout=menu_layout(HEIGHT);
+  struct ControlRect top=list_view_row(layout.list,0), last=list_view_row(layout.list,2);
+  int up=last.x+last.w-DESKTOP_ARROW-10, down=last.x+last.w-10, x=last.x+45;
+  assert(shell_menu_tap(up,last.y+10,HEIGHT));
+  assert(window_desktop(WIN_MONITOR)==2 && windows_desktop_current()==3);
+  struct ControlRect mid=list_view_row(layout.list,1);
+  assert(shell_menu_motion(down,mid.y+10,true,HEIGHT));
+  assert(shell_menu_motion(down,mid.y+10,false,HEIGHT));
+  assert(window_desktop(WIN_MONITOR)==3 && window_desktop(WIN_TERMINAL)==2);
+  assert(shell_menu_motion(x,top.y+10,true,HEIGHT));
+  assert(shell_menu_motion(x,last.y+10,true,HEIGHT));
+  draw(HEIGHT,getenv("AOS_DESKTOP_ORDER_DRAG"));
+  assert(shell_menu_motion(x,last.y+10,false,HEIGHT));
+  assert(window_desktop(WIN_TIME)==3 && window_desktop(WIN_MONITOR)==2 && window_desktop(WIN_TERMINAL)==1);
+  assert(windows_desktop_current()==1 && window_focus()==WIN_TERMINAL);
+  assert(shell_menu_motion(x,mid.y+10,true,HEIGHT));
+  assert(shell_menu_motion(x-200,last.y+10,false,HEIGHT));
+  assert(window_desktop(WIN_MONITOR)==2 && windows_desktop_current()==1);
+  // 另一個用戶端在按下與放開之間重排，不能誤觸被替換的項目。
+  assert(shell_menu_motion(down,mid.y+10,true,HEIGHT));
+  assert(windows_desktop_reorder(3,2));
+  assert(shell_menu_motion(down,mid.y+10,false,HEIGHT));
+  assert(window_desktop(WIN_TIME)==2 && window_desktop(WIN_MONITOR)==3 && shell_menu_active());
+  shell_menu_close();
+  desktop_order(after);
+  assert(!strcmp(before,after));
+  assert(!windows_desktop_reorder(0,1) && !windows_desktop_reorder(1,4));
+  assert(windows_request("desktop\tv2\treorder\t1\t3\told",reply,sizeof reply) && !strcmp(reply,"E\tdesktop-order\n"));
+  assert(windows_request("desktop\tv2\treorder\t1\t",reply,sizeof reply) && !strcmp(reply,"E\tdesktop-number\n"));
+  assert(windows_request("desktop\tv2\tlist",reply,sizeof reply) && strstr(reply,before));
+  assert(windows_request("desktop\tlist",reply,sizeof reply) && !strncmp(reply,"d1\t1\t3\n",7));
+  occlusion_test_composition(true);
+  assert(windows_desktop_reorder(1,3));
+  occlusion_test_composition(false);
+  assert(windows_desktop_current()==3 && window_focus()==WIN_TERMINAL);
+  assert(windows_request("undo-layout\tterminal",reply,sizeof reply) && windows[WIN_TERMINAL].placement!=WINDOW_MAXIMIZED);
+  assert(windows_request("redo-layout\tterminal",reply,sizeof reply) && windows[WIN_TERMINAL].placement==WINDOW_MAXIMIZED);
+  for (int n=3;n<VIRTUAL_DESKTOP_LIMIT;++n) assert(windows_desktop_create_background());
+  assert(windows_desktop_reorder(3,8) && windows_desktop_current()==8 && window_focus()==WIN_TERMINAL);
+  desktop_order(before);
+  assert(strlen(before)==ORDER_BYTES-1);
+  for (unsigned i=1;i<=8;++i) {
+    for (unsigned j=1;j<=8;++j) {
+      assert(windows_desktop_reorder(i,j));
+      assert(window_focus()==WIN_TERMINAL && window_desktop(WIN_TERMINAL)==windows_desktop_current());
+      assert(windows_desktop_reorder(j,i));
+      desktop_order(after);
+      assert(!strcmp(before,after));
+    }
+  }
+  assert(windows_desktop_close(4) && windows_desktop_create_background());
+  desktop_order(after);
+  assert(strcmp(before,after) && windows_desktop_current()==7 && window_desktop(WIN_TERMINAL)==7);
+  puts("八桌面 64 組跨位重排、原生按鍵與指標、按住期間順序變動、焦點與復原紀錄通過。");
+}
+
 static void verify_virtual_desktop_ipc(void) {
   draw(SPLIT_HEIGHT,NULL);
   remember_split(SPLIT_COLUMNS,WIDTH/3,current_desktop);
@@ -3227,6 +3418,14 @@ int main(int argc,char **argv) {
       assert(windows_desktop_switch(1) && window_focus()==WIN_NONE);
     }
     puts("八種背景程式的桌面歸屬、切換焦點與繪製通過。");
+    return 0;
+  }
+  if (getenv("AOS_DESKTOP_NAMES_SMOKE")) {
+    verify_desktop_names();
+    return 0;
+  }
+  if (getenv("AOS_DESKTOP_ORDER_SMOKE")) {
+    verify_desktop_order();
     return 0;
   }
   if (getenv("AOS_VIRTUAL_DESKTOP_UI_SMOKE")) {

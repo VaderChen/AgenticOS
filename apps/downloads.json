@@ -517,6 +517,9 @@
       "src/spreadsheet_name_parts.rs",
       "src/spreadsheet_ooxml.rs",
       "src/spreadsheet_paste.rs",
+      "src/spreadsheet_distinct.rs",
+      "src/spreadsheet_special.rs",
+      "src/spreadsheet_split.rs",
       "src/spreadsheet_range.rs",
       "src/spreadsheet_rich.rs",
       "src/spreadsheet_sheet_parts.rs",
@@ -1089,6 +1092,18 @@
       "apps/coverage-report/index.html"
     ]
   },
+  "development.test-stability": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/reports.rs",
+      "src/reports/trace_cli.rs",
+      "src/reports/junit.rs",
+      "src/reports/junit/stability.rs",
+      "apps/test-stability/README.md",
+      "apps/test-stability/app.js",
+      "apps/test-stability/index.html"
+    ]
+  },
   "development.junit-report": {
     "source_files": [
       "src/local_tools.rs",
@@ -1323,6 +1338,28 @@
       "docs/batch-plan.md"
     ]
   },
+  "office.table-stack": {
+    "source_files": [
+      "apps/table-stack/README.md",
+      "apps/table-stack/app.js",
+      "apps/table-stack/index.html",
+      "src/local_tools.rs",
+      "src/reports.rs",
+      "src/reports/stack.rs",
+      "src/table_tools.rs"
+    ]
+  },
+  "development.trace-report": {
+    "source_files": [
+      "apps/trace-report/README.md",
+      "apps/trace-report/app.js",
+      "apps/trace-report/index.html",
+      "src/local_tools.rs",
+      "src/reports.rs",
+      "src/reports/trace.rs",
+      "src/reports/trace_cli.rs"
+    ]
+  },
   "development.har-report": {
     "source_files": [
       "apps/har-report/README.md",
@@ -1364,6 +1401,45 @@
       "apps/habits/index.html",
       "src/daily_workspace.rs",
       "src/daily_workspace/habits.rs",
+      "src/workbench_apps.rs",
+      "linux/app-document.c",
+      "linux/app-view.c"
+    ]
+  },
+  "office.shopping": {
+    "source_files": [
+      "apps/shopping/README.md",
+      "apps/shopping/app.js",
+      "apps/shopping/index.html",
+      "src/daily_workspace.rs",
+      "src/daily_workspace/shopping.rs",
+      "src/daily_workspace/lists.rs",
+      "src/fixed_decimal.rs",
+      "src/workbench_apps.rs",
+      "linux/app-document.c",
+      "linux/app-view.c"
+    ]
+  },
+  "office.packing": {
+    "source_files": [
+      "apps/packing/README.md",
+      "apps/packing/app.js",
+      "apps/packing/index.html",
+      "src/daily_workspace.rs",
+      "src/daily_workspace/packing.rs",
+      "src/daily_workspace/lists.rs",
+      "src/workbench_apps.rs",
+      "linux/app-document.c",
+      "linux/app-view.c"
+    ]
+  },
+  "office.occasions": {
+    "source_files": [
+      "apps/occasions/README.md",
+      "apps/occasions/app.js",
+      "apps/occasions/index.html",
+      "src/daily_workspace.rs",
+      "src/daily_workspace/occasions.rs",
       "src/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c"

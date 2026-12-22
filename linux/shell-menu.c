@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "controls.h"
+#include "desktop_policy.h"
 #include "app-view.h"
 #include "browser/client.h"
 #include "collection.h"
@@ -224,17 +225,20 @@ enum {
   MENU_MAX_ROW = 38,
   MENU_PAD = 6,
   MENU_SCROLL_GUTTER = 20,
+  DESKTOP_ARROW = 34,
+  DESKTOP_EDIT_ACTION = 2,
   MENU_DRAG_THRESHOLD = 7
 };
 static struct {
   size_t first, parent_first;
   int selection, parent_selection;
-  bool open;
+  bool open, opening_press, opening_release;
   enum MenuPage page;
   struct ScrollBarInput scroll;
   struct {
     size_t first;
-    int row, x, y;
+    int row, x, y, action, drop;
+    unsigned revision;
     bool active, moved;
   } press;
 } menu = {.selection=-1};
@@ -307,7 +311,12 @@ static struct MenuLayout menu_layout(int height) {
   if (menu.page == MENU_ROOT) return parent;
   int row = menu.parent_selection-(int)menu.parent_first;
   int y = list_view_row(parent.list,row).y-MENU_PAD;
-  return page_layout(menu.page,parent.box.x+parent.box.w,y,menu_width(),height,&menu.first,menu.selection);
+  int x=parent.box.x+parent.box.w, width=menu_width();
+  if (menu.page==MENU_VIRTUAL_DESKTOPS) {
+    int room=windows_width()-x-6;
+    width=room<360 ? room : 360;
+  }
+  return page_layout(menu.page,x,y,width,height,&menu.first,menu.selection);
 }
 
 static int battery_extra(void) { return charge >= 0 ? PERCENT_WIDTH : 0; }
@@ -599,6 +608,116 @@ static bool menu_item_enabled(int index) {
   if (index >= MENU_FIRST_DESKTOP && index < MENU_GROUP_BASE) return windows_desktop_switch_available();
   return true;
 }
+static bool desktop_menu_row(int row) {
+  return menu.page==MENU_VIRTUAL_DESKTOPS && row>=0 && (unsigned)row<windows_desktop_count();
+}
+
+static int desktop_arrow_space(int width) {
+  return windows_desktop_count()>1 && width>=156 ? 2*DESKTOP_ARROW : 0;
+}
+
+static struct ControlRect desktop_edit_box(struct ControlRect r) {
+  return (struct ControlRect){r.x+r.w-desktop_arrow_space(r.w)-DESKTOP_ARROW,r.y,DESKTOP_ARROW,r.h};
+}
+static int desktop_row_action(struct MenuLayout layout,int row,int x) {
+  if (!desktop_menu_row(row)) return 0;
+  struct ControlRect edit=desktop_edit_box(layout.list.area);
+  if (x<edit.x) return 0;
+  if (x<edit.x+edit.w) return DESKTOP_EDIT_ACTION;
+  return x<edit.x+2*DESKTOP_ARROW ? -1 : 1;
+}
+
+static struct {
+  unsigned target, revision;
+  char text[DESKTOP_EDIT_BYTES];
+} desktop_name;
+
+char *shell_desktop_name_editor(void) { return desktop_name.target ? desktop_name.text : NULL; }
+void shell_desktop_name_close(void) { memset(&desktop_name,0,sizeof desktop_name); }
+
+static void edit_desktop_name(int row) {
+  if (!desktop_menu_row(row) || !windows_desktop_switch_available() || window_fullscreen_id()!=WIN_NONE) return;
+  shell_menu_close();
+  if (window_get(WIN_DESKTOP_NAME)->open) window_close(WIN_DESKTOP_NAME);
+  desktop_commit_input();
+  desktop_name.target=(unsigned)row+1;
+  desktop_name.revision=windows_desktop_revision();
+  strcpy(desktop_name.text,windows_desktop_name(desktop_name.target));
+  window_open(WIN_DESKTOP_NAME);
+  input_caret_reset();
+  desktop_invalidate();
+}
+
+static struct ControlRect name_field(int w) { return (struct ControlRect){16,43,w-32,38}; }
+static struct ControlRect name_clear(int w) { return (struct ControlRect){w-52,44,36,36}; }
+static struct ControlRect name_action(int w,bool save) {
+  int width=w<352 ? 94 : 106;
+  return (struct ControlRect){w-16-width-(save ? 0 : width+10),130,width,32};
+}
+bool shell_desktop_name_field_hit(int x,int y,int w) {
+  return control_contains(name_field(w),x,y) && !(*desktop_name.text && control_contains(name_clear(w),x,y));
+}
+
+void shell_desktop_name_finish(bool save) {
+  if (!desktop_name.target) return;
+  unsigned number=desktop_name.target;
+  bool valid=desktop_name.revision==windows_desktop_revision();
+  if (save && (desktop_commit_input() ||
+      !windows_desktop_rename(number,desktop_name.text,desktop_name.revision))) {
+    desktop_invalidate();
+    return;
+  }
+  keyboard_hide();
+  window_close(WIN_DESKTOP_NAME);
+  shell_menu_open_desktops();
+  if (valid && desktop_menu_row((int)number-1)) menu.selection=(int)number-1;
+}
+
+void shell_desktop_name_draw(int w) {
+  bool focused=window_focus()==WIN_DESKTOP_NAME;
+  struct ControlRect field=name_field(w), clear=name_clear(w);
+  char title[72];
+  snprintf(title,sizeof title,"%s %u",tr(T_virtual_desktop),desktop_name.target);
+  linux_icon(IC_DISPLAY,17,14,19,ACCENT,0);
+  row_label(44,7,w-60,32,title,INK,1,false);
+  control_field(field.x,field.y,field.w,field.h,focused);
+  input_draw_line(field.x+9,field.y+10,*desktop_name.text ? clear.x : w-24,desktop_name.text,title,focused);
+  if (*desktop_name.text) {
+    linux_icon(IC_CLOSE,clear.x+10,clear.y+10,16,DIM,0);
+    control_hint(clear,T_hint_reset_field);
+  }
+  bool stale=desktop_name.revision!=windows_desktop_revision();
+  bool valid=!stale && desktop_valid_workspace_name(desktop_name.text,strlen(desktop_name.text));
+  unsigned hint=stale ? T_virtual_desktop_changed : valid ? T_virtual_desktop_name_hint : T_virtual_desktop_name_invalid;
+  control_fit_caption((struct ControlRect){16,84,w-32,34},tr(hint),valid ? DIM : DANGER_INK,14,false);
+  struct ControlRect back=name_action(w,false), save=name_action(w,true);
+  button(back.x,back.y,back.w,tr(T_cancel_action),false);
+  if (valid) button(save.x,save.y,save.w,tr(T_files_confirm),true);
+  else row_label(save.x,save.y,save.w,save.h,tr(T_files_confirm),DIM,1,true);
+}
+
+void shell_desktop_name_tap(int x,int y,int w) {
+  if (control_contains(name_action(w,true),x,y)) shell_desktop_name_finish(true);
+  else if (control_contains(name_action(w,false),x,y)) shell_desktop_name_finish(false);
+  else if (*desktop_name.text && control_contains(name_clear(w),x,y)) {
+    desktop_discard_input();
+    desktop_name.text[0]=0;
+    input_caret_reset();
+    desktop_invalidate();
+  }
+}
+
+static void desktop_move_row(int row,int target) {
+  if (desktop_menu_row(row) && desktop_menu_row(target) &&
+      windows_desktop_reorder((unsigned)row+1,(unsigned)target+1)) menu.selection=target;
+  desktop_invalidate();
+}
+
+static void desktop_activate_row(int row,int action) {
+  if (action==DESKTOP_EDIT_ACTION) edit_desktop_name(row);
+  else desktop_move_row(row,row+action);
+}
+
 static void draw_menu_page(struct MenuLayout layout,enum MenuPage page,size_t first,int selection,const struct ScrollBarInput *scroll) {
   if (!layout.list.rows) return;
   linux_protect_retained_regions();
@@ -619,10 +738,11 @@ static void draw_menu_page(struct MenuLayout layout,enum MenuPage page,size_t fi
     bool restoring = i == MENU_SHOW_DESKTOP && windows_desktop_showing();
     bool desktop = i >= MENU_FIRST_DESKTOP && i < MENU_GROUP_BASE;
     enum Icon glyph = desktop ? IC_DISPLAY : i >= MENU_GROUP_BASE ? menu_pages[i-MENU_GROUP_BASE].icon : system_items[i].icon;
+    if (desktop && (unsigned)(i-MENU_FIRST_DESKTOP+1)==windows_desktop_current()) glyph=IC_CHECK;
     if (others==OTHERS_RESTORE) glyph=IC_RESTORE;
     linux_icon(glyph,row.x+20-icon/2,row.y+(row.h-icon)/2,icon,color,restoring);
     int label_width = row.w-49;
-    char desktop_label[72];
+    char desktop_label[DESKTOP_LABEL_BYTES];
     const char *title;
     if (i >= MENU_GROUP_BASE) {
       title = tr(menu_pages[i-MENU_GROUP_BASE].title);
@@ -630,11 +750,34 @@ static void draw_menu_page(struct MenuLayout layout,enum MenuPage page,size_t fi
       linux_icon(IC_FORWARD,row.x+row.w-25,row.y+(row.h-16)/2,16,color,0);
     } else if (desktop) {
       unsigned number = (unsigned)(i-MENU_FIRST_DESKTOP+1);
-      snprintf(desktop_label,sizeof desktop_label,"%s %u",tr(T_virtual_desktop),number);
+      windows_desktop_label(number,desktop_label);
       title = desktop_label;
-      label_width -= 24;
-      if (number == windows_desktop_current())
-        linux_icon(IC_CHECK,row.x+row.w-25,row.y+(row.h-16)/2,16,color,0);
+      int arrows=desktop_arrow_space(row.w), end=row.x+row.w-arrows;
+      struct ControlRect edit=desktop_edit_box(row);
+      label_width -= arrows+edit.w;
+      if (enabled && window_fullscreen_id()==WIN_NONE) {
+        if (!selected) rounded(edit.x+2,row.y+5,edit.w-4,row.h-10,6,TINT);
+        linux_icon(IC_PATH_EDIT,edit.x+(edit.w-16)/2,row.y+(row.h-16)/2,16,selected ? ON_ACCENT : ACCENT,0);
+        control_hint(edit,T_virtual_desktop_rename);
+      }
+      int text=text_width(title)+12;
+      if (label_width>=text+24) {
+        windows_desktop_icons(number,row.x+41+text,row.y,label_width-text,row.h,color);
+        label_width=text;
+      }
+      if (arrows) {
+        for (int k=0;k<2;++k) {
+          bool available=enabled && (k ? number<windows_desktop_count() : number>1);
+          int x=end+k*DESKTOP_ARROW;
+          if (available) {
+            if (!selected) rounded(x+2,row.y+5,DESKTOP_ARROW-4,row.h-10,6,TINT);
+            linux_icon(k ? IC_DOWN : IC_UP,x+(DESKTOP_ARROW-16)/2,row.y+(row.h-16)/2,16,
+                       selected ? ON_ACCENT : ACCENT,0);
+          }
+        }
+      }
+      if (menu.press.active && menu.press.moved && menu.press.drop==index && menu.press.row!=index)
+        rect(row.x+4,index<menu.press.row ? row.y : row.y+row.h-3,row.w-8,3,ACCENT);
     } else if (i == MENU_BACKGROUND_DESKTOP) title = tr(T_virtual_desktop_background);
     else if (i == MENU_NEW_DESKTOP) title = tr(T_virtual_desktop_new);
     else if (i == MENU_CLOSE_DESKTOP) title = tr(T_virtual_desktop_close);
@@ -726,6 +869,7 @@ void shell_menu_open_desktops(void) {
     root_layout(windows_height());
     select_menu(row);
     menu.selection = (int)windows_desktop_current()-1;
+    menu.opening_press = linux_pointer_pressed();
     break;
   }
 }
@@ -745,12 +889,20 @@ bool shell_menu_tap(int x, int y, int height) {
   target_menu(x,y,height);
   struct MenuLayout layout = menu_layout(height);
   int index = menu_hit(layout,x,y);
-  if (index >= 0 || !control_contains(layout.box,x,y)) select_menu(index);
+  int action=desktop_row_action(layout,index,x);
+  if (action) desktop_activate_row(index,action);
+  else if (index >= 0 || !control_contains(layout.box,x,y)) select_menu(index);
   return true;
 }
 
 bool shell_menu_motion(int x,int y,bool down,int height) {
   if (!menu.open) return false;
+  // 從其他控制項按下時開啟的選單，不能接收該次拖曳或用放開位置重設鍵盤選取列。
+  menu.opening_release=menu.opening_press && !down;
+  if (menu.opening_press) {
+    menu.opening_press=down;
+    return true;
+  }
   if (!down && !menu.press.active && !menu.scroll.dragging) return false;
   if (!menu.press.active && !menu.scroll.dragging) target_menu(x,y,height);
   struct MenuLayout layout = menu_layout(height);
@@ -767,6 +919,9 @@ bool shell_menu_motion(int x,int y,bool down,int height) {
       desktop_invalidate();
     } else {
       menu.selection = menu.press.row = menu_hit(layout,x,y);
+      menu.press.action = desktop_row_action(layout,menu.press.row,x);
+      menu.press.drop = -1;
+      menu.press.revision = windows_desktop_revision();
       menu.press.x = x;
       menu.press.y = y;
       menu.press.first = menu.first;
@@ -779,6 +934,24 @@ bool shell_menu_motion(int x,int y,bool down,int height) {
   int travel = menu.press.y-y;
   if (abs(travel) >= MENU_DRAG_THRESHOLD || abs(menu.press.x-x) >= MENU_DRAG_THRESHOLD)
     menu.press.moved = true;
+  if (menu.page==MENU_VIRTUAL_DESKTOPS && menu.press.revision!=windows_desktop_revision()) {
+    // 按住期間若 Agent 已調整桌面，放開時不得操作新編號代表的另一個桌面。
+    menu.press.moved=true;
+    menu.press.drop=menu.selection=-1;
+    menu.press.active=down;
+    desktop_invalidate();
+    return true;
+  }
+  if (menu.press.moved && !menu.press.action && !layout.bar.last && desktop_menu_row(menu.press.row)) {
+    int target=menu_hit(layout,x,y);
+    if (!desktop_menu_row(target)) target=-1;
+    if (menu.press.drop!=target) { menu.press.drop=target; desktop_invalidate(); }
+    if (!down) {
+      menu.press.active=false;
+      desktop_move_row(menu.press.row,target);
+    }
+    return true;
+  }
   if (menu.press.moved) {
     bool redraw = menu.selection >= 0;
     menu.selection = -1;
@@ -794,7 +967,11 @@ bool shell_menu_motion(int x,int y,bool down,int height) {
   if (!down) {
     menu.press.active = false;
     int row = menu_hit(layout,x,y);
-    if (!menu.press.moved && row >= 0 && row == menu.press.row) select_menu(row);
+    if (!menu.press.moved && row >= 0 && row == menu.press.row &&
+        menu.press.action==desktop_row_action(layout,row,x)) {
+      if (menu.press.action) desktop_activate_row(row,menu.press.action);
+      else select_menu(row);
+    }
   }
   return true;
 }
@@ -815,7 +992,7 @@ bool shell_menu_scroll(int x,int y,int lines,int height) {
 
 bool shell_menu_hover(int x,int y,int height) {
   if (!menu.open) return false;
-  if (menu.press.active || menu.scroll.dragging) return true;
+  if (menu.opening_press || menu.opening_release || menu.press.active || menu.scroll.dragging) return true;
   if (menu.page != MENU_ROOT) {
     struct MenuLayout root = root_layout(height);
     int row = list_view_hit(root.list,x,y);
@@ -872,6 +1049,14 @@ bool shell_menu_key(unsigned key, bool down, bool shift) {
   }
   if (!layout.list.rows || menu.press.active || menu.scroll.dragging) return true;
   if (menu.page == MENU_VIRTUAL_DESKTOPS) {
+    if (key==KEY_F2 && desktop_menu_row(menu.selection)) {
+      edit_desktop_name(menu.selection);
+      return true;
+    }
+    if (shift && (key==KEY_UP || key==KEY_DOWN) && desktop_menu_row(menu.selection)) {
+      desktop_move_row(menu.selection,menu.selection+(key==KEY_UP ? -1 : 1));
+      return true;
+    }
     char digit = key>=KEY_1 && key<=KEY_8 ? '1'+(int)(key-KEY_1) : keypad_character(key);
     if (digit >= '1' && digit <= '8') {
       unsigned number = (unsigned)(digit-'0');

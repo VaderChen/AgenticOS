@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>行李清單</title>
+<script defer src="/app.js"></script>
+<style>
+:root{
+ color-scheme:var(--aos-color-scheme,light);
+ --canvas:var(--aos-canvas,#f4f7fb);--paper:var(--aos-surface,#fff);--side:var(--aos-title-surface,#edf3fa);
+ --ink:var(--aos-text,#192d3f);--sub:var(--aos-secondary,#50647a);--line:var(--aos-border,#d2deea);
+ --tint:var(--aos-selection,#dfedff);--blue:var(--aos-accent,#1666b8);--on:var(--aos-on-accent,#fff);
+ --teal:#107568;--red:var(--aos-danger,#b52d34);
+ background:var(--canvas);color:var(--ink);font:15px/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums
+}
+@media(prefers-color-scheme:dark){
+ :root{--canvas:var(--aos-canvas,#121d29);--paper:var(--aos-surface,#192836);--side:var(--aos-title-surface,#1e3043);--ink:var(--aos-text,#edf5ff);--sub:var(--aos-secondary,#b2c3d7);--line:var(--aos-border,#425265);--tint:var(--aos-selection,#214564);--teal:#61d5be;--red:var(--aos-danger,#ff968c)}
+}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body,h1,h2,p,form{margin:0}
+h1,h2{font-size:18px}
+svg{flex:none;display:block;width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+button,input,select{border-radius:8px;border:1px solid var(--line);background:var(--paper);color:inherit;font:inherit;min-height:36px;padding:5px 9px}
+button{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-weight:600;cursor:pointer}
+button:hover:enabled{background:var(--tint);border-color:var(--blue)}
+button:active:enabled{filter:brightness(.92)}
+button.primary{background:var(--blue);color:var(--on);border-color:transparent}
+button.primary:hover:enabled{background:var(--blue);filter:brightness(.92)}
+button:disabled{cursor:default;opacity:.55}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+input,select{font-size:16px;width:100%}
+select{height:36px}
+fieldset{border:0;padding:0;margin:0}
+input,progress{accent-color:var(--teal)}
+.flex,header,footer,.filters,header h1,.actions,.bar{display:flex;gap:8px;align-items:center}
+.grow{flex:1}
+.icon{width:36px;flex:none;padding:0}
+main{height:100vh;height:100dvh;display:grid;grid-template:auto minmax(0,1fr)/clamp(228px,30%,286px) minmax(0,1fr)}
+header{grid-column:1/-1;padding:9px 14px;border-bottom:1px solid var(--line);background:var(--paper)}
+header h1 svg{width:26px;height:26px;color:var(--teal)}
+aside{padding:16px;background:var(--side);border-right:1px solid var(--line);overflow:auto}
+#trips{font-weight:650;margin-bottom:8px;text-overflow:ellipsis}
+#departure{font-size:14px;font-weight:550}
+#summary{margin-top:16px;padding-top:15px;border-top:1px solid var(--line)}
+#summary strong{font-size:17px}
+#fraction{font-size:15px;color:var(--teal)}
+progress{width:100%;height:13px;display:block;margin:7px 0 5px}
+small,#message,#range,.detail,.weight,.count{font-size:13px;color:var(--sub)}
+.bag{padding:13px 0 4px}
+.bag .flex{gap:6px;font-weight:650;font-size:14px}
+.bag svg{color:var(--blue)}
+.bag .weight{display:block;margin:3px 0;overflow-wrap:anywhere}
+.bag.over .weight,.alert,.danger{color:var(--red)}
+.alert{font-size:14px;overflow-wrap:anywhere}
+.bag small{display:block}
+section{background:var(--paper);padding:12px 14px 0;display:flex;flex-direction:column;overflow:auto}
+.bar,.filters,footer{flex:none;flex-wrap:wrap}
+.bar form{flex:1;display:flex;gap:6px}
+.bar input{flex:1}
+.filters{margin:10px 0}
+#views{display:flex;background:var(--side);border-radius:9px;padding:3px;gap:2px;max-width:100%;flex-wrap:wrap}
+#views button{font-size:14px;padding:3px 9px;min-height:30px;background:transparent;border-color:transparent;color:var(--sub)}
+#views [aria-pressed=true]{background:var(--paper);border-color:var(--line);color:var(--ink);box-shadow:0 1px 3px #14283812}
+#filter{width:auto;font-size:14px;margin-inline-start:auto}
+#items{flex:1 0 80px;overflow:auto;padding:0 3px}
+.row{display:flex;align-items:center;min-height:46px;border-top:1px solid var(--line)}
+.tick{display:grid;place-items:center;width:40px;flex:none;min-height:44px;cursor:pointer}
+.tick input{width:20px;height:20px;min-height:20px;margin:0;cursor:pointer}
+.row button{flex:1;justify-content:start;border:0;padding:6px;text-align:left;font-weight:500;gap:10px}
+.row button:focus-visible{outline-offset:-3px}
+.row button span{overflow-wrap:anywhere;white-space:normal}
+.row button small{display:block;font-weight:400}
+.row button svg{color:var(--sub);width:16px}
+.row .count{font-weight:600;flex:none}
+.row.done b{font-weight:500;text-decoration:line-through;color:var(--sub)}
+.row.done .count{color:var(--teal)}
+.tag{display:inline-flex;align-items:center;gap:4px;color:var(--teal);font-size:13px;font-weight:600}
+.tag.checked{color:var(--blue)}
+.tag svg{width:15px!important;color:inherit!important}
+footer{padding:8px 0;border-top:1px solid var(--line);font-size:13px}
+footer #range{margin-right:auto}
+#message{overflow-wrap:anywhere}
+#message.error{color:var(--red)}
+#empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:22px;grid-column:1/-1;overflow:auto}
+#empty p{color:var(--sub);max-width:32em}
+#empty svg{width:80px;height:80px;stroke-width:1.3;color:var(--teal)}
+#none{flex:1;display:grid;place-content:center;text-align:center;color:var(--sub);padding:12px}
+dialog{width:min(440px,94vw);border:1px solid var(--line);border-radius:14px;background:var(--paper);color:var(--ink);padding:20px;box-shadow:0 14px 56px #10243a40;max-height:94vh;max-height:94dvh}
+dialog::backdrop{background:#0e1f374d}
+dialog h2{margin-bottom:12px}
+dialog label{display:block;font-weight:600;font-size:14px;margin:10px 0 4px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+dialog .actions{margin-top:16px;flex-wrap:wrap}
+dialog p{margin-top:8px;overflow-wrap:anywhere}
+#invalid:empty{margin:0}
+@media(min-width:670px) and (max-height:535px){
+ header{padding:6px 12px}aside{padding:12px}#summary{padding-top:10px;margin-top:10px}
+ .row{min-height:41px}.row button{line-height:1.25;padding:2px 6px;min-height:40px}.tick{min-height:40px}
+ section{padding-top:8px}.filters{margin:6px 0}.bag{padding-top:9px}footer{padding:5px 0}
+}
+@media(max-width:669px){
+ main{display:block;height:auto}aside{border-right:0;border-bottom:1px solid var(--line);padding:12px}
+ header{padding:8px;flex-wrap:wrap}header h1{font-size:16px}#trips{margin:0}
+ #tripActions{margin-top:6px}#summary{margin-top:8px;padding-top:9px}
+ #bags{display:grid;grid-template-columns:1fr 1fr;gap:12px}.bag{padding-top:6px}
+ section{padding:10px}#items{flex:auto;overflow:visible}#empty{min-height:65vh}
+ .row button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 9px}
+ .row .grow{grid-row:1 / 3}.row .count,.row .tag{justify-self:end}
+ .row .tag{font-size:12px}.row button>svg{display:none}
+ footer{padding-bottom:12px}.bar{flex-wrap:wrap}.bar form{flex-basis:140px}
+ #views button{padding:4px 7px}.filters{margin:8px 0}
+}
+@media(max-width:400px){
+ header{gap:5px}header h1 svg{display:none}header button{font-size:14px}
+ .pair{gap:8px}dialog{padding:14px}
+}
+@media(pointer:coarse){button,select,input,#views button,.tick,.row button{min-height:44px}.tick{width:44px}}
+</style>
+</head>
+<body>
+<main aria-busy="true">
+ <header><h1 class="grow" data-t="title"></h1>
+  <button id="refresh" class="icon"></button><button id="newTrip" data-t="newTrip"></button>
+ </header>
+ <div id="empty" hidden>
+  <h2 data-t="welcome"></h2><p data-t="intro"></p>
+  <button id="first" class="primary" data-t="first" hidden></button>
+  <p id="emptyError" role="alert"></p>
+ </div>
+ <aside hidden>
+  <select id="trips"></select>
+  <div class="flex" id="tripActions"><span id="departure" class="grow"></span><button id="editTrip" class="icon"></button><button id="duplicate" class="icon"></button></div>
+  <div id="summary">
+   <div class="flex"><strong class="grow" id="progressLabel" data-t="progress"></strong><b id="fraction"></b></div>
+   <progress id="progress" aria-labelledby="progressLabel" value="0" max="1"></progress>
+   <small id="remaining"></small>
+   <div id="bags"><div id="carry" class="bag"></div><div id="checked" class="bag"></div></div>
+  </div>
+ </aside>
+ <section hidden>
+  <div class="bar">
+   <form role="search" id="search"><input id="query" type="search" maxlength="80"><button class="icon" id="find"></button></form>
+   <button id="add" class="primary" data-t="add"></button>
+  </div>
+  <div class="filters"><div id="views" role="group"></div><select id="filter"></select></div>
+  <div id="items"></div><p id="none" hidden></p>
+  <footer>
+   <button id="copy" class="icon"></button><span id="range"></span>
+   <span id="message" role="status"></span>
+   <button class="icon" id="prev"></button><button class="icon" id="next"></button>
+  </footer>
+ </section>
+</main>
+<dialog id="editor" aria-labelledby="caption">
+ <form id="entry">
+  <h2 id="caption"></h2>
+  <label for="name" id="nameLabel"></label><input id="name" required autofocus maxlength="120">
+  <fieldset id="tripFields">
+   <label for="date" data-t="date"></label><input id="date" type="date" min="0001-01-01" max="9999-12-31">
+   <div id="source"><label for="template" data-t="template"></label><select id="template"></select></div>
+   <p class="detail" id="reuse" data-t="reuse" hidden></p>
+   <div class="pair">
+    <div><label for="carryLimit" data-t="carryLimit"></label><input id="carryLimit" type="number" inputmode="numeric" min="0" max="1000000"></div>
+    <div><label for="checkedLimit" data-t="checkedLimit"></label><input id="checkedLimit" type="number" inputmode="numeric" min="0" max="1000000"></div>
+   </div>
+   <p class="detail" data-t="limitHint"></p>
+  </fieldset>
+  <fieldset id="itemFields">
+   <div class="pair">
+    <div><label for="bag" data-t="bag"></label><select id="bag"></select></div>
+    <div><label for="grams" data-t="grams"></label><input id="grams" type="number" inputmode="numeric" min="0" max="1000000"></div>
+   </div>
+   <div class="pair">
+    <div><label for="quantity" data-t="quantity"></label><input id="quantity" type="number" inputmode="numeric" min="1" max="999" required></div>
+    <div><label for="packed" data-t="packed"></label><input id="packed" type="number" inputmode="numeric" min="0" max="999" required></div>
+   </div>
+   <label for="note" data-t="note"></label><input id="note" maxlength="240">
+  </fieldset>
+  <p id="invalid" class="alert" role="alert"></p>
+  <div class="actions"><button id="remove" type="button" class="danger" data-t="remove"></button><span class="grow"></span><button type="button" id="cancel" data-t="cancel"></button><button id="save" class="primary" data-t="save"></button></div>
+ </form>
+</dialog>
+<dialog id="confirm" aria-labelledby="question" aria-describedby="warning">
+ <h2 id="question"></h2><p id="warning"></p>
+ <div class="actions"><span class="grow"></span><button id="keep" autofocus data-t="cancel"></button><button class="danger" id="delete" data-t="remove"></button></div>
+</dialog>
+</body>
+</html>

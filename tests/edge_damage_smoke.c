@@ -27,6 +27,9 @@ bool wallpaper_video_owns_dma(void){return false;}
 void wallpaper_video_fallback(void){}
 bool graphics_supports_video_effects(void){return false;}
 int display_kms_pending_fd(const struct DisplayKms *kms){(void)kms;return -1;}
+void display_kms_close(struct DisplayKms *kms){(void)kms;}
+const struct ChatWebDriver chat_web_driver={0};
+void linux_share_cancel(void){}
 void webview_desktop_ready(void){}
 bool power_waiting(void){return false;}
 bool screen_guard_active(void){return false;}
@@ -61,6 +64,15 @@ void graphics_release_transfer(void){}
 void graphics_scanout_release(void){assert(false);}
 const char *graphics_device(void){return gpu?"test":NULL;}
 bool graphics_supports_tiles(void){return tiles;}
+bool graphics_supports_ui_panel(void){return false;}
+bool graphics_supports_ui_panel_batch(void){return false;}
+bool graphics_frame_ui_panel_batch(const struct FrameSpec *base,const struct Region *areas,unsigned count,
+                                   const uint32_t *src,const uint32_t *layer,const struct LayerRow *rows) {
+    (void)base;(void)areas;(void)count;(void)src;(void)layer;(void)rows;assert(false);return false;
+}
+bool graphics_frame_ui_panel(const struct FrameSpec *base,const uint32_t *src,const uint32_t *layer,const struct LayerRow *rows) {
+    (void)base;(void)src;(void)layer;(void)rows;assert(false);return false;
+}
 bool graphics_supports_scanout(void){return false;}
 bool graphics_supports_packed_output(void){return false;}
 bool graphics_supports_color_filters(void){return false;}

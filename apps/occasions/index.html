@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>紀念日與倒數</title>
+<script defer src="/app.js"></script>
+<style>
+:root {
+ color-scheme:var(--aos-color-scheme,light);
+ --canvas:var(--aos-canvas,#f5f8fc);--surface:var(--aos-surface,#fff);--side:var(--aos-title-surface,#edf3fa);
+ --ink:var(--aos-text,#182735);--muted:var(--aos-secondary,#526679);--line:var(--aos-border,#d2ddea);
+ --tint:var(--aos-selection,#dfeefe);--accent:var(--aos-accent,#1666b8);--on:var(--aos-on-accent,#fff);
+ --danger:var(--aos-danger,#b52d34);--rose:#b33254;--pink:#ffe8ee;--purple:#7240b2;--violet:#f0e7ff;
+ font:15px/1.4 system-ui,sans-serif;color:var(--ink);background:var(--canvas);font-variant-numeric:tabular-nums
+}
+@media(prefers-color-scheme:dark){:root{--rose:#ffb8ca;--pink:#61243c;--purple:#dfc9ff;--violet:#482b68}}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body,h1,h2,p,ul{margin:0}
+main{display:grid;grid-template:auto minmax(0,1fr)/244px minmax(0,1fr);height:100vh;height:100dvh}
+button,input,select{color:inherit;background:var(--surface);font:inherit;border:1px solid var(--line);border-radius:8px;min-height:36px;padding:5px 10px}
+input,select{font-size:16px;accent-color:var(--accent)}
+button{cursor:pointer;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+button:disabled{cursor:default;opacity:.55}
+button:enabled:hover{background:var(--tint)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.primary,.primary:enabled:hover{background:var(--accent);color:var(--on);border-color:transparent}
+.primary:enabled:hover{filter:brightness(.92)}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header,footer,h1,.bar,.controls,search,.buttons,.check{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{grid-column:1/-1;background:var(--surface);padding:10px 14px;border-bottom:1px solid var(--line)}
+h1{font-size:20px;margin-inline-end:auto}
+h1 svg{width:26px;height:26px;color:var(--rose)}
+h2{font-size:17px}
+.icon{width:36px;padding:6px;flex:none}
+aside{background:var(--side);border-inline-end:1px solid var(--line);overflow:auto;padding:14px 10px}
+aside time{font-size:14px;display:block;color:var(--muted);margin:0 8px 10px}
+nav{display:grid;gap:4px}
+nav button{border:0;justify-content:start;text-align:start;background:transparent;font-size:14px;min-height:40px}
+nav b{margin-inline-start:auto}
+nav [aria-pressed=true]{background:var(--tint);color:var(--accent)}
+#strip{margin:16px 0 0;border-top:1px solid var(--line);padding:14px 4px}
+#range{font-size:14px;text-align:center;margin-bottom:9px}
+#days{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;gap:4px 0;font-size:13px}
+#days button{position:relative;min-height:30px;min-width:24px;border-radius:50%;padding:0;color:var(--ink);background:var(--surface)}
+#days button:disabled{color:var(--muted);font-weight:400;background:transparent;opacity:1;border-color:transparent}
+#days button:first-of-type{outline:1px solid var(--accent);outline-offset:-1px}
+#days button:enabled:after{content:"";position:absolute;width:4px;height:4px;bottom:2px;left:calc(50% - 2px);border-radius:50%;background:var(--rose)}
+#days button:enabled:hover,#days button[aria-pressed=true]{color:var(--on);background:var(--accent)}
+#days button:enabled:hover:after,#days button[aria-pressed=true]:after{background:currentColor}
+#days .later:disabled{background:var(--canvas)}
+#legend{text-align:center;margin:10px 0}
+#legend:before{display:inline-block;content:"";width:6px;height:6px;background:var(--rose);border-radius:50%;margin-inline-end:5px}
+section{display:flex;flex-direction:column;gap:12px;overflow:auto;padding:14px 16px 0}
+.bar,footer{justify-content:space-between}
+#query{width:12rem;flex:auto}
+#filter{max-width:100%}
+#pick{display:none}
+@media(max-width:780px),(pointer:coarse){
+ #pick{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:14px;flex-wrap:wrap}
+ #on{color:var(--ink);max-width:100%}
+}
+#items{list-style:none;padding:0;background:var(--surface);border:1px solid var(--line);border-radius:12px}
+li+li{border-top:1px solid var(--line)}
+.row{text-align:start;background:none;border:none;display:grid;grid-template-columns:auto 1fr auto auto;width:100%;padding:13px 12px;gap:12px;overflow-wrap:anywhere}
+.row:focus-visible{outline-offset:-3px}
+.emblem{display:grid;place-items:center;width:42px;height:42px;border-radius:13px;color:var(--accent);background:var(--tint)}
+.emblem svg{width:24px;height:24px}
+.birthday .emblem{color:var(--purple);background:var(--violet)}
+.anniversary .emblem,#empty .emblem{color:var(--rose);background:var(--pink)}
+.info{display:grid;gap:3px}
+.name{font-size:16px}
+small,.meta,footer,#days,#legend{color:var(--muted);font-size:13px;font-weight:400}
+.meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.meta svg{width:15px;height:15px}
+.left{font-size:14px;text-align:end;color:var(--accent);max-width:11em}
+.left b{font-size:23px;line-height:1.2;display:block}
+.left.now{color:var(--rose);font-size:18px}
+.left.past,.row>svg{color:var(--muted)}
+footer{margin-top:auto;padding-bottom:10px}
+#empty{display:grid;justify-items:center;gap:13px;text-align:center;align-content:center;flex:auto;padding:24px 12px}
+#empty .emblem{width:72px;height:72px;border-radius:21px}
+#empty svg{width:43px;height:43px}
+#empty p{max-width:32em;color:var(--muted)}
+#message,#invalid,.danger{color:var(--danger)}
+#message:empty,#invalid:empty{display:none}
+dialog{color:var(--ink);background:var(--surface);border:1px solid var(--line);box-shadow:0 14px 42px #04193835;border-radius:16px;width:min(28rem,94vw);padding:20px;max-height:94vh;max-height:94dvh}
+dialog:modal{overscroll-behavior:contain}
+dialog::backdrop{background:#071d3955;overflow:hidden;overscroll-behavior:contain}
+form{display:grid;gap:13px}
+label:not(.check){display:grid;gap:5px;font-size:14px}
+form input:not([type=checkbox]),form select{width:100%}
+.check input{width:18px;height:18px;min-height:0;flex:none;margin:0}
+.check span{flex:1}
+.buttons{justify-content:flex-end;margin-top:5px}
+#remove{margin-inline-end:auto}
+#question,#summary{overflow-wrap:anywhere}
+@media(max-height:660px){header{padding-block:6px}section{padding-top:9px;gap:8px}.row{padding-block:9px}aside{padding-block:8px}#strip{margin-top:10px;padding-top:8px}}
+/* 矮視窗保留完整月份和編輯操作列，觸控裝置仍沿用較大的日期選擇器。 */
+@media(max-height:595px) and (min-width:781px) and (pointer:fine){
+ aside time{margin-bottom:5px}
+ nav{grid-template-columns:1.45fr 1fr}
+ nav button{min-height:34px;padding:5px 7px;font-size:13px}
+ nav svg{display:none}
+ #strip{margin-top:8px;padding:7px 3px 0}
+ #days{row-gap:2px}
+ #days button{min-height:27px}
+ #days button:enabled:after{bottom:1px}
+ #legend{margin-block:6px}
+}
+@media(max-height:590px) and (min-width:550px){
+ #editor{width:min(34rem,94vw);padding:16px}
+ #entry{grid-template-columns:1fr 1fr;gap:7px 12px}
+ #entry>:is(h1,small,p,.buttons,.check,.full),#leapRow[hidden]+label{grid-column:1/-1}
+ #summary:empty{display:none}
+}
+@media(max-width:780px),(pointer:coarse) and (max-width:920px){
+ main{grid-template:auto auto 1fr/1fr;height:auto;min-height:100vh;min-height:100dvh}
+ aside{padding:6px 10px;overflow:visible;border-inline:0;border-bottom:1px solid var(--line)}
+ #strip{display:none}
+ nav{display:flex;flex-wrap:wrap}nav button{flex:auto;padding:4px 7px;min-height:34px}
+ aside time{margin:0 6px 4px}
+ section{overflow:visible;padding:10px}
+}
+@media(max-width:560px){
+ header{padding:9px;gap:5px}h1{font-size:18px}
+ #copy span{display:none}#copy{padding:6px}
+ .row{gap:8px;padding:10px 8px;grid-template-columns:auto 1fr minmax(50px,24%)}
+ .row>svg{display:none}.emblem{width:32px;height:32px;border-radius:10px}.emblem svg{width:20px;height:20px}
+ .left b{font-size:19px}search{flex:auto}#query{width:7em}
+ nav{display:grid;grid-template-columns:1fr 1fr}
+}
+@media(max-width:380px){header h1{width:100%}#add{margin-inline-start:auto}}
+@media(pointer:coarse){button,input,select,nav button{min-height:44px}.icon{width:44px}#days button{min-height:44px;border-radius:12px}#strip{display:none}}
+</style>
+</head>
+<body>
+<main aria-busy="true">
+ <header><h1 data-t="title"></h1><button id="refresh" class="icon"></button><button id="copy"><span data-t="copy"></span></button><button id="add" class="primary" data-t="add"></button></header>
+ <aside><time id="today"></time><nav id="views"></nav>
+  <div id="strip"><h2 id="range"></h2><div id="days"></div><p id="legend" data-t="legend"></p></div>
+ </aside>
+ <section>
+  <div class="bar"><select id="filter"></select><search><input type="search" id="query"><button id="find" class="icon"></button></search></div>
+  <label id="pick"><span data-t="pick"></span><input type="date" id="on" min="0001-01-01" max="9999-12-31"></label>
+  <p id="message" role="alert"></p>
+  <ul id="items" hidden></ul>
+  <div id="empty" hidden><span class="emblem"></span><h2></h2><p></p><button id="start" class="primary"></button></div>
+  <footer><span id="status" role="status"></span><div class="controls"><span id="pages"></span><button id="prev" class="icon"></button><button id="next" class="icon"></button></div></footer>
+ </section>
+</main>
+<dialog id="editor" aria-labelledby="caption">
+ <form id="entry" autocomplete="off">
+  <h1 id="caption"></h1>
+  <label class="full"><span data-t="name"></span><input required id="name" maxlength="160" autofocus></label>
+  <label><span data-t="kind"></span><select id="kind"></select></label>
+  <label><span data-t="date"></span><input required id="date" type="date" min="0001-01-01" max="9999-12-31"></label>
+  <label id="leapRow" hidden><span data-t="leap"></span><select id="leap"></select></label>
+  <label><span data-t="note"></span><input id="note" maxlength="480"></label>
+  <label class="check"><input type="checkbox" id="daybook"><span data-t="share"></span></label>
+  <small data-t="privacy"></small><small id="summary"></small>
+  <p role="alert" id="invalid"></p>
+  <div class="buttons"><button class="danger" type="button" id="remove" data-t="remove"></button><button type="button" id="cancel" data-t="cancel"></button><button class="primary" id="save" data-t="save"></button></div>
+ </form>
+</dialog>
+<dialog id="confirm" aria-labelledby="confirmTitle">
+ <form method="dialog"><h1 id="confirmTitle" data-t="remove"></h1><p id="question"></p>
+  <div class="buttons"><button autofocus value="keep" data-t="cancel"></button><button value="delete" class="danger" data-t="remove"></button></div>
+ </form>
+</dialog>
+</body>
+</html>

@@ -2607,6 +2607,7 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
   const uint32_t *batch[GFX_DAMAGE_MAX_REGIONS] = {0};
   bool batch_edges[GFX_DAMAGE_MAX_REGIONS] = {0};
   unsigned batched = 0;
+  uint64_t direct_panel_bytes = 0;
   const struct LayerRow *rows = gpu && !animation_only ? graphics_layer_rows(&previous, &frame) : NULL;
   if (use_kms && (kms || (now() >= kms_retry_at && open_kms(&job)))) {
     if (present_kms(job,&updates,layer,rows,started_us)) {
@@ -2632,14 +2633,28 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
       return;
     }
   }
-  bool dma_panel = gpu && dma_count && !cpu_colors && size == sizeof(uint32_t) &&
-    !var.xoffset && !var.yoffset && fix.line_length == frame.dw * size && graphics_supports_dma_panel();
+  bool panel_ready = gpu && !cpu_colors && size == sizeof(uint32_t) &&
+    !var.xoffset && !var.yoffset && fix.line_length == frame.dw * size;
+  bool dma_panel = panel_ready && dma_count && graphics_supports_dma_panel();
+  bool ui_panel = panel_ready && !dma_count && !animation_only && graphics_supports_ui_panel() &&
+    job.format.red == 0x108 && job.format.green == 0x88 && job.format.blue == 8 && !job.format.alpha;
+  bool batch_panel = false, panel_waited = false;
   if (gpu && !dma_count && !animation_only && updates.count > 1) {
+    if (ui_panel && graphics_supports_ui_panel_batch()) {
+      uint64_t before_wait = profile_frames ? now() : 0;
+      wait_for_panel();
+      panel_waited = true;
+      if (profile_frames) panel_wait_ms = now() - before_wait;
+    }
     uint64_t before_gpu = profile_frames ? now() : 0;
-    unsigned edges;
-    linux_edges(&edges);
-    batched = graphics_frame_batch(&job,updates.areas,updates.count,screen.pixels,layer,rows,batch,
-                                   edges >= MIN_GPU_EDGE_PATCHES ? collect_gpu_edges : NULL,batch_edges);
+    batch_panel = panel_waited && graphics_frame_ui_panel_batch(&job,updates.areas,updates.count,screen.pixels,layer,rows);
+    if (batch_panel) batched = updates.count;
+    else {
+      unsigned edges;
+      linux_edges(&edges);
+      batched = graphics_frame_batch(&job,updates.areas,updates.count,screen.pixels,layer,rows,batch,
+                                     edges >= MIN_GPU_EDGE_PATCHES ? collect_gpu_edges : NULL,batch_edges);
+    }
     /* 保留成功批次的輸出位置，放大鏡開啟時也不能擴大覆寫面積。 */
     if (!lens.lens.w) graphics_merge_dense_tiles(&updates,batched);
     if (profile_frames) gpu_ms += now() - before_gpu;
@@ -2656,8 +2671,9 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
       mask_ready = graphics_orb_mask(&mask, &frame, screen.pixels, map_x, map_y);
     compact = compact && mask_ready;
     const uint32_t *pixels = batch[i];
-    bool gpu_edges = batch_edges[i], panel_written = false;
-    if (i == 0 && dma_panel) {
+    bool gpu_edges = batch_edges[i], panel_written = batch_panel;
+    bool direct = dma_panel || (ui_panel && i >= batched);
+    if (i == 0 && !panel_waited && direct) {
       // 翻頁進行中仍在讀取 framebuffer，先等候再交由 Metal 原地寫入。
       uint64_t before_wait = profile_frames ? now() : 0;
       wait_for_panel();
@@ -2674,10 +2690,14 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
         }
         if (!panel_written) pixels = graphics_frame_dma(&job,screen.pixels,collect_gpu_edges,&gpu_edges);
       } else if (animation_only) pixels = graphics_frame(&job, screen.pixels, layer, rows, compact);
-      else pixels = graphics_frame_edges(&job, screen.pixels, layer, rows, collect_gpu_edges, &gpu_edges);
+      else {
+        if (ui_panel) panel_written = graphics_frame_ui_panel(&job,screen.pixels,layer,rows);
+        if (!panel_written)
+          pixels = graphics_frame_edges(&job, screen.pixels, layer, rows, collect_gpu_edges, &gpu_edges);
+      }
       if (profile_frames) gpu_ms += now() - before_gpu;
     }
-    if (i == 0 && !dma_panel) {
+    if (i == 0 && !panel_waited && !direct) {
       uint64_t before_wait = profile_frames ? now() : 0;
       wait_for_panel();
       if (profile_frames) panel_wait_ms = now() - before_wait;
@@ -2700,6 +2720,7 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
     if (!pixels && !panel_written && frame.orb.span) desktop_invalidate();
     uint64_t before_blit = profile_frames ? now() : 0;
     if (panel_written) {
+      direct_panel_bytes += (uint64_t)frame.w * frame.h * size;
       present_edges(&frame,size);
     } else if (compact && pixels) {
       graphics_orb_blit(&mask, &frame, &raster, pixels,
@@ -2728,6 +2749,7 @@ static void surface_frame(bool animate_orb, const struct DamageRegions *source) 
   struct GraphicsTransfer current = graphics_transfer_totals();
   struct DisplayFrameWork work = {
       .regions = updates.count + draw_lens,
+      .direct_panel_bytes = direct_panel_bytes,
       .pixels = draw_lens ? (uint64_t)lens.lens.w * lens.lens.h : 0,
       .vulkan = {current.requests - prior.requests, current.input_bytes - prior.input_bytes,
                  current.output_bytes - prior.output_bytes},

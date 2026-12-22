@@ -17,10 +17,15 @@ struct LocalToolReport {
     static let layouts: [String: Layout] = [
         "env_compare": .init("summary.total summary.review summary.missing summary.extra summary.changed summary.duplicates summary.empty matched",
                              "items", "name status base_lines target_lines"),
+        "table_stack": .init("summary.sources summary.total summary.kept summary.columns summary.duplicates summary.filled", "items"),
+        "trace_report": .init("summary.total summary.threads summary.span_us summary.busy_us summary.thread_us summary.slow summary.regressed summary.missing summary.ambiguous_threads summary.unpaired summary.ignored matched",
+                              "items", "name category group track index depth start_us duration_us self_us parent"),
         "har_report": .init("summary.total summary.timed summary.failed summary.slow summary.ai summary.p95_ms summary.span_ms summary.regressed summary.missing matched",
                             "items", "endpoint method kind status start_ms ms timings.wait timings.receive body_bytes target"),
         "coverage_report": .init("summary.percent summary.minimum summary.covered summary.total summary.uncovered summary.regressed summary.gained summary.new_uncovered summary.missing summary.changed matched",
                                  "items", "path baseline_percent percent covered total uncovered regressed new_uncovered"),
+        "test_stability": .init("summary.runs summary.total summary.unstable summary.streak summary.failed summary.regressed summary.recovered summary.missing summary.skipped summary.insufficient matched",
+                                "items", "name suite class occurrence history switches streak failed executed failure_rate_bps"),
         "junit_report": .init("summary.total summary.passed summary.failed summary.errors summary.skipped summary.regressed summary.fixed summary.added summary.missing summary.slower matched",
                               "items", "name suite class before status change before_ms ms delta_ms message"),
         "schema_migration": .init("summary.total summary.before_passed summary.after_passed summary.regressed summary.accepted summary.passed summary.rejected matched",
@@ -254,7 +259,9 @@ struct LocalToolReport {
             layout = Layout("summary.baseline_bytes summary.bytes summary.delta_bytes summary.added_groups summary.removed_groups summary.changed_groups baseline_excluded.count excluded.count",
                             "items", "name kind baseline_count count baseline_bytes bytes delta_bytes")
         } else if planned {
-            layout = Layout("batch.rows planned max_calls completed", "plan", "index tool depends_on deferred max_calls")
+            let shared = (source["batch"] as? [String: Any])?["shared"] as? Bool == true
+            layout = Layout("batch.rows planned max_calls completed", "plan",
+                            "index tool depends_on deferred max_calls" + (shared ? " shared" : ""))
         } else if id == "desktop.calculate_flow", object["error"] as? String == "batch_rows_failed",
                   let results = source["result"] as? [[String: Any]] {
             failedRows = results.compactMap { $0["error"] == nil ? nil : $0["index"] as? Int }
@@ -304,10 +311,10 @@ struct LocalToolReport {
         }
         func label(_ key: String) -> String {
             if id == "desktop.calculate_flow" {
-                return ["planned":"檢查步數", "max_calls":"呼叫上限", "index":"索引", "tool":"工具名稱",
+                return ["planned":"檢查步數", "max_calls":"呼叫上限", "timeout_ms":"流程時限（毫秒）", "index":"索引", "tool":"工具名稱",
                         "batch.rows":"資料筆數", "batch.completed":"已完成筆數", "batch.failed":"失敗筆數", "failed_row":"失敗資料索引",
                         "id":"識別碼", "result":"結果",
-                        "depends_on":"依賴步驟", "deferred":"待驗參數", "failed_index":"失敗索引",
+                        "depends_on":"依賴步驟", "deferred":"待驗參數", "shared":"共用設定", "failed_index":"失敗索引",
                         "error":"錯誤代碼", "stopped.stage":"失敗階段", "diagnostic.argument_issues.missing":"缺少參數",
                         "calls":"呼叫次數", "elapsed_us":"耗時（微秒）", "bytes":"結果位元組"][key] ?? Self.labels[key] ?? key
             }
@@ -326,6 +333,19 @@ struct LocalToolReport {
                         "summary.empty":"目標空值", "matched":"符合篩選", "name":"變數", "status":"狀態",
                         "base_lines":"基準行號", "target_lines":"目標行號"][key] ?? key
             }
+            if id == "table_stack" {
+                return ["summary.sources":"來源表格","summary.total":"原始筆數","summary.kept":"保留筆數",
+                        "summary.columns":"輸出欄數","summary.duplicates":"重複列","summary.filled":"補空格數"][key] ?? key
+            }
+            if id == "trace_report" {
+                let field = key.hasPrefix("summary.") ? String(key.dropFirst(8)) : key
+                return ["total":"事件數","threads":"執行緒數","span_us":"時間跨度（微秒）","busy_us":"活動微秒","thread_us":"執行緒合計微秒",
+                        "slow":"長事件","regressed":"P95 變慢","missing":"本次缺少","unpaired":"未配對","ambiguous_threads":"有交錯的執行緒",
+                        "ignored":"已略過","matched":"符合篩選","name":"事件名稱","category":"分類","group":"群組","track":"執行緒","index":"序號",
+                        "depth":"深度","start_us":"起始微秒","duration_us":"耗時微秒","self_us":"自身微秒","parent":"父事件",
+                        "p95_us":"本次 P95 微秒","baseline_total":"基準筆數","baseline_p95_us":"基準 P95 微秒","delta_us":"增減微秒",
+                        "pid":"PID","tid":"TID","ambiguous":"有交錯"][field] ?? key
+            }
             if id == "har_report" {
                 return ["summary.total":"請求數","summary.timed":"有計時","summary.failed":"失敗","summary.slow":"慢請求","summary.ai":"AI 與 MCP",
                         "summary.regressed":"P95 變慢","summary.missing":"缺少端點","summary.p95_ms":"P95 毫秒","summary.span_ms":"時間跨度（毫秒）",
@@ -339,6 +359,13 @@ struct LocalToolReport {
                         "covered":"已覆蓋","uncovered":"未覆蓋","regressed":"失去覆蓋","gained":"恢復覆蓋","new_uncovered":"新增未覆蓋",
                         "missing":"本次缺少","changed":"內容變更","path":"來源路徑","line":"行號","before_hits":"基準次數",
                         "hits":"本次次數","change":"變化","matched":"符合篩選"][short] ?? key
+            }
+            if id == "test_stability" {
+                return ["summary.runs":"輪數","summary.total":"案例數","summary.unstable":"反覆變化","summary.streak":"連續失敗",
+                        "summary.failed":"本次失敗","summary.regressed":"新失敗","summary.recovered":"恢復通過","summary.missing":"本次缺少",
+                        "summary.skipped":"本次略過","summary.insufficient":"有效結果不足兩輪","matched":"符合篩選",
+                        "name":"案例","suite":"套件","class":"類別","occurrence":"同名序號","history":"由舊到新","switches":"切換次數",
+                        "streak":"目前連敗","failed":"失敗輪數","executed":"實測輪數","failure_rate_bps":"失敗率"][key] ?? key
             }
             if id == "junit_report" {
                 return ["summary.total":"案例數", "summary.passed":"通過", "summary.failed":"失敗", "summary.errors":"其中錯誤",
@@ -499,22 +526,31 @@ struct LocalToolReport {
                 return Period(id: id, label: title, outstanding: amount, share: total > 0 ? value / total : 0)
             }
         } else { periods = [] }
-        summary = layout.summary.compactMap { key -> (String, String)? in
+        let limits = id == "desktop.calculate_flow" && source["timeout_ms"] != nil ? ["timeout_ms"] : []
+        summary = (layout.summary + limits).compactMap { key -> (String, String)? in
             guard let text = formatted(key, in: object), text.count <= 45 else { return nil }
             return (label(key), text)
         }
         let compareOnly = id == "inference_report" && object["comparison"] != nil && object["checks"] == nil
         let coverageLines = id == "coverage_report" && object["view"] as? String == "lines"
         let endpoints = id == "har_report" && object["view"] as? String == "endpoints"
-        let columns = endpoints ? ["endpoint","method","kind","total","failed","p95_ms","baseline_total","baseline_p95_ms","delta_ms","target"] :
+        let traceView = id == "trace_report" ? object["view"] as? String : nil
+        let traceColumns: [String]?
+        switch traceView {
+        case "groups": traceColumns = ["name","category","group","total","duration_us","self_us","p95_us","baseline_total","baseline_p95_us","delta_us"]
+        case "threads": traceColumns = ["track","pid","tid","total","busy_us","p95_us","slow","ambiguous"]
+        default: traceColumns = nil
+        }
+        let columns = traceColumns ?? (endpoints ? ["endpoint","method","kind","total","failed","p95_ms","baseline_total","baseline_p95_ms","delta_ms","target"] :
             coverageLines ? ["path", "line", "before_hits", "hits", "change"] :
             compareOnly ? ["metric", "previous", "actual", "change"] : layout.columns.isEmpty ? object["columns"] as? [String] ?? [] :
             layout.columns.filter {
                 (context != nil || !$0.hasPrefix("context.")) &&
                 (id != "storage_report" || $0 != "kind" || object["group"] as? String == "tree")
-            }
+            })
         let untrusted = (accounting || id == "storage_report") ? ["reference", "name", "invoice"] : ["model", "slot", "id", "pointer", "local", "before.pointer", "after.pointer"]
-        textColumns = Set(columns.indices.filter { untrusted.contains(columns[$0]) ||
+        textColumns = Set(columns.indices.filter { id == "table_stack" || untrusted.contains(columns[$0]) ||
+            (id == "trace_report" && ["name", "category"].contains(columns[$0])) ||
             (id == "har_report" && columns[$0] == "target") ||
             (id == "coverage_report" && columns[$0] == "path") ||
             (id == "tool_profile" && columns[$0] == "name") ||
@@ -532,7 +568,7 @@ struct LocalToolReport {
         else { translated = [] }
         localizedColumns = Set(columns.indices.filter { translated.contains(columns[$0]) })
         let recommended = Set(object["recommended"] as? [Int] ?? [])
-        header = columns.map(label)
+        header = id == "table_stack" ? columns : columns.map(label)
         let items: [Any]
         if compareOnly {
             let metrics = ["first_text_ms.p50", "first_text_ms.p95", "elapsed_ms.p50", "elapsed_ms.p95",
@@ -552,7 +588,7 @@ struct LocalToolReport {
         } else {
             items = object[layout.rows] as? [Any] ?? []
         }
-        let maxRows = id == "usage_report" ? 128 : (accounting || id == "storage_report") ? 50 : (schedule != nil || id == "output_eval" || id == "output_check" ? 32 : 24)
+        let maxRows = id == "table_stack" ? 100 : id == "usage_report" ? 128 : (accounting || id == "storage_report") ? 50 : (schedule != nil || id == "output_eval" || id == "output_check" ? 32 : 24)
         let table = items.prefix(maxRows).compactMap { item -> [String]? in
             let row: [String]
             if let record = item as? [String: Any] {
@@ -591,6 +627,15 @@ struct LocalToolReport {
                     }
                     if id == "coverage_report", key == "change", let change = record[key] as? String {
                         return LocalRequestSpec.coverageStates[change] ?? change
+                    }
+                    if id == "test_stability" {
+                        if key == "suite", let path = record[key] as? [String] { return path.joined(separator: " / ") }
+                        if key == "history", let states = record[key] as? [String] {
+                            return states.map { LocalRequestSpec.testStates[$0] ?? $0 }.joined(separator: " → ")
+                        }
+                        if key == "failure_rate_bps", let rate = record[key] as? Int {
+                            return String(format: "%.2f%%", Double(rate) / 100)
+                        }
                     }
                     if id == "junit_report" {
                         if key == "suite", let path = record[key] as? [String] { return path.joined(separator: " / ") }
@@ -657,7 +702,7 @@ struct LocalToolReport {
             } else {
                 return nil
             }
-            let cellLimit = id == "meeting_windows" ? 2048 : 1024
+            let cellLimit = id == "table_stack" ? 32 * 1024 : id == "meeting_windows" ? 2048 : 1024
             return row.allSatisfy { $0.utf8.count <= cellLimit } ? row : nil
         }
         rows = table

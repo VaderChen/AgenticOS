@@ -19,7 +19,7 @@ use std::{
 #[cfg(target_os = "linux")]
 mod browser_audio;
 #[cfg(target_os = "linux")]
-pub use browser_audio::run as browser_audio;
+pub use browser_audio::{PcmSpeaker, run as browser_audio};
 
 pub trait Microphone: Send {
     fn start(&mut self, lang: &str) -> Result<()>;

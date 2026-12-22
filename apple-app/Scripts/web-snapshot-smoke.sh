@@ -20,7 +20,7 @@ private extension SnapshotRenderer {
     // 避免 Swift 6.4 在 checkResize 展開跨 actor 的選擇性回傳值時使最佳化器中斷。
     @inline(never)
     func render(_ image: CGImage, width: Int, height: Int, previous: Data?) -> Data? {
-        let update = prepare(image, width: width, height: height, prior: previous ?? Data(),
+        let update = prepare(image, width: width, height: height, prior: .raw(previous ?? Data()),
                              still: previous != nil, delta: true, spans: true)
         guard case let .frame(frame, _, _) = update else { return nil }
         return frame
@@ -233,9 +233,9 @@ func checkResize() async {
         let prior = await page.render(short, width: 1024, height: 768, previous: nil)!
         precondition(usage.current.bytes == 4*mib && prior.withUnsafeBytes { UInt(bitPattern: $0.baseAddress!) } == original)
         let next = await page.prepare(change ? image(1024,768,190) : short, width: 1024, height: 768,
-                                      prior: prior, still: false, delta: true, spans: true)
+                                      prior: .raw(prior), still: false, delta: true, spans: true)
         switch next {
-        case .compactBaseline(let data)?:
+        case .compactBaseline(.raw(let data))?:
             precondition(!change && data == prior)
             precondition(data.withUnsafeBytes { UInt(bitPattern: $0.baseAddress!) } != original)
         case .frame(let data, _, _)?:
@@ -339,7 +339,7 @@ for bgra in [false, true] {
 private extension SnapshotRenderer {
     @inline(never)
     func probe(_ image: CGImage, prior: Data, idle: Bool, contended: Bool = false) -> Data? {
-        let update = prepare(image, width: image.width, height: image.height, prior: prior,
+        let update = prepare(image, width: image.width, height: image.height, prior: .raw(prior),
                              still: !prior.isEmpty, delta: true, spans: true, idle: idle)
         if case .idleContention? = update {
             precondition(contended)
@@ -460,6 +460,81 @@ for (width, heights) in [(480, [320,320,320,320]), (1511, [947,947,947,947]),
         precondition(usage.current.buffers == 0 && usage.current.bytes == 0)
     }
 }
+// 將四個已送達的畫面換成靜止格式。保留一份獨立參考圖，檢查差分與舊封包。
+private func checkPacked(_ width: Int, _ height: Int, blueFirst: Bool, metal: Bool) async {
+    let count = width * height, usage = WebSnapshotUsage(), pool = IdlePool()
+    let pages = (0..<4).map { _ in SnapshotRenderer(useMetal: metal, usage: usage, idlePool: pool) }
+    let options = blueFirst ? CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+                            : CGImageAlphaInfo.premultipliedLast.rawValue
+    func image(_ n: Int, changed: Bool = false, dense: Bool = false) -> CGImage {
+        var pixels = [UInt32](repeating: 0xff205080 + UInt32(n), count: count)
+        // 混合透明度、短游程、同色區和尾組。混合部分約占全頁八分之一。
+        for k in stride(from: 0, to: count, by: dense ? 1 : 128) {
+            pixels[k] = 0x80201000 | UInt32(k % 127)
+        }
+        if changed {
+            for i in [0,15,16,31,32,33,count-17,count-1] { pixels[i] ^= 0x10100 }
+        }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width*4,
+                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: options),
+                       provider: CGDataProvider(data: pixels.withUnsafeBytes { Data($0) } as CFData)!,
+                       decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+    }
+    let images = pages.indices.map { image($0) }
+    var held = [SnapshotBase]()
+    for (i,page) in pages.enumerated() {
+        let first = await page.render(images[i], width: width, height: height, previous: nil)!
+        held.append(.raw(first))
+        _ = await page.prepare(images[i], width: width, height: height, prior: .raw(first),
+                               still: true, delta: true, spans: true, idle: true)
+    }
+    let before = usage.current
+    precondition(before.buffers == pages.count + 1)
+    for (i,page) in pages.enumerated() {
+        let packed = await page.prepare(images[i], width: width, height: height, prior: held[i],
+                                        still: true, delta: true, spans: true, idle: true, pack: true)
+        guard case let .compactBaseline(.packed(data))? = packed else { preconditionFailure("無法縮減基準") }
+        held[i] = .packed(data)
+    }
+    let after = usage.current
+    precondition(after.buffers == before.buffers && after.bytes < before.bytes / 2)
+    precondition(after.metalBytes == (metal ? after.bytes : 0))
+    print("四頁靜止基準",width,height,blueFirst ? "BGRA" : "RGBA",metal ? "Metal" : "CPU",before.bytes,after.bytes)
+    for (i,page) in pages.enumerated() {
+        let same = await page.prepare(images[i], width: width, height: height, prior: held[i],
+                                      still: true, delta: true, spans: true, idle: true, pack: true)
+        if case .frame? = same { preconditionFailure("重送重複畫格") }
+    }
+    precondition(usage.current.buffers == before.buffers && usage.current.bytes == after.bytes)
+    if metal { precondition(usage.current.metalFrames == after.metalFrames+4 && usage.current.metalFailures == 0) }
+    for (i,page) in pages.enumerated() {
+        let next = image(i, changed: true)
+        let control = SnapshotRenderer(useMetal: false)
+        let ref = await control.render(images[i],width:width,height:height,previous:nil)!
+        let raw = await control.prepare(next,width:width,height:height,prior:.raw(ref),
+                                        still:false,delta:true,spans:true)
+        let changed = await page.prepare(next,width:width,height:height,prior:held[i],
+                                         still:i%2==0,delta:true,spans:true,idle:i%2==0)
+        guard case let .frame(pixels,kind,patch)? = changed,
+              case let .frame(expect,_,_)? = raw else { preconditionFailure("漏掉變動") }
+        precondition(pixels == expect && kind == WEB_FRAME | WEB_RAW_SPANS_FLAG)
+        var restored = ref
+        let status = restored.withUnsafeMutableBytes { dst in
+            patch.withUnsafeBytes { src in
+                web_apply_raw_spans(dst.bindMemory(to: UInt32.self).baseAddress, UInt32(count),
+                                    src.bindMemory(to: UInt32.self).baseAddress, UInt32(patch.count / 4), nil)
+            }
+        }
+        precondition(status == WEB_SPANS_CHANGED && restored == expect)
+    }
+    let dense = await pages[0].render(image(0, dense: true), width: width, height: height, previous: nil)!
+    precondition(IdlePixels(dense, device: nil, usage: usage) == nil)
+    print("靜止後喚醒、差分還原、未滿一組的尾端與複雜圖像保留原圖通過")
+}
+for blue in [true,false] {
+    await checkPacked(960,703,blueFirst:blue,metal:false)
+    await checkPacked(1511,947,blueFirst:blue,metal:true)
+}
 SWIFT
 } > "$work/main.swift"
 xcrun swiftc -O -module-cache-path "$work/cache" -import-objc-header Native/SwiftBridge.h \
@@ -469,6 +544,10 @@ xcrun swiftc -O -module-cache-path "$work/cache" -import-objc-header Native/Swif
 if [ "${1:-}" = --webkit ]; then
     # 只排除相依於桌布服務的外層容器，保留正式 WebKit、傳輸及差分處理。
     sed '/^final class GuestWebViewHost {/,/^@MainActor$/d' Sources/GuestWebViewHost.swift > "$work/delivery.swift"
+    # 保留正式的 Matter 頁面呼叫，不引入整個本機工具視窗。
+    sed -n '/^struct LocalToolFailure:/,/^}/p; /^actor LocalToolRunner {/,/^    func inventory(/{ /^    func inventory(/!p; }; /^    func matterPage(/,/^    }$/p' \
+        Sources/LocalToolsWindow.swift >> "$work/delivery.swift"
+    echo '}' >> "$work/delivery.swift"
     cat Scripts/web-delivery-smoke.swift >> "$work/delivery.swift"
     xcrun swiftc -O -module-cache-path "$work/cache" -import-objc-header Native/SwiftBridge.h \
         "$work/delivery.swift" -o "$work/delivery"

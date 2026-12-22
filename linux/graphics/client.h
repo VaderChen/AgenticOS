@@ -29,6 +29,8 @@ struct VideoFrame;
 struct VideoMemory;
 bool graphics_supports_dma(void);
 bool graphics_supports_dma_panel(void);
+bool graphics_supports_ui_panel(void);
+bool graphics_supports_ui_panel_batch(void);
 bool graphics_supports_video(void);
 bool graphics_supports_video_effects(void);
 bool graphics_supports_wallpaper_upload(void);
@@ -86,6 +88,9 @@ bool graphics_scanout_patches(unsigned slot,const struct FrameSpec *,const struc
                               bool reuse_previous);
 const uint32_t *graphics_frame_dma(const struct FrameSpec *,const uint32_t *,GraphicsEdgeWriter,bool *);
 bool graphics_frame_dma_panel(const struct FrameSpec *,const uint32_t *,bool unchanged);
+bool graphics_frame_ui_panel_batch(const struct FrameSpec *, const struct Region *, unsigned,
+                                   const uint32_t *, const uint32_t *, const struct LayerRow *);
+bool graphics_frame_ui_panel(const struct FrameSpec *,const uint32_t *,const uint32_t *,const struct LayerRow *);
 const uint32_t *graphics_frame_edges(const struct FrameSpec *, const uint32_t *src,
                                      const uint32_t *layer, const struct LayerRow *,
                                      GraphicsEdgeWriter, bool *applied);

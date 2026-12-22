@@ -238,6 +238,7 @@ final class LocalToolsModel: ObservableObject {
     }
 
     private(set) var scheduleHistory: [String] = []
+    private var pageHistory: [Int] = []
 
     func moveSchedule(back: Bool) async {
         guard tool?.schedule != nil, !busy, let current = arguments["after"],
@@ -313,14 +314,34 @@ final class LocalToolsModel: ObservableObject {
         initialRevision = revision
     }
 
-    func useExample(batch: Bool = false) {
+    enum Example { case single, batch, quotes }
+
+    func useExample(_ variant: Example = .single) {
         guard let example = tool?.example else { return }
         scheduleDraft.removeAll()
         comparisonDraft.removeAll()
         previousComparison = nil
         let inForm = form != nil
-        arguments = example
-        if batch && tool?.id == "desktop.calculate_flow" {
+        if variant == .quotes, tool?.id == "desktop.calculate_flow" {
+            arguments = ["request": #"""
+            {
+              "plan_only": true, "failure_context": true,
+              "batch": {
+                "pointer": "/items", "id": "/id", "shared": "/rates",
+                "shared_schema": {"type":"object","required":["rate"],"properties":{"rate":{"type":"string","minLength":1}}}
+              },
+              "inputs": {"rates":{"rate":"8"},"items":[{"id":"A","amount":"100"},{"id":"B","amount":"250"}]},
+              "calls": [{"name":"percentage_calc","arguments":{"request":{
+                "json":{"mode":"adjust","a":null,"b":null},
+                "bindings":{"/a":{"from":"inputs","pointer":"/amount"},"/b":{"from":"shared","pointer":"/rate"}}
+              }}}],
+              "outputs": {"total":{"from":0,"pointer":"/value"}}
+            }
+            """#]
+        } else {
+            arguments = example
+        }
+        if variant == .batch && tool?.id == "desktop.calculate_flow" {
             switchInput(toForm: true)
             form?.edit("batch", value: #"{"pointer":"/rows","id":"/name"}"#)
             form?.edit("inputs", value: #"{"rows":[{"name":"第一組","hours":"36 * 8"},{"name":"第二組","hours":"5 + 8"}]}"#)
@@ -362,6 +383,7 @@ final class LocalToolsModel: ObservableObject {
 
     private func invalidate() {
         scheduleHistory.removeAll()
+        pageHistory.removeAll()
         revision &+= 1
         output = nil
         message = nil
@@ -425,7 +447,7 @@ final class LocalToolsModel: ObservableObject {
         let offset = Int(form.values["offset"] ?? "") ?? 0
         let limit = report.pageSize ?? Int(form.values["limit"] ?? "") ?? defaultLimit
         guard offset > 0 || report.nextOffset != nil else { return nil }
-        return (offset > 0 ? max(0, offset - limit) : nil, report.nextOffset)
+        return (pageHistory.last ?? (offset > 0 ? max(0, offset - limit) : nil), report.nextOffset)
     }
 
     func inspectColumns() async {
@@ -591,7 +613,15 @@ final class LocalToolsModel: ObservableObject {
 
     func movePage(to offset: Int?) async {
         guard let offset, let page, !busy, offset == page.previous || offset == page.next else { return }
+        // 回應可能因資料長度提前換頁。沿實際看過的頁首返回，編輯表單時清空。
+        var history = pageHistory
+        if offset == page.next {
+            history.append(Int(form?.values["offset"] ?? "") ?? 0)
+        } else {
+            _ = history.popLast()
+        }
         form?.values["offset"] = String(offset)
+        pageHistory = history
         await evaluate()
     }
 
@@ -630,6 +660,7 @@ private struct LocalToolGroup: Identifiable {
             ("table_tools", "表格轉換"),
             ("table_query", "表格查詢"),
             ("table_join", "合併表格"),
+            ("table_stack", "多表彙整"),
             ("table_mask", "欄位遮蔽"),
             ("table_compare", "比對表格"),
             ("weighted_average", "加權平均"),
@@ -728,9 +759,11 @@ private struct LocalToolGroup: Identifiable {
             ("desktop.calculate_flow", "多步計算"),
             ("inference_report", "推論報表"),
             ("output_check", "結構化輸出檢查"),
+            ("trace_report", "執行時間軸"),
             ("har_report", "網路效能分析"),
             ("coverage_report", "測試覆蓋率"),
             ("junit_report", "測試報告"),
+            ("test_stability", "測試穩定度"),
             ("schema_migration", "規格遷移測試"),
             ("output_eval", "Agent 回歸測試"),
             ("tool_profile", "工具效能"),
@@ -1132,7 +1165,8 @@ struct LocalToolsWindow: View {
                 if tool.id == "desktop.calculate_flow" {
                     Menu("套用範例") {
                         Button("單筆計算") { model.useExample() }
-                        Button("批次計算") { model.useExample(batch: true) }
+                        Button("批次計算") { model.useExample(.batch) }
+                        Button("批次報價") { model.useExample(.quotes) }
                     }.fixedSize()
                 } else if tool.example != nil {
                     Button("套用範例") { model.useExample() }

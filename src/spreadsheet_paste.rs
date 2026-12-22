@@ -1,8 +1,12 @@
 //! 格線、CLI 與 Agent 共用的矩形貼上。先驗證整批，再交給一般儲存格編輯流程。
 use super::*;
 use ironcalc::base::expressions::types::CellReferenceIndex;
+#[path = "spreadsheet_distinct.rs"]
+pub(super) mod distinct;
 #[path = "spreadsheet_special.rs"]
 mod special;
+#[path = "spreadsheet_split.rs"]
+pub(super) mod split;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -865,8 +869,10 @@ fn prepare_paste(workbook: &mut Workbook, paste: Paste) -> Result<Block> {
     ensure!(rows % height == 0 && columns % width == 0, "選取範圍的長寬須為貼上資料的整數倍");
     if paste.values_only {
         ensure!(paste.origin.is_none(), "外部純值貼上不能指定公式來源");
-        for edit in &mut edits {
-            external_value(&mut edit.input)?;
+        if paste.operation.is_none() {
+            for edit in &mut edits {
+                external_value(&mut edit.input)?;
+            }
         }
     } else if let Some(origin) = &paste.origin {
         let (dr, dc) = paste.offsets(height - 1, width - 1);
@@ -958,6 +964,11 @@ pub(super) fn apply_block(
     originals: &mut OriginalInputs,
 ) -> Result<Option<Value>> {
     let operation = request.paste.as_ref().and_then(|paste| paste.operation);
+    ensure!(request.block_count() <= 1, "請分開執行貼上、填滿、文字整理、分欄與不重複清單");
+    let overwrite = request.split_text.as_ref().map(|split| split.overwrite)
+        .or_else(|| request.distinct_rows.as_ref().map(|rows| rows.overwrite));
+    let mut summary = None;
+    let mut unchanged = Vec::new();
     let Block {
         sheet,
         row,
@@ -965,30 +976,56 @@ pub(super) fn apply_block(
         bottom,
         right,
         edits,
-    } = match (request.paste.take(), request.fill.take(), request.text_transform.take()) {
-        (None, None, None) => return Ok(None),
-        (Some(paste), None, None) => prepare_paste(workbook, paste)?,
-        (None, Some(fill), None) => fill.prepare(workbook)?,
-        (None, None, Some(transform)) => transform.prepare(workbook)?,
-        _ => bail!("請分開執行貼上、填滿與文字整理"),
+    } = if let Some(paste) = request.paste.take() {
+        prepare_paste(workbook, paste)?
+    } else if let Some(fill) = request.fill.take() {
+        fill.prepare(workbook)?
+    } else if let Some(transform) = request.text_transform.take() {
+        transform.prepare(workbook)?
+    } else if let Some(split) = request.split_text.take() {
+        split.prepare(workbook)?
+    } else if let Some(rows) = request.distinct_rows.take() {
+        let (block, stats) = rows.prepare(workbook)?;
+        summary = Some(stats);
+        block
+    } else {
+        return Ok(None);
     };
     let mut previous = Vec::new();
     let mut bytes = 0;
     let mut changed = Vec::new();
     for mut edit in edits {
         let before = transfer_input(workbook, edit.sheet, edit.row, edit.column)?.0;
-        if let Some(op) = operation {
-            edit.input = op.apply(workbook, &edit, &before)
-                .with_context(|| format!("第 {} 列第 {} 欄", edit.row, edit.column))?;
-        }
+        let operand = if let Some(op) = operation {
+            let position = || format!("第 {} 列第 {} 欄", edit.row, edit.column);
+            let rhs = special::operand(&edit.input).with_context(position)?;
+            edit.input = op.apply(&before, &rhs).with_context(position)?;
+            Some(rhs)
+        } else {
+            None
+        };
         if before == edit.input {
+            // 預覽須呈現原本就相同的資料，但復原歷程只記錄確實改動的格子。
+            if overwrite.is_some() && !before.is_empty() {
+                unchanged.push(json!({"row":edit.row,"column":edit.column,"after":before}));
+            }
             continue;
         }
+        ensure!(overwrite != Some(false) || before.is_empty(),
+            "第 {} 列第 {} 欄已有內容，請更改目的地或明確允許覆寫", edit.row, edit.column);
         ensure!(before.len() <= CELL_LIMIT, "目標含有超出編輯上限的儲存格");
         bytes += before.len() + edit.input.len();
         ensure!(bytes <= REQUEST_LIMIT, "修改資料與原始內容超出復原上限");
-        previous
-            .push(json!({"row":edit.row,"column":edit.column,"before":before,"after":edit.input}));
+        let mut detail = json!({"row":edit.row,"column":edit.column});
+        if let Some(rhs) = operand {
+            detail["operand"] = rhs.into();
+            if before.starts_with('=') {
+                detail["before_value"] = special::numeric_result(workbook, &edit)?.into();
+            }
+        }
+        detail["before"] = before.into();
+        detail["after"] = edit.input.clone().into();
+        previous.push(detail);
         changed.push(edit);
     }
     if !changed.is_empty() {
@@ -1009,11 +1046,24 @@ pub(super) fn apply_block(
         for (key, value) in edit_cells(workbook, &changed, request.capture_rich)? {
             originals.entry(key).or_insert(value);
         }
+        if operation.is_some() {
+            for (edit, detail) in changed.iter().zip(&mut previous) {
+                let result = special::numeric_result(workbook, edit)?;
+                if edit.input.starts_with('=') {
+                    detail["after_value"] = result.into();
+                }
+            }
+        }
         request.edits.extend(changed);
     }
-    Ok(Some(
-        json!({"sheet":sheet,"row":row,"column":column,"bottom":bottom,"right":right,"changes":previous}),
-    ))
+    let mut result = json!({"sheet":sheet,"row":row,"column":column,"bottom":bottom,"right":right,"changes":previous});
+    if overwrite.is_some() {
+        result["unchanged"] = Value::Array(unchanged);
+    }
+    if let Some(Value::Object(stats)) = summary {
+        result.as_object_mut().unwrap().extend(stats);
+    }
+    Ok(Some(result))
 }
 
 #[cfg(test)]

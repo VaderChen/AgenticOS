@@ -13,7 +13,7 @@ cat >"$work/main.m" <<'OBJC'
 #include "../../linux/graphics/pixels.h"
 
 static void compare(AOSGraphics *g, unsigned w, unsigned h, struct Region area, unsigned rotation,
-                    bool scaled, bool direct, unsigned style, bool exact, bool effects, bool measure) {
+                    unsigned scale, bool direct, unsigned style, bool exact, bool effects, bool measure) {
     const unsigned ww = MIN(w, 640u), wh = MIN(h, 360u), count = ww * wh;
     struct GraphicsRequest req = {.op=direct ? GFX_DMA_PANEL : GFX_DMA_COMPOSE, .frame={
         .sw=w, .sh=h, .dw=w, .dh=h, .rotation=rotation,
@@ -21,7 +21,12 @@ static void compare(AOSGraphics *g, unsigned w, unsigned h, struct Region area, 
         .bar_height=MIN(31u,h-1u), .layer_pixels=count, .format={264,136,8,0},
         .layer_rgba=graphics_color_flags(style%4,style>=4 ? 63 : 0) | (exact ? GFX_EXACT_SOURCE : 0)}};
     struct FrameSpec *f=&req.frame;
-    if (scaled) { f->dw+=13; f->dh+=5; }
+    if (scale==1) { f->dw+=13; f->dh+=5; }
+    if (scale==2) { f->dw=w*3/2; f->dh=h*3/2; }
+    if (rotation==90 || rotation==270) {
+        unsigned tmp=f->dw; f->dw=f->dh; f->dh=tmp;
+        f->x=area.y; f->y=area.x; f->w=area.h; f->h=area.w;
+    }
     if (!direct && style==2) f->format=(struct PixelFormat){181,86,5,0};
     if (!direct && style==3) f->format=(struct PixelFormat){8,136,264,392};
     if (!direct && style==4) {
@@ -55,15 +60,19 @@ static void compare(AOSGraphics *g, unsigned w, unsigned h, struct Region area, 
     memset(pixels+src,0x53,bytes-src*4+tail*4);
     memset(out,0x53,(dst+tail)*4);
     id<MTLComputePipelineState> native=g.nativeWallpaper;
+    id<MTLComputePipelineState> scaled=g.panelScale;
     g.nativeWallpaper=nil;
-    uint64_t hits=g.nativeWallpapers;
+    g.panelScale=nil;
+    uint64_t hits=g.nativeWallpapers, enlarged=g.scaledPanels;
     assert(render(g,&req,storage,bytes,panel,NULL));
-    assert(g.nativeWallpapers==hits);
+    assert(g.nativeWallpapers==hits && g.scaledPanels==enlarged);
     NSData *reference=[NSData dataWithBytes:out length:dst*4];
     memset(out,0x53,dst*4);
     g.nativeWallpaper=native;
+    g.panelScale=scaled;
     assert(render(g,&req,storage,bytes,panel,NULL));
-    assert(g.nativeWallpapers-hits==(!rotation && !scaled));
+    assert(g.nativeWallpapers-hits==(scale==0));
+    assert(g.scaledPanels-enlarged==(direct && scale==2));
     assert(!memcmp(pixels,input.bytes,src*4));
     assert(!memcmp(out,reference.bytes,dst*4));
     for(unsigned i=0;i<tail;++i) {
@@ -93,6 +102,8 @@ int main(void) { @autoreleasepool {
     g.device=MTLCreateSystemDefaultDevice();
     g.queue=[g.device newCommandQueue];
     g.pipeline=desktop_compute_pipeline(g.device,@"compose_agenticos");
+    g.panelScale=desktop_compute_pipeline(g.device,@"compose_agenticos_panel");
+    assert(g.panelScale && g.panelScale.maxTotalThreadsPerThreadgroup>=256);
     g.nativeWallpaper=desktop_compute_pipeline(g.device,@"compose_agenticos_wallpaper_native");
     assert(g.queue && g.pipeline && g.nativeWallpaper && g.nativeWallpaper.maxTotalThreadsPerThreadgroup>=128);
     g.wallpaperPixels=[g.device newBufferWithLength:640*360*4 options:MTLResourceStorageModeShared];
@@ -107,10 +118,16 @@ int main(void) { @autoreleasepool {
                     struct Region areas[]={{0,0,701,413},{7,3,611,23},{600,321,101,92},{700,412,1,1},{1,0,37,316}};
                     for (unsigned i=0;i<sizeof areas/sizeof *areas;++i)
                         compare(g,701,413,areas[i],0,false,direct,style,exact,effects,false);
-                    for (unsigned r=0;r<360;r+=90)
-                        compare(g,701,413,areas[1],r,r==0,direct,style,exact,effects,false);
+                    for (unsigned r=0;r<360;r+=90) {
+                        compare(g,701,413,areas[1],r,1,direct,style,exact,effects,false);
+                        if (!r) continue;
+                        for (unsigned i=0;i<sizeof areas/sizeof *areas;++i)
+                            compare(g,701,413,areas[i],r,0,direct,style,exact,effects,false);
+                        compare(g,701,413,(struct Region){7,3,1044,616},r,2,direct,style,exact,effects,false);
+                    }
                 }
-    fprintf(stderr,"%s，原尺寸 %llu 組，旋轉與縮放 %llu 組，像素及邊界一致。\n",
+    assert(g.rotatedNative==960 && g.rotatedScaled==96);
+    fprintf(stderr,"%s，原尺寸 %llu 組，縮放 %llu 組，像素及邊界一致。\n",
             g.device.name.UTF8String,(unsigned long long)g.nativeWallpapers,
             (unsigned long long)(g.wallpaperCompositions/2-g.nativeWallpapers));
     puts("尺寸,直寫,濾鏡,輪次,一般微秒,原尺寸微秒");

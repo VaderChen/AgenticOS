@@ -37,6 +37,7 @@ def check(snapshot, previous, *, hidden=False, trimmed=False):
                              "gpu_samples_1s", "gpu_p95_us", "gpu_max_us", "gpu_failures",
                              "p95_ms", "longest_ms", "app_footprint_bytes", "metal_allocated_bytes",
                              "framebuffer_slots", "framebuffer_row_bytes", "metal_snapshots", "cpu_snapshots",
+                             "direct_panel_regions", "direct_panel_bytes", "direct_panel_batches", "direct_panel_batch_bytes",
                              "fifo_depth", "fifo_peak", "fifo_presented", "fifo_waits",
                              "framebuffer_bytes", "webview_buffers", "webview_buffer_bytes",
                              "webview_metal_bytes", "webview_metal_frames", "webview_frames",
@@ -45,6 +46,11 @@ def check(snapshot, previous, *, hidden=False, trimmed=False):
     for key in ("webview_frames", "webview_row_frames", "webview_payload_bytes", "webview_full_bytes"):
         assert snapshot[key] >= previous[key] >= 0
     assert snapshot["webview_row_frames"] <= snapshot["webview_frames"]
+    regions, written = snapshot["direct_panel_regions"], snapshot["direct_panel_bytes"]
+    assert regions >= previous["direct_panel_regions"] >= 0 and written >= previous["direct_panel_bytes"] >= 0
+    assert regions >= 2*snapshot["direct_panel_batches"] >= 2*previous["direct_panel_batches"] >= 0
+    assert written >= snapshot["direct_panel_batch_bytes"] >= previous["direct_panel_batch_bytes"] >= 0
+    assert written % 4 == 0 and 4 * regions <= written <= 4 * regions * snapshot["width"] * snapshot["height"]
     assert snapshot["webview_payload_bytes"] <= snapshot["webview_full_bytes"]
     assert all(isinstance(v, (int, float)) for v in snapshot.values())
     for key in ("width", "height", "framebuffer_bytes", "framebuffer_row_bytes", "framebuffer_slots"):
@@ -84,7 +90,8 @@ def check(snapshot, previous, *, hidden=False, trimmed=False):
         assert snapshot["webview_buffers"] >= 2
         if previous["webview_metal_frames"] > 0:
             assert snapshot["webview_metal_bytes"] > 0
-    assert snapshot["webview_buffer_bytes"] >= snapshot["webview_buffers"] * 256 * 1024
+    # 快照最小 256 KiB，1 MiB 畫面的全單色索引最小 64 KiB。
+    assert snapshot["webview_buffer_bytes"] >= snapshot["webview_buffers"] * 64 * 1024
     assert 0 <= snapshot["webview_metal_bytes"] <= snapshot["webview_buffer_bytes"]
     assert snapshot["webview_metal_frames"] >= previous["webview_metal_frames"] >= 0
 
@@ -114,6 +121,45 @@ def guest_windows(root):
     return paused, restored
 
 
+def web_idle(executable, root, process, resolution):
+    """兩個並排的本機頁面閒置後，查核命令列和 MCP 的實際配置量。"""
+    request(process, 1, "initialize", {"protocolVersion": "2025-06-18"})
+    process.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    assert "framebuffer" not in read(process, 2)
+    env = dict(os.environ, AGENTICOS_NATIVE_SMOKE_ROOT=str(root), AGENTICOS_NATIVE_SMOKE_PHASE="web-idle-a")
+    samples = []
+    with (root / "test.log").open("w") as log:
+        app = subprocess.Popen([executable, "-appResolution", resolution], env=env, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 60
+            while not (root / "web-idle.json").exists():
+                assert app.poll() is None and time.monotonic() < deadline, "未收到兩個靜止視窗的統計"
+                if (root / "web-shared.json").exists():
+                    cli = status(executable)
+                    mcp = read(process, 3 + len(samples))
+                    samples.append((cli["framebuffer"], mcp["framebuffer"]))
+                time.sleep(.2)
+            app.wait(timeout=40)
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                app.wait(timeout=10)
+    report = json.loads((root / "web-idle-a.json").read_text())
+    assert app.returncode == 0 and report["success"], report
+    assert "framebuffer" not in read(process, 3 + len(samples))
+    raw, idle, hidden, restored = [
+        json.loads((root / f"web-{name}.json").read_text())
+        for name in ("active", "idle", "hidden", "restored")
+    ]
+    assert [s["webview_buffers"] for s in (raw, idle, hidden, restored)] == [4, 3, 0, 3]
+    assert hidden["webview_buffer_bytes"] == hidden["webview_metal_bytes"] == 0
+    assert idle["webview_buffer_bytes"] < raw["webview_buffer_bytes"]
+    keys = ("webview_buffers", "webview_buffer_bytes", "webview_metal_bytes", "webview_gpu_failures")
+    assert all(idle[k] == restored[k] for k in keys) and idle["webview_gpu_failures"] == 0
+    assert any(all(cli[k] == mcp[k] == idle[k] for k in keys) for cli, mcp in samples), samples
+    print("日曆與規格遷移測試的快照配置，App、CLI、MCP 及恢復後一致", idle["webview_buffer_bytes"], "位元組")
+
+
 def guest_only(executable, root, resolution):
     env = dict(os.environ, AGENTICOS_NATIVE_SMOKE_ROOT=str(root), AGENTICOS_NATIVE_SMOKE_PHASE="web-visibility-a")
     with (root / "test.log").open("w") as log:
@@ -122,6 +168,66 @@ def guest_only(executable, root, resolution):
     report = json.loads((root / "web-visibility-a.json").read_text())
     assert report["success"], report
     guest_windows(root)
+
+
+def panel_writes(executable, root, process, resolution, *, require_batch=False):
+    """驗證分區或遮蔽更新，並在同一個顯示工作階段核對公開介面。"""
+    phase = "web-rectangles-a" if require_batch else "web-visibility-a"
+    ready = root / ("web-columns.json" if require_batch else "display-active.json")
+    request(process, 1, "initialize", {"protocolVersion": "2025-06-18"})
+    process.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    assert "framebuffer" not in read(process, 2)
+    env = dict(os.environ, AGENTICOS_NATIVE_SMOKE_ROOT=str(root),
+               AGENTICOS_NATIVE_SMOKE_PHASE=phase, AGENTICOS_CHECK_PANEL_WRITES="1")
+    with (root / "test.log").open("w") as log:
+        app = subprocess.Popen([executable, "-appResolution", resolution], env=env, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 40
+            while not ready.exists():
+                assert app.poll() is None and time.monotonic() < deadline, "未收到客體畫格"
+                time.sleep(.1)
+            cli = status(executable)
+            mcp = read(process, 3)
+            (root / "cli.json").write_text(json.dumps(cli))
+            (root / "mcp.json").write_text(json.dumps(mcp))
+            (root / "queried").touch()
+            app.wait(timeout=70)
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                app.wait(timeout=10)
+    result = json.loads((root / (phase + ".json")).read_text())
+    assert app.returncode == 0 and result["success"], result
+    assert (root / "display-monitor.png").stat().st_size > 1000
+    assert "framebuffer" not in read(process, 4)
+    direct = env.get("AGENTICOS_CPU_FRAME_SYNC") != "1" and env.get("AGENTICOS_METAL_PANEL_COMPOSE") != "0"
+    if require_batch:
+        samples = [(f"日曆 {i}", s) for i, s in enumerate(json.loads(ready.read_text()))]
+    else:
+        guest_windows(root)
+        samples = [("display-active", json.loads(ready.read_text()))]
+    for name in ("cli", "mcp", "display-chat"):
+        samples.append((name, json.loads((root / (name + ".json")).read_text())))
+    if not require_batch:
+        samples.append(("guest-uncovered", json.loads((root / "guest-uncovered.json").read_text())))
+    enabled = direct and env.get("AGENTICOS_METAL_PANEL_BATCH") != "0" and env.get("AGENTICOS_METAL_SINGLE_TILE") != "1"
+    last_count = last_bytes = last_batches = last_batch_bytes = 0
+    for name, obj in samples:
+        sample = obj.get("framebuffer", obj)
+        count, size = sample["direct_panel_regions"], sample["direct_panel_bytes"]
+        batches, batch_bytes = sample["direct_panel_batches"], sample["direct_panel_batch_bytes"]
+        assert count >= 2*batches >= 2*last_batches and size >= batch_bytes >= last_batch_bytes
+        assert batch_bytes % 4 == 0 and 8*batches <= batch_bytes <= 4*sample["width"]*sample["height"]*batches
+        if not enabled:
+            assert not batches and not batch_bytes
+        elif require_batch and name in ("cli", "mcp", "display-chat"):
+            assert batches > 0 and batch_bytes > 0
+        last_batches, last_batch_bytes = batches, batch_bytes
+        assert sample["published"] > 0 and sample["gpu_failures"] == 0
+        assert count >= last_count and size >= last_bytes and (size > 0) == direct
+        assert size % 4 == 0 and 4 * count <= size <= 4 * count * sample["width"] * sample["height"]
+        last_count, last_bytes = count, size
+        print(name, "直寫區域", count, "位元組", size, "批次", batches, "批次位元組", batch_bytes)
 
 
 def test(executable, root, process, guest_visibility, resolution="1080p"):
@@ -209,7 +315,10 @@ def main():
     parser.add_argument("--resolution", choices=["720p", "1080p", "1440p", "2160p"], default="1080p",
                         help="Mac App 桌面解析度，預設 1080p")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--web-idle", action="store_true", help="核對靜止頁面的基準、隱藏回收、恢復、CLI 及 MCP")
     mode.add_argument("--guest-only", action="store_true", help="只驗證客體視窗通知與回收，主機視窗可被遮蔽")
+    mode.add_argument("--panel-writes", action="store_true", help="驗證面板直寫統計、浮窗、CLI 及 MCP，主機視窗可被遮蔽")
+    mode.add_argument("--panel-batches", action="store_true", help="透過日曆分區更新驗證批次直寫、CLI 與 MCP")
     mode.add_argument("--guest-visibility", action="store_true", help="驗證支援視窗可見通知的 Linux 桌面")
     args = parser.parse_args()
     contents = args.app.resolve() / "Contents"
@@ -226,7 +335,14 @@ def main():
     with subprocess.Popen([executable, "--display-mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True) as process:
         try:
-            test(executable, root, process, args.guest_visibility, args.resolution)
+            if args.web_idle:
+                web_idle(executable, root, process, args.resolution)
+                return
+            if args.panel_batches or args.panel_writes:
+                panel_writes(executable, root, process, args.resolution, require_batch=args.panel_batches)
+                return
+            else:
+                test(executable, root, process, args.guest_visibility, args.resolution)
         finally:
             process.stdin.close()
             process.wait(timeout=5)

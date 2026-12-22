@@ -104,6 +104,31 @@ struct LocalRequestSpec {
                             "changed":"值不同", "same":"相同", "duplicates":"重複定義", "empty":"目標空值"]
 
     static let all: [String: LocalRequestSpec] = [
+        "table_stack": .init([
+            .init("mode", "欄位", .text, "union", choices: ["union","common","strict"],
+                  titles: ["union":"保留全部","common":"只留共用欄","strict":"欄名須一致"]),
+            .init("source_column", "來源欄名（選填）"),
+            .init("dedup", "移除重複列", .toggle, "false"),
+            .init("limit", "每頁筆數", .integer, "20"), .init("offset", "起始索引", .integer, "0"),
+        ], .init("tables", [
+            .init("name", "來源名稱"),
+            .init("format", "資料格式", .text, "csv", choices: ["csv","tsv","json","records","jsonl"],
+                  titles: ["csv":"CSV","tsv":"TSV","json":"JSON","records":"JSON Objects","jsonl":"JSONL"]),
+            .init("text", "表格內容", .paragraph, minWidth: 200)
+        ], min: 2, max: 16), defaultPageSize: 20, example: #"{"tables":[{"name":"台北","text":"料號,數量\n01,2\n02,5"},{"name":"台中","text":"數量,料號,倉位\n3,03,A1"}],"mode":"union","source_column":"來源","dedup":false,"limit":20,"offset":0}"#),
+        "trace_report": .init([
+            .init("view", "顯示方式", .text, "events", choices: ["events","groups","threads"],
+                  titles: ["events":"事件","groups":"群組比較","threads":"執行緒"]),
+            .init("filter", "篩選", .text, "all", choices: ["all","slow","regressed","missing"],
+                  titles: ["all":"全部","slow":"長事件","regressed":"P95 變慢","missing":"本次缺少（群組）"]),
+            .init("query", "搜尋事件或分類"), .init("group", "群組編號（事件）", .integer),
+            .init("track", "執行緒編號（事件）", .integer),
+            .init("slow_us", "長事件門檻（微秒）", .integer, "16000"),
+            .init("increase_us", "P95 增幅門檻（微秒）", .integer, "1000"),
+            .init("redact", "隱藏名稱與分類", .toggle, "false"),
+            .init("limit", "每頁筆數", .integer, "12"), .init("offset", "起始索引", .integer, "0"),
+            .init("current", "本次追蹤 JSON", .paragraph), .init("baseline", "基準追蹤 JSON（選填）", .paragraph)
+        ], defaultPageSize: 12, example: #"{"current":"[{\"ph\":\"B\",\"pid\":1,\"tid\":2,\"name\":\"Frame\",\"ts\":0},{\"ph\":\"X\",\"pid\":1,\"tid\":2,\"name\":\"Paint\",\"ts\":2000,\"dur\":13000},{\"ph\":\"E\",\"pid\":1,\"tid\":2,\"ts\":20000}]","baseline":"[{\"ph\":\"X\",\"pid\":1,\"tid\":2,\"name\":\"Frame\",\"ts\":0,\"dur\":14000}]","limit":12,"offset":0,"view":"events","filter":"all","redact":false,"slow_us":16000,"increase_us":1000}"#),
         "har_report": .init([
             .init("view", "顯示方式", .text, "requests", choices: ["requests","endpoints"], titles: ["requests":"個別請求","endpoints":"端點比對"]),
             .init("filter", "篩選", .text, "all", choices: ["all","failed","slow","ai","regressed","missing"],
@@ -123,6 +148,15 @@ struct LocalRequestSpec {
             .init("limit", "每頁筆數", .integer, "12"), .init("offset", "起始索引", .integer, "0"),
             .init("current", "本次 LCOV", .paragraph), .init("baseline", "基準 LCOV（選填）", .paragraph)
         ], defaultPageSize: 12, example: #"{"current":"SF:cart.ts\nDA:7,0\nDA:8,2\nend_of_record\nSF:login.ts\nDA:5,0\nend_of_record","baseline":"SF:cart.ts\nDA:7,1\nDA:8,0\nend_of_record","filter":"all","view":"files","minimum":80,"limit":12,"offset":0}"#),
+        "test_stability": .init([
+            .init("filter", "篩選", .text, "all",
+                  choices: ["all","unstable","streak","failed","regressed","recovered","missing","skipped","insufficient"],
+                  titles: ["all":"全部","unstable":"反覆變化","streak":"連續失敗","failed":"本次失敗","regressed":"新失敗",
+                           "recovered":"恢復通過","missing":"本次缺少","skipped":"本次略過","insufficient":"有效結果不足兩輪"]),
+            .init("query", "搜尋案例、類別或套件"),
+            .init("limit", "每頁筆數", .integer, "12"), .init("offset", "起始索引", .integer, "0"),
+            .init("runs", "各輪 JUnit XML（由舊到新的 JSON 字串陣列）", .jsonValue)
+        ], defaultPageSize: 12, example: #"{"runs":["<testsuite><testcase name='cart'/><testcase name='refund'/></testsuite>","<testsuite><testcase name='cart'><error/></testcase><testcase name='refund'><failure/></testcase></testsuite>","<testsuite><testcase name='cart'/><testcase name='refund'><error/></testcase></testsuite>"],"filter":"all","limit":12,"offset":0}"#),
         "junit_report": .init([
             .init("filter", "篩選", .text, "all",
                   choices: ["all","failed","regressed","fixed","added","missing","slower","skipped"], titles: testStates),
@@ -442,6 +476,7 @@ struct LocalRequestSpec {
         "desktop.calculate_flow": .init([
             .init("plan_only", "只檢查流程", .toggle, "true"),
             .init("profile", "執行時計時", .toggle),
+            .init("timeout_ms", "流程時限（毫秒）", .integer),
             .init("failure_context", "顯示失敗階段", .toggle, "true"),
             .init("inputs", "共用輸入（JSON 物件）", .object),
             .init("batch", "批次設定（JSON 物件）", .object),
@@ -822,6 +857,7 @@ struct LocalFormEditor: View {
 
     private func prompt(_ field: Field) -> Text? {
         switch field.id {
+        case "timeout_ms": return Text(verbatim: "1–600000")
         case "at": return Text(verbatim: "2026-03-09T08:00:00+08:00")
         case "date", "as_of": return Text(verbatim: "2026-12-18")
         case "from", "to": return field.kind == .text ? Text(verbatim: "YYYY-MM-DD") : nil
@@ -871,7 +907,8 @@ struct LocalFormEditor: View {
     private func entries(_ grid: LocalRequestSpec.GridSpec) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                if grid.key == "additional" { Text("其他容量").font(.headline) }
+                if grid.key == "tables" { Text("來源表格").font(.headline) }
+                else if grid.key == "additional" { Text("其他容量").font(.headline) }
                 else if grid.key == "columns" { Text("欄位規則").font(.headline) }
                 else if grid.key == "calls" { Text("計算步驟").font(.headline) }
                 else { Text("項目明細").font(.headline) }
@@ -879,8 +916,10 @@ struct LocalFormEditor: View {
                 Spacer()
                 Button("新增項目", systemImage: "plus") { model.form?.append() }
                     .disabled(draft.rows.count >= grid.maxRows)
-                Button("貼上試算表", systemImage: "doc.on.clipboard") { model.pasteRows(from: .general) }
-                    .help("以 Tab 分欄，取代目前明細")
+                if !grid.columns.contains(where: { $0.kind == .paragraph }) {
+                    Button("貼上試算表", systemImage: "doc.on.clipboard") { model.pasteRows(from: .general) }
+                        .help("以 Tab 分欄，取代目前明細")
+                }
             }
             if !draft.rows.isEmpty {
                 HStack(spacing: 8) {

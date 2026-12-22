@@ -37,6 +37,40 @@ def complete(*items, usage=None):
     return event("completed", response=dict(status="completed", output=items, usage=usage))
 
 
+# 每筆依序指定 HTTP 狀態、Retry-After、本文。只在預期的重試後提供完整答案。
+def error(code):
+    return encoded(dict(error=dict(code=code)))
+
+
+busy = event("failed", response=dict(status="failed", error=dict(code="server_error")))
+early = b'data: {"type":"error","code":"overloaded_error"}\n\n'
+hint = dict(type="function_call", call_id="call1", name="linux_uname", arguments="{}")
+retry_cases = {
+    "retry-json": [(503, None, b""), (429, "1", error("rate_limit_exceeded"))],
+    "retry-stream": [(200, None, event("created", response=dict(output=[], usage=None)) + busy), (200, None, early)],
+    "retry-date": [(429, "Sat, 01 Jan 2000 00:00:00 GMT", b"")],
+    "retry-cancel": [(503, "5", b"")],
+    "retry-limit": [(502, None, b""), (504, "0", b""), (529, "0", b"")],
+    "no-retry-quota": [(429, "1", error("insufficient_quota"))],
+    "no-retry-billing": [(429, "1", encoded(dict(error=dict(type="billing_hard_limit_reached"))))],
+    "no-retry-missing": [(429, None, b"")],
+    "no-retry-unreadable": [(429, "0", b"not-json")],
+    "no-retry-untyped": [(429, "0", encoded(dict(error="insufficient_quota")))],
+    "no-retry-429-output": [(429, "0", encoded(dict(output=[hint])))],
+    "no-retry-excess": [(429, "0", b" " * 65537)],
+    "no-retry-long": [(503, "6", b"")],
+    "no-retry-invalid": [(503, "-1", b"")],
+    "no-retry-auth": [(401, "0", error("server_error"))],
+    "no-retry-preview": [(200, None, event("output_text.delta", delta="半段") + busy)],
+    "no-retry-tool": [(200, None, event("output_item.added", output_index=0, item=hint) + early)],
+    "no-retry-usage": [(200, None, event("in_progress", response=dict(usage=dict(input_tokens=2))) + busy)],
+    "no-retry-output": [(200, None, event("failed", response=dict(error=dict(code="server_error"), output=[hint])))],
+    "no-retry-reasoning": [(200, None, event("reasoning_text.delta", delta="內部資料") + busy)],
+    "no-retry-context": [(200, None, event("failed", response=dict(error=dict(code="context_length_exceeded"))))],
+}
+successful = {"retry-json": [350, 1000], "retry-stream": [350, 1000], "retry-date": [350]}
+
+
 class LocalModel(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -50,16 +84,45 @@ class LocalModel(BaseHTTPRequestHandler):
         finally:
             self.server.done.set()
 
+    def retry(self, mode, state, raw):
+        index = state["requests"] - 1
+        row = retry_cases[mode]
+        now = time.monotonic()
+        assert state.setdefault("raw", raw) == raw, "重試時請求內容有變化"
+        if index:
+            assert now - state["time"] >= (0.33 if index == 1 else 0.98), "提前重送模型請求"
+        state["time"] = now
+        if index < len(row):
+            status, after, body = row[index]
+        else:
+            assert mode in successful and index == len(row), "不應重送"
+            counts = dict(input_tokens=21, output_tokens=3, retries=42, retryDelayMS=9999)
+            item = message("完成重試")
+            status, after = 200, None
+            body = (encoded(dict(output=[item], usage=counts)) if mode == "retry-json"
+                    else complete(item, usage=counts))
+        self.send_response(status)
+        if after is not None:
+            self.send_header("Retry-After", after)
+        stream = status == 200 and mode != "retry-json"
+        self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def answer(self):
         assert self.path == "/v1/responses"
-        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        req = json.loads(raw)
         mode = req["model"]
         state = self.server.cases[mode]
         state["requests"] += 1
         folder = state["root"]
-        assert req["stream"] == (mode != "buffered") and req["store"] is False
+        assert req["stream"] == (mode not in ("buffered", "retry-json")) and req["store"] is False
         assert req["input"][0]["role"] == "user"
         assert any(t["name"] == "linux_uname" for t in req["tools"])
+        if mode in retry_cases:
+            return self.retry(mode, state, raw)
         self.send_response(200)
         plain = mode in ("buffered", "fallback")
         self.send_header("Content-Type", "application/json" if plain else "text/event-stream; charset=utf-8")
@@ -119,6 +182,8 @@ class LocalModel(BaseHTTPRequestHandler):
         elif mode == "incomplete":
             self.wfile.write(event("incomplete", response=dict(status="incomplete", output=[tool])))
         elif mode == "tools":
+            # 讓首段預覽與完成時間可獨立驗證。
+            time.sleep(0.12)
             self.wfile.write(event("output_text.delta", delta=" Linux"))
             counts = dict(input_tokens=100, input_tokens_details=dict(cached_tokens=40),
                           output_tokens=12, output_tokens_details=dict(reasoning_tokens=3))
@@ -136,8 +201,8 @@ def verify(executable, server, mode, folder):
         env = dict(os.environ, AGENTICOS_SMOKE_ID=token, AGENTICOS_SMOKE_ROOT=str(folder),
                    AGENTICOS_SMOKE_API=f"http://127.0.0.1:{server.server_port}/v1",
                    AGENTICOS_SMOKE_MODEL=mode, AGENTICOS_SMOKE_PHASE=phase,
-                   AGENTICOS_SMOKE_CANCEL="1" if mode == "cancel" else "0",
-                   AGENTICOS_SMOKE_KEY="", AGENTICOS_SMOKE_STREAM="0" if mode == "buffered" else "1")
+                   AGENTICOS_SMOKE_CANCEL={"cancel": "1", "retry-cancel": "retry"}.get(mode, "0"),
+                   AGENTICOS_SMOKE_KEY="", AGENTICOS_SMOKE_STREAM="0" if mode in ("buffered", "retry-json") else "1")
         with subprocess.Popen([executable], env=env) as process:
             try:
                 return json.loads(wait_for(root / f"{phase}.json"))
@@ -151,6 +216,26 @@ def verify(executable, server, mode, folder):
     assert server.done.wait(5), mode
     if server.errors:
         raise server.errors[0]
+    if mode in retry_cases:
+        delays = successful.get(mode)
+        assert report["cleared"] and not report["tools"], report
+        assert state["requests"] == len(retry_cases[mode]) + int(delays is not None), (mode, state["requests"])
+        assert report["previews"] == int(mode == "no-retry-preview")
+        if delays is not None:
+            assert report["success"] and report["entries"][-1]["text"] == "完成重試", report
+            expected = dict(input=21, output=3, retries=len(delays), retryDelayMS=sum(delays))
+            assert report["entries"][-1]["usage"] == [expected], report
+            timing = report["entries"][-1]["timing"]
+            assert timing["durationMS"] >= timing["retryWaitMS"] >= sum(delays) - 5 and "firstPreviewMS" not in timing
+            assert launch("restore")["entries"] == report["entries"]
+        else:
+            assert not report["success"] and not report["entries"] and not (root / "conversation.json").exists(), report
+            assert bool(report.get("error")) == (mode != "retry-cancel"), report
+            if mode == "retry-cancel":
+                assert json.loads((root / "retry.json").read_text()) == dict(attempt=1, http_status=503, delay_ms=5000)
+                assert time.monotonic() - state["time"] < 3, "取消後仍然等待"
+        print("Mac App 驗證通過", mode, state["requests"], "次請求", flush=True)
+        return
     assert report["cleared"] and state["requests"] == (2 if mode == "tools" else 1), report
     assert report["tools"] == (["linux_uname"] if mode == "tools" else []), report
     if mode not in ("tools", "fallback", "buffered"):
@@ -163,7 +248,9 @@ def verify(executable, server, mode, folder):
         assert report["success"], report
         saved = json.loads((root / "conversation.json").read_text())
         assert report["entries"] == saved
-        assert all("usage" not in entry for entry in saved[:-1])
+        assert all("usage" not in entry and "timing" not in entry for entry in saved[:-1])
+        timing = saved[-1]["timing"]
+        assert timing["summaryMS"] == 0 and timing["durationMS"] >= timing["toolWaitMS"]
         expected = {
             "tools": [{"input": 50, "output": 10}, {"input": 100, "cached": 40, "output": 12, "reasoning": 3}],
             "buffered": [{"input": 50, "output": 11, "reasoning": 0}],
@@ -171,10 +258,12 @@ def verify(executable, server, mode, folder):
         }
         assert saved[-1]["usage"] == expected[mode], saved
         if mode == "tools":
+            assert timing["toolWaitMS"] <= timing["firstPreviewMS"] <= timing["durationMS"] - 100
             assert [x["kind"] for x in saved] == ["user", "tool", "assistant"]
             assert saved[-1]["text"] == "已收到 Linux aarch64。" and report["previews"] > 0
             assert launch("restore")["entries"] == saved
         else:
+            assert "firstPreviewMS" not in timing and timing["toolWaitMS"] == 0
             assert saved[-1]["text"] == "直接回覆" and report["previews"] == 0
     print("Mac App 驗證通過", mode, flush=True)
 
@@ -192,7 +281,7 @@ def main():
         thread.start()
         try:
             for mode in ("tools", "cancel", "cut", "incomplete", "failed", "done", "changed-text",
-                         "mismatch", "changed-name", "changed-args", "bad-batch", "unfinished-tool", "fallback", "buffered"):
+                         "mismatch", "changed-name", "changed-args", "bad-batch", "unfinished-tool", "fallback", "buffered", *retry_cases):
                 verify(contents / "MacOS/AgenticOS", server, mode, Path(folder))
         finally:
             server.shutdown()

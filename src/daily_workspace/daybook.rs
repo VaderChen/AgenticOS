@@ -1,5 +1,5 @@
 //! 今日總覽只讀取已原子發布的各來源快照，並以可見資料和篩選條件核對續頁。
-use super::{Event, conflict_ids, habits, inventory, lending, load, tasks, validate_event};
+use super::{Event, conflict_ids, habits, inventory, lending, load, occasions, tasks, validate_event};
 use anyhow::{Result, ensure};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ const PAGE: usize = 8;
 enum Source {
     Calendar,
     Tasks,
+    Occasions,
     Habits,
     Lending,
     Inventory,
@@ -73,6 +74,7 @@ pub(super) enum Details {
         list: String,
         important: bool,
     },
+    Occasions,
     Habits,
     Lending {
         direction: &'static str,
@@ -92,7 +94,7 @@ impl Item {
     fn fields(&self) -> [&str; 4] {
         let (a, b, c) = match &self.details {
             Details::Calendar { time, end, .. } => (time.as_str(), end.as_str(), ""),
-            Details::Habits => ("", "", ""),
+            Details::Habits | Details::Occasions => ("", "", ""),
             Details::Tasks { list, .. } => (list.as_str(), "", ""),
             Details::Lending { person, unit, .. } => (person.as_str(), unit.as_str(), ""),
             Details::Inventory {
@@ -117,6 +119,7 @@ impl Item {
             Details::Lending { .. } => (3, ""),
             Details::Inventory { .. } => (4, ""),
             Details::Habits => (5, ""),
+            Details::Occasions => (6, ""),
         };
         (period, self.date, priority, time)
     }
@@ -154,6 +157,7 @@ fn read(source: Source, dir: &Path, today: NaiveDate, end: NaiveDate) -> Result<
         Source::Calendar => calendar(dir, today, end)?,
         Source::Tasks => tasks::daybook(dir)?,
         Source::Lending => lending::daybook(dir)?,
+        Source::Occasions => occasions::daybook(dir, today, end)?,
         Source::Habits => habits::daybook(dir, today, end)?,
         Source::Inventory => inventory::daybook(dir)?,
     };
@@ -196,6 +200,7 @@ pub(super) fn execute(dir: &Path, input: &Value) -> Result<Value> {
         Source::Lending,
         Source::Inventory,
         Source::Habits,
+        Source::Occasions,
     ] {
         if req.source.is_some_and(|s| s != source) {
             continue;

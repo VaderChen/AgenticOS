@@ -15,14 +15,14 @@ const strings=(...names)=>({type:'object',required:names,additionalProperties:fa
 const trimTable=name=>call('table_tools',{action:'trim',from:'csv',to:'csv',text:field(name)});
 const examples={
   quotes:{
-    hint:'每件商品填入唯一的品名、原價和調整率。-10 表示九折，折後再加 5% 稅額。',
-    inputs:{商品:[{品名:'鍵盤',原價:'1200',調整率:'-10'},{品名:'滑鼠',原價:'450',調整率:'-5'},
+    hint:'稅率只需填一次。每筆品名需唯一，調整率填 -10 表示九折，折後再計稅。',
+    inputs:{設定:{'稅率（%）':'5'},商品:[{品名:'鍵盤',原價:'1200',調整率:'-10'},{品名:'滑鼠',原價:'450',調整率:'-5'},
       {品名:'螢幕支架',原價:'1680',調整率:'-15'},{品名:'集線器',原價:'890',調整率:'0'}]},
-    plan:{batch:{pointer:'/商品',id:'/品名'},input_schema:strings('品名','原價','調整率'),
+    plan:{batch:{pointer:'/商品',id:'/品名',shared:'/設定',shared_schema:strings('稅率（%）')},input_schema:strings('品名','原價','調整率'),
       calls:[call('percentage_calc',{request:{json:{mode:'adjust',a:null,b:null},
         bindings:{'/a':field('原價'),'/b':field('調整率')}}}),
-        call('percentage_calc',{request:{json:{mode:'adjust',a:null,b:'5'},
-          bindings:{'/a':ref(0,'/value')}}})],
+        call('percentage_calc',{request:{json:{mode:'adjust',a:null,b:null},
+          bindings:{'/a':ref(0,'/value'),'/b':ref('shared','/稅率（%）')}}})],
       outputs:{折後金額:ref(0,'/value'),含稅金額:ref(1,'/value')}}
   },
   compare:{
@@ -89,7 +89,10 @@ const examples={
   }
 };
 const messages={
-  invalid_condition:'請核對 when 的來源、expect 檢查規則與 otherwise 替代值。來源只能是 inputs 或先前步驟。',
+  invalid_shared_input:'請確認 batch.shared 指向獨立的共用設定物件。',
+  shared_schema_mismatch:'請檢查共用設定的必填欄位、型別與範圍。整批都尚未執行。',
+  shared_schema_limit:'共用設定的檢查超過容量，請簡化 batch.shared_schema。',
+  invalid_condition:'請核對 when 的來源、expect 檢查規則與 otherwise 替代值。來源可用 inputs、已指定的 shared 或先前步驟。',
   condition_limit:'條件檢查超出容量，請縮小陣列或簡化檢查規格。',
   input_schema_mismatch:'輸入資料不符合 input_schema，請核對欄位名稱、型別與範圍。',
   input_schema_limit:'輸入規格過於複雜，請分批處理。',
@@ -112,7 +115,34 @@ const messages={
   batch_output_too_large:'整批結果超過 64 KiB，請減少輸出欄位或分批執行。'
 };
 let template='',inputs='',mode='values',hint='',result='',busy=false,dirty=false,seq=0;
-const source=$('source'),form=$('form');
+const source=$('source'),form=$('form'),timeout=$('timeout');
+function limitError(show){
+  timeout.setAttribute('aria-invalid',String(show));
+  timeout.setAttribute('aria-describedby',show?'timeoutHint timeoutError':'timeoutHint');
+  $('timeoutError').hidden=!show;
+}
+function syncLimit(plan){
+  const fixed=!!plan&&Object.hasOwn(plan,'timeout_ms');
+  timeout.disabled=busy||fixed;
+  if(fixed){
+    timeout.value=Number.isInteger(plan.timeout_ms)?String(plan.timeout_ms):'';
+    limitError(false);
+  }
+  $('timeoutHint').textContent=fixed?'由流程範本指定，請在範本修改。':'留空不限時，整批共用。';
+}
+timeout.oninvalid=()=>limitError(true);
+timeout.onblur=()=>{
+  if(!timeout.disabled&&!timeout.validity.valid){
+    limitError(true);
+    status($('timeoutError').textContent,true);
+  }
+};
+timeout.oninput=()=>{
+  if(timeout.validity.valid){
+    limitError(false);
+    if($('status').textContent===$('timeoutError').textContent)status('');
+  }
+};
 let retryIndices=[];
 function clearRetry(){
   retryIndices=[];
@@ -145,6 +175,7 @@ function controls(){
   $('size').textContent=(bytes(inputs)+bytes(template)).toLocaleString()+' B';
   $('load').disabled=dirty||busy;
   const plan=parse(template);
+  syncLimit(plan);
   const planOnly=plan?.plan_only===true;
   const preset=!!plan&&Object.hasOwn(plan,'continue_on_error');
   $('rowPolicy').hidden=!object(plan?.batch);
@@ -175,12 +206,19 @@ function problem(text=''){
 function parse(text){
   try{const v=JSON.parse(text);return object(v)?v:null;}catch{return null;}
 }
+function editorIssue(id,text){
+  const v=parse(text);
+  if(!v)return '請填入完整的 JSON 物件。';
+  if(id!=='template')return '';
+  if(Object.hasOwn(v,'inputs'))return '範本請移除 inputs，將該物件貼到「輸入 JSON」。';
+  if(!Array.isArray(v.calls)||!v.calls.length||v.calls.length>16)return '請在 calls 陣列提供 1 至 16 個步驟。';
+  if(Object.hasOwn(v,'timeout_ms')&&(!Number.isInteger(v.timeout_ms)||v.timeout_ms<1||v.timeout_ms>600000))
+    return '請將 timeout_ms 設為 1 至 600000 的整數，或移除這個欄位。';
+  return '';
+}
 function checkEditor(){
   if(mode==='values')return true;
-  const v=parse(source.value);
-  const issue=!v?'請填入完整的 JSON 物件。':mode==='template'&&Object.hasOwn(v,'inputs')?
-    '範本請移除 inputs，將該物件貼到「輸入 JSON」。':mode==='template'&&
-    (!Array.isArray(v.calls)||!v.calls.length||v.calls.length>16)?'請在 calls 陣列提供 1 至 16 個步驟。':'';
+  const issue=editorIssue(mode,source.value);
   problem(issue);
   return !issue;
 }
@@ -190,22 +228,28 @@ function stringFields(){
   const obj=parse(inputs);
   const list=obj&&Object.entries(obj);
   const spec=parse(template)?.batch;
-  if(spec&&list?.length===1){
-    const [name,rows]=list[0];
-    if('/'+name.replaceAll('~','~0').replaceAll('/','~1')!==spec.pointer||
-       !Array.isArray(rows)||!rows.length||rows.length>16||!object(rows[0]))return null;
+  if(spec){
+    // 表單僅呈現能完整往返的直接欄位。階層式指標與非文字值留在 JSON 編輯器。
+    const hasShared=Object.hasOwn(spec,'shared');
+    if(!list||list.length!==(hasShared?2:1))return null;
+    const lookup=path=>list.find(([name])=>'/'+name.replaceAll('~','~0').replaceAll('/','~1')===path)?.[1];
+    const rows=lookup(spec.pointer),shared=hasShared?lookup(spec.shared):null;
+    if(!Array.isArray(rows)||!rows.length||rows.length>16||!object(rows[0]))return null;
+    const flat=(item,keys)=>object(item)&&keys.length>0&&keys.length<=16&&Object.keys(item).length===keys.length&&
+      keys.every(k=>k.trim()&&Object.hasOwn(item,k)&&typeof item[k]==='string'&&!/[\r\n]/.test(item[k]));
     const keys=Object.keys(rows[0]);
-    if(!keys.length||keys.length>16||!keys.every(k=>k.trim())||
-       !rows.every(r=>object(r)&&Object.keys(r).length===keys.length&&keys.every(k=>
-         Object.hasOwn(r,k)&&typeof r[k]==='string'&&!/[\r\n]/.test(r[k]))))return null;
-    if(inputs.match(/"(?:[^"\\]|\\.)*"/g)?.length!==1+2*rows.length*keys.length)return null;
-    return {obj,keys,rows};
+    if(!rows.every(row=>flat(row,keys)))return null;
+    const common=object(shared)?Object.keys(shared):[];
+    if(hasShared&&!flat(shared,common))return null;
+    const count=list.length+2*(rows.length*keys.length+common.length);
+    if(inputs.match(/"(?:[^"\\]|\\.)*"/g)?.length!==count)return null;
+    return {obj,keys,rows,shared};
   }
   if(!list||!list.length||list.length>16||!list.every(([k,v])=>k.trim()&&typeof v==='string'&&!v.includes('\r')))return null;
   // 純文字物件每欄恰有兩個字串。重複鍵不能在切換表單時被 JSON.parse 靜默覆蓋。
   return inputs.match(/"(?:[^"\\]|\\.)*"/g)?.length===2*list.length?list:null;
 }
-function editBatch({obj,keys,rows}){
+function editBatch({obj,keys,rows,shared}){
   const panel=$('fields');
   $('hint').textContent=hint||'每一筆都使用同一份流程範本。各欄位會以文字送出，整批含續頁最多 16 次呼叫。';
   function refresh(at){
@@ -214,32 +258,39 @@ function editBatch({obj,keys,rows}){
     switchTo('values');
     $('entry'+at+'-0')?.focus();
   }
-  for(const [i,row] of rows.entries()){
-    const group=node('fieldset',''),cells=node('div',''),remove=node('button','移除');
-    group.className='entry';
+  function fields(row,columns,i){
+    const common=i===undefined;
+    const group=node('fieldset',''),cells=node('div','');
+    group.className=common?'shared':'entry';
     cells.className='cells';
-    group.append(node('legend','第 '+(i+1)+' 筆'));
-    for(const [j,key] of keys.entries()){
+    group.append(node('legend',common?'共用設定 · 套用至每一筆':'第 '+(i+1)+' 筆'));
+    for(const [j,key] of columns.entries()){
       const label=node('label',key),input=document.createElement('input');
-      input.id='entry'+i+'-'+j;
-      input.dataset.rowIndex=String(i);
+      input.id=input.name=(common?'shared':'entry'+i)+'-'+j;
+      if(!common)input.dataset.rowIndex=String(i);
       label.htmlFor=input.id;
       input.type='text';
       input.value=row[key];
       input.spellcheck=false;
-      input.autocomplete='off';
+      input.autocapitalize='none';
+      input.setAttribute('autocorrect','off');
       input.setAttribute('aria-describedby','hint');
       input.oninput=()=>{row[key]=input.value;inputs=pretty(obj);};
       label.append(input);
       cells.append(label);
     }
+    group.append(cells);
+    panel.append(group);
+    return cells;
+  }
+  if(shared)fields(shared,Object.keys(shared));
+  for(const [i,row] of rows.entries()){
+    const cells=fields(row,keys,i),remove=node('button','移除');
     remove.type='button';
     remove.disabled=rows.length===1;
     remove.setAttribute('aria-label','移除第 '+(i+1)+' 筆');
     remove.onclick=()=>{rows.splice(i,1);refresh(Math.min(i,rows.length-1));};
     cells.append(remove);
-    group.append(cells);
-    panel.append(group);
   }
   const add=node('button','＋ 新增一筆');
   add.id='addRow';
@@ -287,7 +338,7 @@ function switchTo(next){
   }else{
     $('editorTitle').textContent=(next==='inputs'?'輸入 JSON':'流程範本')+'（必填）';
     $('hint').textContent=next==='inputs'?(hint||'請貼上 inputs 的 JSON 物件。若欄位值全為文字，可切換成表單填寫。'):
-      '在 calls 中設定 1 至 16 步。from 填 "inputs" 或之前的步驟編號（從 0 起算）。';
+      '在 calls 中設定 1 至 16 步。from 填 "inputs"、批次指定的 "shared" 或之前的步驟編號（從 0 起算）。';
     source.value=next==='inputs'?inputs:template;
     source.placeholder=next==='inputs'?'{"文字":"範例"}':'{"calls":[{"name":"text_stats","arguments":{"text":{"from":"inputs","pointer":"/文字"}}}]}';
   }
@@ -310,7 +361,7 @@ function steps(report){
   $('steps').replaceChildren();
   $('empty').hidden=!!list.length;
   const stop=report?.stopped;
-  const schemaError=/^(input|output)_schema/.test(report?.error);
+  const schemaError=/^(input|output)_schema/.test(report?.error)||stop?.stage==='output_schema';
   const planning=report?.plan_only===true;
   const partial=report?.error==='batch_rows_failed';
   const skipCounts=list.map(()=>0);
@@ -321,7 +372,7 @@ function steps(report){
   }
   const skipped=skipCounts.reduce((sum,n)=>sum+n,0);
   $('count').textContent=partial?'成功 '+report.batch.completed+' 筆 · 失敗 '+report.batch.failed+' 筆':report?.batch?(report.ok?(planning?'已檢查 ':'完成 ')+report.batch.rows+' 筆 × '+list.length+' 步':
-    '第 '+(report.failed_row+1)+' 筆未通過'):planning?(report.ok?'已檢查 '+report.planned+' 步':'預檢未通過'):report?.ok?'完成 '+report.completed+' 步':
+    Number.isInteger(report.failed_row)?'第 '+(report.failed_row+1)+' 筆未通過':'共用設定未通過'):planning?(report.ok?'已檢查 '+report.planned+' 步':'預檢未通過'):report?.ok?'完成 '+report.completed+' 步':
     stop?'已完成 '+stop.completed+' / '+list.length+' 步':list.length+' 個步驟';
   if(skipped){
     if(!partial)$('count').textContent=(report.batch?report.batch.completed+' 筆 · ':'')+'執行 '+(report.completed-skipped)+' 步';
@@ -359,25 +410,31 @@ function steps(report){
     }else if(stop)meta.textContent=done?'已完成':'未執行';
     if(skipCounts[i]&&(!allSkipped||rejected))meta.textContent+=' · '+skipCounts[i]+' 筆略過';
     const refs=new Set();
-    if(step?.when?.from==='inputs')refs.add('輸入資料');
-    else if(Number.isSafeInteger(step?.when?.from))refs.add('步驟 '+(step.when.from+1));
+    function origin(from){
+      if(from==='inputs')refs.add(plan.batch?'當筆資料':'輸入資料');
+      else if(from==='shared')refs.add('共用設定');
+      else if(!planned&&Number.isSafeInteger(from))refs.add('步驟 '+(from+1));
+    }
+    origin(step?.when?.from);
     for(const v of Object.values(object(step?.arguments)?step.arguments:{})){
       if(!object(v))continue;
-      for(const r of object(v.bindings)?Object.values(v.bindings):[v]){
-        if(r?.from==='inputs')refs.add('輸入資料');
-        else if(Number.isSafeInteger(r?.from))refs.add('步驟 '+(r.from+1));
-      }
+      for(const r of object(v.bindings)?Object.values(v.bindings):[v])origin(r?.from);
     }
     if(planned){
-      const shared=refs.has('輸入資料');
-      refs.clear();
-      if(shared)refs.add('輸入資料');
+      if(planned.shared)refs.add('共用設定');
       for(const index of planned.depends_on)refs.add('步驟 '+(index+1));
     }
     const info=node('details','');
     info.append(node('summary','來源　'+([...refs].join('、')||'固定參數')+(step?.when?'　·　條件執行':'')+(step?.expect?'　·　檢查結果':'')));
     info.ontoggle=()=>{
-      if(info.open&&info.children.length===1)info.append(node('pre',preview(step)));
+      if(info.open&&info.children.length===1){
+        const pre=node('pre','');
+        pre.tabIndex=0;
+        pre.setAttribute('role','region');
+        pre.setAttribute('aria-label','步驟 '+(i+1)+' 的來源與參數');
+        pre.append(node('code',preview(step)));
+        info.append(pre);
+      }
     };
     item.append(num,line,info);
     $('steps').append(item);
@@ -399,6 +456,8 @@ function resetOutput(){
 function load(example){
   clearRetry();
   dirty=false;
+  timeout.value='';
+  limitError(false);
   $('continueRows').checked=false;
   template=example?pretty({...example.plan,profile:true}):'';
   inputs=example?pretty(example.inputs):'{}';
@@ -409,20 +468,23 @@ function load(example){
   if(!example)source.focus();
 }
 function valid(planOnly=false){
-  if((!planOnly||mode==='template')&&!checkEditor()){source.reportValidity();return false;}
+  if(!timeout.reportValidity())return false;
   for(const id of planOnly?['template']:['template','inputs']){
-    const v=parse(id==='template'?template:inputs);
-    if(!v||(id==='template'&&(!Array.isArray(v.calls)||!v.calls.length||v.calls.length>16||Object.hasOwn(v,'inputs')))){
-      switchTo(id);checkEditor();source.reportValidity();return false;
+    const issue=editorIssue(id,id==='template'?template:inputs);
+    if(issue){
+      if(mode!==id)switchTo(id);
+      problem(issue);source.reportValidity();return false;
     }
   }
   return true;
 }
-// 維持匯入範本的原文。只有未指定策略的批次才附加使用者勾選的設定。
+// 保留匯入範本原文，只附加未由範本指定的設定。
 function configuredTemplate(){
   const plan=parse(template);
-  if(!object(plan?.batch)||Object.hasOwn(plan,'continue_on_error')||!$('continueRows').checked)return template;
-  return template.trimEnd().slice(0,-1)+',"continue_on_error":true}';
+  let extra='';
+  if(!Object.hasOwn(plan,'timeout_ms')&&timeout.value!=='')extra+=',"timeout_ms":'+timeout.valueAsNumber;
+  if(object(plan.batch)&&!Object.hasOwn(plan,'continue_on_error')&&$('continueRows').checked)extra+=',"continue_on_error":true';
+  return extra?template.trimEnd().slice(0,-1)+extra+'}':template;
 }
 function requestText(){
   // 兩份原文都已檢查為物件。保留原字串，由本機端檢查重複鍵，不經 JS 浮點數轉換。
@@ -535,6 +597,7 @@ async function execute(check=false){
   const report=check?response.result:response.result.structuredContent;
   if(typeof report?.ok!=='boolean'||(check&&report.plan_only!==true))throw Error(response.result?.content?.[0]?.text||'未取得流程檢查報告。');
   const skipped=steps(report);
+  const limit=report.timeout_ms?'流程時限 '+report.timeout_ms+' 毫秒。':'';
   if(report.plan_only){
     $('heading').textContent='預檢報告';
     $('copy').textContent='複製報告';
@@ -542,11 +605,16 @@ async function execute(check=false){
   const partial=report.error==='batch_rows_failed';
   if(!report.ok&&!partial){
     const error=report.error;
-    const prefix=report.batch?'第 '+(report.failed_row+1)+' 筆 · '+(report.batch.phase==='preflight'?'預檢 · ':''):'';
+    const prefix=report.batch&&!Number.isInteger(report.failed_row)?'共用設定 · ':report.batch?'第 '+(report.failed_row+1)+' 筆 · '+(report.batch.phase==='preflight'?'預檢 · ':''):'';
     const label=error==='batch_output_too_large'?'輸出檢查':!Number.isInteger(report.failed_index)?'資料檢查':
       error.startsWith('input_schema')?'輸入檢查':error.startsWith('output_schema')?
       '輸出檢查':'步驟 '+(report.failed_index+1)+(report.stopped?' · '+stages[report.stopped.stage]:'')+
         (report.stopped?.page?' · 第 '+report.stopped.page+' 頁':'');
+    if(error==='flow_timeout'){
+      notice('超過'+limit+'請增加時限、減少資料量或分批執行。',true);
+      status(prefix+label+'逾時，已停止流程。未輸出部分結果。',true);
+      return;
+    }
     const issues=report.diagnostic?.argument_issues;
     const details=[];
     if(issues?.missing?.length)details.push('缺少參數 '+issues.missing.join('、'));
@@ -560,7 +628,7 @@ async function execute(check=false){
   if(report.plan_only){
     result=pretty(report);
     const deferred=report.plan.reduce((sum,row)=>sum+row.deferred,0);
-    $('resultNote').textContent='尚未執行工具。'+(report.batch?.row_indices?'選取第 '+rowNumbers(report.batch.row_indices)+' 筆，':report.batch?'整批 '+report.batch.rows+' 筆，':'')+'最多呼叫 '+report.max_calls+' 次，含續頁。'+
+    $('resultNote').textContent='尚未執行工具。'+limit+(report.batch?.row_indices?'選取第 '+rowNumbers(report.batch.row_indices)+' 筆，':report.batch?'整批 '+report.batch.rows+' 筆，':'')+'最多呼叫 '+report.max_calls+' 次，含續頁。'+
       (deferred?deferred+' 個參數需等執行時核對。':'')+'實際結果與條件仍需執行時確認。';
     status('流程規格通過。報告中的步驟索引從 0 開始。');
     return;
@@ -605,12 +673,12 @@ async function execute(check=false){
   if(partial){
     if(!subset)$('heading').textContent='逐筆結果';
     $('copy').textContent='複製逐筆結果';
-    status('成功 '+report.batch.completed+' 筆，失敗 '+report.batch.failed+' 筆。'+(skipped?'成功列依條件略過 '+skipped+' 步。':'')+'請依筆次修正後再執行。'+
+    status(limit+'成功 '+report.batch.completed+' 筆，失敗 '+report.batch.failed+' 筆。'+(skipped?'成功列依條件略過 '+skipped+' 步。':'')+'請依筆次修正後再執行。'+
       (bytes(result)>16384?'超過剪貼簿上限，可選取部分內容。':''),true);
     return;
   }
   const progress=skipped?'執行 '+(report.completed-skipped)+' 步，依條件略過 '+skipped+' 步':'完成 '+report.completed+' 步';
-  status((subset?'本次只處理第 '+rowNumbers(subset)+' 筆。':'')+(report.batch?'共 '+report.batch.completed+' 筆，':'')+progress+'，輸出 '+bytes(result).toLocaleString()+' B。'+
+  status(limit+(subset?'本次只處理第 '+rowNumbers(subset)+' 筆。':'')+(report.batch?'共 '+report.batch.completed+' 筆，':'')+progress+'，輸出 '+bytes(result).toLocaleString()+' B。'+
     (bytes(result)>16384?'超過剪貼簿上限，可選取部分內容。':''));
 }
 for(const id of ['values','inputs','template'])$(id).onclick=()=>{
@@ -620,6 +688,8 @@ source.oninput=()=>{
   problem();
   if(mode==='template'){
     template=source.value;hint='';
+    if(timeout.disabled)timeout.value='';
+    syncLimit(parse(template));
     // 換用另一份範本不沿用上一份的錯誤處理授權。
     $('continueRows').checked=false;
   }
@@ -636,7 +706,7 @@ form.oninput=e=>{
     return;
   }
   const wasSelected=selectedRows();
-  if(!retryIndices.includes(Number(e.target.dataset.rowIndex)))clearRetry();
+  if(e.target!==timeout&&!retryIndices.includes(Number(e.target.dataset.rowIndex)))clearRetry();
   const first=!dirty;
   dirty=true;
   if(mode==='template'){$('steps').replaceChildren();$('count').textContent='編輯中';}

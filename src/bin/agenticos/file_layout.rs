@@ -24,6 +24,7 @@ struct Tab<'a> {
     show_hidden: bool,
     scroll: u32,
     presentation: &'static str,
+    pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     directory: Option<Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,13 +37,13 @@ struct Layout<'a> {
     tabs: Vec<Tab<'a>>,
 }
 
-// AOF2 加入大圖示，AOF3 加入小圖示。舊版記錄仍可載入。
+// AOF2 加入大圖示，AOF3 加入小圖示，AOF4 以最高位儲存釘選。舊版記錄仍可載入。
 fn parse(bytes: &[u8], include_paths: bool) -> Result<Layout<'_>> {
     let (header, mut remaining) = bytes.split_at_checked(6).context("檔案分頁配置不完整")?;
     let count = usize::from(header[4]);
     let active = usize::from(header[5]);
     ensure!(
-        matches!(&header[..4], b"AOF1" | b"AOF2" | b"AOF3") && (1..=TABS).contains(&count) && active < count,
+        matches!(&header[..4], b"AOF1" | b"AOF2" | b"AOF3" | b"AOF4") && (1..=TABS).contains(&count) && active < count,
         "檔案分頁配置格式不符"
     );
     let mut tabs = Vec::with_capacity(count);
@@ -50,9 +51,12 @@ fn parse(bytes: &[u8], include_paths: bool) -> Result<Layout<'_>> {
         let (record, tail) = remaining
             .split_at_checked(RECORD_BYTES)
             .context("檔案分頁記錄不完整")?;
-        let flags = record[0];
+        let pinned = record[0] & 128 != 0;
+        ensure!(!pinned || (header[3] == b'4' && tabs.last().is_none_or(|t: &Tab<'_>| t.pinned)),
+                "檔案分頁釘選順序無效");
+        let flags = record[0] & 127;
         let max_flags = match header[3] {
-            b'3' => 95,
+            b'3' | b'4' => 95,
             b'2' => 63,
             _ => 31,
         };
@@ -72,6 +76,7 @@ fn parse(bytes: &[u8], include_paths: bool) -> Result<Layout<'_>> {
         let directory =
             (include_paths && !raw.is_empty()).then(|| Path::new(OsStr::from_bytes(raw)));
         tabs.push(Tab {
+            pinned,
             view: if trash { "trash" } else { "folder" },
             sort: SORT[usize::from(flags & 3)],
             descending: flags & 4 != 0,
@@ -169,13 +174,14 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                 for (index, tab) in layout.tabs.iter().enumerate() {
                     let place = tab.directory.as_deref().unwrap_or("垃圾桶");
                     println!(
-                        "{}{}\t{:?}",
+                        "{}{}\t{}{:?}",
                         index + 1,
                         if index + 1 == layout.active_tab {
                             "*"
                         } else {
                             ""
                         },
+                        if tab.pinned { "已釘選  " } else { "" },
                         place
                     );
                 }
@@ -191,6 +197,23 @@ pub(super) fn run(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn pinned_layout_requires_an_ordered_prefix() {
+        let mut bytes = *b"AOF4\x02\x01\xc0\x01\x00\x00\x00\x00\x00/\x00\x01\x00\x00\x00\x00\x00/";
+        let report = parse(&bytes, false).unwrap();
+        assert!(report.tabs[0].pinned && !report.tabs[1].pinned);
+        assert_eq!(report.tabs[0].presentation, "small-icons");
+        assert!(report.tabs[0].directory.is_none());
+        bytes[3] = b'3';
+        assert!(parse(&bytes, true).is_err());
+        bytes[3] = b'4';
+        bytes[6] = 224;
+        assert!(parse(&bytes, true).is_err());
+        bytes[6] = 0;
+        bytes[14] = 128;
+        assert!(parse(&bytes, true).is_err());
+    }
 
     #[test]
     fn restores_all_file_presentations() {

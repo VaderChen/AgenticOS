@@ -61,9 +61,12 @@ pub(crate) const APPS: &[&str] = &[
     crate::reports::BUDGET,
     crate::reports::AGING,
     crate::reports::PROFILE,
+    crate::reports::stack::ID,
+    crate::reports::trace::ID,
     crate::reports::har::ID,
     crate::reports::coverage::ID,
     crate::reports::junit::ID,
+    crate::reports::junit::stability::ID,
     crate::reports::env_compare::ID,
     crate::reports::claim::ID,
     crate::reports::quote::ID,
@@ -263,7 +266,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         }).to_string());
     }
     if id == WORKFLOWS_APP {
-        return crate::apps::parse(&json!({"format":1,"revision":11,"id":id,"category":"development",
+        return crate::apps::parse(&json!({"format":1,"revision":12,"id":id,"category":"development",
             "name":{"en":"Agent Workflows","zh-TW":"Agent 工作範本","ja":"エージェントの作業テンプレート","ko":"에이전트 작업 템플릿"},
             "fields":[],"actions":[],"view":{"type":"web",
             "html":include_str!("../apps/agent-workflows/index.html"),
@@ -684,7 +687,7 @@ pub(crate) fn apple_tool_reply(request: &str) -> Option<String> {
         "split_bill",
         "board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play", "tide_drop", "tide_hint", "timesheet_total", "subnet_calc", "permission_mode", "permission_compare", "permission_umask", "permission_apply_umask", "workday_calc", "json_rank", "json_pointer_page", "json_set", "text_diff_ranges", "image_size_calc", "image_print_size", "weighted_average", "compare_unit_prices", "compare_lists", "cron_preview", "cron_overlap", "cron_windows", "recipe_scale", "trip_cost", "raid_capacity", "energy_cost", "url_inspect", "json_rank_grouped",
         "data_verify_checksum_entry", "uuid_filter", "timestamp_zoned", "percentage_calc", "table_compare", "frame_memory", "break_even", "mail_merge", "budget_report", "aging_report", "reconcile_report", "output_check", "table_profile", "cashflow_report", "purchase_plan", "subscription_calendar", "storage_report", "output_eval", "batch_plan", "usage_report",
-        "xml_inspect", "meeting_poll", "meeting_windows", "table_mask", "har_report", "coverage_report", "junit_report", "schema_migration", "expense_claim", "sales_quote", "team_plan", "shift_plan", "env_compare",
+        "xml_inspect", "meeting_poll", "meeting_windows", "table_mask", "table_stack", "trace_report", "har_report", "coverage_report", "junit_report", "test_stability", "schema_migration", "expense_claim", "sales_quote", "team_plan", "shift_plan", "env_compare", "context_preview",
     ];
     const LIMIT: usize = 16384;
     let (payload, names) = match payload.strip_prefix("workspace\t") {
@@ -892,7 +895,7 @@ static FLOW: std::sync::LazyLock<Tool> = std::sync::LazyLock::new(|| {
     Tool::new(
         "desktop",
         "calculate_flow",
-        r#"多步純計算，將前一步的結果直接交給下一步，減少資料往返。request 是 JSON 字串，例如 {"calls":[{"name":"calculate","arguments":{"expression":"137*2"}},{"name":"text_stats","arguments":{"text":{"from":0,"pointer":"/result"}}}],"outputs":{"digits":{"from":1,"pointer":"/characters"}}}。限 1 至 16 步，僅限本連線允許的 CLI 純計算工具，不讀檔、不開啟程式。from 從 0 起算，pointer 是 JSON Pointer。每步可加 "when":{"from":0,"expect":[{"pointer":"/count","gt":0}],"otherwise":null}，from 可填 "inputs" 或先前步驟。全部符合才呼叫，否則以 otherwise 常值代替，預設 null，成功報告或批次結果列的 skipped 列出略過的索引。可將共用資料放入 inputs 物件，參數或 bindings 用 {"from":"inputs","pointer":"/text"} 讀取，input_schema 可在計算前核對輸入。加 "batch":{"pointer":"/rows","id":"/key"} 可對 inputs.rows 逐筆套用同一流程，每筆物件當作 inputs，id 選填，須指向唯一字串。先整批預檢，含續頁總計最多 16 次呼叫。result 依序列出 index、選填 id 和 result，預設出錯即停止且不交付結果，failed_row 從 0 起算。批次可在最外層加 "continue_on_error":true，整批預檢通過後，單筆資料錯誤仍繼續。若有失敗會回傳 ok=false、error=batch_rows_failed、batch.failed 及逐筆 result，失敗列只有 index、error、failed_index 和選用的 stopped。修正失敗資料後保留原陣列，在最外層加 "row_indices":[1,3] 可只重跑原第 2、4 筆。索引從 0 起算且不得重複，全表識別碼仍須唯一。只回傳選中列，依原次序保留原 index。限制或權限錯誤仍停止。可加 "plan_only":true 只檢查流程規格，不執行計算或讀取對話結果。plan 逐步列出 index、tool、depends_on（直接相依索引）、deferred（執行時才可核對的參數數量）及 max_calls 上限。ok 僅表示通過靜態檢查。可加 "profile":true 取得每步的 elapsed_us 和 calls（含續頁）。陣列可加 each 逐項取值，例如 {"from":0,"pointer":"/changes","each":"/key/0"}，也可用 "each":{"id":"/key/0","kind":"/kind"} 為每列選取 1 至 16 個具名欄位，保留型別。用 "each":["/key/0","/kind"] 依序取 1 至 16 欄成二維陣列，保留型別。三種形式都可用於 collect、outputs、bindings 或加上 format=json 的直接參數。參數可用 {"json":{"text":null},"bindings":{"/text":{"from":0,"pointer":"/text"}}} 組裝 JSON 字串。每步可加 expect 條件，例如 [{"pointer":"/bytes","lte":4096}]，支援數值 lt、lte、gt、gte 及 contains，可加 each 逐列驗證，例如 {"pointer":"/items","each":"/count","gt":0}。分頁工具可在單步加 "collect":{"pointer":"/changes","each":"/key/0","max_pages":3}，自動續查 request.offset 到 next_offset 為 null，合併為 items。collect 可加 "metadata":{"摘要":"/summary"}，指定 1 至 16 個具名 JSON Pointer，逐頁相同才在 metadata 保留一份，缺欄或值不一致即失敗。含續頁最多 16 次計算，超頁失敗。省略 outputs 時只回傳最後結果。可加 output_schema 檢查最終結果，例如 {"type":"object","required":["digits"]}，不符時不回傳資料。失敗時檢查 failed_index 和 error。可加 "failure_context":true，失敗時另回傳 stopped.stage、已完成的步數 completed 和適用時從 1 起算的 page，不含部分結果。"#,
+        r#"多步純計算，將前一步的結果直接交給下一步，減少資料往返。request 是 JSON 字串，例如 {"calls":[{"name":"calculate","arguments":{"expression":"137*2"}},{"name":"text_stats","arguments":{"text":{"from":0,"pointer":"/result"}}}],"outputs":{"digits":{"from":1,"pointer":"/characters"}}}。限 1 至 16 步，僅限本連線允許的 CLI 純計算工具，不讀檔、不開啟程式。from 從 0 起算，pointer 是 JSON Pointer。每步可加 "when":{"from":0,"expect":[{"pointer":"/count","gt":0}],"otherwise":null}，from 可填 "inputs" 或先前步驟。全部符合才呼叫，否則以 otherwise 常值代替，預設 null，成功報告或批次結果列的 skipped 列出略過的索引。可將共用資料放入 inputs 物件，參數或 bindings 用 {"from":"inputs","pointer":"/text"} 讀取，input_schema 可在計算前核對輸入。加 "batch":{"pointer":"/rows","id":"/key"} 可對 inputs.rows 逐筆套用同一流程，每筆物件當作 inputs，id 選填，須指向唯一字串。可在 batch 內加 "shared":"/設定" 及選填 shared_schema。參數、bindings 和 when 可用 "from":"shared" 讀取該共用物件，路徑不可與逐筆陣列重疊。先整批預檢，含續頁總計最多 16 次呼叫。result 依序列出 index、選填 id 和 result，預設出錯即停止且不交付結果，failed_row 從 0 起算。批次可在最外層加 "continue_on_error":true，整批預檢通過後，單筆資料錯誤仍繼續。若有失敗會回傳 ok=false、error=batch_rows_failed、batch.failed 及逐筆 result，失敗列只有 index、error、failed_index 和選用的 stopped。修正失敗資料後保留原陣列，在最外層加 "row_indices":[1,3] 可只重跑原第 2、4 筆。索引從 0 起算且不得重複，全表識別碼仍須唯一。只回傳選中列，依原次序保留原 index。限制或權限錯誤仍停止。可加 "plan_only":true 只檢查流程規格，不執行計算或讀取對話結果。plan 逐步列出 index、tool、depends_on（直接相依索引）、deferred（執行時才可核對的參數數量）及 max_calls 上限。ok 僅表示通過靜態檢查。最外層可加 "timeout_ms":5000 設定整個流程的時限（1 至 600000 毫秒），含整批預檢和續頁。單獨預檢只查格式。工具返回後若已逾時，回報 flow_timeout 且不交付部分結果。可加 "profile":true 取得每步的 elapsed_us 和 calls（含續頁）。陣列可加 each 逐項取值，例如 {"from":0,"pointer":"/changes","each":"/key/0"}，也可用 "each":{"id":"/key/0","kind":"/kind"} 為每列選取 1 至 16 個具名欄位，保留型別。用 "each":["/key/0","/kind"] 依序取 1 至 16 欄成二維陣列，保留型別。三種形式都可用於 collect、outputs、bindings 或加上 format=json 的直接參數。參數可用 {"json":{"text":null},"bindings":{"/text":{"from":0,"pointer":"/text"}}} 組裝 JSON 字串。每步可加 expect 條件，例如 [{"pointer":"/bytes","lte":4096}]，支援數值 lt、lte、gt、gte 及 contains，可加 each 逐列驗證，例如 {"pointer":"/items","each":"/count","gt":0}。分頁工具可在單步加 "collect":{"pointer":"/changes","each":"/key/0","max_pages":3}，自動續查 request.offset 到 next_offset 為 null，合併為 items。collect 可加 "metadata":{"摘要":"/summary"}，指定 1 至 16 個具名 JSON Pointer，逐頁相同才在 metadata 保留一份，缺欄或值不一致即失敗。含續頁最多 16 次計算，超頁失敗。省略 outputs 時只回傳最後結果。可加 output_schema 檢查最終結果，例如 {"type":"object","required":["digits"]}，不符時不回傳資料。失敗時檢查 failed_index 和 error。可加 "failure_context":true，失敗時另回傳 stopped.stage、已完成的步數 completed 和適用時從 1 起算的 page，不含部分結果。"#,
         &["request"],
     )
 });
@@ -1065,12 +1068,23 @@ const DESKTOP_TOOLS: &str = concat!(
     "local_ai_tokens,local_image_generate,host_file_present,terminal_open,terminal_tabs,terminal_focus_tab,terminal_place_tab,",
     "file_manager_tabs,file_closed_tabs,terminal_reopen_status,desktop_browser_open,desktop_browser_open_tabs,desktop_browser_status,desktop_browser_wait,desktop_browser_performance,desktop_webview_performance,desktop_render_performance,desktop_frame_report,frame_report,frame_memory,desktop_gpu_clients,",
     "calculate,convert_all_units,estimate_transfer,timestamp_convert,timestamp_zoned,text_stats,data_codec,cron_preview,cron_overlap,cron_windows,log_query,",
-    "compare_lists,json_compare_records,table_compare,mail_merge,budget_report,aging_report,reconcile_report,output_check,output_eval,schema_migration,junit_report,har_report,coverage_report,env_compare,table_profile,cashflow_report,purchase_plan,expense_claim,sales_quote,team_plan,shift_plan,subscription_calendar,storage_report,table_tools,table_query,table_join,print_plan,disk_allocation,break_even,split_bill,recipe_scale,weighted_average,percentage_calc,compare_unit_prices,trip_cost,raid_capacity,energy_cost,batch_plan,usage_report,url_inspect,xml_inspect,meeting_poll,meeting_windows,table_mask,workday_calc,timesheet_total"
+    "compare_lists,json_compare_records,table_compare,mail_merge,budget_report,aging_report,reconcile_report,output_check,output_eval,schema_migration,junit_report,test_stability,table_stack,trace_report,har_report,coverage_report,env_compare,table_profile,cashflow_report,purchase_plan,expense_claim,sales_quote,team_plan,shift_plan,subscription_calendar,storage_report,table_tools,table_query,table_join,print_plan,disk_allocation,break_even,split_bill,recipe_scale,weighted_average,percentage_calc,compare_unit_prices,trip_cost,raid_capacity,energy_cost,batch_plan,usage_report,context_preview,url_inspect,xml_inspect,meeting_poll,meeting_windows,table_mask,workday_calc,timesheet_total"
 );
 
 impl Policy {
     fn parse(args: &[String], server: bool) -> Result<Self> {
         Self::parse_scoped(args, server, false)
+    }
+    fn matter(args: &[String], server: bool) -> Result<Self> {
+        // 智慧家庭僅能啟用這組工具。不可用空清單或其他入口放寬 Mac 的純計算模式。
+        ensure!(server && !args.iter().any(|s| s == "--desktop-agent"), "智慧家庭僅提供 Matter 工具");
+        let mut policy = Self::parse(args, server)?;
+        if policy.allow.is_empty() {
+            policy.allow.extend(["matter_status".to_owned(), "matter_devices".to_owned()]);
+        }
+        ensure!(policy.allow.iter().all(|id| crate::matter::TOOLS.contains(&id.as_str())),
+            "智慧家庭僅接受 Matter 工具");
+        Ok(policy)
     }
     fn calculations(args: &[String], server: bool) -> Result<Self> {
         Self::parse_scoped(args, server, true)
@@ -1269,9 +1283,24 @@ impl Service {
     fn describe_schema(&self, tool: &Tool, schema_only: bool) -> Value {
         let mut value = mcp_schema(tool, schema_only);
         if tool.namespace == "cli" && tool.name().starts_with("matter_") {
-            let change = tool.name() == "matter_set_power";
+            let change = tool.name().starts_with("matter_set_");
             value["annotations"] = json!({"readOnlyHint": !change, "destructiveHint": change,
                 "openWorldHint": true, "idempotentHint": true});
+        } else if matches!(tool.id(), ("cli", "selected_files" | "desktop_file_selection"
+            | "desktop_file_select_filter" | "desktop_file_refine_selection")) {
+            // 勾選會改變桌面狀態，不會修改檔案。只有列出勾選結果的工具保證唯讀。
+            value["annotations"] = json!({
+                "readOnlyHint":tool.name()=="selected_files", "destructiveHint":false, "openWorldHint":false
+            });
+        } else if matches!(tool.id(), ("cli", "desktop_clipboard_history_status"
+            | "desktop_pause_clipboard_history" | "desktop_resume_clipboard_history"
+            | "desktop_open_clipboard_history" | "desktop_prepare_clipboard_merge")) {
+            // 定時暫停重送會延長期限。查詢與恢復不會重設任何倒數。
+            value["annotations"] = json!({
+                "readOnlyHint":tool.name()=="desktop_clipboard_history_status",
+                "destructiveHint":false, "openWorldHint":false,
+                "idempotentHint":matches!(tool.name(), "desktop_clipboard_history_status" | "desktop_resume_clipboard_history")
+            });
         } else if tool.namespace == "cli" && let Some(op) = crate::daily_workspace::operation(tool.name()) {
             value["annotations"] = json!({
                 "readOnlyHint":op.read_only(), "destructiveHint":op.changes_existing(), "openWorldHint":false
@@ -1281,7 +1310,9 @@ impl Service {
                 "readOnlyHint":read_only, "destructiveHint":!read_only, "openWorldHint":false
             });
         } else if self.policy.calculations_only
-            || (tool.namespace == "cli" && catalog::process_ranking(tool.name()).is_some())
+            // 一般 MCP 與純計算連線共用相同的唯讀宣告，權限仍由連線原有清單決定。
+            || (tool.namespace == "cli" && (catalog::calculation(tool.name()).is_some()
+                || catalog::process_ranking(tool.name()).is_some()))
         {
             value["annotations"] = json!({"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false});
         } else if self.policy.desktop_agent {
@@ -1640,13 +1671,22 @@ pub(crate) fn desktop(agent: &mut super::Agent<'_>, request: Request) -> Result<
     agent.tool_result_page_bytes = 2048;
     let output = agent.execute(&call, &mut crate::hardware::Pages::default())?;
     agent.flush_observations()?;
-    let value: Value = serde_json::from_str(output["output"].as_str().context("工具未提供結果")?)?;
-    if value.to_string().len() > 8000 {
-        return Ok(
-            json!({"call_id":call.call_id,"read_with":"desktop.read_tool_result","offset":"0"}),
-        );
+    // 每個桌面請求都建立新的 Agent。回傳跨請求可查的同對話歷史參照，
+    // 並以已存原文量長度，避免把模型收到的截短預覽誤認為完整 JSON。
+    const INLINE_LIMIT: usize = 8000;
+    let raw = output["output"].as_str().context("工具未提供結果")?;
+    if let Some(record) = agent.prior_observation(&call.call_id)
+        && record.result.len() > INLINE_LIMIT
+    {
+        ensure!(!call.keeps_result_in_turn(), "這項結果僅供當次查詢，請縮小範圍");
+        ensure!(!record.result_is_private(), "不提供私密工具結果的續讀");
+        return Ok(json!({
+            "call_id":record.result_ref(), "read_with":"desktop.read_tool_result",
+            "offset":"0", "total_bytes":record.result.len()
+        }));
     }
-    Ok(value)
+    ensure!(raw.len() <= INLINE_LIMIT, "這項結果未保存，請縮小查詢範圍");
+    Ok(serde_json::from_str(raw)?)
 }
 
 // 文字只列頁碼與圖片位置，避免把 PNG 當文字餵給模型。原始 JSON 仍供既有客戶端取用。
@@ -1968,7 +2008,7 @@ fn view_request(bridge: Bridge, policy: Policy, analysis: bool) -> Result<()> {
         }
         ensure!(matches!(method, Some("agenticos/checkTools" | "agenticos/describeTools" | "agenticos/planFlow")) ||
             (method == Some("tools/call") && matches!(request["params"]["name"].as_str(),
-                Some("desktop.calculate_flow" | "table_mask" | "meeting_windows" | "budget_report" | "aging_report" | "reconcile_report" | "output_check" | "output_eval" | "env_compare" | "schema_migration" | "junit_report" | "har_report" | "coverage_report" | "table_profile" | "cashflow_report" | "expense_claim" | "sales_quote" | "team_plan" | "shift_plan" | "purchase_plan" | "subscription_calendar" | "storage_report"))), "只接受預檢、規格、純計算流程與報表方法");
+                Some("desktop.calculate_flow" | "table_mask" | "meeting_windows" | "budget_report" | "aging_report" | "reconcile_report" | "output_check" | "output_eval" | "env_compare" | "schema_migration" | "junit_report" | "test_stability" | "table_stack" | "trace_report" | "har_report" | "coverage_report" | "table_profile" | "cashflow_report" | "expense_claim" | "sales_quote" | "team_plan" | "shift_plan" | "purchase_plan" | "subscription_calendar" | "storage_report"))), "只接受預檢、規格、純計算流程與報表方法");
     } else {
         ensure!(matches!(method, Some("prompts/list" | "prompts/get" | "agenticos/checkPrompt" |
              "agenticos/runPrompt" | "agenticos/findPrompts")), "只接受範本方法");
@@ -1996,6 +2036,36 @@ fn view_request(bridge: Bridge, policy: Policy, analysis: bool) -> Result<()> {
 
 pub fn cli(bridge: Bridge, mode: &str, args: &[String]) -> Result<()> {
     run_cli(bridge, mode, args, Policy::parse)
+}
+
+pub(crate) fn matter_mcp(args: &[String]) -> Result<()> {
+    if args == ["--help"] {
+        return cli_output(format!("agenticos --matter mcp [--allow 工具清單] [--deny 工具清單]\n預設只允許 matter_status、matter_devices。可選工具如下。\n{}", crate::matter::TOOLS.join(", ")));
+    }
+    let bridge = Bridge {
+        manifest: || None,
+        dispatch: |_| bail!("智慧家庭不提供客體桌面派送"),
+    };
+    run_cli(bridge, "--mcp", args, Policy::matter)
+}
+
+#[test]
+fn matter_mcp_has_separate_explicit_scope() -> Result<()> {
+    let default = Policy::matter(&[], true)?;
+    assert_eq!(default.allow.len(), 2);
+    assert!(default.allow.contains("matter_devices") && default.allow.contains("matter_status"));
+    for id in crate::matter::TOOLS {
+        let args = ["--allow".to_owned(), id.to_string()];
+        let policy = Policy::matter(&args, true)?;
+        assert_eq!(policy.allow.len(), 1);
+        assert!(policy.allow.contains(*id));
+        assert!(Policy::calculations(&args, true).is_err());
+    }
+    for id in ["calculate", "matter_devices,desktop.list_tools", "system.help", "matter_pair"] {
+        assert!(Policy::matter(&["--allow".into(), id.into()], true).is_err());
+    }
+    assert!(Policy::matter(&["--desktop-agent".into()], true).is_err());
+    Ok(())
 }
 
 /// 不需要客體桌面。所有入口（含範本、批次預檢和延遲探索）共用純計算限制。

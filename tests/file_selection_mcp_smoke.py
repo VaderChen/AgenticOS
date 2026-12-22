@@ -12,24 +12,46 @@ assert os.getuid() and os.environ.get("AOS_FILES_EXTENSION_SELECTION_SMOKE") == 
 name = "desktop_file_selection"
 
 
-def mcp(action, deferred=False, error=False, *, cursor=None, query=None):
-    if query is not None:
+def request(allowed, deferred, method, params):
+    args = [cli, "--mcp", "--allow", allowed]
+    if deferred:
+        args.append("--defer-tools")
+    messages = [dict(id=1, method="initialize", params=dict(protocolVersion="2025-11-25")),
+                dict(method="notifications/initialized"), dict(id=2, method=method, params=params)]
+    wire = "".join(json.dumps(dict(jsonrpc="2.0", **msg))+"\n" for msg in messages)
+    return json.loads(subprocess.check_output(args, input=wire, text=True, timeout=6).splitlines()[-1])
+
+
+def mcp(action, deferred=False, error=False, *, cursor=None, query=None, mode=None, allowed=None):
+    if mode is not None:
+        tool, arguments = "desktop_file_refine_selection", dict(query=query, mode=mode)
+    elif query is not None:
         tool, arguments = "desktop_file_select_filter", dict(query=query)
     elif cursor is not None:
         tool, arguments = "selected_files", dict(cursor=cursor)
     else:
         tool, arguments = name, dict(action=action)
     call = dict(name=tool, arguments=arguments)
-    args = [cli, "--mcp", "--allow", tool]
     if deferred:
-        args.append("--defer-tools")
         call = dict(name="agenticos.call", arguments=call)
-    messages = [dict(id=1, method="initialize", params=dict(protocolVersion="2025-11-25")),
-                dict(method="notifications/initialized"), dict(id=2, method="tools/call", params=call)]
-    wire = "".join(json.dumps(dict(jsonrpc="2.0", **msg))+"\n" for msg in messages)
-    result = json.loads(subprocess.check_output(args, input=wire, text=True, timeout=6).splitlines()[-1])["result"]
+    reply = request(allowed or tool, deferred, "tools/call", call)
+    if allowed and error:
+        assert "error" in reply or reply["result"]["isError"], reply
+        return
+    result = reply["result"]
     assert result["isError"] == error, result
     return result.get("structuredContent")
+
+
+def refine_selection(mode, query, expected, deferred):
+    if deferred is None:
+        result = json.loads(subprocess.check_output([cli, "--file-selection", "filter-" + mode, query, "--json"]))
+    else:
+        result = mcp(None, deferred, mode=mode, query=query)
+    assert result["pending"], result
+    state = mcp("info")
+    assert not state["pending"] and state["selected_count"] == len(expected), state
+    assert {x["name"] for x in mcp(None, cursor="")["items"]} == expected
 
 
 assert name in subprocess.check_output([cli, "--find-tools", "選取相同副檔名"], text=True)
@@ -99,11 +121,28 @@ with tempfile.TemporaryDirectory() as directory:
     os.mkfifo(root / "pipe")
     assert matches("links") == {"broken", "to-dir"}
     assert matches("filter", "kind:link") == {"broken", "to-dir"}
+    assert matches("filter", "kind:link owner:me group:primary") == {"broken", "to-dir"}
+    assert matches("filter", "owner:other") == set()
+    assert matches("filter", f"group:{os.getegid()} owner:{os.geteuid()} ext:csv") == {anchor, "report.10.CSV"}
     # 建立日期取自連結本身，斷鏈也能勾選。
     assert matches("filter", "kind:link created:last7d") == {"broken", "to-dir"}
     assert matches("filter", "ext:csv size:0B -glob:*10*") == {anchor}
+    # 既有選取可含目錄、失效連結、管線。移除只比對選取集合，不能跟隨或開啟目標。
+    chosen = (anchor, "other.txt", "broken", "pipe", ".hidden.csv", "gone")
+    assert matches("filter", "ext:csv", "add", *chosen) == {anchor, "report.10.CSV", "other.txt", "broken", "pipe"}
+    assert matches("filter", "ext:csv", "remove", *chosen) == {"other.txt", "broken", "pipe"}
+    assert matches("filter", "kind:link", "keep", *chosen) == {"broken"}
+    assert matches("filter", "kind:file size:0B", "keep", *chosen) == {anchor, "other.txt"}
+    assert matches("filter", "kind:file size:0B", "remove", *chosen) == {"pipe", "broken"}
+    for mode in ("remove", "keep"):
+        assert matches("filter", "ext:csv", mode) == set()
+    assert matches("filter", "ext:csv", "add") == {anchor, "report.10.CSV"}
+    assert matches("filter", "ext:missing", "add", *chosen) == {anchor, "other.txt", "broken", "pipe"}
     base = [cli, "--files", "--ui", "--sort", "natural:desc", "select-filter", directory]
     assert subprocess.check_output(base+["ext:csv"], text=True).splitlines() == select(True)
+    assert subprocess.check_output(base+["ext:csv", "add", anchor], text=True).splitlines() == select(True)
+    for bad in (["bogus"], ["remove","."], ["keep","../escape"], ["add",anchor,anchor], ["keep",""]):
+        assert subprocess.check_output(base+["ext:csv",*bad], text=True).startswith("E\t"),bad
     for invalid in ("", "dir:src", "scope:volume", "depth:2", "sort:size:desc", "ext:csv\n", "glob:"+"x"*1020):
         assert subprocess.check_output(base+[invalid], text=True) == "E\tsearch_criteria\n"
     assert matches("noext") == {"README", "end."}
@@ -153,6 +192,21 @@ with tempfile.TemporaryDirectory() as directory:
         os.utime(root / filename, (1700864000, 1700864000))
     fixed = (1700000000, 1700000000)
     os.utime(root / anchor, fixed)
+    # 同一批檔案先以資料夾本身的順序為基準，勾選順序及輸入順序不應干擾結果。
+    for order in ("name:asc", "natural:desc", "kind:desc", "size:desc", "modified:asc"):
+        cmd = [cli, "--files", "--ui", "--hide-dotfiles", "--sort", order]
+        def ordered(operation, *args):
+            rows = subprocess.check_output(cmd + [operation, directory, *args], text=True).splitlines()
+            assert rows[0] == f"N\t{len(rows)-1}", rows
+            return [bytes.fromhex(row).decode() for row in rows[1:]]
+        folder = ordered("select-entries")
+        original = [anchor, "other.txt", "report.2.srt", "report.2.dir", "README"]
+        query = "kind:file ext:csv"
+        current, matched = set(original), {anchor, "report.10.CSV"}
+        for mode, expected in [("add", current | matched), ("keep", current & matched), ("remove", current - matched)]:
+            selected = ordered("select-filter", query, mode, *reversed(original))
+            assert selected == [item for item in folder if item in expected], (order, mode, selected)
+            assert set(selected) == expected
     for i in range(1023):
         path = root / f"{i}.csv"
         path.touch()
@@ -169,6 +223,13 @@ with tempfile.TemporaryDirectory() as directory:
                                    text=True).splitlines() == ["E\tselection_limit"]
     assert select() == ["E\tselection_limit"]
     assert subprocess.check_output(base+["ext:csv"], text=True) == "E\tselection_limit\n"
+    # 只限制合併後的集合。交集和差集不能被目錄內其他一千多個匹配項擋住。
+    assert matches("filter","ext:csv","keep",anchor,"README")=={anchor}
+    assert matches("filter","ext:csv","remove",anchor,"README")=={"README"}
+    full=[f"{i}.csv" for i in range(1023)]+[anchor]
+    assert len(matches("filter","glob:1.csv","add",*full))==1024
+    assert subprocess.check_output(base+["ext:txt","add",*full], text=True)=="E\tselection_limit\n"
+    assert subprocess.check_output(base+["ext:txt","keep",*full,"README"], text=True).startswith("E\t")
     assert subprocess.check_output([cli,"--files","--ui","select-day",directory,anchor],
                                    text=True).splitlines() == ["E\tselection_limit"]
     assert subprocess.check_output([cli, "--files", "--ui", "select-category", directory, anchor],
@@ -185,6 +246,43 @@ with subprocess.Popen([desktop, os.environ["HOME"]], stdout=subprocess.PIPE, tex
         first = mcp(None, cursor="")
         assert first["items"][0]["name"] == "data-00.csv"
         assert first == json.loads(subprocess.check_output([cli, "--selected-files", "--json"]))
+        refine = "desktop_file_refine_selection"
+        for phrase in ("加選 ext:csv","只保留勾選的檔案 kind:file","取消勾選 ext:txt",
+                       "add files to selection","remove from selection ext:csv","選択に追加 ext:csv","선택에서 제외 kind:folder"):
+            assert refine in subprocess.check_output([cli,"--find-tools",phrase,"--limit","1"],text=True),phrase
+        selection_tools = [refine, "desktop_file_select_filter", name, "selected_files"]
+        listed = request(",".join(selection_tools), False, "tools/list", {})["result"]["tools"]
+        published = {item["name"]: item for item in listed}
+        assert set(published) == set(selection_tools)
+        for tool in selection_tools:
+            flags = dict(readOnlyHint=tool == "selected_files", destructiveHint=False, openWorldHint=False)
+            desc = json.loads(subprocess.check_output([cli, "--local-tool", "--describe", tool]))
+            assert desc["annotations"] == published[tool]["annotations"] == flags, tool
+        schema = published[refine]["inputSchema"]
+        assert set(schema["required"]) == {"mode", "query"} and not schema["additionalProperties"]
+        assert set(schema["properties"]["mode"]["enum"]) == {"add", "remove", "keep"}
+        for deferred in (False, True):
+            mcp(None, deferred, error=True, mode="add", query="ext:csv", allowed="desktop_file_select_filter")
+            mcp(None, deferred, error=True, query="ext:csv", allowed=refine)
+            mcp(None, deferred, error=True, mode="replace", query="ext:csv")
+            assert mcp(None, cursor="") == first
+        for deferred in (False,True,None):
+            pair={"data-00.csv","DATA-00.txt"}
+            refine_selection("add","glob:data-00.*",pair,deferred)
+            refine_selection("add","ext:txt",pair,deferred)
+            refine_selection("add","kind:folder",pair|{"folder.csv"},deferred)
+            refine_selection("remove","kind:folder",pair,deferred)
+            refine_selection("keep","ext:csv",{"data-00.csv"},deferred)
+            refine_selection("remove","kind:link",{"data-00.csv"},deferred)
+            refine_selection("keep","ext:missing",set(),deferred)
+            refine_selection("add","glob:data-00.csv",{"data-00.csv"},deferred)
+            if deferred is None:
+                for invalid in (["filter-remove","depth:2"],["filter-keep",""],["filter-add","sort:name:asc"]):
+                    assert subprocess.run([cli,"--file-selection",*invalid,"--json"],capture_output=True).returncode
+            else:
+                mcp(None,deferred,mode="keep",query="dir:private",error=True)
+                mcp(None,deferred,mode="remove",query="depth:2",error=True)
+            assert mcp(None,cursor="")==first
         assert mcp("same-extension", True)["pending"]
         assert mcp("info") == dict(selected_count=count, selection_mode=False, pending=False)
         mcp("same-extension", error=True)
@@ -204,7 +302,7 @@ with subprocess.Popen([desktop, os.environ["HOME"]], stdout=subprocess.PIPE, tex
             mcp(None, deferred, error=True, query="created:today created:today")
             assert mcp("info")["selected_count"] == count
         assert json.loads(subprocess.check_output(
-            [cli, "--file-selection", "filter", "created:last7d kind:folder", "--json"]))["pending"]
+            [cli, "--file-selection", "filter", "owner:me group:primary created:last7d kind:folder", "--json"]))["pending"]
         assert mcp("info")["selected_count"] == 1
         empty = Path(first["directory"]) / "空檔.txt"
         empty.touch()
@@ -222,6 +320,12 @@ with subprocess.Popen([desktop, os.environ["HOME"]], stdout=subprocess.PIPE, tex
         for deferred in (False, True):
             assert mcp(None, deferred, query="ext:txt size:0B glob:空*")["pending"]
             assert mcp("info")["selected_count"] == 1
+            assert mcp(None, cursor="")["items"][0]["name"] == empty.name
+            assert mcp(None, deferred, query="owner:other ext:txt")["pending"]
+            assert mcp("info")["selected_count"] == 0
+            assert mcp(None, deferred, query="owner:me group:primary glob:空*")["pending"]
+            assert mcp(None, cursor="")["items"][0]["name"] == empty.name
+            mcp(None, deferred, error=True, query="owner:123 owner:me")
             assert mcp(None, cursor="")["items"][0]["name"] == empty.name
             mcp(None, deferred, error=True, query="depth:2")
             assert mcp(None, cursor="")["items"][0]["name"] == empty.name
@@ -271,6 +375,10 @@ with subprocess.Popen([desktop, os.environ["HOME"]], stdout=subprocess.PIPE, tex
         (Path(first["directory"]) / os.fsdecode(raw)).touch()
         assert mcp(None, query="ext:txt")["pending"]
         assert {"name": None, "name_hex": raw.hex()} in mcp(None, cursor="")["items"]
+        assert mcp(None,mode="add",query="ext:srt")["pending"]
+        assert mcp(None,mode="remove",query="ext:srt")["pending"]
+        assert mcp(None,True,mode="keep",query="ext:txt")["pending"]
+        assert {"name": None, "name_hex": raw.hex()} in mcp(None,cursor="")["items"]
         assert mcp("all")["pending"]
         page = mcp(None, True, cursor="")
         assert len(page["items"]) == 32 and page["next_cursor"]
@@ -366,7 +474,10 @@ with tempfile.TemporaryDirectory(dir=os.environ["HOME"]) as home:
                     assert mcp("hidden", deferred)["pending"]
                 assert mcp("info")["selected_count"] == 1
                 assert mcp(None, cursor="")["items"][0]["name"] == ".secret.csv"
+                refine_selection("add","ext:txt",{".secret.csv","DATA-00.txt"},deferred)
+                refine_selection("keep","glob:.*",{".secret.csv"},deferred)
                 mcp("clear")
         finally:
             proc.terminate()
 print("隱藏項目選取、目前分頁可見性限制與鍵盤快捷鍵通過")
+print("條件加選、移除、只保留通過 CLI 與兩種 MCP，包含上限、原始檔名、排序及條件錯誤保護")

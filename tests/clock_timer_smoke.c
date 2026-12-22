@@ -5,6 +5,7 @@
 #include "../linux/desktop-open.h"
 #include <inttypes.h>
 #include <poll.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 enum { WIDTH = 960, HEIGHT = 600 };
@@ -39,6 +40,84 @@ static void key_time(unsigned key) {
   linux_surface_key(key,false);
 }
 
+static void timer_reply(const char *request,const char *expected) {
+  char out[CLOCK_TIMER_REPLY];
+  assert(clock_timer_request(request,out,sizeof out)==strlen(expected));
+  assert(!strcmp(out,expected));
+}
+static void test_presets(bool reopen) {
+  const char *preset="presets-v1\n1\t60\t0\t0\t\n2\t180\t0\t0\t\n3\t300\t0\t0\t\n"
+                     "4\t600\t0\t0\t\n5\t301\t1\t0\t會議準備\n";
+  char out[CLOCK_TIMER_REPLY];
+  if (reopen) {
+    timer_reply("presets",preset);
+    expect("1\t301\t");
+    expect("\tpaused\t會議準備\n");
+    timer_reply("start-preset\t5","presets-v1\n5\t301\t1\t2\t會議準備\n");
+    timer_reply("reset-preset\t5","presets-v1\n5\t900\t0\t0\t\n");
+    expect("2\t301\t");
+    expect("\trunning\t會議準備\n");
+    timer_reply("start-preset\t5","presets-v1\n5\t900\t0\t3\t\n");
+    for (int i=0;i<5;++i) assert(clock_timer_request("start-preset\t1",out,sizeof out));
+    timer_reply("start-preset\t1","E\tfull\n");
+    timer_reply("save-preset\t1\t86400\t整天","presets-v1\n1\t86400\t1\t0\t整天\n");
+    puts("重開桌面、既有倒數隔離、還原內建值與滿載通過");
+    return;
+  }
+  timer_reply("save-preset\t0\t3\t無效","E\tinvalid\n");
+  timer_reply("save-preset\t6\t3\t無效","E\tinvalid\n");
+  timer_reply("save-preset\t3\t0\t無效","E\tinvalid\n");
+  timer_reply("save-preset\t2\t86401\t無效","E\tinvalid\n");
+  timer_reply("save-preset\t5\t180\t換\n行","E\tinvalid\n");
+  timer_reply("save-preset\t1\t1\t","presets-v1\n1\t1\t1\t0\t\n");
+  assert(!unlink("/tmp/timer-presets.state"));
+  assert(!mkdir("/tmp/timer-presets.state",0700));
+  timer_reply("save-preset\t1\t180\t不應寫入","E\tio\n");
+  assert(clock_timer_request("presets",out,sizeof out) && strstr(out,"1\t1\t1\t0\t\n"));
+  assert(!rmdir("/tmp/timer-presets.state"));
+  timer_reply("reset-preset\t1","presets-v1\n1\t60\t0\t0\t\n");
+  linux_status_tap(WIDTH-32,WIDTH);
+  tap_time_icon(T_countdown_timer);
+  const struct Window *clock=window_get(WIN_TIME);
+  int x=clock->x+clock->w-1, y=clock->y+clock->h/2+LINUX_STATUS_HEIGHT;
+  int delta=clock->w-clock->min_w;
+  linux_pointer(x,y,true,true);
+  linux_pointer(x-delta,y,true,true);
+  linux_pointer(x-delta,y,false,true);
+  assert(clock->w==clock->min_w);
+  for (unsigned lang=0;lang<UI_LANGUAGE_COUNT;++lang) {
+    desktop_set_language(lang);
+    render();
+    struct ControlRect pin=occlusion_hint_box(WIN_TIME,T_timer_save_preset);
+    struct ControlRect reset=occlusion_hint_box(WIN_TIME,T_timer_restore_preset);
+    assert(pin.w>=24 && pin.h>=24 && reset.x>pin.x+pin.w && reset.x+reset.w<clock->x+clock->w);
+    assert(pin.x-clock->x>5*32);
+  }
+  desktop_set_language(1);
+  tap_time_icon(T_timer_add_second);
+  tap_time_icon(T_timer_title_hint);
+  strcpy(clock_timer_editor(),"會議準備");
+  tap_time_icon(T_timer_save_preset);
+  struct ControlRect pin=occlusion_hint_box(WIN_TIME,T_timer_save_preset);
+  int last_x=pin.x-20-clock->x-2, last_y=pin.y+12-clock->y-36;
+  tap_time(clock,last_x,last_y);
+  timer_reply("presets",preset);
+  timer_reply("list","v1\n");
+  tap_time_icon(T_timer_restore_preset);
+  key_time(KEY_ESCAPE);
+  assert(window_get(WIN_TIME)->open);
+  tap_time_icon(T_timer_title_hint);
+  strcpy(clock_timer_editor(),"更改草稿");
+  tap_time_icon(T_timer_add_minute);
+  tap_time(clock,last_x,last_y);
+  tap_time_icon(T_timer_start);
+  expect("1\t301\t");
+  expect("\trunning\t會議準備\n");
+  assert(clock_timer_request("pause\t1",out,sizeof out));
+  timer_reply("presets",preset);
+  puts("四語窄視窗、指標儲存與取回、取消還原、拒絕無效內容及寫入失敗回復通過");
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2 && linux_font_load("/fonts") >= 2);
   if (!strcmp(argv[1],"adjust-boundary")) {
@@ -69,6 +148,10 @@ int main(int argc, char **argv) {
   desktop_set_language(1);
   render();
   if (window_get(WIN_WIFI)->open) window_close(WIN_WIFI);
+  if (!strcmp(argv[1],"presets") || !strcmp(argv[1],"presets-reopen")) {
+    test_presets(!strcmp(argv[1],"presets-reopen"));
+    return 0;
+  }
   if (!strcmp(argv[1],"reset-group") || !strcmp(argv[1],"reset-group-reopen")) {
     if (!strcmp(argv[1],"reset-group")) {
       char out[CLOCK_TIMER_REPLY];

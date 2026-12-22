@@ -92,6 +92,20 @@ static uint3 desktop(device const uint *pixels, uint2 at, constant GraphicsConst
     return min(uint3(255u), channels(value) + ((left + right) / 2u * (255u - (value >> 24u)) + 127u) / 255u);
 }
 
+static uint2 desktopExtent(constant Frame &f) {
+    return f.rotation == 90u || f.rotation == 270u ? uint2(f.dh, f.dw) : uint2(f.dw, f.dh);
+}
+
+// 原尺寸使用像素索引，反向的第一個像素位於尺寸減一。
+static uint2 orientPixel(uint2 p, constant Frame &f) {
+    switch (f.rotation) {
+    case 90u: return uint2(p.y, f.dw - 1u - p.x);
+    case 180u: return uint2(f.dw, f.dh) - 1u - p;
+    case 270u: return uint2(f.dh - 1u - p.y, p.x);
+    default: return p;
+    }
+}
+
 static float2 orient(float2 center, constant Frame &f) {
     switch (f.rotation) {
     case 90u: return float2(center.y, float(f.dw) - center.x);
@@ -220,15 +234,18 @@ static bool nativeRGB(constant Frame &f, uint y) {
 // 一般視窗獨立合成，免去每個像素判斷桌布索引與輸出位置的成本。
 kernel void compose_agenticos_native(device uint *shared [[buffer(0)]],
                                      constant GraphicsConstants &args [[buffer(1)]],
+                                     device uint *target [[buffer(2)]],
                                      uint2 local [[thread_position_in_grid]]) {
     constant Frame &f = args.frame;
-    uint2 at = local + uint2(f.x, f.y);
-    uint output = args.inputWords + local.y * f.w + local.x;
+    uint2 position = local + uint2(f.x, f.y);
+    uint2 at = orientPixel(position, f);
+    device uint *out = args.outputStride ? target + position.y * args.outputStride + position.x :
+                                          shared + args.inputWords + local.y * f.w + local.x;
     if (!f.layer_pixels && nativeRGB(f, at.y)) {
-        shared[output] = (sourceAt(shared, at, args) & 0xffffffu) | (f.alpha ? 0xff000000u : 0u);
+        *out = (sourceAt(shared, at, args) & 0xffffffu) | (f.alpha ? 0xff000000u : 0u);
         return;
     }
-    shared[output] = panel(desktop(shared, at, args, shared, shared), f);
+    *out = panel(desktop(shared, at, args, shared, shared), f);
 }
 
 // 原尺寸桌布直接用整數座標。一般輸出緊接輸入區，直寫面板則保留完整列寬與更新原點。
@@ -239,8 +256,9 @@ kernel void compose_agenticos_wallpaper_native(device uint *shared [[buffer(0)]]
                                                device const uint *effects [[buffer(4)]],
                                                uint2 local [[thread_position_in_grid]]) {
     constant Frame &f = args.frame;
-    uint2 at = local + uint2(f.x, f.y);
-    device uint *out = args.outputStride ? target + at.y * args.outputStride + at.x :
+    uint2 position = local + uint2(f.x, f.y);
+    uint2 at = orientPixel(position, f);
+    device uint *out = args.outputStride ? target + position.y * args.outputStride + position.x :
                                           shared + args.inputWords + local.y * f.w + local.x;
     if (nativeRGB(f, at.y)) {
         uint value = videoPixel(sourceAt(shared, at, args), video, effects, f.layer_pixels, args.grid.x);
@@ -261,13 +279,16 @@ kernel void compose_agenticos_panel(device const uint *shared [[buffer(0)]],
                                     uint2 lane [[thread_position_in_threadgroup]]) {
     constant Frame &f = args.frame;
     uint2 position = local + uint2(f.x, f.y);
-    float2 scale = float2(f.sw, f.sh) / float2(f.dw, f.dh);
+    float2 scale = float2(f.sw, f.sh) / float2(desktopExtent(f));
     uint2 limit = uint2(f.sw, f.sh) - 1u;
-    float2 first = (float2(position - lane) + 0.5f) * scale - 0.5f;
+    // 反向取樣時群組的起點可能落在右下角。補齊的執行緒可超出面板，先以浮點座標裁切。
+    float2 base = float2(position - lane);
+    float2 a = orient(base + 0.5f, f), b = orient(base + 15.5f, f);
+    float2 first = min(a, b) * scale - 0.5f;
     uint2 origin = uint2(clamp(first, float2(0.0f), float2(limit)));
     threadgroup uchar4 colors[16][16];
     // 放大倍率較高時，略過這一組不會使用的來源列、欄。
-    float2 last = (float2(position - lane) + 15.5f) * scale - 0.5f;
+    float2 last = max(a, b) * scale - 0.5f;
     uint2 extent = min(uint2(16), uint2(clamp(last, float2(0.0f), float2(limit))) - origin + 2u);
     if (all(lane < extent)) {
         uint2 sampleAt = min(origin + lane, limit);
@@ -277,11 +298,12 @@ kernel void compose_agenticos_panel(device const uint *shared [[buffer(0)]],
     if (any(local >= uint2(f.w, f.h))) return;
 
     float2 exact;
-    if (args.outputStride) {
+    // 影片桌布沿用融合乘加。一般視窗切換直寫與讀回時須保留相同的取樣捨入。
+    if (!f.rotation && (args.grid.y & 0x80000000u)) {
         exact = clamp((float2(position) + 0.5f) * scale - 0.5f, float2(0.0f), float2(limit));
     } else {
         // desktopPixel 會先用 logical 選取像素。此處也先捨入乘積，避免融合乘加造成一階色差。
-        volatile float2 logical = (float2(position) + 0.5f) * scale;
+        volatile float2 logical = orient(float2(position) + 0.5f, f) * scale;
         exact = clamp(logical - 0.5f, float2(0.0f), float2(limit));
     }
     // 座標落在整數邊界時，限制索引和權重，讓四個鄰點都在已寫入的範圍內。
@@ -332,17 +354,27 @@ struct DesktopRegion {
 };
 
 // first 在方形派送記錄首群組，在逐像素派送記錄首像素。兩者共用取樣與顏色處理。
-inline void composeRegionPixel(device uint *storage, constant DesktopRegion &region, uint2 local) {
+inline void composeRegionPixel(device uint *storage, device uint *output, constant DesktopRegion &region, uint2 local) {
     constant Frame &f = region.args.frame;
-    bool quarter = f.rotation == 90u || f.rotation == 270u;
-    float2 extent = quarter ? float2(f.dh, f.dw) : float2(f.dw, f.dh);
-    float2 footprint = float2(f.sw, f.sh) / extent;
-    storage[region.args.outputWord + local.y * f.w + local.x] =
-        desktopPixel(storage + region.inputWord, region.args, storage, storage, local, footprint);
+    uint stride = region.args.outputStride ? region.args.outputStride : f.w;
+    uint index = region.args.outputWord + local.y * stride + local.x;
+    device const uint *source = storage + region.inputWord;
+    // 批次來源已展平圖層，原尺寸視窗沿用單區的整數取樣，狀態列仍須混合背景。
+    uint2 extent = desktopExtent(f);
+    if (all(uint2(f.sw, f.sh) == extent)) {
+        uint2 at = orientPixel(local + uint2(f.x, f.y), f);
+        if (nativeRGB(f, at.y)) {
+            output[index] = (sourceAt(source, at, region.args) & 0xffffffu) | (f.alpha ? 0xff000000u : 0u);
+            return;
+        }
+    }
+    float2 footprint = float2(f.sw, f.sh) / float2(extent);
+    output[index] = desktopPixel(source, region.args, storage, storage, local, footprint);
 }
 
 kernel void compose_agenticos_regions(device uint *storage [[buffer(0)]],
                                       constant DesktopRegion *regions [[buffer(1)]],
+                                      device uint *output [[buffer(2)]],
                                       uint2 groupID [[threadgroup_position_in_grid]],
                                       uint2 lane [[thread_position_in_threadgroup]]) {
     uint group = groupID.x;
@@ -353,18 +385,19 @@ kernel void compose_agenticos_regions(device uint *storage [[buffer(0)]],
     uint offset = group - region.first;
     uint2 local = uint2(offset % region.columns, offset / region.columns) * 8u + lane;
     if (any(local >= uint2(f.w, f.h))) return;
-    composeRegionPixel(storage, region, local);
+    composeRegionPixel(storage, output, region, local);
 }
 
 kernel void compose_agenticos_region_pixels(device uint *storage [[buffer(0)]],
                                              constant DesktopRegion *regions [[buffer(1)]],
+                                             device uint *output [[buffer(2)]],
                                              uint pixel [[thread_position_in_grid]]) {
     uint i = 0;
     while (i + 1 < regions[0].count && pixel >= regions[i+1].first) ++i;
     constant DesktopRegion &region = regions[i];
     uint offset = pixel - region.first;
     uint width = region.args.frame.w;
-    composeRegionPixel(storage, region, uint2(offset % width, offset / width));
+    composeRegionPixel(storage, output, region, uint2(offset % width, offset / width));
 }
 
 kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant GraphicsConstants &args [[buffer(1)]],
@@ -401,8 +434,7 @@ kernel void compose_agenticos(device uint *shared [[buffer(0)]], constant Graphi
         return;
     }
     bool quarter = f.rotation == 90u || f.rotation == 270u;
-    float2 extent = quarter ? float2(f.dh, f.dw) : float2(f.dw, f.dh);
-    float2 footprint = float2(f.sw, f.sh) / extent;
+    float2 footprint = float2(f.sw, f.sh) / float2(desktopExtent(f));
     // 每組最多八個邏輯欄，同欄各列共用兩個抗鋸齒樣本的相位、色彩與光帶寬度。
     threadgroup RibbonColumn columns[8][2];
     if ((args.pass == 3u || args.pass == 0u) && f.orb_span && (f.orb_level & 256u)) {

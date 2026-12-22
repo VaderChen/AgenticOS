@@ -44,7 +44,7 @@ mod tool_log;
 mod conversation_export;
 mod conversation_history;
 mod thread_read;
-mod context_compaction;
+pub(crate) mod context_compaction;
 pub(crate) use conversation_export::default_data_directory;
 pub(crate) mod conversation_search;
 mod reply_status;
@@ -389,6 +389,7 @@ impl Session {
             ),
         )?;
         let mut pinned = String::from("pins");
+        let mut automatic = String::from("auto-context");
         for t in self.store.desktop.sidebar_threads()
             .skip(self.thread_page * self.thread_rows)
             .take(self.thread_rows)
@@ -398,10 +399,17 @@ impl Session {
             if self.native_provider {
                 self.wire.send(CONVERSATION_EDIT, &format!("read-state\t{}\t{}", t.id, thread_read::fields(t.read_state())))?;
             }
+            if t.auto_compact {
+                automatic.push('\t');
+                automatic.push_str(&t.id);
+            }
             if t.pinned {
                 pinned.push('\t');
                 pinned.push_str(&t.id);
             }
+        }
+        if self.native_provider {
+            self.wire.send(CONVERSATION_EDIT, &automatic)?;
         }
         if pinned != "pins" {
             self.wire.send(CONVERSATION_EDIT, &pinned)?;
@@ -448,6 +456,13 @@ impl Session {
         }
         if action == "archive" && value.is_empty() {
             let status = self.set_thread_archived(id, true)?;
+            return self.wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"));
+        }
+        if action == "auto-context" && matches!(value, "0" | "1") {
+            let status = match self.set_auto_context(id, value == "1") {
+                Ok(()) => "ok",
+                Err(error) => status_code(&error),
+            };
             return self.wire.send(CONVERSATION_EDIT, &format!("done\t{nonce}\t{status}"));
         }
         if value.is_empty() && matches!(action, "compact" | "reset-context") {
@@ -1102,6 +1117,9 @@ impl Session {
                     crate::workbench_apps::CONTACTS => "contacts",
                     crate::workbench_apps::DAYBOOK => "daybook",
                     crate::workbench_apps::MATTER => "matter",
+                    crate::workbench_apps::SHOPPING => "shopping",
+                    crate::workbench_apps::PACKING => "packing",
+                    crate::workbench_apps::OCCASIONS => "occasions",
                     crate::workbench_apps::HABITS => "habits",
                     crate::workbench_apps::LENDING => "lending",
                     crate::workbench_apps::INVENTORY => "inventory",
@@ -1699,7 +1717,7 @@ impl Session {
             }
             return Ok(());
         }
-        if matches!(action, "compact-thread" | "reset-thread-context") && detail.is_none() {
+        if matches!(action, "compact-thread" | "reset-thread-context" | "auto-context-on" | "auto-context-off") && detail.is_none() {
             let compact_error = |error: &anyhow::Error| match status_code(error) {
                 "context_compact_empty" => "n",
                 "context_compact_busy" => "b",
@@ -1707,6 +1725,12 @@ impl Session {
                 "needs_login" => "l",
                 _ => "e",
             };
+            if matches!(action, "auto-context-on" | "auto-context-off") {
+                return match self.set_auto_context(id, action == "auto-context-on") {
+                    Ok(()) => reply(&mut self.wire, "s"),
+                    Err(error) => reply(&mut self.wire, compact_error(&error)),
+                };
+            }
             if action == "reset-thread-context" {
                 return match self.reset_compaction(id) {
                     Ok(()) => {
@@ -2740,6 +2764,13 @@ impl Session {
                     self.store.desktop.speech_rate.clamp(50, 150),
                 );
             }
+            let mut summary_usage = ReplyUsage::default();
+            if pending.is_some_and(|p| !p.is_resume()) && until.is_none() && !image_request
+                && self.store.desktop.active()?.auto_compact && !crate::provider::free_hand()
+            {
+                context_compaction::before_reply(&mut self.store, &mut self.wire, model, question,
+                    &stop, &mut summary_usage)?;
+            }
             let mut agent = Agent::new(&mut self.store, &mut self.wire, &self.device, &self.kernel)
                 .with_stop(&stop);
             if let Some(pending) = pending {
@@ -2765,6 +2796,9 @@ impl Session {
             #[cfg(target_os = "linux")]
             model.set_summary_sink(None);
             usage = agent.reply_usage();
+            if summary_usage.rounds != 0 {
+                usage.get_or_insert_with(ReplyUsage::default).merge(&summary_usage);
+            }
             if result.is_err() || stop.load(Ordering::Acquire) {
                 agent.flush_reply_preview();
             }
@@ -3111,6 +3145,7 @@ impl Session {
                 let mut measured = None;
                 let mut total = None;
                 let mut recalled = None;
+                let mut compression = None;
                 let mut performance = None;
                 let mut latest_output = None;
                 let mut total_output = None;
@@ -3137,12 +3172,17 @@ impl Session {
                         total = Some(usage.frame("total-v1", serial));
                         total_output = usage.output_frame("total-output-v1", serial);
                     }
+                    if thread.auto_compact || context.compacted_through.is_some() {
+                        compression = Some(format!("compact-v1\t{serial}\t{}\t{}\t{}",
+                            u8::from(thread.auto_compact), context.summarized_history_messages,
+                            u8::from(context.compacted_through.is_some())));
+                    }
                     if context.recalled_history_messages > 0 {
                         recalled = Some(format!("recall-v1\t{serial}\t{}", context.recalled_history_messages));
                     }
                 }
                 self.wire.send(b'g', &report)?;
-                for frame in [measured, total, recalled, performance, latest_output, total_output].into_iter().flatten() {
+                for frame in [measured, total, recalled, performance, latest_output, total_output, compression].into_iter().flatten() {
                     self.wire.send(PROMPT_USAGE, &frame)?;
                 }
             }
@@ -3260,7 +3300,7 @@ impl Session {
                     self.wire.send(b'b', &html)?;
                 }
             }
-            crate::wire::APP_DOCUMENT if matches!(v.as_str(), "open" | "archive-open" | "paint-open" | "table-open" | "spreadsheet-open" | "office-open" | "slides-open" | "office-home" | "daily-calendar" | "daily-tasks" | "daily-habits" | "daily-lending" | "daily-inventory") => {
+            crate::wire::APP_DOCUMENT if matches!(v.as_str(), "open" | "archive-open" | "paint-open" | "table-open" | "spreadsheet-open" | "office-open" | "slides-open" | "office-home" | "daily-calendar" | "daily-tasks" | "daily-occasions" | "daily-habits" | "daily-lending" | "daily-inventory") => {
                 let (id, trusted): (&str, fn(&apps::Package) -> bool) = match v.as_str() {
                     "archive-open" => ("utilities.archive", |p| p.installed && p.native.is_none()
                         && p.rendered_view.is_none() && crate::agent::local_tools::manifest("utilities.archive")
@@ -3272,6 +3312,7 @@ impl Session {
                     "slides-open" => (crate::workbench_apps::PRESENTATIONS, crate::workbench_apps::trusted),
                     "daily-calendar" => (crate::workbench_apps::CALENDAR, crate::workbench_apps::trusted),
                     "daily-tasks" => (crate::workbench_apps::TASKS, crate::workbench_apps::trusted),
+                    "daily-occasions" => (crate::workbench_apps::OCCASIONS, crate::workbench_apps::trusted),
                     "daily-habits" => (crate::workbench_apps::HABITS, crate::workbench_apps::trusted),
                     "daily-lending" => (crate::workbench_apps::LENDING, crate::workbench_apps::trusted),
                     "daily-inventory" => (crate::workbench_apps::INVENTORY, crate::workbench_apps::trusted),

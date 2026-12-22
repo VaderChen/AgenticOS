@@ -6,6 +6,9 @@ use serde_json::json;
 pub(crate) const PAINT: &str = "studio.paint";
 pub(crate) const DAYBOOK: &str = "office.daybook";
 pub(crate) const MATTER: &str = "utilities.matter";
+pub(crate) const SHOPPING: &str = "office.shopping";
+pub(crate) const PACKING: &str = "office.packing";
+pub(crate) const OCCASIONS: &str = "office.occasions";
 pub(crate) const HABITS: &str = "office.habits";
 pub(crate) const LENDING: &str = "office.lending";
 pub(crate) const INVENTORY: &str = "office.inventory";
@@ -30,16 +33,34 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/paint/paint.js"),
         ),
         DAYBOOK => (
-            2, "productivity",
+            3, "productivity",
             json!({"en":"Day Overview","zh-TW":"今日總覽","ja":"今日の予定","ko":"오늘의 일정"}),
             include_str!("../apps/daybook/index.html"),
             include_str!("../apps/daybook/app.js"),
         ),
         MATTER => (
-            1, "utilities",
+            2, "utilities",
             json!({"en":"Matter Home","zh-TW":"智慧家庭","ja":"スマートホーム","ko":"스마트 홈"}),
             include_str!("../apps/matter/index.html"),
             include_str!("../apps/matter/app.js"),
+        ),
+        SHOPPING => (
+            1, "productivity",
+            json!({"en":"Shopping List","zh-TW":"採買清單","ja":"買い物リスト","ko":"장보기 목록"}),
+            include_str!("../apps/shopping/index.html"),
+            include_str!("../apps/shopping/app.js"),
+        ),
+        PACKING => (
+            1, "productivity",
+            json!({"en":"Packing List","zh-TW":"行李清單","ja":"持ち物リスト","ko":"여행 짐 목록"}),
+            include_str!("../apps/packing/index.html"),
+            include_str!("../apps/packing/app.js"),
+        ),
+        OCCASIONS => (
+            1, "productivity",
+            json!({"en":"Occasions & Countdowns","zh-TW":"紀念日與倒數","ja":"記念日とカウントダウン","ko":"기념일과 디데이"}),
+            include_str!("../apps/occasions/index.html"),
+            include_str!("../apps/occasions/app.js"),
         ),
         HABITS => (
             1, "productivity",
@@ -54,7 +75,7 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/lending/app.js"),
         ),
         INVENTORY => (
-            1, "productivity",
+            2, "productivity",
             json!({"en":"Inventory","zh-TW":"物品庫存","ja":"在庫管理","ko":"재고 관리"}),
             include_str!("../apps/inventory/index.html"),
             include_str!("../apps/inventory/app.js"),
@@ -98,7 +119,7 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
             include_str!("../apps/spatial-audio/app.bundle.js"),
         ),
         SPREADSHEET => (
-            50,
+            52,
             "productivity",
             json!({"en":"Agentic Office Sheets","zh-TW":"Agentic Office 試算表","ja":"Agentic Office 表計算","ko":"Agentic Office 스프레드시트"}),
             include_str!("../apps/spreadsheet/index.html"),

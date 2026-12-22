@@ -2236,6 +2236,11 @@ struct DesktopTurnList: View {
     let page: ConversationTurns.Page
     @Binding var expanded: Int?
 
+    private func elapsed(_ ms: UInt32) -> String {
+        if ms < 1000 { return "\(ms) ms" }
+        return (Double(ms) / 1000).formatted(.number.precision(.fractionLength(0...3))) + " s"
+    }
+
     private func metric(_ label: LocalizedStringKey, _ value: String) -> some View {
         HStack(spacing: 5) {
             Text(label).foregroundStyle(.secondary)
@@ -2258,6 +2263,11 @@ struct DesktopTurnList: View {
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 10) {
                 Text(verbatim: "#\(row.id)").font(.headline).monospacedDigit()
+                if let timing = row.timing {
+                    Label(elapsed(timing.durationMS), systemImage: "clock")
+                        .monospacedDigit().font(.subheadline)
+                        .accessibilityLabel(Text("回覆耗時") + Text(verbatim: " " + elapsed(timing.durationMS)))
+                }
                 if row.usage?.incomplete ?? true {
                     Text("用量不完整").foregroundStyle(.secondary).font(.caption)
                 }
@@ -2289,15 +2299,64 @@ struct DesktopTurnList: View {
         .contentShape(Rectangle())
     }
 
+    private func timingDetail(_ timing: ReplyTiming) -> some View {
+        let total = timing.durationMS
+        let summary = min(total, timing.summaryMS)
+        let tools = min(total - summary, timing.toolWaitMS)
+        let retry = min(total - summary - tools, timing.retryWaitMS)
+        let other = total - summary - tools - retry
+        return VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), alignment: .leading)], alignment: .leading, spacing: 6) {
+                metric("回覆耗時", elapsed(total))
+                metric("首段預覽", timing.firstPreviewMS.map(elapsed) ?? "—")
+            }
+            if summary > 0 || tools > 0 || retry > 0 {
+                GeometryReader { area in
+                    let unit = area.size.width / CGFloat(max(1, total))
+                    HStack(spacing: 0) {
+                        Color.indigo.frame(width: unit * CGFloat(summary))
+                        Color.teal.frame(width: unit * CGFloat(tools))
+                        Color.orange.frame(width: unit * CGFloat(retry))
+                        Color.blue.frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(height: 6).clipShape(Capsule()).accessibilityHidden(true)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 134), alignment: .leading)], alignment: .leading, spacing: 6) {
+                    if summary > 0 { stage("自動摘要", ms: summary, color: .indigo) }
+                    if tools > 0 { stage("工具等待", ms: tools, color: .teal) }
+                    if retry > 0 { stage("重試等待", ms: retry, color: .orange) }
+                    stage("其餘時間", ms: other, color: .blue)
+                }
+                Text("工具並行時只計一次等待。其餘時間包含模型請求和準備工作。")
+                    .foregroundStyle(.secondary).font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func stage(_ label: LocalizedStringKey, ms: UInt32, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
+            metric(label, elapsed(ms))
+        }
+    }
+
     private func detail(_ row: ConversationTurns.Row) -> some View {
         let tools = row.tools
         return VStack(alignment: .leading, spacing: 10) {
+            if let timing = row.timing {
+                timingDetail(timing)
+                Divider()
+            }
             if let usage = row.usage {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 138), alignment: .leading)], alignment: .leading, spacing: 8) {
                     metric("輸入回報", "\(usage.input.reported) / \(usage.rounds)")
                     metric("輸出回報", "\(usage.output.reported) / \(usage.rounds)")
                     metric("快取輸入", portion(usage.input))
                     metric("推理輸出", portion(usage.output))
+                    if usage.retries > 0 {
+                        metric("模型重試次數", String(usage.retries))
+                        metric("預定重試等待", "\(usage.retryDelayMS) ms")
+                    }
                 }
                 Text("回報顯示幾輪有資料。快取和推理的分母只計入有回報該細項的輪次。")
                     .foregroundStyle(.secondary).font(.caption).fixedSize(horizontal: false, vertical: true)
@@ -2346,10 +2405,52 @@ struct DesktopTurnList: View {
     }
 }
 
+struct DesktopContextControls: View {
+    let conversation: Conversation
+    @State private var failed = false
+
+    private func update(_ enabled: Bool, clear: Bool = false) {
+        do { try conversation.setAutoCompact(enabled, clear: clear) }
+        catch { failed = true }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(get: { conversation.autoCompact }, set: { update($0) })) {
+                Text("自動摘要較早對話")
+                    .font(.headline)
+            }
+            .toggleStyle(.switch)
+            .accessibilityIdentifier("desktop-auto-context")
+            if conversation.summarizing {
+                ProgressView("正在摘要較早的訊息…").controlSize(.small)
+            } else {
+                Text("對話過長時會使用目前模型，可能增加用量。關閉後保留已存摘要。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let summary = conversation.contextSummary {
+                HStack(alignment: .firstTextBaseline) {
+                    DisclosureGroup("已存摘要") {
+                        ScrollView {
+                            Text(verbatim: summary).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 110)
+                    }
+                    Spacer()
+                    Button("清除摘要") { update(conversation.autoCompact, clear: true) }.buttonStyle(.borderless)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding().disabled(!conversation.storageAvailable || conversation.sending)
+        .alert("無法儲存摘要設定。", isPresented: $failed) { Button("完成") {} }
+    }
+}
+
 private struct DesktopTurnHistory: View {
     let conversation: Conversation
     @Environment(\.dismiss) private var dismiss
     @State private var filter = ConversationTurns.Filter.all
+    @State private var minimumMS: UInt32?
     @State private var cursors = [String]()
     @State private var expanded: Int?
 
@@ -2363,21 +2464,36 @@ private struct DesktopTurnHistory: View {
                         Text("工具失敗").tag(ConversationTurns.Filter.failed)
                         Text("重用結果").tag(ConversationTurns.Filter.reused)
                         Text("用量不完整").tag(ConversationTurns.Filter.incomplete)
+                        Text("曾重試模型請求").tag(ConversationTurns.Filter.retried)
                     }
                     .pickerStyle(.menu).labelsHidden().fixedSize()
                     .accessibilityIdentifier("desktop-turn-filter")
                     .onChange(of: filter) { _, _ in cursors.removeAll(); expanded = nil }
+                    Picker("回覆耗時下限", selection: $minimumMS) {
+                        Text("不限耗時").tag(nil as UInt32?)
+                        ForEach([1, 5, 10, 30, 60], id: \.self) { seconds in
+                            Text(verbatim: "≥ \(seconds) s").tag(UInt32(seconds * 1000) as UInt32?)
+                        }
+                    }
+                    .pickerStyle(.menu).labelsHidden().fixedSize()
+                    .accessibilityIdentifier("desktop-turn-duration")
+                    .onChange(of: minimumMS) { _, _ in cursors.removeAll(); expanded = nil }
                     Spacer()
-                    Text("已保存回覆").foregroundStyle(.secondary)
+                    ViewThatFits(in: .horizontal) {
+                        Text("已保存回覆").fixedSize()
+                        Image(systemName: "bubble.left").accessibilityLabel("已保存回覆")
+                    }.foregroundStyle(.secondary)
                     Text(verbatim: String(conversation.usage.replies)).monospacedDigit().fontWeight(.semibold)
                 }.padding()
                 Divider()
-                let page = conversation.turnPage(filter: filter, cursor: cursors.last, limit: 8)
+                DesktopContextControls(conversation: conversation)
+                Divider()
+                let page = conversation.turnPage(filter: filter, cursor: cursors.last, limit: 8, minimumMS: minimumMS)
                 ScrollView {
                     if let page {
                         DesktopTurnList(page: page, expanded: $expanded)
                     }
-                }.id(cursors.last ?? filter.rawValue)
+                }.id(cursors.last ?? "\(filter.rawValue)-\(minimumMS ?? 0)")
                 Divider()
                 HStack {
                     Button("較新回覆") { _ = cursors.popLast(); expanded = nil }.disabled(cursors.isEmpty)
@@ -2629,6 +2745,20 @@ struct DesktopFramePanel: View {
                             metric("快照 GPU／CPU", value: "\(gpu) / \(cpu)")
                         }
                     }
+                    if let regions = s.direct_panel_regions, let bytes = s.direct_panel_bytes {
+                        GridRow {
+                            memory("面板累計直寫量", bytes: bytes)
+                            Spacer()
+                            metric("直寫區域數", value: regions.formatted())
+                        }
+                    }
+                    if let count = s.direct_panel_batches, count > 0, let bytes = s.direct_panel_batch_bytes {
+                        GridRow {
+                            memory("其中批次直寫", bytes: bytes)
+                            Spacer()
+                            metric("直寫批次數", value: count.formatted())
+                        }
+                    }
                     if let bytes = s.webview_buffer_bytes, let metal = s.webview_metal_bytes {
                         GridRow {
                             memory("WebView 快照", bytes: UInt64(bytes))
@@ -2859,7 +2989,7 @@ struct DesktopWorkspace: View {
                     .overlay(alignment: .topTrailing) {
                         if let desktop = state.linuxDesktop { DesktopFrameCounter(desktop: desktop) }
                     }
-                    .overlay(alignment: .top) { voiceBanner }
+                    .overlay(alignment: .top) { conversationBanner }
                 #else
                 if let desktop = state.linuxDesktop {
                     if showDesktopControls { desktopToolbar }
@@ -2877,7 +3007,7 @@ struct DesktopWorkspace: View {
                                                playback: guestFrameReady ? .guest : .waitingForGuest)
                             }
                         }
-                        .overlay(alignment: .top) { voiceBanner }
+                        .overlay(alignment: .top) { conversationBanner }
                         .overlay(alignment: .topTrailing) { DesktopFrameCounter(desktop: desktop) }
                         .ignoresSafeArea(edges: showDesktopControls ? [] : .all)
                 }
@@ -3154,8 +3284,13 @@ struct DesktopWorkspace: View {
     }
 
     @ViewBuilder
-    private var voiceBanner: some View {
-        if voiceRequest != nil {
+    private var conversationBanner: some View {
+        if let retry = state.conversation?.usage.retry {
+            ModelRetryLabel(retry: retry)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .padding(.top, 8).allowsHitTesting(false)
+        } else if voiceRequest != nil {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(LocalizedStringKey(voiceStatus)).font(.subheadline.weight(.semibold))

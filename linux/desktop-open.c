@@ -308,6 +308,8 @@ static void request_desktop_control(uint64_t now) {
       !strncmp(command,"restore-thread\t",sizeof "restore-thread\t"-1) ||
       !strncmp(command,"fork-thread\t",sizeof "fork-thread\t"-1) ||
       !strncmp(command,"open-thread\t",sizeof "open-thread\t"-1) ||
+      !strncmp(command,"auto-context-on\t",sizeof "auto-context-on\t"-1) ||
+      !strncmp(command,"auto-context-off\t",sizeof "auto-context-off\t"-1) ||
       !strncmp(command,"compact-thread\t",sizeof "compact-thread\t"-1) ||
       !strncmp(command,"reset-thread-context\t",sizeof "reset-thread-context\t"-1);
   if (reply_control && desktop_reply_busy()) { reply('b'); return; }
@@ -427,6 +429,27 @@ unsigned char desktop_open_file(unsigned char action,const char *path) {
     return media_view_open_file(path) ? 0 : 4;
   default: return 4;
   }
+}
+// 版本 1 保留原有的六個位元組。版本 2 另附暫停模式與剩餘秒數，不傳文字。
+static void history_status(bool extended) {
+  struct ClipboardPauseState state=clipboard_history_pause_state();
+  const unsigned char summary[]={0,extended ? 2 : 1,clipboard_history_enabled(),clipboard_history_count(),
+    clipboard_history_pinned_count(),CLIPBOARD_HISTORY_LIMIT,state.mode,state.seconds>>8,state.seconds&255};
+  send_reply(summary,extended ? sizeof summary : 6);
+}
+static void history_control(void) {
+  static const char *const actions[CLIP_PAUSE_COUNT]={
+    [CLIP_RUNNING]="cresume", [CLIP_PAUSE_MANUAL]="cpause:manual", [CLIP_PAUSE_5]="cpause:5m",
+    [CLIP_PAUSE_15]="cpause:15m", [CLIP_PAUSE_60]="cpause:60m"
+  };
+  for (unsigned i=0;i<CLIP_PAUSE_COUNT;++i) {
+    if (received==strlen(actions[i]) && !memcmp(request,actions[i],received)) {
+      if (clipboard_history_pause((enum ClipboardPause)i)) history_status(true);
+      else reply(4);
+      return;
+    }
+  }
+  reply(4);
 }
 static unsigned char dispatch(void) {
   /* 僅接受明列的桌面操作，不轉交任意命令或連接埠。 */
@@ -636,7 +659,7 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         if (length) send_reply(payload,length+1);
         else reply(4);
       } else if (count == 0 && can_dispatch && request[0] == 'i' &&
-          (received == 1 || (received == 3 && request[1] == 'v' && request[2] >= '2' && request[2] <= '7'))) {
+          (received == 1 || (received == 3 && request[1] == 'v' && request[2] >= '2' && request[2] <= '8'))) {
         char payload[768] = {0};
         unsigned version = received == 1 ? 1 : (unsigned)(request[2]-'0');
         size_t length = display_info_line(payload+1,sizeof payload-1,version);
@@ -715,11 +738,10 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         unsigned char payload[9];
         browser_status(payload);
         send_reply(payload,sizeof payload);
-      } else if (count==0 && can_dispatch && received==7 && !memcmp(request,"cstatus",7)) {
-        /* 僅傳送彙總筆數。查詢不會啟用記錄或觸發主機剪貼簿讀取。 */
-        const unsigned char summary[]={0,1,clipboard_history_enabled(),clipboard_history_count(),
-                                       clipboard_history_pinned_count(),CLIPBOARD_HISTORY_LIMIT};
-        send_reply(summary,sizeof summary);
+      } else if (count==0 && can_dispatch && (received==7 || (received==8 && request[7]=='2')) && !memcmp(request,"cstatus",7)) {
+        history_status(received==8);
+      } else if (count==0 && can_dispatch && received>=6 && (!memcmp(request,"cpause",6) || (received==7 && !memcmp(request,"cresume",7)))) {
+        history_control();
       } else if (count == 0 && can_dispatch && received >= 2 && request[0] == 'X') {
         request_clipboard_text();
       } else if (count == 0 && can_dispatch && received == 1 && request[0] == 'Q') {
@@ -764,13 +786,13 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         } else reply(files_layout_restore((const unsigned char *)request+1,received-1));
       } else if (count == 0 && can_dispatch &&
                  ((received == 1 && request[0] == 'B') ||
-                  (received == 2 && request[0]=='B' && (request[1]=='g' || request[1]=='p' || request[1]=='i' || request[1]=='h')))) {
+                  (received == 2 && request[0]=='B' && (request[1]=='g' || request[1]=='p' || request[1]=='i' || request[1]=='k' || request[1]=='h')))) {
         char *payload = malloc(1+FILE_TABS_RESPONSE_LIMIT);
         if (!payload) { reply(4); return; }
         payload[0] = 0;
         size_t length = received==2 && request[1]=='h' ? files_closed_tabs_status(payload+1,FILE_TABS_RESPONSE_LIMIT) :
                         files_tabs_status(payload+1,FILE_TABS_RESPONSE_LIMIT,
-                                          received==1 ? 1 : request[1]=='g' ? 2 : request[1]=='p' ? 3 : 4);
+                                          received==1 ? 1 : request[1]=='g' ? 2 : request[1]=='p' ? 3 : request[1]=='i' ? 4 : 5);
         if (length) send_reply(payload,length+1);
         else reply(4);
         free(payload);
@@ -821,8 +843,7 @@ void desktop_open_poll(const struct pollfd waiters[DESKTOP_OPEN_FDS],uint64_t no
         reply((request[2] != '0' || action == FILE_TAB_DUPLICATE) &&
               files_apply_tab_action(action,request[2]-'1') ? 0 : 4);
       } else if (count == 0 && can_dispatch && received > 2 &&
-                 (received <= sizeof "Bsstatus"-1 ||
-                  (received > 9 && received <= 9+1024 && !memcmp(request,"Bsfilter:",9))) &&
+                 received <= sizeof "Bsfilter:"-1+1024 &&
                  !memcmp(request,"Bs",2) && !memchr(request+2,0,received-2)) {
         char payload[32] = {0};
         request[received] = 0;

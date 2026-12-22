@@ -19,7 +19,10 @@ let current = try pipeline("apple-app/Native/iPadDesktop.metal")
 let lanes = current.threadExecutionWidth
 let rows = min(4, current.maxTotalThreadsPerThreadgroup / lanes)
 
-enum Pattern: CaseIterable { case point, window, drag, second, mixed, full, collision, cancellation, color, split, band, leading, stripes, trailing, moving }
+enum Pattern: CaseIterable {
+    case idle, point, cursor, window, drag, second, mixed, full, collision, foldedCollision
+    case cancellation, color, split, band, leading, stripes, trailing, moving
+}
 
 func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: Bool, pattern: Pattern = .point, rotate: Bool = true) -> Double {
     precondition(program.threadExecutionWidth == lanes)
@@ -37,8 +40,9 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
     let source = buffer(sourceStride * height * 4)
     let pixels = source.contents().assumingMemoryBound(to: UInt32.self)
     let slots = (0..<3).map { _ in buffer(stride * height * 4) }
-    let sampleOffset = (blocks + 1) & ~1
-    let flags = buffer(program === current ? sampleOffset + blocks * 2 : blocks * 4)
+    // 正式配置只有最尾端補齊至四位元組，奇數個區段的第一筆取樣緊鄰遮罩。
+    let sampleOffset = blocks
+    let flags = buffer(program === current ? (2 * blocks + 3) & ~3 : blocks * 4)
     let bits = flags.contents().assumingMemoryBound(to: UInt8.self)
     var expectedMasks = [Int](repeating: 0, count: verify ? blocks : 0)
     // 按遮罩計算必須整段回填的有效像素，不含逐像素差異寫入。
@@ -95,6 +99,18 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
                     pixels[start + lanes] = frame.isMultiple(of: 2) ? 0 : 1
                 }
             }
+        case .foldedCollision:
+            // 兩點同為 0 或 17 時，八位元混合值為 0x00 或 0x33，折成四位後都為零。
+            // 兩個半段交替出現碰撞及一般變化，並且插入重複畫格。
+            let step = frame - frame / 5
+            let span = lanes * 2
+            for y in 0..<height {
+                for x in Swift.stride(from: 0, to: width, by: span) {
+                    let collision = (x / span + y + step / 8).isMultiple(of: 2)
+                    let value: UInt32 = collision ? (step.isMultiple(of: 2) ? 0 : 17) : UInt32(step)
+                    (pixels + y * sourceStride + x).update(repeating: value, count: min(span, width - x))
+                }
+            }
         case .collision:
             // 兩個值的單點取樣都是 3，仍必須偵測到每次變動。
             for y in 0..<height {
@@ -132,6 +148,17 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
                     }
                 }
             }
+        case .idle:
+            break
+        case .cursor:
+            // 還原舊位置再移動，短列也要涵蓋游標跨段及折返。
+            let w = min(width, 18), h = min(height, 24)
+            let left = (frame * 6) % (width - w + 1)
+            for y in (height - h) / 2 ..< (height - h) / 2 + h {
+                let row = pixels + y * sourceStride
+                memset(row, 0x55, width * 4)
+                memset(row + left, 0xff, w * 4)
+            }
         case .point:
             if frame % 7 != 3 {
                 let x = frame % 4 == 0 ? width - 1 : (frame * 173) % width
@@ -156,12 +183,14 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
                 }
             }
         }
-        if verify && frame % 17 == 8 && slot != latest {
+        if verify && frame % 17 == 8 {
             // 模擬 CPU 改寫快照及同步記錄失效。
             memset(bits, 0, blocks)
             expectedMasks = [Int](repeating: 0, count: blocks)
             oldMask = expectedMasks
-            slots[slot].contents().assumingMemoryBound(to: UInt32.self)[0] = 0x12345678
+            if slot != latest {
+                slots[slot].contents().assumingMemoryBound(to: UInt32.self)[0] = 0x12345678
+            }
         }
         let command = queue.makeCommandBuffer()!
         let encoder = command.makeComputeCommandEncoder()!
@@ -196,7 +225,9 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
                         let start = y * sourceStride + x + half * (spanPixels / 2)
                         let head = UInt8((pixels[start] &* 0x01030507) >> 24)
                         let middle = UInt8((pixels[start + lanes] &* 0x01030507) >> 24)
-                        precondition(bits[sampleOffset + 2 * block + half] == head &+ (middle &* 2))
+                        let mixed = head &+ (middle &* 2)
+                        let actual = (bits[sampleOffset + block] >> (half * 4)) & 15
+                        precondition(actual == (mixed >> 4) ^ (mixed & 15))
                     }
                 }
                 let dirty = dirtyByBlock[block]
@@ -233,7 +264,7 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
         if first || changed { latest = slot }
         if frame >= 10 { times.append((command.gpuEndTime - command.gpuStartTime) * 1e6) }
     }
-    if verify && (pattern == .band || pattern == .leading || pattern == .stripes || pattern == .trailing || pattern == .second || pattern == .moving) && width == lanes * 8 {
+    if verify && rotate && (pattern == .band || pattern == .leading || pattern == .stripes || pattern == .trailing || pattern == .second || pattern == .moving) && width == lanes * 8 {
         precondition(restoreBytes <= previousBytes)
         if pattern == .band { precondition(restoreBytes < previousBytes) }
         print(pattern, "窄條輪替回填量（依遮罩計算，位元組）", previousBytes, restoreBytes)
@@ -244,15 +275,23 @@ func check(_ program: MTLComputePipelineState, width: Int, height: Int, verify: 
 let sizes = [(1,1), (lanes*2-1,3), (lanes*2,5), (lanes*2+1,7), (lanes*4-1,3), (lanes*4,5), (lanes*4+1,7), (lanes*8-1,5), (lanes*8,8), (lanes*8+1,11), (1366,77)]
 for (width,height) in sizes {
     for pattern in Pattern.allCases {
-        _ = check(current, width: width, height: height, verify: true, pattern: pattern)
+        for rotate in [true, false] {
+            _ = check(current, width: width, height: height, verify: true, pattern: pattern, rotate: rotate)
+        }
     }
 }
-print("\(device.name) 通過 \(sizes.count * Pattern.allCases.count * 90) 張輪替快照、變更旗標、列尾填充及同步遮罩檢查")
+print("\(device.name) 通過 \(sizes.count * Pattern.allCases.count * 90 * 2) 張原位與輪替快照、變更旗標、列尾填充及同步遮罩檢查")
 if args.count >= 2 {
     let prior = try pipeline(args[1])
     for (pattern, rotate, title) in [(Pattern.point, true, "4K 輪替單點"), (.window, true, "4K 輪替視窗"),
                                      (.drag, true, "4K 視窗拖曳"), (.second, true, "4K 半段起點"),
-                                     (.band, true, "4K 輪替整批前緣"), (.leading, true, "4K 輪替前緣"), (.stripes, true, "4K 輪替窄條"), (.trailing, true, "4K 下一段起點"), (.moving, true, "4K 輪替移動"), (.color, true, "4K 紅綠通道"), (.full, true, "4K 輪替全畫面"), (.point, false, "4K 原位單點")] {
+                                     (.band, true, "4K 輪替整批前緣"), (.leading, true, "4K 輪替前緣"),
+                                     (.stripes, true, "4K 輪替窄條"), (.trailing, true, "4K 下一段起點"),
+                                     (.moving, true, "4K 輪替移動"), (.color, true, "4K 紅綠通道"),
+                                     (.full, true, "4K 輪替全畫面"), (.idle, false, "4K 原位靜止"),
+                                     (.point, false, "4K 原位單點"), (.cursor, false, "4K 原位游標"),
+                                     (.window, false, "4K 原位視窗"), (.drag, false, "4K 原位拖曳"),
+                                     (.full, false, "4K 原位全畫面"), (.foldedCollision, false, "4K 原位折疊碰撞")] {
         for index in 0..<3 {
             let pair = index % 2 == 0 ? [prior,current] : [current,prior]
             let times = pair.map { check($0,width:3840,height:2160,verify:false,pattern:pattern,rotate:rotate) }

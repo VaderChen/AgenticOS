@@ -169,7 +169,7 @@ pub(super) fn run(widgets: bool, args: &[String]) -> Result<()> {
 }
 
 pub(super) fn focus(args: &[String]) -> Result<()> {
-    let help = "用法  agenticos --focus-timer [status | start | pause | resume | reset | set-5 | set-15 | set-25 | set-45 | set-60] [--json]";
+    let help = "用法  agenticos --focus-timer [status | start | pause | resume | reset | set-5 | set-15 | set-25 | set-45 | set-60 | cycle | single | skip-break] [--json]\n  cycle 開啟四輪循環，每輪後自動休息 5 分鐘，末輪後休息 15 分鐘即完成。single 回到單次。切換後用 start 開始。\n  skip-break 跳過目前的休息，保留暫停狀態。reset 回到第一輪待命。";
     if args == ["--help"] || args == ["-h"] {
         println!("{help}");
         return Ok(());
@@ -188,26 +188,30 @@ pub(super) fn focus(args: &[String]) -> Result<()> {
         &format!("widgets\tfocus\t{action}"),
         json && action != "status",
     )?;
-    let fields: Vec<_> = body.trim_end().split('\t').collect();
-    let ["v1", state, remaining, duration] = fields[..] else {
-        bail!("番茄鐘回覆格式不符")
-    };
-    let left = remaining.parse::<u64>()?;
-    let value = serde_json::json!({"state":state,"remaining_ms":left,"duration_ms":duration.parse::<u64>()?});
-    ensure!(
-        agenticos::desktop_controls::focus_confirmed(&value, action),
-        "番茄鐘狀態未確認"
-    );
+    let value = agenticos::desktop_controls::decode_focus(&body, action)?;
     if json {
         println!("{value}");
     } else {
+        let state = value["state"].as_str().unwrap();
+        let phase = value["phase"].as_str();
         let label = match state {
             "idle" => "待命",
+            "running" if matches!(phase, Some("short_break" | "long_break")) => "休息中",
             "running" => "專注中",
             "paused" => "已暫停",
             _ => "已完成",
         };
-        let seconds = left.div_ceil(1000);
+        if let Some(phase) = phase {
+            let stage = match phase {
+                "short_break" => "短休息",
+                "long_break" => "長休息",
+                "complete" => "循環結束",
+                _ => "專注",
+            };
+            println!("第 {} / {} 輪　{stage}　每輪專注 {} 分鐘", value["round"], value["rounds"],
+                value["focus_ms"].as_u64().unwrap()/60_000);
+        }
+        let seconds = value["remaining_ms"].as_u64().unwrap().div_ceil(1000);
         println!(
             "番茄鐘　{label}　剩餘 {:02}:{:02}",
             seconds / 60,

@@ -2,6 +2,7 @@
 #undef NDEBUG
 #include "../linux/clipboard-view.c"
 #include "../linux/desktop-open.h"
+#include "../linux/desktop-design.h"
 #include "../linux/font.h"
 #include <assert.h>
 
@@ -137,6 +138,89 @@ static void check_separators(void) {
   clipboard_history_enable(false);
   puts("六種分隔、反轉、拖曳分享、超限後恢復及勾選保護通過");
 }
+static void check_pause_controls(void) {
+  const int w=480,h=370;
+  sample();
+  clipboard_view_draw(w,h);
+  strcpy(view.query,"筆記");
+  clipboard_view_key(KEY_F8,true,false,h);
+  clipboard_view_key(KEY_DOWN,true,false,h);
+  clipboard_view_key(KEY_F8,true,false,h);
+  size_t bytes=view.bytes;
+  uint64_t revision=view.revision;
+  assert(clipboard_view_key(KEY_F5,true,false,h));
+  assert(view.pause.mode==CLIP_PAUSE_MANUAL && !view.pause.seconds);
+  assert(clipboard_copy("略過的文字") && view.revision==clipboard_history_revision());
+  for (unsigned lang=0;lang<UI_LANGUAGE_COUNT;++lang) {
+    desktop_set_language(lang);
+    for (int width=320;width<=640;width+=160) {
+      struct ControlRect bar=pause_bar(width,h);
+      assert(bar.w>0 && bar.y>=rows(width,h).area.y+rows(width,h).area.h);
+      assert(search_box(width).w>80);
+      for (unsigned i=0;i<CLIP_PAUSE_COUNT-1;++i) {
+        struct ControlRect r=control_segment(bar,(int)i,CLIP_PAUSE_COUNT-1);
+        clipboard_view_tap(r.x+5,r.y+5,width,h);
+        clipboard_view_draw(width,h);
+        assert(view.pause.mode==i+1);
+        assert(view.picked==2 && view.bytes==bytes && !strcmp(view.query,"筆記"));
+        char buffer[CLIPBOARD_CAPACITY];
+        assert(!clipboard_view_share(r.x+5,r.y+5,width,h,buffer));
+      }
+    }
+  }
+  assert(view.pause.mode==CLIP_PAUSE_60);
+  clipboard_view_key(KEY_F5,true,true,h);
+  assert(view.pause.mode==CLIP_PAUSE_MANUAL);
+  clipboard_view_key(KEY_F5,true,true,h);
+  assert(view.pause.mode==CLIP_PAUSE_5 && view.pause.seconds>295);
+  clipboard_view_key(KEY_F5,true,true,h);
+  assert(view.pause.mode==CLIP_PAUSE_15 && view.pause.seconds>895);
+  struct ControlRect button=history_action(w,PAUSE_HISTORY);
+  clipboard_view_tap(button.x+2,button.y+3,w,h);
+  assert(view.pause.mode==CLIP_RUNNING && !pause_bar(w,h).w);
+  assert(view.revision==revision && view.picked==2);
+  // 指令與畫面不同步時，過時的按鍵不會恢復收錄。
+  assert(clipboard_history_pause(CLIP_PAUSE_MANUAL));
+  clipboard_view_tap(button.x+2,button.y+3,w,h);
+  assert(clipboard_history_pause_state().mode==CLIP_PAUSE_MANUAL);
+  clipboard_view_close();
+  clipboard_view_draw(w,h);
+  assert(view.pause.mode==CLIP_PAUSE_MANUAL && clipboard_history_count()==3);
+  clipboard_view_key(KEY_F5,true,false,h);
+  assert(view.pause.mode==CLIP_RUNNING);
+  clipboard_view_close();
+  clipboard_history_enable(false);
+  puts("四語介面、三種寬度、鍵盤及點按、合併勾選、跨視窗狀態與過時操作保護通過");
+}
+static void check_widget_pause(void) {
+  on_frame('@',"desktop");
+  sample();
+  char response[WIDGET_REPLY_LIMIT];
+  assert(desktop_widgets_request("list",response,sizeof response));
+  const char *card=strstr(response,"\nclipboard\t");
+  int x,y,w,h;
+  assert(card && sscanf(card,"\nclipboard\t%*d\t%*d\t%*d\t%*d\t%d\t%d\t%d\t%d",&x,&y,&w,&h)==4);
+  assert(w>70 && h>60);
+  int px=x+w/2, py=y+40, width=windows_width(), height=windows_height();
+  char buffer[CLIPBOARD_CAPACITY];
+  desktop_design_draw(width,height);
+  desktop_design_tap(px,py,width,height,true);
+  assert(desktop_design_pointer(px,py,false,width,height));
+  assert(clipboard_paste(buffer) && !strcmp(buffer,"筆記 A"));
+  assert(clipboard_history_pause(CLIP_PAUSE_5));
+  assert(clipboard_copy("暫停中"));
+  desktop_design_draw(width,height);
+  desktop_design_tap(px,py,width,height,true);
+  // 手指尚未放開時，計時結束並重繪預覽。
+  assert(clipboard_history_pause(CLIP_RUNNING));
+  desktop_design_draw(width,height);
+  assert(desktop_design_pointer(px,py,false,width,height));
+  assert(clipboard_paste(buffer) && !strcmp(buffer,"暫停中"));
+  assert(window_focus()==WIN_CLIPBOARD_HISTORY);
+  window_close(WIN_CLIPBOARD_HISTORY);
+  clipboard_history_enable(false);
+  puts("小工具僅複製按下時可見的項目，暫停解除前後不會誤取內容");
+}
 static void check_filter(void) {
   const int w=480,h=370;
   clipboard_view_filter(CLIP_PINNED);
@@ -198,6 +282,8 @@ int main(int argc,char **argv) {
     check_filter();
     check_join();
     check_separators();
+    check_pause_controls();
+    check_widget_pause();
     puts("剪貼簿篩選、關鍵字、取消釘選和空清單通過");
     return 0;
   }

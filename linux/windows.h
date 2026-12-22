@@ -27,7 +27,7 @@ enum WinId {
   WIN_CHARACTERS, WIN_CALCULATOR, WIN_COLOR_METER, WIN_GIT_STATUS, WIN_VNC_SHARE, WIN_PRINT,
   WIN_YOURDESK, WIN_VNC_VIEWER, WIN_YOURDESK_HOST, WIN_MOUSE, WIN_MEMORY, WIN_STARTUP_APPS,
   WIN_POWER_PROFILE, WIN_FILE_TRANSFERS, WIN_AUDIO_DEVICES, WIN_MOUSE_KEYS, WIN_WIDGET_GALLERY, WIN_TOUCHPAD,
-  WIN_FOLLOWUPS, WIN_SVN, WIN_CONTENT_2, WIN_CONTENT_3, WIN_CONTENT_4, WIN_ANDROID, WIN_PDF_READER, WIN_IMAGE_VIEWER, WIN_COUNT,
+  WIN_FOLLOWUPS, WIN_SVN, WIN_CONTENT_2, WIN_CONTENT_3, WIN_CONTENT_4, WIN_ANDROID, WIN_PDF_READER, WIN_IMAGE_VIEWER, WIN_DESKTOP_NAME, WIN_COUNT,
   WIN_NONE
 };
 // 保留原本視窗編號，額外視窗共用桌面的可見性與工作區管理。
@@ -62,12 +62,18 @@ struct Window {
 };
 struct ControlRect;
 enum { WINDOWS_REPLY_LIMIT = 8192 };
-enum { VIRTUAL_DESKTOP_LIMIT = 8 };
+enum { VIRTUAL_DESKTOP_LIMIT = 8, DESKTOP_NAME_BYTES = 97, DESKTOP_LABEL_BYTES = DESKTOP_NAME_BYTES + 12 };
+const char *windows_desktop_name(unsigned number);
+void windows_desktop_label(unsigned number,char out[DESKTOP_LABEL_BYTES]);
+bool windows_desktop_rename(unsigned number,const char *name,unsigned revision);
 unsigned windows_desktop_count(void);
 unsigned windows_desktop_current(void);
 unsigned window_desktop(enum WinId id);
 bool windows_desktop_switch_available(void);
 bool windows_desktop_switch(unsigned number);
+bool windows_desktop_reorder(unsigned source,unsigned target);
+unsigned windows_desktop_revision(void);
+void windows_desktop_icons(unsigned number,int x,int y,int width,int height,uint32_t ink);
 bool windows_desktop_create(void);
 bool windows_desktop_create_background(void);
 bool window_background_supported(enum WinId id);

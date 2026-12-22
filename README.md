@@ -10,6 +10,12 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 **[下載安裝 ISO](#選擇安裝媒體)** · [快速安裝](#快速安裝) · [線上更新](#線上更新) · [桌面與應用程式](https://vaderchen.github.io/AgenticOS/desktop.html) · [Apple App](#apple-app) · [技術手冊](TECHNICAL.md)
 
+## OTA 0.26.1222 build 0800 · 採買、行李與紀念日
+
+把食譜換算出的缺料貼進「採買清單」，採買時逐項記下實付金額。出發前可在「行李清單」勾選已打包的物品，用「紀念日與倒數」查看還有幾天。
+
+「多表彙整」依欄名對齊不同月份的報表。開發工具新增「測試穩定度」和「執行時間軸」，可比對多輪 JUnit 測試結果，或檢視 Chrome Trace 事件耗時。
+
 ## OTA 0.26.1220 build 0808 · 全民打麻將與本機通訊錄
 
 在「應用程式」開啟《全民打麻將》，可自由選擇牌友與難度，或在故事模式《八盞燈》挑戰八位牌友。台灣十六張規則包含花牌、補花與算臺。初次上桌可開啟教學，查看建議出牌與原因。
@@ -69,6 +75,8 @@ agenticos --windows desktop close 2
 
 上例從只有桌面 1 且終端機已開啟的狀態開始。也可用 `agenticos --windows desktop move terminal new` 一次完成建立與移窗。
 
+在「虛擬桌面」選單用 Shift + ↑ / ↓、列尾箭頭或拖曳可[調整桌面順序](docs/workspace-order.md)，Mac App 可按 Control + Command + G 開啟清單。執行 `agenticos --windows desktop reorder 3 1` 可將整個桌面 3 移至第一個位置，保留正在操作的工作區。MCP 工具 `desktop_reorder_workspace` 會核對原順序，避免使用已過期的編號。
+
 本機 Agent 可用 MCP 工具 `desktop_workspaces` 查詢桌面與視窗 ID，再以 `desktop_move_window` 傳入 `{"id":"terminal","target":"new"}`。指定已有桌面時，`target` 使用字串 `"1"` 至 `"8"`。
 
 按 `Alt+Space` 或 `Super+Space` 開啟「快速搜尋」，搜尋下列支援的程式後，點選右側的「＋」或按 `Shift+Enter`，即可在新背景桌面開啟，焦點會回到原視窗。直接按 `Enter` 仍會在前景開啟或切換到已有視窗。
@@ -126,6 +134,8 @@ agenticos --local-tool local_image_generate '{"request":"{\"prompt\":\"改成綠
 ## 桌面操作（開發版）
 
 - 在「生產力」開啟 [預算執行分析](apps/budget/README.md)，貼上試算表明細，查看含承諾未付金額的可用餘額與各項超支合計。
+- 在「開發」開啟 [測試穩定度](apps/test-stability/README.md)，比對多輪 JUnit XML、追查反覆變化和連敗。終端機可用 `agenticos --test-stability --run 早期.xml --run 上次.xml --run 本次.xml`，本機 Agent 可呼叫 `test_stability`。
+- 在「開發」開啟 [執行時間軸](apps/trace-report/README.md)，檢視 Chrome Trace 同步事件或純計算流程的計時，分辨事件自身與子工作耗時。用 `agenticos --trace-report --current now.json --view threads` 查看各執行緒活動時間。本機 MCP 工具為 `trace_report`。
 - 在「開發」開啟 [Agent 流程工作台](apps/flow-studio/README.md)，用同一份範本反覆比對表格、對帳或統計模型用量，逐步查看耗時與結果大小。命令列可用 `agenticos --local-tool --calculate-flow --template flow.json` 從標準輸入讀取資料，MCP 工具為 `desktop.calculate_flow`。
 - 活動監視器在「這台裝置」顯示負載最高的兩張顯卡。圖例分別標示卡名及使用率，缺少樣本時曲線會中斷。
 - 「程序列表」可按[記憶體增減](apps/local-tools/README.md#查看程序的記憶體增減)排序，快速找出兩次取樣間常駐記憶體增加或減少的程序。終端機執行 `agenticos-monitor processes --memory-change`，本機 Agent 可用 `top_memory_changes`。
@@ -140,6 +150,8 @@ agenticos --local-tool local_image_generate '{"request":"{\"prompt\":\"改成綠
 | --- | --- |
 | `device-load` | Linux 本機 CPU、RAM 及多張 GPU 快照 |
 | `memory-changes` | [記憶體增減與壓力](apps/agent-workflows/README.md#記憶體增減與壓力)，同時查看程序增減排行、整機可用容量與記憶體停等 |
+| `test-stability` | [追查多輪測試結果](apps/test-stability/README.md)，統計反覆變化、連敗與缺測 |
+| `trace-review` | [比較事件耗時與執行緒](apps/trace-report/README.md)，核對群組 P95 變化與未配對事件 |
 | `gpu-load` | Linux 多卡短時取樣、型號與顯存 |
 | `process-gpu-load` | 比對 Linux 指定 PID 的 GPU 引擎活動與整卡負載，需要 `process_gpu` 及 `gpu_activity` |
 | `attendance-review` | 依班次開始日統計連續出勤，核對自訂最低班間休息時間 |

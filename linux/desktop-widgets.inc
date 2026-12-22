@@ -1,8 +1,10 @@
 /* 卡片讀取現有服務的快照，更新完成後由桌面事件迴圈重畫。 */
-enum { WIDGET_AGENDA_ROWS=5, WIDGET_FOCUS_LENGTH=25*60, WIDGET_SAMPLES=16 };
+#include "focus-timer.h"
+enum { WIDGET_AGENDA_ROWS=5, WIDGET_SAMPLES=16 };
 static struct {
   char date[11], active_date[11], recent[224], task_summary[180], next_event[196], city[160], rate_date[11], events[WIDGET_AGENDA_ROWS][196];
   unsigned count;
+  uint64_t clipboard_preview;
   int temperature, aqi, weather_code;
   bool have_weather, flip_rate;
   long long weather_at;
@@ -16,15 +18,7 @@ static struct {
   size_t bytes;
   char output[4096];
 } widget_job={.fd=-1};
-static struct {
-  uint64_t deadline;
-  unsigned remaining_ms, duration_ms;
-  bool paused;
-} focus_timer={.remaining_ms=WIDGET_FOCUS_LENGTH*1000,.duration_ms=WIDGET_FOCUS_LENGTH*1000};
-static const struct { const char *action; unsigned minutes; } focus_presets[]={
-  {"set-5",5},{"set-15",15},{"set-25",25},{"set-45",45},{"set-60",60}
-};
-enum { FOCUS_PRESETS=sizeof focus_presets/sizeof focus_presets[0] };
+static struct FocusTimer focus_timer=FOCUS_INITIAL;
 static struct {
   uint64_t resources_at, network_at, device_at, cpu, idle, rx, tx;
   int cpu_level, memory, swap;
@@ -278,57 +272,35 @@ static void widget_sample_metrics(uint64_t now) {
   if (network) widget_sample_network(now);
   if (devices || resources || network) desktop_invalidate();
 }
-static unsigned focus_ms(uint64_t now) {
-  if (!focus_timer.deadline) return focus_timer.remaining_ms;
-  return now>=focus_timer.deadline ? 0 : (unsigned)(focus_timer.deadline-now);
-}
 static unsigned focus_remaining(uint64_t now) {
-  return (focus_ms(now)+999)/1000;
+  return (focus_left(&focus_timer,now)+999)/1000;
 }
 static void focus_expire(uint64_t now) {
-  if (focus_timer.deadline && now>=focus_timer.deadline) {
-    focus_timer.deadline=0;
-    focus_timer.remaining_ms=0;
-    notification_timer_banner(tr(T_widget_pomodoro));
-  }
+  if (!focus_update(&focus_timer,now)) return;
+  /* 跨過多個階段只提示一次，沿用勿擾與鎖定畫面的通知規則。 */
+  unsigned title=T_widget_pomodoro;
+  if (focus_timer.cycle)
+    title=!focus_timer.remaining_ms ? T_widget_focus_complete :
+          focus_timer.resting ? T_widget_focus_work : T_widget_focus_break;
+  notification_timer_banner(tr(title));
+  if (widget_visible(THEME_WIDGET_POMODORO)) desktop_invalidate();
 }
 static bool focus_action(const char *action,uint64_t now) {
   focus_expire(now);
-  if (!strcmp(action,"status")) return true;
-  if (!strncmp(action,"set-",4)) {
-    if (focus_timer.deadline || focus_timer.paused) return false;
-    unsigned i=0;
-    while (i<FOCUS_PRESETS && strcmp(action,focus_presets[i].action)) ++i;
-    if (i==FOCUS_PRESETS) return false;
-    focus_timer.duration_ms=focus_presets[i].minutes*60000u;
-    focus_timer.remaining_ms=focus_timer.duration_ms;
-  } else if (!strcmp(action,"reset")) {
-    focus_timer.deadline=0;
-    focus_timer.remaining_ms=focus_timer.duration_ms;
-    focus_timer.paused=false;
-  } else if (!strcmp(action,"pause")) {
-    if (!focus_timer.deadline) return false;
-    focus_timer.remaining_ms=focus_ms(now);
-    focus_timer.deadline=0;
-    focus_timer.paused=true;
-  } else if (!strcmp(action,focus_timer.paused ? "resume" : "start")) {
-    if (focus_timer.deadline) return false;
-    if (!focus_timer.remaining_ms) focus_timer.remaining_ms=focus_timer.duration_ms;
-    focus_timer.deadline=now+focus_timer.remaining_ms;
-    focus_timer.paused=false;
-  } else return false;
-  desktop_invalidate();
+  if (!focus_apply(&focus_timer,action,now)) return false;
+  if (strcmp(action,"status")) desktop_invalidate();
   return true;
+}
+static struct ControlRect focus_mode_box(struct ControlRect box) {
+  int width=box.w>=210 ? 60 : box.w>=150 ? 48 : 35;
+  return (struct ControlRect){box.x+box.w-42-width,box.y+4,width,22};
 }
 static struct ControlRect focus_duration_box(struct ControlRect box) {
   return (struct ControlRect){box.x+71,box.y+box.h-28,box.w-84,23};
 }
-static bool focus_can_select(void) {
-  return !focus_timer.deadline && !focus_timer.paused;
-}
 static void focus_next_duration(uint64_t now) {
   for (unsigned i=0;i<FOCUS_PRESETS;++i) {
-    if (focus_timer.duration_ms==focus_presets[i].minutes*60000u) {
+    if (focus_timer.focus_ms==focus_presets[i].minutes*FOCUS_MINUTE) {
       focus_action(focus_presets[(i+1)%FOCUS_PRESETS].action,now);
       break;
     }
@@ -339,14 +311,18 @@ static size_t focus_request(const char *action,char *out,size_t size) {
   if (size<64 || !focus_action(action,now)) return 0;
   const char *state=focus_timer.deadline ? "running" : focus_timer.paused ? "paused" :
                     focus_timer.remaining_ms ? "idle" : "finished";
-  int n=snprintf(out,size,"v1\t%s\t%u\t%u\n",state,focus_ms(now),focus_timer.duration_ms);
+  unsigned left=focus_left(&focus_timer,now),duration=focus_duration(&focus_timer);
+  int n=focus_timer.cycle ?
+    snprintf(out,size,"v2\t%s\t%u\t%u\t%s\t%u\t%u\n",state,left,duration,
+             focus_phase(&focus_timer),focus_timer.round,focus_timer.focus_ms) :
+    snprintf(out,size,"v1\t%s\t%u\t%u\n",state,left,duration);
   return n>0 && (size_t)n<size ? (size_t)n : 0;
 }
 void desktop_design_tick(uint64_t now) {
   widget_data_poll(now);
   widget_sample_metrics(now);
   focus_expire(now);
-  static unsigned last=WIDGET_FOCUS_LENGTH;
+  static unsigned last=FOCUS_DEFAULT/1000;
   unsigned value=focus_remaining(now);
   if (value!=last) {
     last=value;
@@ -804,6 +780,39 @@ static void widget_draw_file(enum ThemeWidget id,struct ControlRect box) {
     widget_icon_button(box,0,IC_FILE_PLUS,id==THEME_WIDGET_TODO ? T_widget_edit_todo :
                        id==THEME_WIDGET_TEAM ? T_widget_team_edit : T_widget_edit_notes);
 }
+/* 模式與輪次共用標題列。縮成一格高時，將倒數留在右下角，休息時從標題跳過。 */
+static void focus_header(struct ControlRect box) {
+  struct ControlRect button=focus_mode_box(box);
+  bool narrow=box.w<150,select=focus_selectable(&focus_timer);
+  unsigned label=narrow ? T_widget_focus_work : T_widget_pomodoro;
+  if (!select && focus_timer.cycle) {
+    label=!focus_timer.resting ? T_widget_focus_work :
+          focus_timer.round==FOCUS_ROUNDS && !narrow ? T_widget_focus_long : T_widget_focus_break;
+  }
+  if (!narrow) linux_icon(IC_COUNTDOWN,box.x+8,box.y+7,16,ACCENT,0);
+  int x=box.x+(narrow ? 7 : 29);
+  int available=button.x-x-2;
+  if (label==T_widget_pomodoro && text_width_pixels(tr(label),11)>available-2)
+    label=T_widget_focus_work;
+  widget_label((struct ControlRect){x,box.y+3,available,24},tr(label),INK,narrow ? 11 : 14,false,false);
+  if (select) {
+    control_face(button.x,button.y,button.w,button.h,focus_timer.cycle);
+    const char *caption=tr(focus_timer.cycle ? T_widget_focus_cycle : T_widget_focus_single);
+    if (focus_timer.cycle && text_width_pixels(caption,11)>button.w-7) caption=tr(T_widget_focus_four);
+    widget_label(button,caption,focus_timer.cycle ? ON_ACCENT : INK,12,true,true);
+    widget_control_hint(button,focus_timer.cycle ? T_widget_focus_single_hint : T_widget_focus_cycle_hint);
+  } else if (focus_timer.cycle) {
+    char round[16];
+    snprintf(round,sizeof round,"%u/%u",focus_timer.round,FOCUS_ROUNDS);
+    if (focus_timer.resting && box.h<95) {
+      control_face(button.x,button.y,button.w,button.h,false);
+      widget_control_hint(button,T_widget_focus_skip);
+      linux_icon(IC_FORWARD,button.x+button.w-10,button.y+6,9,DIM,0);
+      button.w-=9;
+    }
+    widget_label(button,round,ACCENT,12,true,true);
+  }
+}
 static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct Scene *s,
                         struct DesktopIndicators status) {
   const struct WidgetSpec *spec=&widget_specs[id];
@@ -814,7 +823,8 @@ static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct 
     for (int row=0;row<3;++row)
       for (int col=0;col<2;++col) rect(close.x-10+col*4,close.y+6+row*4,2,2,DIM);
   }
-  if (id!=THEME_WIDGET_CLOCK && id!=THEME_WIDGET_MUTE) {
+  if (id==THEME_WIDGET_POMODORO) focus_header(box);
+  else if (id!=THEME_WIDGET_CLOCK && id!=THEME_WIDGET_MUTE) {
     enum Icon icon=id==THEME_WIDGET_NETWORK && !status.wireless ? IC_CABLE : spec->icon;
     linux_icon(icon,box.x+8,box.y+7,16,ACCENT,id==THEME_WIDGET_NETWORK ? status.network : 0);
     int text_w=close.x-box.x-39;
@@ -907,10 +917,15 @@ static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct 
     widget_message(box,7,*widget_data.recent ? widget_data.recent : tr(T_workbench_recent),DIM);
     break;
   case THEME_WIDGET_CLIPBOARD:
+    widget_data.clipboard_preview=0;
     if (!clipboard_history_enabled()) widget_message(box,7,tr(T_clipboard_history_disabled),DIM);
+    else if (clipboard_history_pause_state().mode!=CLIP_RUNNING) widget_message(box,7,tr(T_clipboard_pause_label),ACCENT);
     else if (!clipboard_history_count()) widget_message(box,7,tr(T_clipboard_history_empty),DIM);
-    else for (size_t i=0;i<clipboard_history_count() && i<6;++i)
-      widget_text(box,(int)i,clipboard_history_text(i),INK);
+    else {
+      widget_data.clipboard_preview=clipboard_history_revision();
+      for (size_t i=0;i<clipboard_history_count() && i<6;++i)
+        widget_text(box,(int)i,clipboard_history_text(i),INK);
+    }
     break;
   case THEME_WIDGET_WEATHER:
     widget_draw_weather(box);
@@ -939,7 +954,7 @@ static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct 
     snprintf(value,sizeof value,"%02u:%02u",remaining/60,remaining%60);
     if (box.h>=95) {
       struct ControlRect body=widget_body(box,31);
-      int progress=(int)(remaining*100000u/focus_timer.duration_ms);
+      int progress=(int)(remaining*100000u/focus_duration(&focus_timer));
       if (body.w>=145) {
         int radius=widget_limit(body.h/2-5,14,23);
         widget_arc(body.x+body.w-radius-4,body.y+body.h/2,radius,progress,360);
@@ -957,12 +972,19 @@ static void draw_widget(enum ThemeWidget id,struct ControlRect box,const struct 
     struct ControlRect duration=focus_duration_box(box);
     if (duration.w>0) {
       char caption[80];
-      if (duration.w<60) snprintf(caption,sizeof caption,"%u",focus_timer.duration_ms/60000u);
-      else snprintf(caption,sizeof caption,"%u %s",focus_timer.duration_ms/60000u,tr(T_widget_focus_minutes));
-      if (focus_can_select()) {
+      bool select=focus_selectable(&focus_timer);
+      bool skip=!select && focus_timer.resting && box.h>=95;
+      if (skip) snprintf(caption,sizeof caption,"%s",tr(T_widget_focus_skip));
+      else if (duration.w<60) snprintf(caption,sizeof caption,"%u",focus_timer.focus_ms/FOCUS_MINUTE);
+      else snprintf(caption,sizeof caption,"%u %s",focus_timer.focus_ms/FOCUS_MINUTE,tr(T_widget_focus_minutes));
+      if (select || skip) {
         control_face(duration.x,duration.y,duration.w,duration.h,false);
-        widget_control_hint(duration,T_widget_focus_change);
-        if (duration.w>=76) {
+        widget_control_hint(duration,skip ? T_widget_focus_skip : T_widget_focus_change);
+        if (skip && duration.w<60) {
+          linux_icon(IC_FORWARD,duration.x+(duration.w-13)/2,duration.y+5,13,INK,0);
+          break;
+        }
+        if (duration.w>=76 && (!skip || text_width_pixels(caption,11)+21<=duration.w)) {
           linux_icon(IC_FORWARD,duration.x+duration.w-15,duration.y+6,11,DIM,0);
           duration.w-=14;
         }
@@ -1053,7 +1075,8 @@ static void widget_action(enum ThemeWidget id,struct ControlRect box,int x,int y
   case THEME_WIDGET_CLIPBOARD: {
     int i=(y-box.y-30)/22;
     if (y>=box.y+30 && i<6 && 30+i*22+21<=box.h-3 && clipboard_history_enabled() && (size_t)i<clipboard_history_count() &&
-        control_contains(widget_line(box,i),x,y)) clipboard_history_restore((size_t)i);
+        widget_press.clipboard_revision && widget_press.clipboard_revision==clipboard_history_revision() &&
+        clipboard_history_pause_state().mode==CLIP_RUNNING && control_contains(widget_line(box,i),x,y)) clipboard_history_restore((size_t)i);
     else linux_open_panel(WIN_CLIPBOARD_HISTORY);
     break;
   }
@@ -1103,14 +1126,19 @@ static void widget_action(enum ThemeWidget id,struct ControlRect box,int x,int y
     else widget_edit_file(id);
     break;
   }
-  case THEME_WIDGET_POMODORO:
-    if (control_contains(focus_duration_box(box),x,y)) {
-      if (focus_can_select()) focus_next_duration(hal.millis());
-      break;
-    }
-    focus_action(action==1 ? "reset" : focus_timer.deadline ? "pause" :
-                 focus_timer.paused ? "resume" : "start",hal.millis());
+  case THEME_WIDGET_POMODORO: {
+    uint64_t now=hal.millis();
+    bool select=focus_selectable(&focus_timer);
+    if (control_contains(focus_mode_box(box),x,y)) {
+      if (select) focus_action(focus_timer.cycle ? "single" : "cycle",now);
+      else if (box.h<95 && focus_timer.resting) focus_action("skip-break",now);
+    } else if (control_contains(focus_duration_box(box),x,y)) {
+      if (select) focus_next_duration(now);
+      else if (box.h>=95 && focus_timer.resting) focus_action("skip-break",now);
+    } else focus_action(action==1 ? "reset" : focus_timer.deadline ? "pause" :
+                        focus_timer.paused ? "resume" : "start",now);
     break;
+  }
   case THEME_WIDGET_CALENDAR: {
     struct ControlRect grid=calendar_grid(box);
     if (box.h>=162 && x<grid.x+grid.w && y>=grid.y+29) {

@@ -39,6 +39,9 @@ try:
                        ("ファイルマネージャーで閉じたタブの一覧", "file_closed_tabs"),
                        ("파일 관리자에서 닫은 탭 목록", "file_closed_tabs"),
                        ("複製檔案管理員分頁", "file_duplicate_tab"),
+                       ("釘選檔案管理員分頁", "file_pin_tab"),
+                       ("unpin file manager tab", "file_pin_tab"),
+                       ("只列出檔案總管已釘選的分頁", "file_manager_tabs"),
                        ("切換檔案管理員分頁", "file_focus_tab"),
                        ("關閉檔案管理員分頁", "file_close_tab"),
                        ("reopen file manager tab", "file_reopen_tab"),
@@ -57,6 +60,25 @@ try:
     assert second != first and duplicate["source_tab_id"] == first and duplicate["position"] == 2
     a, b = mcp("file_manager_tabs")["tabs"]
     assert a["directory"] == b["directory"] and b["active"] and not a["active"]
+    assert a["pinned"] is False and b["pinned"] is False
+    pin = mcp("file_pin_tab", tab_id=second, action="pin", deferred=True)
+    assert pin["tab_id"]==second and pin["position"]==1 and pin["active"] and pin["pinned"]
+    background = command("pin-id",first,"--json")
+    assert background["position"]==2 and not background["active"] and background["pinned"]
+    assert command("pin-id",second,"--json")==pin
+    assert mcp("file_manager_tabs", desktop=True)["tabs"] == [dict(b,position=1,pinned=True),dict(a,position=2,pinned=True)]
+    assert mcp("file_pin_tab", tab_id=second, action="unpin")["position"]==2
+    assert command("--json")["tabs"] == [dict(a,pinned=True),b]
+    mcp("file_close_tab", tab_id=first, fail=True)
+    mcp("file_place_tab", tab_id=first, position="2", fail=True)
+    mcp("file_pin_tab", tab_id=first, action="unpin", desktop=True, fail=True)
+    command("close", "1", fail=True)
+    command("move","2","1",fail=True)
+    command("close-others","2",fail=True)
+    assert command("--json")["tabs"] == [dict(a,pinned=True),b]
+    assert command("unpin-id",first,"--json")["pinned"] is False
+    assert command("--json")["tabs"] == [a,b]
+    print("同路徑分頁釘選、重複指定、保留焦點、拒絕誤關、隔離桌面唯讀及按需 MCP 通過")
     assert mcp("file_place_tab", tab_id=first, position="2")["active"] is False
     assert command("focus", second, "--json")["position"] == 1
     assert mcp("file_focus_tab", deferred=True, tab_id=first)["position"] == 2
@@ -101,6 +123,7 @@ try:
     assert closed["active"] and closed["tab_id"] == first
     assert command("--json")["recently_closed"] == 2
     mcp("file_close_tab", tab_id=b["tab_id"], fail=True)
+    mcp("file_pin_tab", tab_id=b["tab_id"], action="pin", fail=True)
     mcp("file_close_tab", tab_id=first, fail=True)
     history = command("closed", "--json")
     assert history == mcp("file_closed_tabs", desktop=True)

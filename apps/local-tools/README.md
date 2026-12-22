@@ -425,6 +425,18 @@ agenticos --mcp --allow document_read
 
 輸入文字請使用 LF 換行。儲存時會保留原檔的 BOM 和換行格式。若版本已變更，請重新讀取並核對修改範圍。若回傳 `saved: true` 且 `synced: false`，代表檔案已寫入，但未確認目錄同步完成，請先核對檔案再決定後續操作。
 
+## 採買清單
+
+`agenticos --shopping` 管理目前帳號的清單與預算。`shopping_query` 顯示預估、實付、缺價與預計總額。`shopping_list_create`、`shopping_list_update`、`shopping_list_delete` 管理清單。`shopping_add`、`shopping_update`、`shopping_mark`、`shopping_delete` 管理品項與已買件數。金額傳十進位字串，空字串表示未知。寫入需附查詢版本。可用 `agenticos --find-tools 'app:採買清單' --limit 12 --json` 查看規格。[操作說明與 CLI 範例](../shopping/README.md)
+
+## 行李清單
+
+`agenticos --packing` 管理目前帳號的旅程和裝箱進度。`packing_query` 可讀取物品與備註，篩選時仍保留整趟旅程的件數及各袋限重。`packing_trip_create` 可用 `copy_from` 複製舊清單，`packing_mark` 可批次調整已裝件數。另有 `packing_trip_update`、`packing_trip_delete`、`packing_add`、`packing_update` 及 `packing_delete`。每次寫入都要傳入查詢取得的版本。刪除整趟旅程時會一併移除所有物品。[參數與操作範例](../packing/README.md)
+
+## 紀念日與倒數
+
+`agenticos --occasions` 以 JSON 管理單次倒數、生日與週年紀念。Agent 可使用 `occasion_query`、`occasion_create`、`occasion_update` 和 `occasion_delete`。查詢工具可讀取目前帳號的全部紀念日及備註。勾選分享後，`daybook_query` 的 `source=occasions` 會列出期間內的名稱和當次日期。詳見[日期與權限說明](../occasions/README.md)。
+
 ## 本機日曆
 
 桌面、CLI 和 MCP 共用本機行程。只需要查詢時，可以單獨授權 `calendar_query`。
@@ -499,6 +511,10 @@ agenticos --local-tool text_patch '{"text":"old\n","patch":"--- a/text\n+++ b/te
 ```
 
 可直接使用 `text_diff` 回傳的 `text` 當作 `patch`。空差異會保留原文。非空差異須從單一檔案的 `---`、`+++` 檔頭開始，接續 `@@` 區塊。工具會核對位置、行數、刪除行和上下文，不會依檔頭讀寫任何路徑，也不會自動尋找附近的相似內容。未列入區塊的原文會原樣保留。
+
+## 暫停剪貼簿記錄
+
+`desktop_clipboard_history_status` 可在已解鎖的 Linux 桌面查詢記錄狀態與剩餘秒數。依使用者要求用 `desktop_pause_clipboard_history` 指定 `duration` 為 `manual`、`5m`、`15m` 或 `60m`，用 `desktop_resume_clipboard_history` 恢復。這些工具不讀取剪貼簿內容。暫停期間仍可貼上，主機同步維持原設定。[鍵盤操作、狀態欄位與授權範例](../docs/clipboard-merge.md#暫停新增記錄)
 
 ## 桌面 Widget 與螢幕鍵盤
 
@@ -735,7 +751,9 @@ MCP 的 `host_filtered_search` 將條件放在 `query`。使用 `host_filtered_t
 {"mcpServers":{"agenticos":{"command":"agenticos","args":["--mcp"]}}}
 ```
 
-服務透過標準輸入輸出逐行交換 JSON-RPC，不開啟網路埠。每行最多 256 KiB，一般模式的工具參數都是字串。先完成 initialize 與 notifications/initialized，再用 tools/list 取得當前可用工具及參數，以 tools/call 呼叫。CLI 工具保留原名，例如 table_query 和 json_tools。已解鎖的 Linux 桌面會提供 desktop.* 與核心公告的 system.*。桌面及核心請求沿用桌面控制通道，序列化後上限為 4196 位元組，超時未確認時請先查閱工具紀錄，避免重複操作。大型結果可依回傳的 call_id 和位移使用 desktop.read_tool_result 續讀。工作階段限定的互動提問由桌面助理處理。
+服務透過標準輸入輸出逐行交換 JSON-RPC，不開啟網路埠。每行最多 256 KiB，一般模式的工具參數都是字串。先完成 initialize 與 notifications/initialized，再用 tools/list 取得當前可用工具及參數，以 tools/call 呼叫。CLI 工具保留原名，例如 table_query 和 json_tools。已解鎖的 Linux 桌面會提供 desktop.* 與核心公告的 system.*。桌面及核心請求沿用桌面控制通道，序列化後上限為 4196 位元組，超時未確認時請先查閱工具紀錄，避免重複操作。工作階段限定的互動提問由桌面助理處理。
+
+若桌面或核心工具的已保存結果超過 8,000 個 UTF-8 位元組，回覆會包含 `read_with`、`call_id`、`total_bytes` 和 `offset`。保持同一個桌面對話，將整個 `call_id` 和字串 `offset` 交給 `desktop.read_tool_result`。依序串接各頁 `chunk`，將 `next_offset` 原樣交給下一次要求，直到它是空值，再解析完整 JSON。這個參照限於原對話，不授權讀取其他對話或憑證內容。若使用允許清單，請確認已授權續讀工具。只需瀏覽應用程式時可使用 `desktop.search_apps`，以空白查詢及 `scope=all` 搜尋，從 `offset=0` 開始翻頁。
 
 ### 依參數找工具
 
@@ -783,6 +801,10 @@ agenticos --find-tools 'param:*=sort app:development.json' --json
 - 工具本身計一個工作單位，每個 `steps` 轉換再加一個單位。進度反映已完成的工作量，耗時可能因步驟而異。
 - `host_file_sha256` 校驗一般檔案時會依讀取比例回報小數進度，中間通知至少間隔 200 毫秒。完整讀取並核對檔案版本後才算完成。
 - 失敗時進度可能停在中途，請以最終回覆的 `error` 或 `result.isError` 判讀結果。取消時請使用原始要求的 `id`，例如本例的整數 17。
+
+## 虛擬桌面名稱與順序
+
+用 `desktop_workspaces` 取得編號、自訂名稱、視窗和目前桌面。將編號字串 `target`、新名稱 `name` 和清單版本 `revision` 傳給 `desktop_rename_workspace` 可替背景桌面命名，不會切換畫面。空字串恢復預設名稱。要調整順序時，改用 `desktop_reorder_workspace` 並提供 `source`、`target`、`order`。詳見[操作方式和版本檢查](../../docs/workspace-order.md)。
 
 ## 整組排列三或四個視窗
 
@@ -1484,6 +1506,19 @@ printf '%s' '{"outline":true}' | agenticos --office read /home/user/報告.docx 
 選好來源單位後按「全部單位」，可查看並複製同類別所有換算結果。再按一次回到單一目標，保留原本選取的單位。無法表示的單項顯示「—」，其他項目仍可使用。
 
 終端機執行 `agenticos --calculate --all-units 32 F`，或以本機工具及 MCP 呼叫 `convert_all_units`，傳入 `{"value":"32","from":"F"}`。來源代號區分大小寫。回傳的 `results` 陣列依畫面順序列出每個 `unit` 和數值 `value`，無法表示的單項為 `null`。
+
+### 計時器常用時間
+
+在已解鎖的 Linux 桌面，常用時間從左到右編號 1 至 5。可用圖釘儲存一格，或按迴轉箭頭還原一格。以下示範將第二格改成兩分七秒的泡茶計時器，啟動後把常用時間還原成三分鐘。已啟動的泡茶計時器會繼續倒數。
+
+| 操作 | CLI | 本機 MCP 工具 | 參數 |
+| --- | --- | --- | --- |
+| 列出 | `agenticos --timer presets --json` | `desktop_timer_presets` | `{}` |
+| 儲存 | `agenticos --timer save-preset 2 127 泡茶 --json` | `desktop_save_timer_preset` | `{"slot":"2","seconds":"127","title":"泡茶"}` |
+| 啟動 | `agenticos --timer start-preset 2 --json` | `desktop_start_timer_preset` | `{"slot":"2"}` |
+| 還原 | `agenticos --timer reset-preset 2 --json` | `desktop_reset_timer_preset` | `{"slot":"2"}` |
+
+時長為 1 至 86400 秒。名稱限單行，最多 80 個 UTF-8 位元組，MCP 無名稱時傳入空字串。`custom` 表示這格是否自訂。修改或啟動只回傳目標格。MCP 啟動成功後可用 `preset.timer_id` 對照 `desktop_timers` 的 `id`。如果啟動結果未確認，請先查現有倒數，避免重複建立。僅需讀取設定時，可以只開放 `agenticos --mcp --allow desktop_timer_presets`。
 
 ### 批次控制桌面倒數計時器
 

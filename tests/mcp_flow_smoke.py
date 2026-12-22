@@ -345,6 +345,33 @@ check([dict(opening,expect=[dict(pointer="",schema=False)]),replay],(0,"expectat
 blocked = dict(calls=multi,outputs=outputs,output_schema=dict(required=[secret]))
 denied = check(**blocked, error=(1,"output_schema_mismatch"))
 assert "result_bytes" not in denied
+# 預檢只驗證時限。真正執行時，所有列和續頁共用同一份時限。
+for bad in (False, None, "10", 0, -1, 1.5, 600001):
+    p = subprocess.run([binary, "--local-tool", "--plan-flow"], timeout=15, text=True,
+                       input=json.dumps(dict(calls=[calc], timeout_ms=bad)), capture_output=True)
+    assert p.returncode and "timeout_ms" in p.stderr and not p.stdout, p
+assert check([calc], timeout_ms=600000)["timeout_ms"] == 600000
+assert check([calc], plan_only=True, timeout_ms=1)["timeout_ms"] == 1
+assert "timeout_ms" not in expected
+# 不假設主機速度或在哪一頁停止。先確認同一份請求在寬鬆時限內能完整執行。
+large = changes("".join(f"\n{i:04},7" for i in range(800)))
+timed = dict(calls=[paged(large, dict(collect, max_pages=8), limit=100)],
+             batch=dict(pointer="/rows",id="/id"), inputs=dict(rows=[{"id":secret},{"id":"B"},{"id":"C"}]),
+             row_indices=[2,0], timeout_ms=1, failure_context=True, continue_on_error=True, profile=True)
+p = subprocess.run([binary,"--local-tool","--calculate-flow"], input=json.dumps(dict(timed,timeout_ms=60000)),
+                   capture_output=True,timeout=15,text=True,check=True)
+normal = json.loads(p.stdout)
+assert normal["ok"] and normal["profile"][0]["calls"] == 16 and normal["batch"]["completed"] == 2
+def timeout_report(report):
+    assert report["error"] == "flow_timeout" and report["timeout_ms"] == 1, report.keys()
+    assert not report["ok"] and not report["dispatched"] and report["failed_index"] == 0
+    assert report["failed_row"] in (0, 2) and report["batch"]["completed"] < 2
+    assert report["batch"]["row_indices"] == [0, 2] and report["batch"]["phase"] in ("preflight","execute")
+    assert "stage" in report["stopped"] and "completed" in report["stopped"]
+    assert not {"result","profile","result_bytes","diagnostic","plan"}.intersection(report)
+    assert secret not in json.dumps(report)
+timeout_report(check(error=(0,"flow_timeout"), **timed))
+print("整批時限、選列、續頁、預檢、超時不交付部分結果通過")
 method = "agenticos/calculateFlow"
 msgs = [dict(method="initialize", id=1, params=dict(protocolVersion="2025-11-25")),
         dict(method="notifications/initialized"),
@@ -361,7 +388,10 @@ msgs.append(dict(method=method,id=9,params=named_plan))
 msgs.append(dict(method=method,id=11,params=blocked))
 msgs.append(dict(method=method,id=12,params=dict(calls=plan,output_schema={"$ref":secret})))
 msgs.append(dict(method=method,id=13,params=dict(calls=multi,outputs=outputs,output_schema=schema)))
-msgs.append(dict(method=method, id=5, params=joined))
+joined_request = dict(method=method, id=5, params=joined)
+msgs.append(joined_request)
+msgs.append(dict(method=method,id=16,params=timed))
+msgs.append(dict(method="agenticos/planFlow",id=17,params=timed))
 data = "".join(json.dumps(dict(m, jsonrpc="2.0"))+"\n" for m in msgs)
 for extra in [[], ["--defer-tools", "--parallel-queries"]]:
     raw = subprocess.check_output([binary, "--mcp", "--allow", "board_variation,board_replay,table_compare,text_stats,table_tools", *extra],
@@ -369,6 +399,10 @@ for extra in [[], ["--defer-tools", "--parallel-queries"]]:
     rows = list(map(json.loads, raw.splitlines()))
     replies = {r["id"]: r["result"] for r in rows if "id" in r and "result" in r}
     assert replies[1]["capabilities"]["experimental"][method]["pureOnly"]
+    limits = replies[1]["capabilities"]["experimental"][method]["timeout"]
+    assert limits["field"]=="timeout_ms" and limits["min"]==1 and limits["max"]==600000 and limits["cooperative"]
+    timeout_report(replies[16])
+    assert replies[17]["plan_only"] and replies[17]["timeout_ms"]==1 and replies[17]["max_calls"]==16
     assert replies[1]["capabilities"]["experimental"][method]["planning"]["field"] == "plan_only"
     assert replies[1]["capabilities"]["experimental"][method]["condition"]["field"] == "when"
     assert replies[1]["capabilities"]["experimental"][method]["outputs"]["maxFields"] == 16
@@ -396,7 +430,7 @@ for extra in [[], ["--defer-tools", "--parallel-queries"]]:
 print("純計算流程、圍棋提子、權限與進度通知通過")
 
 raw = subprocess.check_output([binary, "--mcp", "--desktop-agent"], text=True, timeout=15,
-    input="".join(json.dumps(dict(m,jsonrpc="2.0"))+"\n" for m in [*msgs[:2], msgs[-1]]))
+    input="".join(json.dumps(dict(m,jsonrpc="2.0"))+"\n" for m in [*msgs[:2], joined_request]))
 assert json.loads(raw.splitlines()[-1])["result"] == summary
 print("JSON 欄位綁定、資料型別、容量與桌面 Agent 通過")
 
@@ -448,6 +482,9 @@ for flags in [["--desktop-agent"], ["--allow",allowed], ["--allow",allowed,"--de
     assert progress==[0,0.25,0.5,0.75,1,2],progress
     _, answer, _=standard(flags,dict(calls=[mismatch,stats("/count")],failure_context=True),deferred)
     assert answer["isError"] and answer["structuredContent"]==failure
+    _,answer,_ = standard(flags,timed,deferred)
+    assert answer["isError"] and json.loads(answer["content"][0]["text"]) == answer["structuredContent"]
+    timeout_report(answer["structuredContent"])
 
 tools, answer, _ = standard(["--allow",allowed,"--deny",tool],joined)
 assert tool not in tools and answer["isError"]

@@ -96,8 +96,34 @@ control 5 duplicate desktop_timer_rejected
 /agenticos --timer list --json >/tmp/timer-list
 grep -Fq '會議 提醒' /tmp/timer-list
 if grep -Eq '泡茶|到期|不可建立' /tmp/timer-list; then exit 1; fi
+# 常用時間和倒數有不同的寫入權限。修改一格不得洩漏其餘格或其他倒數。
+call desktop_timer_presets desktop_save_timer_preset '{"slot":"1","seconds":"1","title":"拒絕"}' '"isError":true'
+call desktop_save_timer_preset desktop_start_timer_preset '{"slot":"1"}' '"isError":true'
+call desktop_timer_presets desktop_timer_presets '{}' '"duration_seconds":900'
+call desktop_save_timer_preset desktop_save_timer_preset '{"slot":"2","seconds":"0","title":""}' not_dispatched
+if /agenticos --timer save-preset 0 30 >/dev/null 2>&1; then exit 1; fi
+/agenticos --timer save-preset 2 127 '沖茶 保溫' --json |grep -Fq '"custom":true'
+call desktop_save_timer_preset desktop_save_timer_preset '{"slot":"4","seconds":"1500","title":"專注"}' state_verified
+if grep -Eq '沖茶|會議|timer_id' /tmp/timer-result; then exit 1; fi
+call desktop_timer_presets desktop_timer_presets '{}' '沖茶 保溫'
+grep -Fq '專注' /tmp/timer-result
+call desktop_start_timer_preset desktop_start_timer_preset '{"slot":"2"}' '"timer_id":7'
+grep -Fq '沖茶 保溫' /tmp/timer-result
+if grep -Eq '專注|會議' /tmp/timer-result; then exit 1; fi
+/agenticos --timer start-preset 4 --json |grep -Fq '"timer_id":8'
+call desktop_reset_timer_preset desktop_reset_timer_preset '{"slot":"2"}' '"duration_seconds":180'
+grep -Fq '"custom":false' /tmp/timer-result
+/agenticos --timer reset-preset 4 --json |grep -Fq '"duration_seconds":600'
+/agenticos --timer presets --json >/tmp/current-presets
+if grep -Eq '專注|沖茶' /tmp/current-presets; then exit 1; fi
+/agenticos --timer list --json >/tmp/timer-list
+grep -Fq '"id":7,"duration_seconds":127' /tmp/timer-list
+grep -Fq '專注' /tmp/timer-list
+control 7 cancel '"removed":true'
+control 8 cancel '"removed":true'
 touch /tmp/clock-timer-done
 wait "$pid"
+call desktop_start_timer_preset desktop_start_timer_preset '{"slot":"3"}' not_dispatched
 start 30 已離線 not_dispatched
 echo '計時器 MCP 權限、建立、暫停、繼續、取消、到期重啟與桌面離線驗證通過'
 for term in '開始倒數' 'set a timer' 'タイマーを開始' '타이머 시작'; do
@@ -115,3 +141,8 @@ done
 for term in '重設已暫停的計時器' 'reset paused timers' '一時停止中のタイマーをリセット' '일시 정지된 타이머 초기화' '重啟所有已到期計時器' 'restart finished timers' '終了したタイマーをすべて再開' '완료된 타이머 모두 다시 시작'; do
   /agenticos --find-tools "$term" --limit 1 --json | grep -q desktop_timer_group || { echo "$term"; exit 1; }
 done
+
+for pair in '查看常用時間:desktop_timer_presets' 'save timer preset:desktop_save_timer_preset' '타이머 프리셋 복원:desktop_reset_timer_preset' 'プリセットタイマーを開始:desktop_start_timer_preset'; do
+  /agenticos --find-tools "${pair%:*}" --limit 1 --json |grep -Fq "${pair#*:}" || { echo "$pair";exit 1; }
+done
+echo '常用時間讀寫、啟動、還原、隔離、離線及四語探索通過'

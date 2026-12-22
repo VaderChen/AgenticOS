@@ -2704,14 +2704,37 @@ class LinuxProcess:
         self.uc.mem_write(output, bytes(resident))
         return 0
 
+    def discard_graphics_transfer(self, address, stop):
+        # 桌面在閒置或關閉螢幕時會捨棄整段傳輸區。客體可以拆分映射或
+        # 覆寫部分位址，因此只接受仍完整對應原配置、可寫入的共享映射。
+        if not self.graphics_callbacks or len(self.graphics_callbacks) <= 12:
+            return -errno.EOPNOTSUPP
+        for backing, spans in self.host_mappings:
+            transfer = backing.mapping
+            if not isinstance(transfer, GraphicsTransfer) or backing.base != address:
+                continue
+            if (transfer.buffer is None or backing.address != transfer.address
+                    or stop - address != page_up(transfer.size) or spans != [(address, stop)]):
+                return -errno.EOPNOTSUPP
+            if any(not (protection & UC_PROT_WRITE) for lo, hi, protection in memory_regions(self.uc)
+                   if lo < stop and hi >= address):
+                return -errno.EACCES
+            if any(isinstance(file.device, GraphicsSocket) and file.device.transfer is transfer
+                   and file.device.pending is not None for file in self.files.values()):
+                return -errno.EBUSY
+            return 0 if self.graphics_callbacks[12](transfer.buffer) else -errno.EBUSY
+        return -errno.EOPNOTSUPP
+
     def madvise(self, address, length, advice, *_):
-        if advice != 4:  # MADV_DONTNEED
+        if advice not in (4, 9):  # MADV_DONTNEED、MADV_REMOVE
             return 0
         if address % PAGE or address + length > 1 << 48:
             return -errno.EINVAL
         if not length:
             return 0
         stop = address + page_up(length)
+        if advice == 9:
+            return self.discard_graphics_transfer(address, stop)
         regions = memory_regions(self.uc)
         if not self.covers_range(address, stop, regions):
             return -errno.ENOMEM
@@ -2799,7 +2822,8 @@ class LinuxProcess:
                        and os.getenv("AGENTICOS_METAL_PANEL_COMPOSE") != "0" else None)
         connection = GraphicsSocket(transfer, self.graphics, nonblocking=nonblocking, theme_glass=bool(supports_glass),
                                     wallpaper_upload=bool(wallpaper_upload), wallpaper_share=bool(wallpaper_share),
-                                    framebuffer=framebuffer)
+                                    framebuffer=framebuffer,
+                                    extensions=self.graphics_callbacks[11] if self.graphics_callbacks and len(self.graphics_callbacks) > 11 else None)
         client = self.new_fd(File("graphics-client", -1, device=connection, cloexec=cloexec))
         worker = self.new_fd(File("graphics-worker", -1, device=connection, cloexec=cloexec))
         try:

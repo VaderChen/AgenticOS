@@ -19,11 +19,17 @@ const strings={
  macHint:["請先在 Mac 啟動本機 Matter 控制器，再重新整理。","Start the Matter controller on your Mac, then refresh.","Mac で Matter を起動し、更新してください。","Mac에서 Matter를 시작한 다음 새로고침하세요."],
  stopHint:["啟動本機 Matter 控制器，再重新整理。\nLinux 管理員可執行 /opt/agenticos/matter/enable 啟用服務。","Start the local Matter controller, then refresh.\nOn Linux, an administrator can run /opt/agenticos/matter/enable.","ローカルの Matter を起動し、更新してください。\nLinux の管理者は /opt/agenticos/matter/enable を実行してください。","로컬 Matter를 시작하고 새로고침하세요.\nLinux 관리자는 /opt/agenticos/matter/enable 을 실행하세요."],
  empty:["加入第一台裝置","Add your first device","最初のデバイスを追加","첫 기기 추가"],
- emptyHint:["讓燈具或插座進入配對模式，再輸入 Matter 配對碼。","Put your light or plug in pairing mode, then enter its Matter code.","照明やプラグをペアリングモードにして、Matter コードを入力してください。","조명이나 플러그를 페어링 모드로 바꾸고 Matter 코드를 입력하세요."],
+ emptyHint:["讓燈具、插座或感測器進入配對模式，再輸入 Matter 配對碼。","Put your light, plug or sensor in pairing mode, then enter its Matter code.","照明、プラグ、センサーをペアリングモードにして、Matter コードを入力してください。","조명, 플러그 또는 센서를 페어링 모드로 바꾸고 Matter 코드를 입력하세요."],
  none:["沒有符合的裝置","No matching devices","該当するデバイスはありません","일치하는 기기 없음"],
  showAll:["顯示全部","Show all","すべて表示","모두 표시"],
  endpoint:["端點 {0}","Endpoint {0}","エンドポイント {0}","엔드포인트 {0}"],
- noSwitch:["沒有可控制的開關","No controllable switches","操作できるスイッチなし","제어 가능한 스위치 없음"],
+ noSwitch:["沒有支援的端點","No supported endpoints","対応するエンドポイントなし","지원되는 엔드포인트 없음"],
+ brightness:["亮度","Brightness","明るさ","밝기"],
+ brightnessSet:["亮度已調至 {0}%","Brightness set to {0}%","明るさを {0}% に変更しました","밝기를 {0}%로 조절했습니다"],
+ temperature:["溫度","Temperature","温度","온도"],
+ humidity:["相對濕度","Relative humidity","相対湿度","상대 습도"],
+ light_off:["請先開燈再調整亮度。","Turn on the light before dimming.","点灯してから明るさを調整してください。","밝기를 조절하려면 먼저 조명을 켜세요."],
+ unsupported_brightness:["燈具不支援調光。","This light cannot be dimmed.","調光非対応です。","이 조명은 밝기 조절을 지원하지 않습니다."],
  on:["已開啟","On","オン","켜짐"],off:["已關閉","Off","オフ","꺼짐"],unknown:["狀態未知","Unknown","不明","알 수 없음"],
  remove:["解除配對","Unpair","解除","페어링 해제"],
  removeTitle:["要解除配對嗎？","Unpair this device?","ペアリングを解除しますか？","페어링을 해제할까요?"],
@@ -57,7 +63,7 @@ document.querySelectorAll("[data-t]").forEach(el=>el.textContent=t(el.dataset.t)
 for(const id of ["refresh","devices","filters"])$(id).setAttribute("aria-label",t(id));
 $("refresh").title=t("refresh");
 let devices=[],filter="all",running=false,serviceBusy=false,working=false,reading=false,focusKey="",forgetId="";
-let lastView,refreshTimer,closing=false,queue=Promise.resolve();
+let refreshTimer,closing=false,queue=Promise.resolve();
 // WebView 一次只接受一筆請求。更新進行中仍可接收下一個互動，但不排入第二個變更。
 function post(message){
  const next=queue.then(()=>host.postMessage(message));
@@ -81,7 +87,7 @@ function announce(msg="",failed=false){
  $("message").classList.toggle("error",failed);
  $("message").textContent=msg;
 }
-const errorText=err=>t(["busy","unsupported_endpoint","unknown_device","offline"].includes(err.message)?err.message:
+const errorText=err=>t(["busy","unsupported_endpoint","unsupported_brightness","light_off","unknown_device","offline"].includes(err.message)?err.message:
  ["invalid_code","invalid_request"].includes(err.message)?"invalid":"unconfirmed");
 async function send(data){
  if(closing)throw Error("closed");
@@ -97,13 +103,40 @@ function controls(){
  $("add").disabled=working||!running||serviceBusy;
  for(const el of $("devices").querySelectorAll("button,input"))el.disabled=working||serviceBusy||el.dataset.available!=="1";
 }
+function dimmer(d,ep){
+ const wrap=node("div","dimmer"),input=node("input"),label=node("label","",t("brightness"));
+ const output=node("strong"),key="level/"+d.id+"/"+ep.endpoint;
+ const percent=ep.brightness_percent;
+ const known=d.online&&ep.on===true&&Number.isInteger(percent)&&percent>=1&&percent<=100;
+ input.type="range";input.min="1";input.max="100";input.step="1";
+ input.id="level-"+d.id+"-"+ep.endpoint;label.htmlFor=input.id;
+ input.dataset.available=known?"1":"0";input.dataset.key=key;
+ input.setAttribute("aria-label",t("brightness")+" · "+nameOf(d)+" · "+d.id+" · "+t("endpoint",ep.endpoint));
+ function display(value){
+  const text=value==null?t(d.online&&ep.on===false?"off":"unknown"):value+"%";
+  input.value=String(value??1);input.setAttribute("aria-valuetext",text);output.textContent=text;
+ }
+ display(known?percent:null);
+ // 拖曳時只改本地預覽。確認後顯示裝置最後回報的亮度，避免把要求當成結果。
+ input.oninput=()=>{if(known&&!input.disabled)display(input.valueAsNumber)};
+ input.onchange=()=>{
+  const value=input.valueAsNumber;
+  display(known?percent:null);
+  if(!known||working||serviceBusy||!input.isConnected||value===percent)return;
+  focusKey=key;
+  perform({action:"brightness",id:d.id,endpoint:ep.endpoint,percent:value});
+ };
+ wrap.append(label,output,input);
+ return wrap;
+}
+const readings=[["temperature_c","temperature"," °C"],["humidity_percent","humidity","%"]];
 function card(d){
  const art=node("article"),heading=node("div","device-head");
  const picture=node("div","device-icon"),label=node("div","description");
  const name=nameOf(d),ends=d.endpoints||[];
  const active=!!d.online&&ends.some(e=>e.on===true);
  art.dataset.active=String(active);
- picture.append(icon(ends.some(e=>e.light)?"bulb":"plug"));
+ picture.append(icon(ends.some(e=>e.light)?"bulb":ends.some(e=>"on" in e)?"plug":"sensor"));
  const caption=node("h3","",name);caption.dir="auto";label.append(caption);
  const detail=[d.vendor,d.product].filter(s=>s&&s!==name).join(" · ");
  if(detail)label.append(node("small","",detail));
@@ -121,7 +154,21 @@ function card(d){
  info.append(node("span","state"+(d.online?" live":""),t(d.online?"online":"offline")),node("bdi","",d.id));
  art.append(heading,info);
  for(const ep of ends){
-  const known=d.online&&typeof ep.on==="boolean";
+  if("on" in ep)art.append(powerSwitch(d,ep));
+  if("brightness_percent" in ep)art.append(dimmer(d,ep));
+  for(const [field,title,suffix] of readings){
+   if(!(field in ep))continue;
+   const row=node("div","end reading");
+   const value=d.online&&Number.isFinite(ep[field])?ep[field]+suffix:t("unknown");
+   row.append(node("span","",t(title)),node("small","",t("endpoint",ep.endpoint)),node("strong","",value));
+   art.append(row);
+  }
+ }
+ if(!ends.length)art.append(node("p","end minor",t("noSwitch")));
+ return art;
+}
+function powerSwitch(d,ep){
+  const name=nameOf(d),known=d.online&&typeof ep.on==="boolean";
   const row=node("label","end"),key=d.id+"/"+ep.endpoint;
   const input=node("input");input.type="checkbox";input.setAttribute("switch","");
   if(!("switch" in HTMLInputElement.prototype)){input.className="fallback";input.setAttribute("role","switch")}
@@ -134,10 +181,25 @@ function card(d){
    perform({action:"power",id:d.id,endpoint:ep.endpoint,on});
   };
   row.append(node("span","",t("endpoint",ep.endpoint)),node(known&&ep.on?"strong":"span","minor",t(!known?"unknown":ep.on?"on":"off")),input);
-  art.append(row);
- }
- if(!ends.length)art.append(node("p","end minor",t("noSwitch")));
- return art;
+  return row;
+}
+// 訂閱讀值常變，只替換該裝置的卡片，保留其他控制項的焦點與拖曳。
+const cards=new Map();
+function updateCards(selected){
+ const list=$("devices"),key=document.activeElement?.dataset.key;
+ const keep=new Set(selected.map(d=>d.id));
+ for(const [id,entry] of cards)if(!keep.has(id)){entry.el.remove();cards.delete(id)}
+ selected.forEach((d,i)=>{
+  let entry=cards.get(d.id);
+  const stamp=JSON.stringify(d);
+  if(!entry||entry.stamp!==stamp){
+   const el=card(d);
+   if(entry)entry.el.replaceWith(el);
+   entry={el,stamp};cards.set(d.id,entry);
+  }
+  if(list.children[i]!==entry.el)list.insertBefore(entry.el,list.children[i]||null);
+ });
+ if(key&&document.activeElement===document.body)focusKey=key;
 }
 function render(unavailable=false){
  const connection=$("connection");
@@ -148,13 +210,7 @@ function render(unavailable=false){
  $("totals").textContent=running?t("totals",online,devices.length):"";
  const selected=devices.filter(d=>filter==="all"||!!d.online===(filter==="online"));
  for(const b of $("filters").children)b.setAttribute("aria-pressed",String(filter===b.dataset.filter));
- const fingerprint=JSON.stringify([selected,filter]);
- if(lastView!==fingerprint){
-  const key=document.activeElement?.dataset.key;
-  $("devices").replaceChildren(...selected.map(card));
-  lastView=fingerprint;
-  if(key)focusKey=key;
- }
+ updateCards(selected);
  $("empty").hidden=selected.length>0;
  if(!selected.length){
   const action=$("emptyAction");
@@ -233,7 +289,10 @@ function confirmed(req,reply){
  if(req.action==="unpair")return !devices.some(d=>d.id===req.id);
  const d=devices.find(d=>d.id===(req.id||reply.id));
  if(req.action==="pair")return !!d?.online;
- return d?.online&&d.endpoints.some(ep=>ep.endpoint===req.endpoint&&ep.on===req.on);
+ const ep=d?.endpoints.find(e=>e.endpoint===req.endpoint);
+ if(!d?.online||!ep)return false;
+ if(req.action==="brightness")return ep.on===true&&ep.brightness_percent===req.percent;
+ return ep.on===req.on;
 }
 async function perform(req){
  if(working||closing)return;
@@ -252,7 +311,8 @@ async function perform(req){
    if(!running)break;
    if(confirmed(req,reply)){complete=true;break}
   }
-  if(complete)announce(t(pairing?"paired":removing?"removed":req.on?"on":"off"));
+  if(complete&&req.action==="brightness")announce(t("brightnessSet",req.percent));
+  else if(complete)announce(t(pairing?"paired":removing?"removed":req.on?"on":"off"));
   else announce(t("unconfirmed"),true);
  }catch(e){
   announce(errorText(e),true);

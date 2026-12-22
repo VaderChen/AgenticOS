@@ -8,6 +8,7 @@
 #include <Python/Python.h>
 #endif
 #import <Metal/Metal.h>
+#include <mach/mach.h>
 #include <simd/simd.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
@@ -77,9 +78,9 @@ void *aos_snapshot_create(void *first, void *second, void *third, unsigned width
         snapshot.groups = (width + lanes * 4 - 1) / (lanes * 4);
         size_t size = ((size_t)width * height * sizeof(uint32_t) + 4095) & ~(size_t)4095;
         snapshot.source = [device newBufferWithLength:size options:MTLResourceStorageModeShared];
-        // 變動位併入同步遮罩。兩位元組取樣區對齊到偶數，整個緩衝區供 blit 四位元組對齊。
+        // 每段各一位元組遮罩和取樣，連續分區存放。僅整個緩衝區為 blit 補齊至四位元組。
         NSUInteger blocks = snapshot.groups * height;
-        NSUInteger bytes = (3 * blocks + 3) & ~(NSUInteger)3;
+        NSUInteger bytes = (2 * blocks + 3) & ~(NSUInteger)3;
         snapshot.changes = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
         if (!snapshot.source || !snapshot.changes) return NULL;
         *pixels = snapshot.source.contents;
@@ -100,7 +101,8 @@ void *aos_snapshot_source(void *context) {
     return (__bridge void *)snapshot.source;
 }
 
-void *aos_metal_framebuffer_target(PyObject *present, unsigned width, unsigned height);
+void *aos_metal_framebuffer_target(PyObject *present, unsigned width, unsigned height, AOSMetalFrames **owner);
+void aos_metal_framebuffer_written(AOSMetalFrames *frames, unsigned regions, uint64_t bytes);
 
 void aos_snapshot_destroy(void *context) {
     if (context) CFRelease(context);
@@ -324,6 +326,8 @@ void aos_wallpaper_end(void *handle, uint32_t stream) {
 @property(nonatomic) bool effectsDirty;
 @property(nonatomic) uint64_t wallpaperUploads, wallpaperUploadPixels, wallpaperEffects, wallpaperCompositions, panelCompositions, scaledPanels;
 @property(nonatomic) uint64_t wallpaperGlass, nativeWallpapers;
+@property(nonatomic) uint64_t rotatedNative, rotatedScaled;
+@property(nonatomic) uint64_t uiPanels, uiPanelBytes;
 @property(nonatomic) uint64_t wallpaperSharedFrames;
 @property(nonatomic, strong) id<MTLRenderPipelineState> scenePipeline;
 @property(nonatomic, strong) id<MTLDepthStencilState> depthState;
@@ -332,6 +336,7 @@ void aos_wallpaper_end(void *handle, uint32_t stream) {
 @property(nonatomic) uint64_t directScenes, directSceneBytes;
 @property(nonatomic) int log;
 @property(nonatomic) uint64_t frames, animationFrames, ribbonCompositions, scenes, transferBuffers, transferBindings, temporaryBindings;
+@property(nonatomic) uint64_t transferDiscards, transferDiscardBytes, transferRebinds;
 @property(nonatomic) uint64_t nativeBackdrops, themeBackdrops, themeShadows, themeWallpapers, themeGlass;
 @property(nonatomic) uint64_t batches, batchRegions, sharedBatches, batchDispatches, linearBatches, groupsSaved;
 @property(nonatomic) uint64_t asynchronousFrames;
@@ -345,9 +350,43 @@ void aos_wallpaper_end(void *handle, uint32_t stream) {
 @property(nonatomic) struct FrameSpec ribbonFrame;
 @property(nonatomic) bool ribbonReady;
 @property(nonatomic) uint64_t ribbonFrames;
+@property(nonatomic) uint64_t sceneDeadline, ribbonDeadline, maskDeadline;
+@property(nonatomic) uint64_t sceneTrims, ribbonTrims, maskTrims;
 @end
 
+static uint64_t scratch_deadline(void) {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 2 * NSEC_PER_SEC;
+}
+
 @implementation AOSGraphics
+- (void)trimScratchAt:(uint64_t)now {
+    // 場景與光帶都在同步 GPU 命令完成後才交還客體。桌布及特效仍可能是下一幀的輸入。
+    if (_sceneDeadline && now >= _sceneDeadline) {
+        if (_sceneColor || _sceneDepth || _sceneVertices) ++_sceneTrims;
+        _sceneColor = _sceneDepth = nil;
+        _sceneVertices = nil;
+        _sceneDeadline = 0;
+    }
+    if (_ribbonDeadline && now >= _ribbonDeadline) {
+        if (_ribbonPixels) ++_ribbonTrims;
+        _ribbonReady = false;
+        _ribbonPixels = nil;
+        _ribbonDeadline = 0;
+    }
+    if (_maskDeadline && now >= _maskDeadline) {
+        if (_maskScratch.rows || _maskScratch.runs) ++_maskTrims;
+        free(_maskScratch.rows);
+        free(_maskScratch.runs);
+        _maskScratch = (struct OrbMask){0};
+        _maskDeadline = 0;
+    }
+}
+- (void)beginFrame {
+    // 到下一幀才使光帶失效，避免客體延遲讀取時取不到精細畫素。
+    _ribbonReady = false;
+    if (_sceneDeadline || _ribbonDeadline || _maskDeadline)
+        [self trimScratchAt:clock_gettime_nsec_np(CLOCK_UPTIME_RAW)];
+}
 - (void)dealloc {
     free(_maskScratch.rows);
     free(_maskScratch.runs);
@@ -477,6 +516,7 @@ static bool render_scene(AOSGraphics *graphics, const struct GraphicsRequest *re
         graphics.depthState = [graphics.device newDepthStencilStateWithDescriptor:depth];
     }
     if (!graphics.scenePipeline || !graphics.depthState) return false;
+    graphics.sceneDeadline = scratch_deadline();
     // 讓 GPU 直接寫入頂點資料之後的輸出區。紋理視圖只在本次提交存活，
     // 不跨幀持有客體映射。頂點另行傳給編碼器，避免同一資源同時讀寫。
     id<MTLTexture> color = nil;
@@ -592,11 +632,13 @@ struct DesktopRegion {
 };
 _Static_assert(sizeof(struct DesktopRegion) == 176, "Metal region constants ABI");
 
-static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest *request,
-                             id<MTLBuffer> storage, size_t size) {
-    graphics.ribbonReady = false;
+static uint32_t render_regions(AOSGraphics *graphics, const struct GraphicsRequest *request,
+                               id<MTLBuffer> storage, size_t size, id<MTLBuffer> panel,
+                               uint64_t *written) {
+    [graphics beginFrame];
     const struct FrameSpec *frame = &request->frame;
     unsigned count = request->count;
+    bool direct = request->op == GFX_UI_PANEL_BATCH;
     bool shared = request->op == GFX_UI_BATCH_SHARED;
     if (!storage || size > storage.length || count < 2 || count > GFX_DAMAGE_MAX_REGIONS ||
         size < count * sizeof(struct Region) || !valid_frame(frame) || frame->layer_pixels ||
@@ -606,9 +648,16 @@ static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest
     memcpy(areas, storage.contents, count * sizeof(*areas));
     struct BatchLayout layout;
     size_t limit = MIN(size, GFX_LARGE_BATCH_MAX_BYTES);
-    bool fits = shared ? graphics_batch_shared_layout(frame, areas, count, limit, &layout)
-                       : graphics_batch_layout(frame, areas, count, limit, &layout);
-    if (!fits) return GFX_RETRY_TILES;
+    if (direct) {
+        if (!panel || panel == storage || panel.device != graphics.device || !written ||
+            panel.length < (size_t)frame->dw * frame->dh * sizeof(uint32_t) ||
+            !graphics_panel_batch_layout(frame, areas, count, limit, &layout)) return GFX_RETRY_TILES;
+        shared = layout.source_copies != (1u << count) - 1;
+    } else {
+        bool fits = shared ? graphics_batch_shared_layout(frame, areas, count, limit, &layout)
+                           : graphics_batch_layout(frame, areas, count, limit, &layout);
+        if (!fits) return GFX_RETRY_TILES;
+    }
 
     id<MTLCommandBuffer> command = [graphics.queue commandBuffer];
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
@@ -620,22 +669,20 @@ static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest
     struct DesktopRegion regions[GFX_DAMAGE_MAX_REGIONS];
     // 窄條更新以 8×8 群組繪製時常有一半以上的執行緒閒置，這類批次提早改用線性派送。
     uint32_t groups = 0, pixels = 0;
-    if (packed) {
-        for (unsigned i = 0; i < count; ++i) {
-            groups += ((areas[i].w + 7) / 8) * ((areas[i].h + 7) / 8);
-            pixels += areas[i].w * areas[i].h;
-        }
+    for (unsigned i = 0; i < count; ++i) {
+        groups += ((areas[i].w + 7) / 8) * ((areas[i].h + 7) / 8);
+        pixels += areas[i].w * areas[i].h;
     }
     uint32_t linearGroups = (pixels + 63) / 64;
-    bool linear = ((pixels >= 8192 && linearGroups * 4 <= groups * 3) ||
+    bool linear = packed && ((pixels >= 8192 && linearGroups * 4 <= groups * 3) ||
                    (pixels >= 1024 && linearGroups * 2 <= groups)) &&
                   graphics.pixelRegionPipeline.maxTotalThreadsPerThreadgroup >= 64;
     uint32_t first = 0;
     [encoder setComputePipelineState:linear ? graphics.pixelRegionPipeline :
                                      packed ? graphics.regionPipeline : graphics.pipeline];
     [encoder setBuffer:storage offset:0 atIndex:0];
+    [encoder setBuffer:direct ? panel : storage offset:0 atIndex:2];
     if (!packed) {
-        [encoder setBuffer:storage offset:0 atIndex:2];
         [encoder setBuffer:storage offset:0 atIndex:3];
         [encoder setBuffer:storage offset:0 atIndex:4];
     }
@@ -643,7 +690,9 @@ static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest
         const struct Region area = areas[i];
         const struct BatchTile *tile = &layout.tiles[i];
         struct GraphicsConstants args = {.frame = *frame, .tile = tile->source,
-            .outputWord = (uint32_t)((layout.input_bytes + tile->output_offset) / sizeof(uint32_t))};
+            .outputStride = direct ? frame->dw : 0,
+            .outputWord = direct ? area.y * frame->dw + area.x :
+                          (uint32_t)((layout.input_bytes + tile->output_offset) / sizeof(uint32_t))};
         args.frame.x = area.x;
         args.frame.y = area.y;
         args.frame.w = area.w;
@@ -669,6 +718,11 @@ static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest
     }
     [encoder endEncoding];
     if (!finish(graphics, command)) return GFX_RETRY_TILES;
+    if (direct) {
+        *written = (uint64_t)pixels * sizeof(uint32_t);
+        graphics.uiPanels += count;
+        graphics.uiPanelBytes += *written;
+    }
     graphics.batches++;
     graphics.batchRegions += count;
     graphics.batchDispatches += packed ? 1 : count;
@@ -682,6 +736,11 @@ static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest
         if (frame->orb.level & ORB_RIBBON) graphics.ribbonCompositions++;
     }
     return GFX_OK;
+}
+
+static uint32_t render_batch(AOSGraphics *graphics, const struct GraphicsRequest *request,
+                             id<MTLBuffer> storage, size_t size) {
+    return render_regions(graphics, request, storage, size, nil, NULL);
 }
 
 static inline simd_uint3 backdrop_channels(uint32_t rgb) {
@@ -919,14 +978,14 @@ static bool encode_video_effects(AOSGraphics *graphics,id<MTLCommandBuffer> comm
 static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
                    id<MTLBuffer> storage, size_t size, id<MTLBuffer> panel,
                    id<MTLCommandBuffer> __strong *pending) {
-    graphics.ribbonReady = false;
+    [graphics beginFrame];
     if (!storage || size > storage.length) return false;
     if (request->op == GFX_SCENE) return render_scene(graphics, request, storage, size);
     const struct FrameSpec *f = &request->frame;
     bool raster = request->op == GFX_ORB_RASTER;
-    bool direct = request->op == GFX_DMA_PANEL;
-    bool video = direct || request->op == GFX_DMA_COMPOSE;
-    bool tile = request->op == GFX_UI_TILE || video;
+    bool direct = request->op == GFX_DMA_PANEL || request->op == GFX_UI_PANEL;
+    bool video = request->op == GFX_DMA_PANEL || request->op == GFX_DMA_COMPOSE;
+    bool tile = request->op == GFX_UI_TILE || video || direct;
     if ((request->op != GFX_COMPOSE && !raster && !tile) || request->count ||
         !valid_frame(f) || !graphics_region(f) || (graphics_layer_start(f->layer_rgba) && !tile)) return false;
     bool backdrop = (f->layer_rgba & GFX_THEME_BACKDROP) != 0;
@@ -992,6 +1051,7 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
 
     bool fineRibbon = raster && (f->orb.level & ORB_RIBBON);
     if (fineRibbon) {
+        graphics.ribbonDeadline = scratch_deadline();
         size_t bytes = (size_t)f->w * f->h * sizeof(uint32_t);
         if (!graphics.ribbonPixels || graphics.ribbonPixels.length < bytes) {
             graphics.ribbonPixels = [graphics.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
@@ -1005,12 +1065,15 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
     // 大型桌面與視窗區塊也可重用群組內的雙線性取樣。保留動畫、主題及小更新的原路徑。
     bool scaledUI = !video && !raster && !(f->layer_rgba & GFX_THEME_EFFECT_MASK) &&
                     f->w >= 64 && f->h >= 32;
-    bool scaledPanel = (direct || scaledUI) && graphics.panelScale && !f->orb.span && !f->rotation &&
-                       (uint64_t)f->sw*10 <= (uint64_t)f->dw*9 &&
-                       (uint64_t)f->sh*10 <= (uint64_t)f->dh*9;
+    // 以桌面方向判斷取樣比例，寫入仍使用實體面板的列距。
+    bool quarter = f->rotation == 90 || f->rotation == 270;
+    unsigned width = quarter ? f->dh : f->dw, height = quarter ? f->dw : f->dh;
+    bool scaledPanel = ((direct && video) || scaledUI) && graphics.panelScale && !f->orb.span &&
+                       (uint64_t)f->sw*10 <= (uint64_t)width*9 &&
+                       (uint64_t)f->sh*10 <= (uint64_t)height*9;
     id<MTLComputePipelineState> native = nil;
-    if (!raster && !f->orb.span && !f->rotation && !(f->layer_rgba & GFX_THEME_EFFECT_MASK) &&
-        f->sw == f->dw && f->sh == f->dh)
+    if (!raster && !f->orb.span && !(f->layer_rgba & GFX_THEME_EFFECT_MASK) &&
+        f->sw == width && f->sh == height)
         native = video ? graphics.nativeWallpaper : graphics.nativeUI;
     [encoder setComputePipelineState:native ? native : scaledPanel ? graphics.panelScale : graphics.pipeline];
     [encoder setBuffer:storage offset:0 atIndex:0];
@@ -1042,11 +1105,17 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
         [encoder dispatchThreads:MTLSizeMake(f->w, f->h, 1) threadsPerThreadgroup:compositionGroup(graphics, f)];
     }
     [encoder endEncoding];
-    if (pending && !video && !raster && f->orb.span) {
+    if (pending && !direct && !video && !raster && f->orb.span) {
         *pending = command;
         return true;
     }
     if (!finish(graphics, command)) return false;
+    if (f->rotation && native) ++graphics.rotatedNative;
+    if (f->rotation && scaledPanel) ++graphics.rotatedScaled;
+    if (request->op == GFX_UI_PANEL) {
+        ++graphics.uiPanels;
+        graphics.uiPanelBytes += pixels * sizeof(uint32_t);
+    }
     if (video) {
         graphics.effectsDirty = false;
         ++graphics.wallpaperCompositions;
@@ -1066,7 +1135,63 @@ static bool render(AOSGraphics *graphics, const struct GraphicsRequest *request,
     return true;
 }
 
-// Linux 的共享記憶體映射和 GPU 工作都持有這份儲存，避免每幀重新註冊位址。
+// 客體、Unicorn 和原生光球繪圖都會保留這個位址，直到最後一段映射解除。
+// Metal 若仍持有命令，釋放回呼會額外保留這份記憶體。
+@interface AOSTransferPages : NSObject
+@property(nonatomic, readonly) vm_address_t address;
+@property(nonatomic, readonly) vm_size_t length;
+@property(atomic) BOOL bound;
+@end
+
+@implementation AOSTransferPages
+- (instancetype)initWithLength:(vm_size_t)length {
+    if (!(self = [super init])) return nil;
+    if (!length || length % getpagesize() ||
+        vm_allocate(mach_task_self(), &_address, length, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return nil;
+    _length = length;
+    return self;
+}
+- (void)dealloc {
+    if (_length) vm_deallocate(mach_task_self(), _address, _length);
+}
+@end
+
+@interface AOSMetalTransfer : NSObject
+@property(nonatomic, readonly) AOSTransferPages *pages;
+@property(nonatomic, readonly) id<MTLBuffer> storage;
+@end
+
+@implementation AOSMetalTransfer
+- (instancetype)initWithLength:(vm_size_t)length {
+    if (!(self = [super init])) return nil;
+    _pages = [[AOSTransferPages alloc] initWithLength:length];
+    return _pages ? self : nil;
+}
+- (BOOL)bind:(id<MTLDevice>)device {
+    if (_storage) return _storage.device == device;
+    AOSTransferPages *pages = _pages;
+    if (pages.bound) return NO;
+    pages.bound = YES;
+    _storage = [device newBufferWithBytesNoCopy:(void *)pages.address length:pages.length
+                                        options:MTLResourceStorageModeShared
+                                    deallocator:^(void *memory, NSUInteger size) { pages.bound = NO; }];
+    if (!_storage) pages.bound = NO;
+    return _storage != nil;
+}
+- (BOOL)discard {
+    // 僅使用本物件自行配置的整段位址。最後一個 GPU 參照尚未放手時保留原頁。
+    __weak id<MTLBuffer> active = _storage;
+    _storage = nil;
+    if (_pages.bound) {
+        _storage = active;
+        return NO;
+    }
+    vm_address_t address = _pages.address;
+    return vm_allocate(mach_task_self(), &address, _pages.length,
+                       VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE) == KERN_SUCCESS;
+}
+@end
+
 static const char transfer_type[] = "AgenticOS.MetalTransfer";
 
 static void release_transfer(PyObject *capsule) {
@@ -1081,20 +1206,36 @@ static PyObject *allocate_transfer(PyObject *capsule, PyObject *length) {
     if (PyErr_Occurred()) return NULL;
     if (!capacity || capacity > 3u * GFX_MAX_PIXELS * sizeof(uint32_t) + (size_t)getpagesize()) Py_RETURN_NONE;
     @autoreleasepool {
-        id<MTLBuffer> storage = [graphics.device newBufferWithLength:capacity options:MTLResourceStorageModeShared];
-        if (!storage || !storage.contents) Py_RETURN_NONE;
-        void *handle = (__bridge_retained void *)storage;
+        AOSMetalTransfer *transfer = [[AOSMetalTransfer alloc] initWithLength:capacity];
+        if (![transfer bind:graphics.device]) Py_RETURN_NONE;
+        void *handle = (__bridge_retained void *)transfer;
         PyObject *owner = PyCapsule_New(handle, transfer_type, release_transfer);
         if (!owner) {
             CFRelease(handle);
             return NULL;
         }
         graphics.transferBuffers++;
-        return Py_BuildValue("(NK)", owner, (unsigned long long)(uintptr_t)storage.contents);
+        return Py_BuildValue("(NK)", owner, (unsigned long long)transfer.pages.address);
     }
 }
 
 static PyMethodDef allocate_method = {"allocate_transfer", allocate_transfer, METH_O, NULL};
+
+static PyObject *discard_transfer(PyObject *capsule, PyObject *owner) {
+    AOSGraphics *graphics = (__bridge AOSGraphics *)PyCapsule_GetPointer(capsule, "AgenticOS.MetalComposition");
+    AOSMetalTransfer *transfer = (__bridge AOSMetalTransfer *)PyCapsule_GetPointer(owner, transfer_type);
+    if (!graphics || !transfer) return NULL;
+    @autoreleasepool {
+        if (![transfer discard]) Py_RETURN_FALSE;
+        // 客體已消費最後一次提交的結果，整個桌面閒置時不必等下一幀。
+        [graphics trimScratchAt:UINT64_MAX];
+        graphics.transferDiscards++;
+        graphics.transferDiscardBytes += transfer.pages.length;
+        Py_RETURN_TRUE;
+    }
+}
+
+static PyMethodDef discard_method = {"discard_transfer", discard_transfer, METH_O, NULL};
 
 static PyObject *compose(PyObject *capsule, PyObject *arguments) {
     AOSGraphics *graphics = (__bridge AOSGraphics *)PyCapsule_GetPointer(capsule, "AgenticOS.MetalComposition");
@@ -1111,8 +1252,14 @@ static PyObject *compose(PyObject *capsule, PyObject *arguments) {
     @autoreleasepool {
         id<MTLBuffer> storage;
         if (PyCapsule_IsValid(handle, transfer_type)) {
-            storage = (__bridge id<MTLBuffer>)PyCapsule_GetPointer(handle, transfer_type);
-            if (storage.length != allocation || storage.device != graphics.device) Py_RETURN_FALSE;
+            AOSMetalTransfer *transfer = (__bridge AOSMetalTransfer *)PyCapsule_GetPointer(handle, transfer_type);
+            if (transfer.pages.length != allocation) Py_RETURN_FALSE;
+            if (!transfer.storage) {
+                if (![transfer bind:graphics.device]) Py_RETURN_FALSE;
+                graphics.transferRebinds++;
+            }
+            storage = transfer.storage;
+            if (storage.device != graphics.device) Py_RETURN_FALSE;
             graphics.transferBindings++;
         } else {
             void *memory = PyLong_AsVoidPtr(handle);
@@ -1131,17 +1278,28 @@ static PyObject *compose(PyObject *capsule, PyObject *arguments) {
         } else if (request.op == GFX_DMA_RELEASE) {
             release_wallpaper(graphics);
             status = GFX_OK;
+        } else if (request.op == GFX_UI_PANEL_BATCH) {
+            AOSMetalFrames *owner = NULL;
+            id<MTLBuffer> panel = present ? (__bridge id<MTLBuffer>)aos_metal_framebuffer_target(
+                present, request.frame.dw, request.frame.dh, &owner) : nil;
+            if (PyErr_Occurred()) return NULL;
+            uint64_t written = 0;
+            status = render_regions(graphics, &request, storage, (size_t)size, panel, &written);
+            if (owner && status == GFX_OK) aos_metal_framebuffer_written(owner, request.count, written);
         } else if (request.op == GFX_UI_BATCH || request.op == GFX_UI_BATCH_SHARED) {
             status = render_batch(graphics, &request, storage, (size_t)size);
         } else {
             id<MTLCommandBuffer> pending = nil;
             bool mayDefer = graphics.allowAsync && PyCapsule_CheckExact(handle);
-            bool direct = request.op == GFX_DMA_PANEL;
+            bool direct = request.op == GFX_DMA_PANEL || request.op == GFX_UI_PANEL;
+            AOSMetalFrames *owner = NULL;
             id<MTLBuffer> panel = direct && present
-                ? (__bridge id<MTLBuffer>)aos_metal_framebuffer_target(present, request.frame.dw, request.frame.dh) : nil;
+                ? (__bridge id<MTLBuffer>)aos_metal_framebuffer_target(present, request.frame.dw, request.frame.dh, &owner) : nil;
             if (PyErr_Occurred()) return NULL;
             status = render(graphics, &request, storage, (size_t)size, panel, mayDefer ? &pending : NULL) ? GFX_OK :
                      direct || request.op == GFX_DMA_COMPOSE ? GFX_DMA_UNSUPPORTED : GFX_ERROR;
+            if (owner && status == GFX_OK)
+                aos_metal_framebuffer_written(owner, 1, (uint64_t)request.frame.w * request.frame.h * sizeof(uint32_t));
             if (pending) {
                 bool ribbon = (request.frame.orb.level & ORB_RIBBON) != 0;
                 PyObject *wait = submit_composition(graphics, pending, ribbon);
@@ -1420,6 +1578,7 @@ static PyObject *rebuild_orb_mask(PyObject *capsule, PyObject *arguments) {
     struct OrbMask scratch = graphics.maskScratch;
     bool built = graphics_orb_mask(&scratch, &frame, source, mapX, mapY);
     graphics.maskScratch = scratch;
+    graphics.maskDeadline = scratch_deadline();
     if (!built || scratch.count > mask.capacity) Py_RETURN_NONE;
     PyObject *result = Py_BuildValue("(i)", 1);
     if (!result) return NULL;
@@ -1500,12 +1659,22 @@ PyObject *aos_metal_graphics(int log, void *wallpaper_mailbox) {
         PyObject *stage = PyCFunction_NewEx(&stage_method, NULL, NULL);
         PyObject *indexRow = PyCFunction_NewEx(&layer_row_method, NULL, NULL);
         PyObject *aquarium = PyCFunction_NewEx(&aquarium_method, NULL, NULL);
-        PyObject *callbacks = aquarium && callable && blitter && damage && mask && allocator && stage && indexRow
-            ? PyTuple_Pack(11, callable, blitter, damage, mask, allocator, stage,
+        PyObject *discard = PyCFunction_NewEx(&discard_method, capsule, NULL);
+        // 由實際編入的圖形協定提供擴充碼。舊版橋接程式仍可讀取原有的前十二項。
+        _Static_assert(GFX_UI_PANEL == 23, "graphics_service.py UI_PANEL");
+        _Static_assert(GFX_UI_PANEL_BATCH == 24, "graphics_service.py UI_PANEL_BATCH");
+        PyObject *extensions = Py_BuildValue("{i:i,i:i,i:i,i:i,i:i}",
+            GFX_UI_PANEL_BATCH_BYTE, GFX_EXTENSION_UI_PANEL_BATCH,
+            GFX_UI_PANEL_BYTE, GFX_EXTENSION_UI_PANEL, GFX_EXACT_SOURCE_BYTE, GFX_EXTENSION_EXACT_SOURCE,
+            GFX_BATCH_SHARED_BYTE, GFX_EXTENSION_BATCH_SHARED, GFX_LAYER_RANGE_BYTE, GFX_EXTENSION_LAYER_RANGE);
+        PyObject *callbacks = aquarium && callable && blitter && damage && mask && allocator && stage && indexRow && extensions && discard
+            ? PyTuple_Pack(13, callable, blitter, damage, mask, allocator, stage,
                            graphics.glassPipeline ? Py_True : Py_False,
                            supports_wallpaper(graphics) ? Py_True : Py_False,
                            graphics.wallpaperMailbox && supports_wallpaper(graphics) ? Py_True : Py_False,
-                           indexRow, aquarium) : NULL;
+                           indexRow, aquarium, extensions, discard) : NULL;
+        Py_XDECREF(discard);
+        Py_XDECREF(extensions);
         Py_XDECREF(aquarium);
         Py_XDECREF(indexRow);
         Py_XDECREF(stage);
@@ -1526,6 +1695,12 @@ void aos_metal_graphics_report(PyObject *callbacks) {
     AOSGraphics *graphics = capsule
         ? (__bridge AOSGraphics *)PyCapsule_GetPointer(capsule, "AgenticOS.MetalComposition") : nil;
     if (!graphics) return;
+    if (graphics.uiPanels)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_ui_panel regions=%llu bytes=%llu\n",
+                (unsigned long long)graphics.uiPanels, (unsigned long long)graphics.uiPanelBytes);
+    if (graphics.rotatedNative || graphics.rotatedScaled)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_rotated native=%llu scaled=%llu\n",
+                (unsigned long long)graphics.rotatedNative, (unsigned long long)graphics.rotatedScaled);
     if (graphics.scaledPanels)
         dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_wallpaper_scaled frames=%llu\n",
                 (unsigned long long)graphics.scaledPanels);
@@ -1558,6 +1733,14 @@ void aos_metal_graphics_report(PyObject *callbacks) {
     dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_transfer allocations=%llu shared_bindings=%llu temporary_bindings=%llu\n",
             (unsigned long long)graphics.transferBuffers, (unsigned long long)graphics.transferBindings,
             (unsigned long long)graphics.temporaryBindings);
+    if (graphics.transferDiscards || graphics.transferRebinds)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_transfer_idle discards=%llu range_bytes=%llu rebinds=%llu\n",
+                (unsigned long long)graphics.transferDiscards, (unsigned long long)graphics.transferDiscardBytes,
+                (unsigned long long)graphics.transferRebinds);
+    if (graphics.sceneTrims || graphics.ribbonTrims || graphics.maskTrims)
+        dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_scratch_idle scenes=%llu ribbons=%llu masks=%llu\n",
+                (unsigned long long)graphics.sceneTrims, (unsigned long long)graphics.ribbonTrims,
+                (unsigned long long)graphics.maskTrims);
     dprintf(graphics.log, AOS_DISPLAY_LOG "_metal_batch batches=%llu regions=%llu shared=%llu dispatches=%llu linear=%llu groups_saved=%llu\n",
             (unsigned long long)graphics.batches, (unsigned long long)graphics.batchRegions,
             (unsigned long long)graphics.sharedBatches, (unsigned long long)graphics.batchDispatches,

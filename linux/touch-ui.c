@@ -520,8 +520,9 @@ static struct {
   uint32_t serial;
   uint64_t deadline;
   unsigned long history, retained, bytes, budget;
+  unsigned long summarized;
   unsigned recalled;
-  bool valid, draft;
+  bool valid, draft, auto_context, has_summary;
 } conversation_context;
 static struct PromptUsage latest_usage, total_usage;
 static struct {
@@ -543,6 +544,8 @@ static void usage_request(const char *draft) {
   if (!++conversation_context.serial) ++conversation_context.serial;
   conversation_context.valid = false;
   conversation_context.recalled = 0;
+  conversation_context.summarized = 0;
+  conversation_context.auto_context = conversation_context.has_summary = false;
   latest_usage.valid = total_usage.valid = false;
   inference_usage.valid = false;
   conversation_context.deadline = hal.millis()+8000;
@@ -647,6 +650,26 @@ void linux_prompt_usage_frame(const char *text) {
     strcpy(inference_usage.prompt,prompt);
     strcpy(inference_usage.generation,generation);
     inference_usage.valid = true;
+    desktop_invalidate();
+    return;
+  }
+  if (!strncmp(text,"compact-v1\t",11)) {
+    unsigned long values[4];
+    text += 11;
+    for (int i=0; i<4; ++i) {
+      if (*text<'0' || *text>'9') return;
+      char *end;
+      errno=0;
+      values[i]=strtoul(text,&end,10);
+      if (errno==ERANGE || *end!=(i==3 ? 0 : '\t')) return;
+      text=end+1;
+    }
+    if (!values[0] || values[0]!=conversation_context.serial || !conversation_context.valid ||
+        values[1]>1 || values[3]>1 || (!values[3] && values[2]) ||
+        values[2]>conversation_context.history-conversation_context.retained) return;
+    conversation_context.summarized=values[2];
+    conversation_context.auto_context=values[1];
+    conversation_context.has_summary=values[3];
     desktop_invalidate();
     return;
   }
@@ -809,11 +832,28 @@ static void draw_usage(int w) {
     (int)((double)track*conversation_context.bytes/conversation_context.budget);
   rounded(22,241,track,6,3,LINE);
   if (used > 0) rounded(22,241,used,6,3,ACCENT);
-  label(22,251,tr(conversation_context.draft ? T_context_draft : T_context_saved),DIM,1,right);
+  int status_right = right;
+  if (conversation_context.auto_context) {
+    const char *caption=tr(T_context_auto_active);
+    int left=right-text_width(caption);
+    label(left,251,caption,ACCENT,1,right);
+    status_right=left-6;
+  }
+  label(22,251,tr(conversation_context.draft ? T_context_draft : T_context_saved),DIM,1,status_right);
+  int recall_left=22;
+  if (conversation_context.has_summary) {
+    if (conversation_context.summarized)
+      snprintf(value,sizeof value,"%s %lu",tr(T_context_summarized),conversation_context.summarized);
+    else snprintf(value,sizeof value,"%s",tr(T_context_not_included));
+    label(22,271,value,DIM,1,conversation_context.recalled ? w/2-4 : right);
+    recall_left=w/2+4;
+  }
   if (conversation_context.recalled) {
     snprintf(value,sizeof value,"%u",conversation_context.recalled);
-    usage_value(271,right,T_context_recalled,value);
-  } else if (conversation_context.retained < conversation_context.history)
+    int x=right-text_width(value);
+    label(recall_left,271,tr(T_context_recalled),DIM,1,x-8);
+    label(x,271,value,INK,1,right);
+  } else if (!conversation_context.has_summary && conversation_context.retained < conversation_context.history)
     label(22,271,tr(T_context_older),DIM,1,right);
 }
 
@@ -1014,6 +1054,9 @@ static void keyboard_accept(void) {
       if (focus == WIN_QUICK_LAUNCH) quick_launch_key(KEY_ENTER,true,false,h);
       else clipboard_view_key(KEY_ENTER,true,false,h);
     }
+  } else if (focus == WIN_DESKTOP_NAME) {
+    shell_desktop_name_finish(true);
+    return;
   } else if (focus == WIN_THREAD_OPTIONS && thread_options_editor()) {
     if (desktop_commit_input()) return;
     thread_options_accept();
@@ -2330,6 +2373,7 @@ static void window_content(enum WinId id, int w, int h) {
   if (id == WIN_CLIPBOARD_HISTORY) { clipboard_view_draw(w,keyboard_content_height(id,h)); return; }
   if (id == WIN_CHARACTERS) { character_view_draw(w,keyboard_content_height(id,h)); return; }
   if (id == WIN_CALCULATOR) { calculator_draw(w,h); return; }
+  if (id == WIN_DESKTOP_NAME) { shell_desktop_name_draw(w); return; }
   if (id == WIN_THREAD_OPTIONS) { thread_options_draw(w,h); return; }
   if (id == WIN_NOTIFICATIONS) { notification_view_draw(w,h); return; }
   if (id == WIN_POWER_ACTIONS) { power_panel_draw(w); return; }
@@ -2593,6 +2637,7 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
     return;
   }
   if (id == WIN_APP_REVIEW) { app_review_tap(x,y,w,h); return; }
+  if (id == WIN_DESKTOP_NAME) { shell_desktop_name_tap(x,y,w); return; }
   if (id == WIN_THREAD_OPTIONS) {
     thread_options_tap(x,y,w);
     if (!thread_options_editor()) keyboard_hide();
@@ -3037,6 +3082,7 @@ static bool context_field(enum WinId id, int x, int y, int w, int h) {
   case WIN_REPLY_QUESTION: return reply_question_input_hit(x,y,w,keyboard_content_height(id,h));
   case WIN_FOLLOWUPS: return desktop_followup_editor() && x>=16 && x<w-16 && y>=12 &&
                             y<keyboard_content_height(id,h)-83;
+  case WIN_DESKTOP_NAME: return shell_desktop_name_field_hit(x,y,w);
   case WIN_THREAD_OPTIONS: return thread_options_field_hit(x,y,w);
   case WIN_FILES: return files_focus_input(x,y,w);
   case WIN_VIDEO: return video_view_focus_input(x,y,w);
@@ -3115,6 +3161,7 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
     return row > context.chat.has_trace ? T_chat_branch_edit_prompt : T_chat_branch_message;
   }
   if (context.file_tab) {
+    if (row == FILE_TAB_PIN) return files_tab_context_pinned() ? T_files_unpin_tab : T_files_pin_tab;
     static const unsigned captions[FILE_TAB_ACTIONS] = {
       [FILE_TAB_DUPLICATE]=T_files_duplicate_tab,[FILE_TAB_CLOSE]=T_hint_close_tab,
       [FILE_TAB_CLOSE_OTHERS]=T_files_close_other_tabs,[FILE_TAB_CLOSE_LEFT]=T_files_close_left_tabs,
@@ -3178,6 +3225,7 @@ static unsigned context_caption(const struct ContextPanel *panel, int row) {
   return row == 0 ? T_clipboard_copy : T_clipboard_paste;
 }
 static const char *context_shortcut(const struct ContextPanel *panel,int row) {
+  if (context.file_tab && !files_tab_history_rows() && row==FILE_TAB_PIN) return "Ctrl+Shift+P";
   if (context.terminal_pane_menu) return row ? "" : "Alt+Shift+Z";
   if (terminal_clear_child(panel) && row == TERMINAL_CLEAR_SCROLLBACK) return "Ctrl+Shift+K";
   if (context.network_menu) return "";
@@ -3580,7 +3628,7 @@ static void context_draw_panel(const struct ContextPanel *panel) {
     if (context.file_tab) {
       static const enum Icon icons[FILE_TAB_ACTIONS] = {
         [FILE_TAB_DUPLICATE]=IC_COPY,[FILE_TAB_CLOSE]=IC_CLOSE,[FILE_TAB_CLOSE_OTHERS]=IC_CLOSE,
-        [FILE_TAB_CLOSE_LEFT]=IC_BACK,[FILE_TAB_CLOSE_RIGHT]=IC_FORWARD,[FILE_TAB_REOPEN]=IC_RESTORE,
+        [FILE_TAB_CLOSE_LEFT]=IC_BACK,[FILE_TAB_CLOSE_RIGHT]=IC_FORWARD,[FILE_TAB_REOPEN]=IC_RESTORE,[FILE_TAB_PIN]=IC_PIN,
         [FILE_TAB_MOVE_LEFT]=IC_BACK,[FILE_TAB_MOVE_RIGHT]=IC_FORWARD,
         [FILE_TAB_MOVE_FIRST]=IC_PATH_BACK,[FILE_TAB_MOVE_LAST]=IC_PATH_FORWARD,
       };
@@ -3652,11 +3700,13 @@ static void context_draw_panel(const struct ContextPanel *panel) {
         right += width+10;
       }
     }
-    char desktop_label[72];
+    char desktop_label[DESKTOP_LABEL_BYTES];
     const char *title = context_label(panel,row);
     if (virtual_desktop_child(panel) && (unsigned)row < windows_desktop_count()) {
-      snprintf(desktop_label,sizeof desktop_label,"%s %d",title,row+1);
+      windows_desktop_label((unsigned)row+1,desktop_label);
       title = desktop_label;
+      int space=text_width(title)+12;
+      windows_desktop_icons((unsigned)row+1,r.x+left+space,r.y,r.w-left-right-space,r.h,ink);
     }
     row_label(r.x+left,r.y,r.w-left-right,r.h,title,ink,1,false);
   }
@@ -4692,6 +4742,7 @@ void keyboard_reset(void) {
   if (window_get(WIN_CHARACTERS)->open) window_close(WIN_CHARACTERS);
   if (window_get(WIN_PRINT)->open) window_close(WIN_PRINT);
   if (window_get(WIN_THREAD_OPTIONS)->open) window_close(WIN_THREAD_OPTIONS);
+  if (window_get(WIN_DESKTOP_NAME)->open) window_close(WIN_DESKTOP_NAME);
   tool_log_hide_result();
   files_clear_transfer();
   input_caret_reset();
@@ -4729,6 +4780,7 @@ static void floating_keyboard_draw(int w,int h) {
     else if (focus == WIN_TERMINAL || focus == WIN_BROWSER) caption = window_title(focus);
     else if (focus == WIN_QUICK_LAUNCH) caption = window_title(WIN_QUICK_LAUNCH);
     else if (focus == WIN_INPUT && linux_keyboard_editor()) caption = tr(T_shortcuts_search);
+    else if (focus == WIN_DESKTOP_NAME) caption = tr(T_virtual_desktop_rename);
     else if (focus == WIN_THREAD_OPTIONS) caption = tr(T_thread_title);
     else if (focus == WIN_CLIPBOARD_HISTORY) caption = tr(T_clipboard_history_search);
     else if (focus == WIN_CHARACTERS) caption = tr(T_characters_search);
@@ -4874,7 +4926,7 @@ bool linux_surface_tap(int x, int y, int w, int h) {
   bool log_editing = window_focus() == WIN_TOOL_LOG && tool_log_editor();
   if (windows_press(x, y, window_hit)) {
     if ((focused == WIN_QUICK_LAUNCH || focused == WIN_INPUT || focused == WIN_CLIPBOARD_HISTORY ||
-         focused == WIN_CHARACTERS || focused == WIN_THREAD_OPTIONS || focused == WIN_CALCULATOR) &&
+         focused == WIN_CHARACTERS || focused == WIN_THREAD_OPTIONS || focused == WIN_DESKTOP_NAME || focused == WIN_CALCULATOR) &&
         focused != window_focus())
       keyboard_hide();
     if (log_editing && window_focus() != WIN_TOOL_LOG) {
@@ -5058,7 +5110,8 @@ bool linux_surface_key(unsigned key, bool down) {
     desktop_close_held = down;
     return true;
   }
-  if (key == KEY_TAB && command && !ctrl && !alt && !shift) {
+  // Mac 主機本身使用 Command+Tab 切換 App，提供同一選單的另一組快捷鍵。
+  if (command && !alt && !shift && ((key == KEY_TAB && !ctrl) || (key == KEY_G && ctrl))) {
     if (down) {
       linux_context_dismiss();
       windows_switcher_cancel();
@@ -5585,6 +5638,16 @@ bool linux_surface_key(unsigned key, bool down) {
     if (alt && !clipboard_modifiers && down && (key == KEY_UP || key == KEY_DOWN))
       text_editor_move_lines(key == KEY_DOWN,shift);
     return alt || text_editor_key(key,down,shift,clipboard_modifiers);
+  }
+  if (target == WIN_DESKTOP_NAME) {
+    if (!down || mod || ctrl || command || alt) return true;
+    input_caret_reset();
+    if (key==KEY_ESCAPE || key==KEY_ENTER || key==KEY_KP_ENTER) {
+      shell_desktop_name_finish(key!=KEY_ESCAPE);
+      panel_activation_key=key;
+      return true;
+    }
+    return key!=KEY_BACKSPACE && text_key(key,shift)<32;
   }
   if (target == WIN_THREAD_OPTIONS) {
     if (mod || ctrl || command || alt) return true;

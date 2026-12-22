@@ -10,7 +10,7 @@ enum DisplayFrameFlags {
 };
 struct DisplayFrameWork {
   unsigned regions;
-  uint64_t pixels, reused_pixels;
+  uint64_t pixels, reused_pixels, direct_panel_bytes;
   struct GraphicsTransfer vulkan;
 };
 struct DisplayScanoutStats { uint64_t presented_frames, reused_frames, reused_pixels; };

@@ -16,6 +16,8 @@ const strings={
  days:["含今天 {0} 天","{0} days","今日から{0}日間","오늘부터 {0}일"],
  calendar:["日曆","Calendar","カレンダー","캘린더"],
  tasks:["待辦事項","Tasks","タスク","할 일"],
+ occasions:["紀念日與倒數","Occasions & Countdowns","記念日とカウントダウン","기념일과 디데이"],
+ occasion:["重要日子","Special date","大切な日","특별한 날"],
  habits:["習慣追蹤","Habit Tracker","習慣トラッカー","습관 추적"],
  checkIn:["打卡","Check in","達成を記録","완료 기록"],
  lending:["物品借還","Item Lending","物品貸借","물품 대여"],
@@ -56,7 +58,7 @@ document.title=t("title");
 for(const node of document.querySelectorAll("[data-t]"))node.textContent=t(node.dataset.t);
 for(const key of ["prev","next","earlier","later"])$(key).setAttribute("aria-label",t(key));
 $("query").placeholder=t("placeholder");
-for(const k of ["any","calendar","tasks","lending","inventory","habits"])$("source").add(new Option(t(k),k));
+for(const k of ["any","calendar","tasks","lending","inventory","habits","occasions"])$("source").add(new Option(t(k),k));
 for(const n of [7,14,31])$("days").add(new Option(t("days",n),n));
 const make=(tag,text,cls)=>{
  const node=document.createElement(tag);
@@ -69,6 +71,7 @@ const paths={
  today:"M3 6h18v15H3zM7 3v5m10-5v5M3 11h18M8 15h3v2H8z",
  overdue:"M12 3 2 21h20ZM12 10v4m0 3v.2",
  upcoming:"M4 12h16m-7-7 7 7-7 7",
+ occasions:"M12 21 3 12C-3 5 7-1 12 6 17-1 27 5 21 12Z",
  habits:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6",
  tasks:"M4 5h16v15H4zM8 12l3 3 5-6",
  lending:"M4 7h16m-4-4 4 4-4 4M20 17H4m4 4-4-4 4-4",
@@ -136,6 +139,7 @@ function summary(item){
  switch(item.source){
   case "calendar": return item.time?[item.time,item.end].filter(Boolean).join("–"):t("allDay");
   case "tasks": return [item.list,t("due")].filter(Boolean).join(" · ");
+  case "occasions": return t("occasion");
   case "habits": return t("checkIn");
   case "lending": return t(item.direction,item.person)+" · "+t("left",item.remaining+" "+item.unit);
   case "inventory": return [item.date<page.today?t("expired"):t("expire"),item.quantity+" "+item.unit,item.location,item.lot?t("batch",item.lot):""].filter(Boolean).join(" · ");

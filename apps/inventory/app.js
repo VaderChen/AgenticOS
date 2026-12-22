@@ -19,6 +19,19 @@ const strings={
  search:["搜尋品名、位置或批號","Search items, locations or lots","品名・場所・ロットを検索","품명, 위치, 로트 검색"],
  locations:["全部位置","All locations","すべての場所","모든 위치"],
  unplaced:["未指定位置","Unassigned","場所未指定","위치 미지정"],
+ stocktake:["批次盤點","Stocktake","棚卸し","재고 실사"],
+ countHelp:["填入實際數量，或從目前欄位貼上一欄數字。留空略過，填 0 表示用完。可跨頁盤點最多 24 批。","Type or paste one column of counts. Skip with blanks or use 0 for none. Count up to 24 lots across pages.","実数を入力するか数値を 1 列貼り付けます。空欄は対象外、0 は在庫なし。最大 24 ロット。","수량을 입력하거나 한 열을 붙여 넣으세요. 빈칸은 건너뛰고 0은 소진입니다. 최대 24개 로트까지 가능합니다."],
+ countPaste:["未貼上。請核對本頁剩餘列數及 24 批上限，只貼一欄 0 至 1000000 的整數。","Nothing pasted. Check the rows left on this page and the 24-lot limit. Use one column of integers from 0 to 1000000.","貼り付けできません。ページの残り行と 24 ロットの上限を確認し、0〜1000000 の整数を 1 列で貼り付けてください。","붙여 넣지 못했습니다. 남은 행과 24개 한도를 확인하고 0~1000000 사이의 정수 한 열만 붙여 넣으세요."],
+ book:["帳面","On hand","帳簿","장부"],
+ actual:["實際","Actual","実数","실제"],
+ delta:["差異","Diff.","差異","차이"],
+ countTotal:["已填 {0} / 24 批","{0} / 24 counted","入力済み {0} / 24","입력 {0} / 24"],
+ countReview:["核對差異","Review","差異を確認","차이 확인"],
+ countApply:["確認盤點","Apply counts","棚卸確定","실사 반영"],
+ countEdit:["返回修改","Edit counts","修正","수정"],
+ countSummary:["盤盈 {0} 批　盤虧 {1} 批　相符 {2} 批","{0} over · {1} short · {2} matched","増加 {0} ・ 減少 {1} ・ 一致 {2}","증가 {0} · 감소 {1} · 일치 {2}"],
+ countRange:["請填寫 1 至 24 批的實際數量。","Enter actual counts for 1 to 24 lots.","1〜24 ロットの実数を入力してください。","1~24개 로트의 수량을 입력하세요."],
+ counted:["盤點完成，已更新 {0} 批","Stocktake complete. Updated {0} lots.","棚卸完了。{0} ロット更新。","실사 완료. {0}개 로트가 변경되었습니다."],
  copy:["複製本頁","Copy page","ページをコピー","페이지 복사"],
  copied:["已複製","Copied","コピーしました","복사됨"],
  prev:["上一頁","Previous","前へ","이전"],next:["下一頁","Next","次へ","다음"],
@@ -72,8 +85,10 @@ const icons={
  empty:"M3 13l4-9h10l4 9v7H3ZM3 13h5l2 3h4l2-3h5",
  all:"M4 6h2m4 0h10M4 12h2m4 0h10M4 18h2m4 0h10"
 };
-let page,view="stock",busy=false,timer,queued=false,editing,plan;
+const pageSize=8,countLimit=24;
+let page,pageQuery,countingPage,review,countStale=false,view="stock",busy=false,timer,queued=false,editing,plan;
 const main=document.querySelector("main"),editor=$("editor"),picking=$("picking"),deleting=$("deleting");
+const counting=$("counting"),drafts=new Map();
 const modal=()=>document.querySelector("dialog[open]");
 const bytes=v=>new TextEncoder().encode(v).length;
 for(const [key,path] of Object.entries(icons)){
@@ -88,7 +103,11 @@ function controls(){
  $("add").disabled=busy||!page;
  $("prev").disabled=busy||!page?.offset;
  $("next").disabled=busy||page?.next_offset==null;
- $("copy").disabled=busy||!page?.items.length;
+ $("copy").disabled=$("stocktake").disabled=busy||!page?.items.length;
+ $("countPrev").disabled=busy||countStale||!countingPage?.offset;
+ $("countNext").disabled=busy||countStale||countingPage?.next_offset==null;
+ $("countReview").disabled=busy||countStale;
+ $("countApply").disabled=busy||countStale||!review?.changed;
  $("withdraw").disabled=busy||!plan||!!plan.shortage;
  $("back").disabled=busy||!plan?.offset;
  $("more").disabled=busy||plan?.next_offset==null;
@@ -112,7 +131,7 @@ async function run(action){
  try{await action()}
  catch(e){
   const message=t(["invalid","stale"].includes(e.message)?e.message:"failure");
-  if(e.message==="stale"&&modal()){queued=true;if(picking.open)resetPlan()}
+  if(e.message==="stale"&&modal()){queued=true;if(picking.open)resetPlan();if(counting.open)countStale=true}
   if(modal())modal().querySelector("[role=alert]").textContent=message;
   else say(message,true);
  }finally{
@@ -169,6 +188,7 @@ async function load(offset=0,anchor_id){
   text:$("search").value.trim(),offset,anchor_id};
  if(offset)Object.assign(fields,{revision:page.revision,today:page.today});
  page=await request("query",fields);
+ pageQuery={view:fields.view,days:fields.days,location:fields.location,text:fields.text,revision:page.revision,today:page.today};
  render();
  if(anchor_id)[...$("items").children].find(r=>r.dataset.id===anchor_id)?.scrollIntoView({block:"nearest"});
 }
@@ -179,13 +199,151 @@ function refresh(offset=0){
 }
 $("search").oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>refresh(),220)};
 $("days").onchange=$("location").onchange=$("refresh").onclick=()=>refresh();
-$("prev").onclick=()=>refresh(Math.max(0,page.offset-8));
+$("prev").onclick=()=>refresh(Math.max(0,page.offset-pageSize));
 $("next").onclick=()=>refresh(page.next_offset);
 $("copy").onclick=()=>run(async()=>{
  const lines=page.items.map(i=>[i.name,i.quantity,i.unit,i.location,i.lot,i.expires].map(v=>typeof v==="string"&&v?"'"+v:v).join("\t"));
  lines.unshift(["name","quantity","unit","place","lot","expires"].map(k=>t(k)).join("\t"));
  if(await host.postMessage("clip\n"+lines.join("\n"))!=="OK")throw Error();
  say(t("copied"));
+});
+function showDelta(cell,value){
+ cell.textContent=value==null?"—":(value>0?"+":"")+value;
+ cell.className=value>0?"gain":value<0?"loss":"";
+}
+function countMeter(){
+ $("countTotal").textContent=t("countTotal",drafts.size);
+ for(const input of $("countRows").querySelectorAll("input")){
+  input.readOnly=drafts.size===countLimit&&!drafts.has(input.dataset.id)&&input.validity.valid;
+ }
+}
+// 只從使用者實際貼上的純文字讀值。先檢查整欄，跨頁與無效內容都不套用。
+$("countRows").onpaste=e=>{
+ if(!e.target.matches("input"))return;
+ const text=e.clipboardData?.getData("text/plain");
+ if(!text||!/[\t\n\r]/.test(text))return;
+ e.preventDefault();
+ if(countStale||busy||review)return;
+ const error=counting.querySelector("[role=alert]");
+ error.textContent=t("countPaste");
+ if(text.length>4096||text.includes("\t"))return;
+ const parts=text.replace(/\r\n?/g,"\n").replace(/\n$/,"").split("\n");
+ const start=e.target.closest("tr").sectionRowIndex;
+ if(start+parts.length>countingPage.items.length)return;
+ const edits=[];
+ let total=drafts.size;
+ for(const [index,raw] of parts.entries()){
+  const value=raw.trim();
+  if(!value)continue;
+  if(!/^[0-9]+$/.test(value)||Number(value)>1000000)return;
+  const item=countingPage.items[start+index];
+  if(!drafts.has(item.id)&&++total>countLimit)return;
+  edits.push({item,quantity:Number(value),row:$("countRows").rows[start+index]});
+ }
+ for(const {item,quantity,row} of edits){
+  drafts.set(item.id,{item,quantity});
+  row.querySelector("input").value=quantity;
+  showDelta(row.lastElementChild,quantity-item.quantity);
+ }
+ error.textContent="";
+ countMeter();
+};
+function countTable(){
+ const checked=!!review;
+ $("countHelp").hidden=$("countReview").hidden=checked;
+ $("countSummary").hidden=$("countEdit").hidden=$("countApply").hidden=!checked;
+ $("countPager").hidden=checked||(!countingPage.offset&&countingPage.next_offset==null);
+ $("countPage").textContent=position(countingPage);
+ $("countSummary").textContent=checked?t("countSummary",review.increased,review.decreased,review.unchanged):"";
+ const rows=$("countRows");
+ rows.replaceChildren();
+ const items=checked?review.items.map(r=>drafts.get(r.id).item):countingPage.items;
+ for(const [index,item] of items.entries()){
+  const row=rows.insertRow(),name=el("th",item.name),value=drafts.get(item.id)?.quantity;
+  name.scope="row";
+  name.id="countLot"+index;
+  name.append(el("small",[item.location||t("unplaced"),item.lot,item.expires].filter(Boolean).join(" · ")));
+  row.append(name);
+  const book=row.insertCell(),actual=row.insertCell(),diff=row.insertCell();
+  book.append(String(item.quantity),el("small",item.unit));
+  if(checked){
+   const result=review.items[index];
+   actual.textContent=result.quantity;
+   showDelta(diff,result.delta);
+   continue;
+  }
+  const input=el("input");
+  input.type="number";input.min="0";input.max="1000000";input.step="1";
+  input.inputMode="numeric";input.autocomplete="off";input.autofocus=index===0;
+  input.value=value??"";input.dataset.id=item.id;
+  input.setAttribute("aria-labelledby",name.id+" actual");
+  input.setAttribute("aria-describedby","countHelp");
+  actual.append(input);
+  showDelta(diff,value==null?null:value-item.quantity);
+  input.oninput=()=>{
+   const previous=drafts.size;
+   const filled=input.value!==""&&input.validity.valid;
+   if(filled)drafts.set(item.id,{item,quantity:input.valueAsNumber});
+   else drafts.delete(item.id);
+   if(!countStale)counting.querySelector("[role=alert]").textContent="";
+   showDelta(diff,filled?input.valueAsNumber-item.quantity:null);
+   if(drafts.size!==previous)countMeter();
+  };
+ }
+ countMeter();
+ counting.querySelector(".countScroll").scrollTop=0;
+ controls();
+}
+$("stocktake").onclick=()=>{
+ drafts.clear();review=null;countStale=false;countingPage=page;
+ counting.querySelector("[role=alert]").textContent="";
+ countTable();
+ counting.showModal();
+};
+function countFocus(){
+ const target=review?$("countEdit"):$("countRows").querySelector("input:not([readonly])");
+ target?.focus();
+}
+async function countNavigate(offset){
+ if(!$("countForm").reportValidity())return;
+ await run(async()=>{
+  countingPage=await request("query",{...pageQuery,offset});
+  countTable();
+ });
+ if(!countStale)countFocus();
+}
+$("countNext").onclick=()=>countNavigate(countingPage.next_offset);
+$("countPrev").onclick=()=>countNavigate(Math.max(0,countingPage.offset-pageSize));
+$("countForm").onsubmit=async e=>{
+ e.preventDefault();
+ if(review||countStale||busy)return;
+ if(!drafts.size||drafts.size>countLimit){
+  counting.querySelector("[role=alert]").textContent=t("countRange");
+  countFocus();
+  return;
+ }
+ const counts=Array.from(drafts,([id,{quantity}])=>({id,quantity}));
+ await run(async()=>{
+  const result=await request("count_preview",{revision:page.revision,today:page.today,counts});
+  review={...result,counts};
+  countTable();
+ });
+ if(review)countFocus();
+};
+$("countEdit").onclick=()=>{review=null;countTable();countFocus()};
+$("countApply").onclick=()=>{
+ if(!review?.changed||countStale)return;
+ const {revision,today,counts}=review;
+ run(async()=>{
+  const saved=await request("count",{revision,today,counts});
+  counting.close();
+  await load(0,counts[0].id);
+  say(t("counted",saved.applied));
+ });
+};
+counting.addEventListener("close",()=>{
+ drafts.clear();review=null;countingPage=null;
+ $("countRows").replaceChildren();
 });
 function edit(item){
  editing=item;
@@ -251,7 +409,7 @@ function preview(offset=0){
 $("amount").oninput=resetPlan;
 $("pickForm").onsubmit=e=>{e.preventDefault();preview()};
 $("more").onclick=()=>preview(plan.next_offset);
-$("back").onclick=()=>preview(Math.max(0,plan.offset-8));
+$("back").onclick=()=>preview(Math.max(0,plan.offset-pageSize));
 $("withdraw").onclick=()=>{
  if(plan&&!plan.shortage&&plan.amount===$("amount").valueAsNumber)
   run(()=>save("withdraw",{revision:plan.revision,today:plan.today,id:editing.id,amount:plan.amount}));

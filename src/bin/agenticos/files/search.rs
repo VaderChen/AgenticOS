@@ -279,7 +279,41 @@ impl FileTraits {
     }
 }
 
+// 每次執行搜尋才解析相對身分，讓已儲存的條件跟隨執行帳號。
+// 對照中繼資料的數值，無須逐檔查詢帳號資料庫。
+#[derive(Clone, Copy)]
+enum IdMatch {
+    Equal(u32),
+    Different(u32),
+}
+
+impl IdMatch {
+    fn parse(value: &str, current: &str, id: impl FnOnce() -> u32) -> io::Result<Self> {
+        match value {
+            "other" => Ok(Self::Different(id())),
+            v if v == current => Ok(Self::Equal(id())),
+            v if v.bytes().all(|c| c.is_ascii_digit()) => {
+                let value = v.parse::<u32>().map_err(|_| ErrorKind::InvalidInput)?;
+                if value == u32::MAX {
+                    return Err(ErrorKind::InvalidInput.into());
+                }
+                Ok(Self::Equal(value))
+            }
+            _ => Err(ErrorKind::InvalidInput.into()),
+        }
+    }
+
+    fn matches(self, id: u32) -> bool {
+        match self {
+            Self::Equal(value) => id == value,
+            Self::Different(value) => id != value,
+        }
+    }
+}
+
 pub(super) struct Criteria {
+    owner: Option<IdMatch>,
+    group: Option<IdMatch>,
     traits: FileTraits,
     tags: tags::Filter,
     kind: Option<char>,
@@ -328,6 +362,7 @@ impl Criteria {
         let normalized = normalized_query(query, true)?;
         let mut name = normalized.as_str();
         let mut kind = None;
+        let (mut owner, mut group) = (None, None);
         let mut traits = FileTraits::default();
         let mut tags = tags::Filter::default();
         let mut categories = Vec::new();
@@ -365,6 +400,13 @@ impl Criteria {
                     });
                 }
                 Some((key @ ("tag" | "-tag"), value)) => tags.add(value, key == "-tag")?,
+                Some(("owner", value)) if owner.is_none() => {
+                    owner = Some(IdMatch::parse(value, "me", || rustix::process::geteuid().as_raw())?);
+                }
+                Some(("group", value)) if group.is_none() => {
+                    group = Some(IdMatch::parse(value, "primary", || rustix::process::getegid().as_raw())?);
+                }
+                Some(("owner" | "group", _)) => return Err(ErrorKind::InvalidInput.into()),
                 Some(("suffix", value)) => {
                     let present = match value {
                         "none" => false,
@@ -436,7 +478,7 @@ impl Criteria {
             }
             name = name[boundary..].trim_start();
         }
-        if (kind.is_none() && !tags.active() && !traits.active() && categories.is_empty() && extensions.is_empty() && included_dirs.is_empty() && excluded_dirs.is_empty()
+        if (kind.is_none() && owner.is_none() && group.is_none() && !tags.active() && !traits.active() && categories.is_empty() && extensions.is_empty() && included_dirs.is_empty() && excluded_dirs.is_empty()
             && include.is_empty() && exclude.is_empty() && depth.is_none() && !same_mount
             && size.is_none() && modified.is_none() && accessed.is_none() && created.is_none() && sort.is_none())
             || (kind == Some('d') && !extensions.is_empty())
@@ -447,6 +489,8 @@ impl Criteria {
             return Err(ErrorKind::InvalidInput.into());
         }
         Ok(Self {
+            owner,
+            group,
             kind,
             traits,
             tags,
@@ -491,8 +535,12 @@ impl Criteria {
         }
     }
 
+    fn checks_ownership(&self) -> bool {
+        self.owner.is_some() || self.group.is_some()
+    }
+
     fn needs_stat(&self) -> bool {
-        self.tags.active() || self.traits.active() || self.size.is_some() || self.modified.is_some() || self.accessed.is_some() || self.created.is_some()
+        self.checks_ownership() || self.tags.active() || self.traits.active() || self.size.is_some() || self.modified.is_some() || self.accessed.is_some() || self.created.is_some()
     }
 
     // 標籤與中繼資料必須取自同一個項目。沿用磁碟範圍檢查已開啟的描述符。
@@ -541,63 +589,132 @@ impl Criteria {
     }
 
     fn matches_stat(&self, stat: &Stat) -> bool {
-        self.traits.matches(stat) && self.size.as_ref().is_none_or(|bounds| {
-            u64::try_from(stat.st_size).is_ok_and(|bytes| bounds.contains(bytes))
-        }) && [(self.modified.as_ref(), stat.st_mtime), (self.accessed.as_ref(), stat.st_atime)]
-            .into_iter()
-            .all(|(filter, seconds)| filter.is_none_or(|bounds| Self::matches_date(bounds, seconds)))
+        self.owner.is_none_or(|test| test.matches(stat.st_uid))
+            && self.group.is_none_or(|test| test.matches(stat.st_gid))
+            && self.traits.matches(stat)
+            && self.size.as_ref().is_none_or(|bounds| {
+                u64::try_from(stat.st_size).is_ok_and(|bytes| bounds.contains(bytes))
+            })
+            && [(self.modified.as_ref(), stat.st_mtime), (self.accessed.as_ref(), stat.st_atime)]
+                .into_iter()
+                .all(|(filter, seconds)| filter.is_none_or(|bounds| Self::matches_date(bounds, seconds)))
     }
 }
 
-pub(super) fn select(path: &Path, query: &OsStr, view: super::Listing, out: &mut impl Write) -> io::Result<()> {
-    let Ok(criteria) = Criteria::for_selection(query) else {
-        return writeln!(out, "E\tsearch_criteria");
-    };
-    let mut dir = Dir::new(openat(CWD, path, OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::RDONLY, Mode::empty())?)?;
-    let mut entries = Vec::new();
-    let sort = view.order();
-    let needs_stat = criteria.needs_stat() || matches!(sort.key, SortKey::Modified | SortKey::Size);
-    let kind_of = |ty| match ty {
-        FileType::Directory => 'd',
-        FileType::RegularFile => 'f',
-        FileType::Symlink => 'l',
-        _ => 'o',
-    };
-    while let Some(item) = dir.next() {
-        let item = item?;
-        let raw = item.file_name();
+// 「加入」遇到原有項目時直接保留。「移除」與「只保留」只查現有選取，
+// 即使資料夾中有超過選取上限的符合項目，也只限制最後的集合。
+#[derive(Clone, Copy, PartialEq)]
+enum SelectionTest {
+    Matches,
+    Excludes,
+    Preserve,
+}
+
+impl Criteria {
+    fn selection_entry(
+        &self,
+        parent: BorrowedFd<'_>,
+        raw: &CStr,
+        ty: FileType,
+        test: SelectionTest,
+        sort_by_stat: bool,
+    ) -> io::Result<Option<super::Entry>> {
+        fn kind_of(ty: FileType) -> char {
+            match ty {
+                FileType::Directory => 'd',
+                FileType::RegularFile => 'f',
+                FileType::Symlink => 'l',
+                _ => 'o',
+            }
+        }
         let name = OsStr::from_bytes(raw.to_bytes());
-        if matches!(raw.to_bytes(), b"." | b"..") || !show_name(name, view.hide_dotfiles) {
-            continue;
-        }
-        let ty = item.file_type();
         let mut kind = kind_of(ty);
-        if ty != FileType::Unknown && (kind == 'o' || !criteria.matches(name, kind)) {
-            continue;
+        let mut candidate = test != SelectionTest::Preserve
+            && (ty == FileType::Unknown || (kind != 'o' && self.matches(name, kind)));
+        if !candidate && test == SelectionTest::Matches {
+            return Ok(None);
         }
-        // 名稱或類型排序時，目錄已提供項目類型即可省去逐項讀取中繼資料。
         let mut size = 0;
         let mut modified = None;
-        if needs_stat || ty == FileType::Unknown {
+        // d_type 即可確定結果時，僅在排序需要大小或日期時讀取中繼資料。
+        if sort_by_stat || ty == FileType::Unknown || (candidate && self.needs_stat()) {
             let mut pinned = None;
-            let stat = match criteria.candidate_stat(dir.fd()?, raw, &mut pinned, None) {
+            let stat = if candidate && self.needs_stat() {
+                self.candidate_stat(parent, raw, &mut pinned, None)
+            } else {
+                statat(parent, raw, AtFlags::SYMLINK_NOFOLLOW)
+            };
+            let stat = match stat {
                 Ok(stat) => stat,
-                Err(rustix::io::Errno::NOENT) => continue,
+                Err(rustix::io::Errno::NOENT) => return Ok(None),
                 Err(err) => return Err(err.into()),
             };
             let actual = FileType::from_raw_mode(stat.st_mode);
-            kind = kind_of(actual);
-            if kind == 'o' || (actual != ty && !criteria.matches(name, kind)) || !criteria.matches_metadata(&stat, pinned.as_ref())? {
-                continue;
+            if actual != ty {
+                kind = kind_of(actual);
+                candidate = test != SelectionTest::Preserve && kind != 'o' && self.matches(name, kind);
+            }
+            if candidate {
+                candidate = self.matches_metadata(&stat, pinned.as_ref())?;
             }
             if kind == 'f' {
                 size = stat.st_size.max(0) as u64;
             }
             modified = Some((stat.st_mtime, stat.st_mtime_nsec as i64));
         }
-        entries.push(super::Entry { name: name.to_owned(), kind, size, modified });
-        if entries.len() > super::SELECTION_LIMIT {
-            return writeln!(out, "E\tselection_limit");
+        if test != SelectionTest::Preserve && candidate != (test == SelectionTest::Matches) {
+            return Ok(None);
+        }
+        Ok(Some(super::Entry { name: name.to_owned(), kind, size, modified }))
+    }
+}
+
+pub(super) fn select(
+    path: &Path,
+    query: &OsStr,
+    change: &[OsString],
+    view: super::Listing,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let Ok(criteria) = Criteria::for_selection(query) else {
+        return writeln!(out, "E\tsearch_criteria");
+    };
+    let (action, names) = match change {
+        [] => ("replace", change),
+        [action, names @ ..] => match action.to_str() {
+            Some(mode @ ("add" | "remove" | "keep")) => (mode, names),
+            _ => return Err(ErrorKind::InvalidInput.into()),
+        },
+    };
+    let selected = if names.is_empty() { Default::default() } else { super::checked_name_set(names)? };
+    let directory = openat(CWD, path, OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::RDONLY, Mode::empty())?;
+    let mut entries = Vec::new();
+    let sort = view.order();
+    let by_stat = matches!(sort.key, SortKey::Modified | SortKey::Size);
+    if matches!(action, "keep" | "remove") {
+        let test = if action == "keep" { SelectionTest::Matches } else { SelectionTest::Excludes };
+        for name in names {
+            if !show_name(name, view.hide_dotfiles) { continue; }
+            let raw = std::ffi::CString::new(name.as_bytes())?;
+            if let Some(entry) = criteria.selection_entry(directory.as_fd(), &raw, FileType::Unknown, test, by_stat)? {
+                entries.push(entry);
+            }
+        }
+    } else {
+        let mut dir = Dir::new(directory)?;
+        while let Some(item) = dir.next() {
+            let item = item?;
+            let name = OsStr::from_bytes(item.file_name().to_bytes());
+            if matches!(name.as_bytes(), b"." | b"..") || !show_name(name, view.hide_dotfiles) {
+                continue;
+            }
+            let test = if selected.contains(name) { SelectionTest::Preserve } else { SelectionTest::Matches };
+            if let Some(entry) = criteria.selection_entry(dir.fd()?, item.file_name(), item.file_type(), test, by_stat)? {
+                entries.push(entry);
+                if entries.len() > super::SELECTION_LIMIT {
+                    return writeln!(out, "E\tselection_limit");
+                }
+            }
         }
     }
     entries.sort_unstable_by(|a, b| sort.compare(a, b));
@@ -980,6 +1097,7 @@ pub(super) fn preview(path: &Path, query: &TextQuery, out: &mut impl Write) -> i
 #[derive(Clone, Copy)]
 struct MatchFields {
     kind: char,
+    ownership: Option<(u32, u32)>,
     line: Option<usize>,
     size: Option<u64>,
     modified: Option<(i64, u32)>,
@@ -1212,7 +1330,12 @@ fn scan(
             {
                 summary.skipped += 1;
             } else {
-                let mut fields = MatchFields { kind, line, size: None, modified: None };
+                let ownership = if output == Output::Agent && criteria.is_some_and(Criteria::checks_ownership) {
+                    metadata.map(|stat| (stat.st_uid, stat.st_gid))
+                } else {
+                    None
+                };
+                let mut fields = MatchFields { kind, line, ownership, size: None, modified: None };
                 if let Some(sort) = budget.sort {
                     if sort.key == SortKey::Modified || (matches!(sort.key, SortKey::Size | SortKey::Allocated) && kind == 'f') {
                         match metadata.map_or_else(|| entry_stat(scoped_entry.as_ref()), Ok) {
@@ -1356,7 +1479,7 @@ fn names(
                     'l' => "symlink",
                     _ => "file",
                 };
-                matches.push(fields.with_sort_key(json!({"path":path,"kind":kind}), budget.sort));
+                matches.push(fields.with_metadata(json!({"path":path,"kind":kind}), budget.sort));
                 Ok(())
             }
         },
@@ -1439,7 +1562,7 @@ pub(super) fn content(
                 Output::Desktop => record(out, path, name, fields.kind, fields.line),
                 Output::Terminal => writeln!(out, "{}:{number}", label(path.as_os_str())),
                 Output::Agent => {
-                    matches.push(fields.with_sort_key(json!({"path":path,"line":number}), sort));
+                    matches.push(fields.with_metadata(json!({"path":path,"line":number}), sort));
                     Ok(())
                 }
             }
@@ -1517,7 +1640,11 @@ fn desktop_sort(out: &mut impl Write, output: Output, sort: Option<Sort>) -> io:
 }
 
 impl MatchFields {
-    fn with_sort_key(self, mut entry: serde_json::Value, sort: Option<Sort>) -> serde_json::Value {
+    fn with_metadata(self, mut entry: serde_json::Value, sort: Option<Sort>) -> serde_json::Value {
+        if let Some((uid, gid)) = self.ownership {
+            entry["uid"] = uid.into();
+            entry["gid"] = gid.into();
+        }
         match sort.map(|sort| sort.key) {
             Some(SortKey::Allocated) => entry["allocated_bytes"] = json!(self.size),
             Some(SortKey::Size) => entry["size_bytes"] = json!(self.size),

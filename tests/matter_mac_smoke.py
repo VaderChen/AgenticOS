@@ -98,7 +98,7 @@ def verify(app, root, lab, guest):
                 data = self.rfile.readline(1025)
                 assert 0 < len(data) <= 1024 and data.endswith(b"\n")
                 action = json.loads(data)["action"]
-                assert action in ("list", "discover", "pair", "on", "off", "unpair")
+                assert action in ("list", "discover", "pair", "on", "brightness", "off", "unpair")
                 actions.append(action)
                 print("Matter", action, flush=True)
                 bridge = """
@@ -117,7 +117,7 @@ def verify(app, root, lab, guest):
                 report = json.loads((root / "matter-a.json").read_text())
                 print(report, flush=True)
                 assert result.returncode == 0 and report["success"]
-                assert [a for a in actions if a != "list"] == ["discover", "pair", "on", "off", "unpair"]
+                assert [a for a in actions if a != "list"] == ["discover", "pair", "on", "brightness", "off", "unpair"]
             finally:
                 server.shutdown()
 

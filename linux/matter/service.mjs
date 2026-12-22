@@ -32,6 +32,9 @@ if (stale) {
 }
 const { Logger, LogLevel, Seconds, ServerNode } = await import('@matter/main');
 const { OnOffClient } = await import('@matter/main/behaviors/on-off');
+const { LevelControlClient } = await import('@matter/main/behaviors/level-control');
+const { TemperatureMeasurementClient } = await import('@matter/main/behaviors/temperature-measurement');
+const { RelativeHumidityMeasurementClient } = await import('@matter/main/behaviors/relative-humidity-measurement');
 Logger.defaultLogLevel = LogLevel.FATAL;
 const controller = await ServerNode.create({ id: 'agenticos', commissioning: { enabled: false } });
 const peers = () => [...controller.peers].filter(node => node.lifecycle.isCommissioned);
@@ -44,16 +47,40 @@ function connect(node) {
     return task;
 }
 for (const node of peers()) connect(node).catch(() => {});
+// 不對風扇、窗簾等同樣有 Level Control 的端點發出燈光命令。
+function isLight(ep) {
+    return ep.state.descriptor?.deviceTypeList?.some(type =>
+        [0x100, 0x101, 0x10c, 0x10d].includes(type.deviceType)) ?? false;
+}
+function dimmable(ep) {
+    return ep.behaviors.has(OnOffClient) && ep.behaviors.has(LevelControlClient) && isLight(ep);
+}
+const sensors = [
+    [TemperatureMeasurementClient, 'temperatureMeasurement', 'temperature_c', -27315, 32767],
+    [RelativeHumidityMeasurementClient, 'relativeHumidityMeasurement', 'humidity_percent', 0, 10000],
+];
 function summary(node) {
     const info = node.state.basicInformation ?? {};
     const live = node.lifecycle.isConnected;
     const endpoints = [];
     for (const ep of node.parts) {
+        // 欄位存在表示該能力可用。已知能力但離線或沒有讀值時只傳 null。
+        const data = { endpoint: ep.number };
         if (ep.behaviors.has(OnOffClient)) {
-            const light = ep.state.descriptor?.deviceTypeList?.some(type =>
-                [0x100, 0x101, 0x10c, 0x10d].includes(type.deviceType)) ?? false;
-            endpoints.push({ endpoint: ep.number, light, on: live ? ep.state.onOff?.onOff ?? null : null });
+            data.light = isLight(ep);
+            data.on = live ? ep.state.onOff?.onOff ?? null : null;
+            if (dimmable(ep)) {
+                const level = ep.state.levelControl?.currentLevel;
+                data.brightness_percent = data.on && Number.isInteger(level) && level >= 1 && level <= 254
+                    ? Math.max(1, Math.round(level * 100 / 254)) : null;
+            }
         }
+        for (const [client, cluster, field, low, high] of sensors) {
+            if (!ep.behaviors.has(client)) continue;
+            const raw = live ? ep.state[cluster]?.measuredValue : null;
+            data[field] = Number.isInteger(raw) && raw >= low && raw <= high ? raw / 100 : null;
+        }
+        if ('on' in data || sensors.some(([, , field]) => field in data)) endpoints.push(data);
     }
     return { id: node.id, online: live, vendor: info.vendorName, product: info.productName,
         label: info.nodeLabel, endpoints };
@@ -81,7 +108,7 @@ async function dispatch(request) {
             connect(node).catch(() => {});
             return { paired: true, id: node.id };
         }
-        if (!['on', 'off', 'unpair'].includes(action) || typeof id !== 'string') return failure('invalid_request');
+        if (!['on', 'off', 'brightness', 'unpair'].includes(action) || typeof id !== 'string') return failure('invalid_request');
         const node = peers().find(n => n.id === id);
         if (!node) return failure('unknown_device');
         await connect(node);
@@ -92,6 +119,18 @@ async function dispatch(request) {
         }
         if (!Number.isInteger(endpoint) || endpoint < 1 || endpoint > 65534) return failure('invalid_endpoint');
         const ep = node.parts.get(endpoint);
+        if (action === 'brightness') {
+            if (!ep || !dimmable(ep)) return failure('unsupported_brightness');
+            const { percent } = request;
+            if (!Number.isInteger(percent) || percent < 1 || percent > 100) return failure('invalid_percent');
+            if (ep.state.onOff?.onOff !== true) return failure('light_off');
+            // 單一 MoveToLevel，禁止在燈具關閉時執行。開關與調光是兩個獨立動作。
+            const level = Math.round(percent * 254 / 100);
+            await ep.commandsOf(LevelControlClient).moveToLevel({
+                level, transitionTime: 0, optionsMask: { executeIfOff: true }, optionsOverride: { executeIfOff: false },
+            });
+            return { id, endpoint, accepted: true, requested: action, percent };
+        }
         if (!ep?.behaviors.has(OnOffClient)) return failure('unsupported_endpoint');
         // 明確指定開或關，逾時後不自動重送。實際狀態由裝置訂閱回報。
         await ep.commandsOf(OnOffClient)[action]();

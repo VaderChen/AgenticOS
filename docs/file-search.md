@@ -12,6 +12,35 @@
 | `perm:executable` | 至少有一個執行位元 |
 | `type:code perm:readonly perm:executable` | 只列出同時符合上述兩項的程式碼與設定檔 |
 
+在目前資料夾的「條件」頁面可用「勾選」取代原選取，或用「加選」、「取消勾選」和「只保留」[調整既有選取](file-selection.md#依條件選取)。這些按鈕只處理目前這一層，搜尋結果頁、垃圾桶及指定子資料夾的搜尋不提供此操作。
+
+## 依檔案擁有者和群組搜尋
+
+在檔案管理員按 Ctrl+F 或 ⌘F，選「條件」或「文字內容」。按右上角的檔案圖示，視窗較窄時用右箭頭翻到擁有者與群組。點選一個條件，或在搜尋欄開頭直接輸入。兩種身分可以一起使用，同一欄位切換時會替換先前的條件，再按一次可取消。
+
+| 要找的項目 | 搜尋條件 |
+|---|---|
+| 自己擁有的 CSV 檔 | `owner:me kind:file ext:csv` |
+| 其他帳號擁有的程式碼或設定檔 | `owner:other type:code` |
+| 本人擁有、但群組與目前主要群組不同的項目 | `owner:me group:other` |
+| 桌面帳號的主要群組所屬資料夾 | `group:primary kind:folder` |
+| 擁有者為 UID 0 的符號連結 | `kind:link owner:0` |
+| UID 1000、GID 2000 的項目 | `owner:1000 group:2000` |
+
+`owner:me` 比對執行搜尋的有效 UID，`group:primary` 比對有效 GID。`other` 表示不等於該欄位的身分。這裡只比對檔案目前的歸屬，不推斷建立者或有效讀寫權限。即使帳號同時屬於其他群組，`group:primary` 仍只比對一個 GID。可在檔案資訊查看 UID 和 GID，數字條件使用十進位整數 0 到 4294967294，每欄限一個條件。
+
+名稱搜尋會比對連結本身，即使目標不存在也可找到。內容搜尋只讀取一般檔案。遞迴搜尋會繼續檢查擁有者不同的資料夾內部，仍受原有讀取權限、隱藏項目及搜尋範圍限制。儲存搜尋時保留原始條件，重新開啟時再比對當前身分。
+
+```sh
+agenticos --files search-filtered-json "$PWD" 'owner:other type:code -dir:build'
+agenticos --files search-content-json "$PWD" 'TODO' --filter 'owner:me group:primary ext:rs'
+agenticos --file-selection filter 'owner:me ext:csv' --json
+```
+
+前兩個命令搜尋指定目錄。使用歸屬條件的 JSON 結果會附上每個命中的 `uid` 和 `gid`。最後一個命令會取代檔案管理員目前資料夾的勾選，只處理這一層。無效條件會保留原勾選，合法條件找不到符合項目時會清空。
+
+本機 MCP 的 `host_filtered_search` 將條件放進 `query`。`host_filtered_text_search` 將條件放進 `filter`，`query` 留給文字。兩者都使用絕對目錄 `path`。由系統服務呼叫時，`me` 和 `primary` 依執行搜尋的桌面帳號判斷。要勾選目前資料夾的項目，用 `desktop_file_select_filter` 的 `query`，收到 `pending` 時再用 `desktop_file_selection` 的 `info` 核對。
+
 ## 依建立、存取或修改日期搜尋
 
 在「條件」或「文字內容」模式按右上角的時間按鈕，在「修改時間」、「存取時間」、「建立時間」之間循環。切換只會變更接下來要設定的欄位。點選今天、昨天、近 7 天、近 30 天或其他日期範圍即可加入條件，重按同一範圍會移除該欄位。不同時間欄位須同時符合。

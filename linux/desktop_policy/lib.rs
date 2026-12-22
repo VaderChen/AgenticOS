@@ -29,6 +29,8 @@ pub unsafe extern "C" fn desktop_parse_timecode(data: *const u8, len: usize) -> 
         .map_or(-1, i64::from)
 }
 
+#[path = "../../src/single_line.rs"]
+mod single_line;
 #[path = "../../src/terminal_draft.rs"]
 mod terminal_draft;
 
@@ -38,4 +40,15 @@ mod terminal_draft;
 pub unsafe extern "C" fn desktop_valid_terminal_draft(data: *const u8, len: usize) -> bool {
     !data.is_null() && len <= 1024 &&
         terminal_draft::valid(unsafe { core::slice::from_raw_parts(data, len) })
+}
+
+#[path = "../../src/workspace_name.rs"]
+mod workspace_name;
+
+/// # Safety
+/// data 必須指向至少 len 個可讀位元組。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn desktop_valid_workspace_name(data: *const u8, len: usize) -> bool {
+    !data.is_null() && len <= workspace_name::MAX_BYTES &&
+        workspace_name::valid(unsafe { core::slice::from_raw_parts(data, len) })
 }

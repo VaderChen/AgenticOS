@@ -5,10 +5,12 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::time::{Duration, Instant};
 
 #[path = "flow/batch.rs"]
 mod batch;
 
+const MAX_TIMEOUT_MS: u64 = 600_000;
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_BINDINGS: usize = 16;
 const MAX_OUTPUTS: usize = 16;
@@ -17,7 +19,7 @@ const TOTAL_BYTES: usize = 256 * 1024;
 const MAX_OTHERWISE: usize = 4096;
 pub(super) fn capabilities() -> Value {
     json!({"maxCalls":MAX_CHECKS,"maxStepBytes":MAX_BYTES,"maxTotalResultBytes":TOTAL_BYTES,
-           "condition":{"field":"when","from":["inputs","previous_step_index"],"all":"expect",
+           "condition":{"field":"when","from":["inputs","previous_step_index","shared"],"all":"expect",
                         "maxChecks":expect::LIMIT,"otherwise":"optional_literal","maxOtherwiseBytes":MAX_OTHERWISE,
                         "defaultOtherwise":null,"skipped":"zero_based_indices","reserveAllCalls":true},
            "references":{"from":"zero_based_index","pointer":"JSON Pointer","formats":["text","json"]},
@@ -26,6 +28,9 @@ pub(super) fn capabilities() -> Value {
            "batch":{"field":"batch","pointer":"JSON Pointer","id":"optional_unique_string_pointer",
                     "maxRows":MAX_CHECKS,"maxTotalCalls":MAX_CHECKS,"maxResultBytes":MAX_BYTES,
                     "preflightAll":true,"preserveOrder":true,"rowBase":0,
+                    "shared":{"field":"shared","from":"shared","pointer":"JSON Pointer","type":"object",
+                              "schemaField":"shared_schema","disjointFromRows":true,"readOnly":true,
+                              "targets":["references","bindings","when"]},
                     "rowSelection":{"field":"row_indices","indexBase":0,"unique":true,
                                     "order":"input","preserveIndices":true,"validateAllIds":true},
                     "continueOnError":{"field":"continue_on_error","default":false,"phase":"execute",
@@ -36,6 +41,9 @@ pub(super) fn capabilities() -> Value {
            "failureContext":{"field":"failure_context","default":false,"report":"stopped","pageBase":1,
                              "stages":["preflight","input_schema","condition","resolve","call","collect","select","output_schema"]},
            "planning":{"field":"plan_only","default":false,"executes":false,"indexBase":0,"report":"plan"},
+           "timeout":{"field":"timeout_ms","min":1,"max":MAX_TIMEOUT_MS,"scope":"flow",
+                      "includesBatchPreflight":true,"includesPagination":true,"appliesToPlanOnly":false,
+                      "cooperative":true,"error":"flow_timeout"},
            "profiling":{"field":"profile","default":false,"unit":"us","includesPagination":true},
            "inputs":{"from":"inputs","pointer":"JSON Pointer","maxBytes":MAX_BYTES,
                      "schemaField":"input_schema","schema":schema::capabilities()},
@@ -386,7 +394,7 @@ fn advance(request: &mut Value, next: &Value) -> bool {
     true
 }
 
-// 數字指向先前步驟，字串只允許本次的 inputs。讀取紀錄仍只限原生對話。
+// 數字指向先前步驟，字串指向本次輸入或明確宣告的批次共用物件。對話紀錄限原生對話。
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Origin {
@@ -414,6 +422,8 @@ struct Document {
 #[derive(Default)]
 struct Inputs<'a> {
     external: Option<&'a Value>,
+    shared: Option<&'a Value>,
+    reads_shared: [bool; MAX_CHECKS],
     last_use: [usize; MAX_CHECKS],
     records: Vec<Document>,
     read_bytes: usize,
@@ -424,6 +434,9 @@ impl Inputs<'_> {
         match origin {
             Origin::Step(step) if *step < index => self.last_use[*step] = index,
             Origin::Named(name) if name == "inputs" && self.external.is_some() => {}
+            Origin::Named(name) if name == "shared" && self.shared.is_some() => {
+                self.reads_shared[index] = true;
+            }
             Origin::Record(key) if history && !key.call_id.trim().is_empty() => {
                 if let Some(doc) = self.records.iter_mut().find(|doc| doc.key == *key) {
                     doc.last = index;
@@ -475,7 +488,11 @@ impl Inputs<'_> {
     fn get<'a>(&'a self, origin: &Origin, results: &'a [Value]) -> Result<&'a Value, &'static str> {
         match origin {
             Origin::Step(step) => results.get(*step),
-            Origin::Named(_) => self.external,
+            Origin::Named(name) => match name.as_str() {
+                "inputs" => self.external,
+                "shared" => self.shared,
+                _ => None,
+            },
             Origin::Record(key) => self
                 .records
                 .iter()
@@ -740,23 +757,30 @@ pub(super) fn load_template(path: &str, raw: &str) -> Result<Value> {
     Ok(template)
 }
 
-// 每列借用原始輸入，共用同一份中間結果預算，包含分頁工具的原始回傳量。
+// 所有列與續頁共用容量和時限。單獨預檢驗證時限格式，不啟動執行計時。
 struct Budget {
     remaining: usize,
     read_bytes: usize,
+    deadline: Option<Instant>,
 }
 
 impl Budget {
-    fn new() -> Self {
+    fn new(timeout_ms: Option<u64>) -> Self {
         Self {
             remaining: TOTAL_BYTES,
             read_bytes: 0,
+            deadline: timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms)),
         }
+    }
+
+    fn expired(&self) -> bool {
+        self.deadline.is_some_and(|end| Instant::now() >= end)
     }
 }
 
 struct Row<'a> {
     external: Option<&'a Value>,
+    shared: Option<&'a Value>,
     count: usize,
     budget: &'a mut Budget,
 }
@@ -794,9 +818,10 @@ impl Service {
                     | "row_indices"
                     | "plan_only"
                     | "profile"
+                    | "timeout_ms"
                     | "_meta"
             )),
-            "純計算流程只接受 calls、inputs、batch、input_schema、outputs、output_schema、failure_context、continue_on_error、row_indices、plan_only、profile 和 _meta"
+            "純計算流程只接受 calls、inputs、batch、input_schema、outputs、output_schema、failure_context、continue_on_error、row_indices、plan_only、profile、timeout_ms 和 _meta"
         );
         let calls = params["calls"].as_array().context("請提供 calls 陣列")?;
         ensure!(
@@ -808,6 +833,15 @@ impl Service {
             None => force_plan,
             Some(v) => v.as_bool().context("plan_only 須為布林值")? || force_plan,
         };
+        let timeout = params
+            .get("timeout_ms")
+            .map(|v| {
+                v.as_u64()
+                    .filter(|n| (1..=MAX_TIMEOUT_MS).contains(n))
+                    .context("timeout_ms 須為 1 至 600000 的整數")
+            })
+            .transpose()?;
+        let mut budget = Budget::new(timeout.filter(|_| !planning));
         let external = params.get("inputs");
         if let Some(data) = external {
             ensure!(data.is_object(), "inputs 須為 JSON 物件");
@@ -824,34 +858,39 @@ impl Service {
             !keep_going || params.get("batch").is_some(),
             "逐筆回報需要 batch"
         );
-        if params.get("batch").is_some() {
-            return batch::execute(
+        let mut report = if params.get("batch").is_some() {
+            batch::execute(
                 params,
                 external,
-                calls.len(),
+                &mut budget,
                 planning,
                 keep_going,
                 run,
                 |row, plan, exec| self.run_row(params, exec, plan, catalog, lookup, row),
+            )?
+        } else {
+            ensure!(
+                params.get("row_indices").is_none(),
+                "row_indices 需要 batch"
             );
+            self.run_row(
+                params,
+                run,
+                planning,
+                catalog,
+                lookup,
+                Row {
+                    external,
+                    shared: None,
+                    count: 1,
+                    budget: &mut budget,
+                },
+            )?
+        };
+        if let Some(ms) = timeout {
+            report["timeout_ms"] = json!(ms);
         }
-        ensure!(
-            params.get("row_indices").is_none(),
-            "row_indices 需要 batch"
-        );
-        let mut budget = Budget::new();
-        self.run_row(
-            params,
-            run,
-            planning,
-            catalog,
-            lookup,
-            Row {
-                external,
-                count: 1,
-                budget: &mut budget,
-            },
-        )
+        Ok(report)
     }
 
     fn run_row(
@@ -896,11 +935,15 @@ impl Service {
         }
         let mut sources = Inputs {
             external,
+            shared: row.shared,
             read_bytes: row.budget.read_bytes,
             ..Inputs::default()
         };
         // 先檢查所有工具與引用方向。無權使用的工具不會觸發桌面查詢或公開其參數。
         for (index, call) in calls.iter().enumerate() {
+            if row.budget.expired() {
+                return Ok(failure(index, "flow_timeout", Stage::Preflight));
+            }
             let Some(key) = call["name"].as_str() else {
                 return Ok(failure(index, "invalid_call", Stage::Preflight));
             };
@@ -989,7 +1032,17 @@ impl Service {
                     "正在執行本機純計算"
                 },
             )?;
-            let start = profile.as_ref().map(|_| std::time::Instant::now());
+            if row.budget.expired() {
+                let stage = if planning {
+                    Stage::Preflight
+                } else if condition.is_some() {
+                    Stage::Condition
+                } else {
+                    Stage::Resolve
+                };
+                return Ok(failure(index, "flow_timeout", stage));
+            }
+            let start = profile.as_ref().map(|_| Instant::now());
             let mut dependencies = std::collections::BTreeSet::new();
             let mut fallback = None;
             let mut pending_condition = false;
@@ -1135,6 +1188,9 @@ impl Service {
             }
             if planning || fallback.is_some() {
                 let diagnostic = self.check_planned_call(&resolved, catalog);
+                if row.budget.expired() {
+                    return Ok(failure(index, "flow_timeout", Stage::Preflight));
+                }
                 if diagnostic["schema_valid"] != true {
                     let reason = diagnostic["error"].as_str().unwrap_or("invalid_call");
                     let mut report = failure(index, reason, Stage::Preflight);
@@ -1150,6 +1206,9 @@ impl Service {
                         step["when"] =
                             json!({"from":call["when"]["from"],"checks":guard.checks.len()});
                     }
+                    if sources.reads_shared[index] {
+                        step["shared"] = json!(true);
+                    }
                     plan.push(step);
                     continue;
                 }
@@ -1163,6 +1222,10 @@ impl Service {
             let mut raw_bytes = 0;
             let output = loop {
                 let call_stage = Stage::Call(collect.as_ref().map(|_| pages + 1));
+                // 同步工具在呼叫前後各檢查一次。即使最後一頁超時也不交付結果。
+                if row.budget.expired() {
+                    return Ok(failure(index, "flow_timeout", call_stage));
+                }
                 let mut page = if let Some(value) = fallback {
                     // 替代值只當成資料，仍受同一份結果容量及最終輸出規格約束。
                     value.clone()
@@ -1175,6 +1238,9 @@ impl Service {
                         Some(run),
                         Some(&mut page),
                     );
+                    if row.budget.expired() {
+                        return Ok(failure(index, "flow_timeout", call_stage));
+                    }
                     if diagnostic["value_check"]["status"] != "valid" {
                         let reason = diagnostic["error"]
                             .as_str()
@@ -1207,6 +1273,9 @@ impl Service {
                 }
                 if let Err(reason) = spec.append(&mut page, &mut items, &mut room) {
                     return Ok(failure(index, reason, Stage::Collect(pages)));
+                }
+                if row.budget.expired() {
+                    return Ok(failure(index, "flow_timeout", Stage::Collect(pages)));
                 }
                 if next.is_null() {
                     let mut result = json!({"pages":pages,"count":items.len(),"next_offset":null});
@@ -1273,6 +1342,9 @@ impl Service {
                 remaining = available - used;
                 selected.insert(name.to_owned(), value.into_owned());
             }
+            if row.budget.expired() {
+                return Ok(failure(index, "flow_timeout", Stage::Select));
+            }
             results.push(
                 if sources.last_use[index] > index
                     || (outputs.is_empty() && index + 1 == calls.len())
@@ -1319,6 +1391,13 @@ impl Service {
                         Stage::OutputSchema,
                     ));
                 }
+            }
+            if row.budget.expired() {
+                return Ok(failure(
+                    calls.len() - 1,
+                    "flow_timeout",
+                    Stage::OutputSchema,
+                ));
             }
         }
         run.report(calls.len() as f64, "本機純計算完成")?;

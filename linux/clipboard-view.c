@@ -18,6 +18,8 @@ static struct {
   size_t picks[CLIPBOARD_HISTORY_LIMIT], picked, bytes;
   bool copy_failed;
   uint64_t revision;
+  struct ClipboardPauseState pause;
+  uint64_t next_check;
   enum ClipboardScope scope, matched_scope;
   enum ClipboardSeparator separator;
   struct ScrollBarInput scroll;
@@ -25,14 +27,14 @@ static struct {
 
 void clipboard_view_close(void) { explicit_bzero(&view,sizeof view); }
 char *clipboard_view_editor(void) { return clipboard_history_enabled() ? view.query : NULL; }
-enum ClipboardAction { DISABLE_HISTORY, CLEAR_UNPINNED, CLEAR_HISTORY };
+enum ClipboardAction { DISABLE_HISTORY, PAUSE_HISTORY, CLEAR_UNPINNED, CLEAR_HISTORY };
 static bool can_clear_unpinned(void);
 static struct ControlRect history_action(int w,enum ClipboardAction action) {
-  int slot=action==CLEAR_HISTORY && !can_clear_unpinned() ? 1 : (int)action;
+  int slot=action==CLEAR_HISTORY && !can_clear_unpinned() ? CLEAR_UNPINNED : (int)action;
   return control_quick_button(w-14-CONTROL_QUICK_WIDTH-slot*(CONTROL_QUICK_WIDTH+CONTROL_QUICK_GAP),10);
 }
 static struct ControlRect search_box(int w) {
-  return (struct ControlRect){14,9,history_action(w,view.scope==CLIP_ALL && clipboard_history_count() ? CLEAR_HISTORY : DISABLE_HISTORY).x-22,38};
+  return (struct ControlRect){14,9,history_action(w,view.scope==CLIP_ALL && clipboard_history_count() ? CLEAR_HISTORY : PAUSE_HISTORY).x-22,38};
 }
 bool clipboard_view_input_hit(int x,int y,int w) {
   struct ControlRect field=search_box(w);
@@ -145,8 +147,17 @@ bool clipboard_view_prepare(const char *scope,const char *separator) {
   desktop_invalidate();
   return true;
 }
+// 時長列位於清單下方，倒數結束時上方的項目不會換位置。
+static int pause_height(int h) {
+  return view.pause.mode!=CLIP_RUNNING && h>=TOP+ROW+56 ? 46 : 0;
+}
+static struct ControlRect pause_bar(int w,int h) {
+  if (!pause_height(h)) return (struct ControlRect){0};
+  int width=w>406 ? 268 : w-104;
+  return (struct ControlRect){w-14-width,h-46,width,36};
+}
 static struct ListView rows(int w,int h) {
-  return list_view((struct ControlRect){14,TOP,w-46,h-TOP-10},ROW);
+  return list_view((struct ControlRect){14,TOP,w-46,h-TOP-10-pause_height(h)},ROW);
 }
 static struct ScrollBar scrollbar(int w,int h) {
   struct ListView list = rows(w,h);
@@ -200,6 +211,40 @@ static void select_at(size_t index,int h) {
   scroll_bar_show(&view.scroll,hal.millis());
   desktop_invalidate();
 }
+static void set_pause(enum ClipboardPause mode,int h) {
+  if (!clipboard_history_pause(mode)) return;
+  view.pause=clipboard_history_pause_state();
+  view.next_check=0;
+  view.scroll=(struct ScrollBarInput){0};
+  select_at(view.selected,h);
+  desktop_invalidate();
+}
+static void toggle_pause(bool cycle,int h) {
+  enum ClipboardPause current=clipboard_history_pause_state().mode;
+  if (cycle) set_pause(current==CLIP_RUNNING ? CLIP_PAUSE_5 :
+                       current==CLIP_PAUSE_60 ? CLIP_PAUSE_MANUAL : current+1,h);
+  else set_pause(current==CLIP_RUNNING ? CLIP_PAUSE_MANUAL : CLIP_RUNNING,h);
+}
+static void draw_pause(int w,int h) {
+  const bool paused=view.pause.mode!=CLIP_RUNNING;
+  control_icon_action(history_action(w,PAUSE_HISTORY),paused ? IC_PLAY : IC_PAUSE,
+                      paused ? T_clipboard_pause_resume : T_clipboard_pause_start,paused);
+  struct ControlRect bar=pause_bar(w,h);
+  if (!bar.w) return;
+  const unsigned titles[]={T_clipboard_pause_manual,T_clipboard_pause_5,T_clipboard_pause_15,T_clipboard_pause_60};
+  control_segments(bar,titles,CLIP_PAUSE_COUNT-1,view.pause.mode-1);
+  control_hint(bar,T_clipboard_pause_hint);
+  struct ControlRect status={14,bar.y,bar.x-22,bar.h};
+  unsigned remaining=view.pause.seconds;
+  const char *title=tr(T_clipboard_pause_label);
+  if (remaining) {
+    char time[20];
+    snprintf(time,sizeof time,"%02u:%02u",remaining/60,remaining%60);
+    control_fit_caption((struct ControlRect){status.x,status.y,status.w,17},title,DIM,14,true);
+    control_fit_caption((struct ControlRect){status.x,status.y+17,status.w,19},time,ACCENT,16,true);
+  } else control_fit_caption(status,title,ACCENT,15,true);
+  control_hint(status,T_clipboard_pause_help);
+}
 static void pin_at(size_t row,int h) {
   if (row >= view.count) return;
   size_t index = view.matches[row].index;
@@ -242,6 +287,13 @@ void clipboard_view_draw(int w,int h) {
     return;
   }
   update_results();
+  struct ClipboardPauseState pause=clipboard_history_pause_state();
+  if (pause.mode!=view.pause.mode) {
+    view.pause=pause;
+    view.scroll=(struct ScrollBarInput){0};
+    size_t visible=(size_t)rows(w,h).rows;
+    if (visible && view.selected>=view.top+visible) view.top=view.selected-visible+1;
+  } else view.pause=pause;
   struct ControlRect field = search_box(w);
   bool focused = window_focus() == WIN_CLIPBOARD_HISTORY;
   control_field(field.x,field.y,field.w,field.h,focused);
@@ -252,6 +304,7 @@ void clipboard_view_draw(int w,int h) {
   if (can_clear_unpinned())
     control_icon_action(history_action(w,CLEAR_UNPINNED),IC_TIME,T_clipboard_history_clear_unpinned,false);
   control_icon_action(history_action(w,DISABLE_HISTORY),IC_CLOSE,T_clipboard_history_disable,false);
+  draw_pause(w,h);
   const size_t pinned = clipboard_history_pinned_count();
   size_t total=view.scope==CLIP_PINNED ? pinned : clipboard_history_count();
   if (view.scope==CLIP_UNPINNED) total-=pinned;
@@ -309,8 +362,10 @@ void clipboard_view_draw(int w,int h) {
                    view.scope==CLIP_UNPINNED ? T_clipboard_unpinned_empty : T_clipboard_history_empty;
     unsigned help=searching ? T_search_try_shorter :
                   view.scope==CLIP_PINNED ? T_clipboard_pin_help : T_clipboard_history_memory;
-    control_status_card((struct ControlRect){14,TOP,w-28,h-TOP-10},searching ? IC_SEARCH :
-                        view.scope ? IC_PIN : IC_PASTE,title,help,false);
+    bool paused=view.pause.mode!=CLIP_RUNNING && !searching && view.scope==CLIP_ALL;
+    control_status_card((struct ControlRect){14,TOP,w-28,h-TOP-10-pause_height(h)},
+                        paused ? IC_PAUSE : searching ? IC_SEARCH : view.scope ? IC_PIN : IC_PASTE,
+                        paused ? T_clipboard_pause_label : title,paused ? T_clipboard_pause_help : help,false);
     return;
   }
   struct ListView list = rows(w,h);
@@ -367,7 +422,18 @@ void clipboard_view_tap(int x,int y,int w,int h) {
   update_results();
   if (picking && !view.picked) return;
   struct ControlRect scope=scope_bar(w);
-  if (view.picked && control_contains(pick_button(w,false),x,y)) {
+  struct ControlRect bar=pause_bar(w,h);
+  if (control_contains(history_action(w,PAUSE_HISTORY),x,y) || control_contains(bar,x,y)) {
+    // 外部工具或期限已改變按鈕意義時，先更新畫面，避免反向操作。
+    if (clipboard_history_pause_state().mode!=view.pause.mode) { desktop_invalidate(); return; }
+    if (control_contains(bar,x,y)) {
+      for (int i=0;i<CLIP_PAUSE_COUNT-1;++i)
+        if (control_contains(control_segment(bar,i,CLIP_PAUSE_COUNT-1),x,y)) {
+          set_pause((enum ClipboardPause)(i+1),h);
+          break;
+        }
+    } else toggle_pause(false,h);
+  } else if (view.picked && control_contains(pick_button(w,false),x,y)) {
     reset_picks();
     desktop_invalidate();
   } else if (view.picked && control_contains(pick_button(w,true),x,y)) {
@@ -444,6 +510,7 @@ bool clipboard_view_key(unsigned key,bool down,bool shift,int h) {
       else toggle_pick(view.selected);
       break;
     case KEY_F9: if (view.picked) change_separator(shift); break;
+    case KEY_F5: toggle_pause(shift,h); break;
     case KEY_F6: pin_at(view.selected,h); break;
     case KEY_F7:
       clipboard_view_filter((view.scope+(shift ? CLIP_SCOPE_COUNT-1 : 1))%CLIP_SCOPE_COUNT);
@@ -475,5 +542,9 @@ void clipboard_view_receive_message(uint32_t topic,uint64_t changed) {
 
 void clipboard_view_tick(uint64_t now) {
   if (!window_content_visible(WIN_CLIPBOARD_HISTORY)) return;
+  if (view.pause.seconds && now>=view.next_check) {
+    view.next_check=now+1000;
+    if (clipboard_history_pause_state().seconds!=view.pause.seconds) desktop_invalidate();
+  }
   if (scroll_bar_tick(&view.scroll,now)) desktop_invalidate();
 }

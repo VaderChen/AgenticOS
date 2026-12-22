@@ -101,12 +101,37 @@ struct InferencePrefixSmoke {
         }
         await LocalInference.shared.releaseContext()
         guard try await reply(blue, session) == first else { throw failure("釋放快取後的回覆不一致。") }
+        try await checkConversationTiming(model: model, file: weights)
         if let neuralDirectory, let beforeSwitch {
             guard try await neuralReply(in: neuralDirectory) == beforeSwitch else {
                 throw failure("切回 Neural Engine 後，相同提問的回覆不一致。")
             }
             print("通過 Neural Engine、GGUF 及切回 Neural Engine 的推論測試。")
         }
+    }
+
+    @MainActor
+    private static func checkConversationTiming(model: LocalModel, file: URL) async throws {
+        let directory = temporaryConversation()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let conversation = Conversation(directory: directory)
+        var previewed = false
+        let sent = await conversation.send("請用繁體中文列出四季的名稱。", model: model, file: file) { text in
+            previewed = text.contains(where: { !$0.isWhitespace })
+        }
+        guard sent, let timing = conversation.usage.latestTiming, timing.toolWaitMS == 0,
+              timing.retryWaitMS == 0, timing.summaryMS == 0, timing.durationMS > 0,
+              (timing.firstPreviewMS != nil) == previewed,
+              (timing.firstPreviewMS ?? 0) <= timing.durationMS else {
+            throw failure("離線推論預覽和回覆耗時不符。")
+        }
+        let reopened = Conversation(directory: directory)
+        guard reopened.usage.latestTiming == timing, reopened.usage.timingTotal?.replies == 1,
+              reopened.turnPage(filter: nil, cursor: nil, limit: 1,
+                                minimumMS: timing.durationMS)?.items.first?.timing == timing else {
+            throw failure("離線推論重開後無法依耗時找到同一筆回覆。")
+        }
+        print("本機推論與重開後的回覆計時通過", timing.fields)
     }
 
     private static func temporaryConversation() -> URL {

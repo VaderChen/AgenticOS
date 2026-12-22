@@ -20,6 +20,8 @@ async function verify(engine) {
     let clip='',deny=false,fixture=null,treeResult;
     const memory=process.env.MEMORY_FIXTURE&&JSON.parse(require('node:fs').readFileSync(process.env.MEMORY_FIXTURE,'utf8'));
     const io=process.env.IO_FIXTURE&&JSON.parse(require('node:fs').readFileSync(process.env.IO_FIXTURE,'utf8'));
+    const space=process.env.SPACE_FIXTURE&&JSON.parse(require('node:fs').readFileSync(process.env.SPACE_FIXTURE,'utf8'));
+    let spaceResult=space?.workflow;
     let ioResult=io?.workflow;
     let memoryResult=memory?.workflow;
     if(process.env.TREE_FIXTURE)fixture=JSON.parse(require('node:fs').readFileSync(process.env.TREE_FIXTURE,'utf8'));
@@ -30,6 +32,10 @@ async function verify(engine) {
       const data=msg.slice(7);
       requests.push(JSON.parse(data));
       const req=requests.at(-1);
+      if(space&&!deny&&req.params.name===space.entry.name&&req.method==='agenticos/runPrompt'){
+        assert.equal(req.params.arguments.path,'/tmp/範例');
+        return JSON.stringify({id:req.id,jsonrpc:'2.0',result:spaceResult});
+      }
       if(io&&!deny&&req.params.name===io.entry.name&&req.method==='agenticos/runPrompt'){
         assert.equal(req.params.arguments.metric,JSON.parse(ioResult.results[0].result.stdout).sort_by);
         return JSON.stringify({id:req.id,jsonrpc:'2.0',result:ioResult});
@@ -43,9 +49,9 @@ async function verify(engine) {
         return JSON.stringify({id:req.id,jsonrpc:'2.0',result:treeResult});
       }
       const raw=run(['--local-tool','--prompt-request',...(deny?['--allow','compare_lists','--deny','compare_lists']:[])],data);
-      if((!fixture&&!memory&&!io)||deny||req.method!=='prompts/list')return raw;
+      if((!fixture&&!memory&&!io&&!space)||deny||req.method!=='prompts/list')return raw;
       const listing=JSON.parse(raw);
-      for(const data of [fixture,memory,io]){
+      for(const data of [fixture,memory,io,space]){
         if(data&&!listing.result.prompts.some(p=>p.name===data.entry.name))listing.result.prompts.unshift(data.entry);
       }
       return JSON.stringify(listing);
@@ -59,7 +65,7 @@ async function verify(engine) {
     await wait();
     const items=await page.locator('#list button').evaluateAll(nodes=>nodes.map(n=>n.dataset.name));
     assert(items.includes('list-reconciliation'),await page.textContent('#status'));
-    for (const name of ['cashflow-review','storage-review','table-quality','output-review','output-regression','budget-review','aging-review','reconcile-review']) assert(items.includes(name),name);
+    for (const name of ['context-review','cashflow-review','storage-review','table-quality','output-review','output-regression','budget-review','aging-review','reconcile-review']) assert(items.includes(name),name);
     assert.deepEqual(requests.map(r=>r.method),['prompts/list']);
     await page.fill('#filter','compare_lists');
     assert.equal(await page.locator('#list button:visible').count(),1);
@@ -82,13 +88,49 @@ async function verify(engine) {
     const choose=async name=>page.locator('[data-name="'+name+'"]').click();
     for(const name of items) {
       await choose(name);
-      if(['cashflow-review','storage-review','table-quality','output-review','output-regression','budget-review','aging-review','reconcile-review'].includes(name)) assert(await page.isVisible('#sample'));
+      if(['context-review','cashflow-review','storage-review','table-quality','output-review','output-regression','budget-review','aging-review','reconcile-review'].includes(name)) assert(await page.isVisible('#sample'));
       if(!await page.isVisible('#sample')) continue;
       await click('sample');
       await click('check');
       assert.match(await page.textContent('#status'),/通過/,name+' '+await page.textContent('#status'));
       await click('run');
       assert.match(await page.textContent('#status'),/已完成/,name+' '+await page.textContent('#status'));
+      if(name==='context-review'){
+        const view=page.locator('.context-report');
+        assert.equal(await view.locator('tbody th[scope=row]').count(),4);
+        assert.equal(await view.locator('th[scope=col]').count(),5);
+        assert.equal(await view.locator('tr[data-plan=fits]').count(),2);
+        assert.ok(await view.locator('tr[data-plan=ready]').count()>=1);
+        assert.doesNotMatch(await page.textContent('#output'),/早期紀錄/);
+        await click('copy');
+        assert(!clip.includes('早期紀錄'));
+        const comparison=JSON.parse(clip).results[0].result.comparison;
+        assert.deepEqual(comparison.items.map(x=>x.budget_bytes),[4096,8192,12288,16384]);
+        assert.equal(comparison.smallest_full_bytes,12288);
+        for(const width of [936,360,290]){
+          await page.setViewportSize({width,height:672});
+          await view.scrollIntoViewIfNeeded();
+          const region=view.getByRole('region',{name:'對話容量比較'});
+          await region.focus();
+          assert(await region.evaluate(el=>el===document.activeElement));
+          assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+          if(dir)await page.screenshot({path:dir+'/'+engine.name()+'-context-'+width+'.png'});
+          if(width>=360)assert(await region.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1));
+          if(width===290){
+            assert.ok(await region.evaluate(el=>el.scrollWidth>el.clientWidth));
+            const header=view.locator('th[scope=row]').first();
+            const x=(await header.boundingBox()).x;
+            await region.evaluate(el=>{el.scrollLeft=el.scrollWidth;});
+            assert(Math.abs((await header.boundingBox()).x-x)<=1);
+          }
+        }
+        await page.setViewportSize({width:936,height:672});
+        await page.fill('#arg-request',JSON.stringify({messages:[],draft:'長'.repeat(1500)}));
+        assert(await page.isHidden('#result'));
+        await click('run');
+        assert.equal(await view.locator('tbody tr').count(),6);
+        assert.match(await view.locator('.over').textContent(),/超出/);
+      }
       if(name==='reconcile-review'){
         await click('copy');
         const {summary}=JSON.parse(clip).results[0].result;
@@ -127,6 +169,43 @@ async function verify(engine) {
         else if(name==='table-quality')assert.equal(summary.invalid_rows,1);
         else assert.equal(summary.bytes,'260');
       }
+    }
+    if(space){
+      await choose(space.entry.name);
+      await page.fill('#arg-path','/tmp/範例');
+      await click('run');
+      const report=page.locator('.directory-space');
+      const count=requests.length;
+      assert.match(await report.textContent(),/略過重複硬連結 1/);
+      assert.equal(await report.locator('.memory-values dd').count(),4);
+      assert.equal(await report.locator('img').count(),0);
+      assert.match(await report.textContent(),/<img onerror=alert\(1\)>.txt/);
+      const docs=report.locator('summary').filter({hasText:'文件'});
+      await docs.click();
+      assert(await report.getByText('<img onerror=alert(1)>.txt',{exact:true}).isVisible());
+      for(const width of [936,360,290]){
+        await page.setViewportSize({width,height:760});
+        await report.scrollIntoViewIfNeeded();
+        assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        assert(await report.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        if(dir)await page.screenshot({path:dir+'/'+engine.name()+'-space-'+width+'.png'});
+      }
+      await page.setViewportSize({width:936,height:672});
+      for(const [key,label] of [['period','超過 365 天'],['range','未配置空間'],['kind','硬連結']]){
+        await report.locator('select').selectOption(key);
+        assert((await report.innerText()).includes(label));
+      }
+      assert.equal(requests.length,count);
+      await click('copy');
+      assert.deepEqual(JSON.parse(clip),space.workflow);
+      spaceResult=structuredClone(space.workflow);
+      Object.assign(spaceResult.results[0].result,{read_errors:2,skipped_mounts:1,skipped_cycles:1,sizes:{buckets:[],allocated_bytes:0}});
+      await click('run');
+      assert.match(await report.innerText(),/讀取失敗 2，略過掛載點 1，略過循環 1/);
+      await report.locator('select').selectOption('range');
+      assert.match(await report.innerText(),/沒有一般檔案/);
+      await page.fill('#arg-path','/new');
+      assert(await page.isHidden('#result'));
     }
     if(io){
       await choose(io.entry.name);

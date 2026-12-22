@@ -1,4 +1,12 @@
 //! 桌面群組排列的 CLI、MCP 參數與回覆契約。視窗狀態與可用尺寸由桌面核對。
+#[path = "workspace_name.rs"]
+pub mod workspace_name;
+
+// 前十六位為桌面身分，後八位為清單版本，與排序專用的 order 各自演進。
+pub fn valid_workspace_revision(text: &str) -> bool {
+    text.len() == 24 && text.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 pub const LAYOUTS: [&str; 11] = [
     "left-main",
     "right-main",
@@ -12,6 +20,33 @@ pub const LAYOUTS: [&str; 11] = [
     "bottom-stack",
     "grid",
 ];
+
+/// 每個工作階段最多八個桌面。識別碼與顯示編號分離，讓空桌面也能核對。
+pub fn workspace_ids(order: &str) -> Option<Vec<&str>> {
+    let mut ids = Vec::with_capacity(8);
+    for id in order.split(',') {
+        if ids.len() == 8 || id.len() != 16 || ids.contains(&id)
+            || !id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return None;
+        }
+        ids.push(id);
+    }
+    Some(ids)
+}
+
+/// 將來源插入指定的最終位置。先以舊順序計算結果，再與桌面一次回傳的清單核對。
+pub fn reordered_workspaces(order: &str, source: &str, target: &str) -> Option<String> {
+    let mut ids = workspace_ids(order)?;
+    let index = |s: &str| {
+        let n = s.parse::<usize>().ok()?;
+        (s.len() == 1 && (1..=ids.len()).contains(&n)).then(|| n - 1)
+    };
+    let (from, to) = (index(source)?, index(target)?);
+    let id = ids.remove(from);
+    ids.insert(to, id);
+    Some(ids.join(","))
+}
 
 pub fn valid_id(id: &str) -> bool {
     matches!(id, "app2" | "app3" | "app4")
@@ -144,6 +179,21 @@ pub fn history(body: &str) -> Option<History<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn order_requires_unique_ids_and_checks_both_positions() {
+        let order = "000000000000001a,000000000000001b,000000000000001c";
+        let shifted = reordered_workspaces(order, "1", "3").unwrap();
+        assert_eq!(shifted, "000000000000001b,000000000000001c,000000000000001a");
+        assert_eq!(reordered_workspaces(&shifted, "3", "1").unwrap(), order);
+        for bad in ["0", "01", "4", "9", "new", "-1", "1\t2"] {
+            assert!(reordered_workspaces(order, bad, "2").is_none());
+            assert!(reordered_workspaces(order, "2", bad).is_none());
+        }
+        for bad in ["", "0", "000000000000001a,000000000000001a", "000000000000000Z", "0000000000000001,"] {
+            assert!(workspace_ids(bad).is_none());
+        }
+    }
 
     #[test]
     fn history_checks_directions_and_members() {

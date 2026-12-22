@@ -107,7 +107,7 @@ textTools.onchange = () => {
   return operation("page",{text_transform:{...area,mode}});
 };
 $("sheet-rename").before(textTools);
-const controls = ["text-transform","manage-names","values","transpose","paste-special",...fillIds,"install-office","office-home","new","open","update","save","pdf","pdf-range","apply","up","down","left","right","sheet","cut","copy","paste","sheet-add","sheet-rename"].map($);
+const controls = ["distinct-rows","split-text","text-transform","manage-names","values","transpose","paste-special",...fillIds,"install-office","office-home","new","open","update","save","pdf","pdf-range","apply","up","down","left","right","sheet","cut","copy","paste","sheet-add","sheet-rename"].map($);
 const rowLimit = 1048576, columnLimit = 16384, pageRows = 28, pageColumns = 12;
 const editHistory = new OfficeEditHistory();
 let savedFormats = new Map();
@@ -945,7 +945,7 @@ function enable() {
   enableFill();
 }
 function enableFill() {
-  textTools.disabled = busy || !view || !!anchor?.axis;
+  $("distinct-rows").disabled = $("split-text").disabled = textTools.disabled = busy || !view || !!anchor?.axis;
   if (anchor?.axis) {
     for (const id of fillIds) $(id).disabled=true;
     return;
@@ -1103,7 +1103,7 @@ $("cancel").onclick = () => dialog.close("cancel");
 async function operation(action, extra = {}, replay = null, prepared = null) {
   if (!host) { status(t[16]); return; }
   const handoff = action === "selected";
-  if (busy || manager.open || dialog.open || nameDialog.open || special.open) {
+  if (busy || manager.open || dialog.open || nameDialog.open || special.open || splitDialog.open) {
     if (handoff) host.postMessage("skip-selected").catch(() => {});
     return;
   }
@@ -1112,7 +1112,7 @@ async function operation(action, extra = {}, replay = null, prepared = null) {
     if (handoff) host.postMessage("skip-selected").catch(() => {});
     return;
   }
-  if ((extra.paste || extra.fill || extra.text_transform) && !fitsRequest(extra,changes,sheetSteps)) { status(t[35]); return; }
+  if ((extra.paste || extra.fill || extra.text_transform || extra.split_text || extra.distinct_rows) && !fitsRequest(extra,changes,sheetSteps)) { status(t[35]); return; }
   clearTimeout(timer);
   busy = true;
   enable();
@@ -1164,9 +1164,11 @@ async function operation(action, extra = {}, replay = null, prepared = null) {
         editHistory.clear();
         savedFormats.clear();
       }
-      if (extra.paste || extra.fill || extra.text_transform) {
+      if (extra.paste || extra.fill || extra.text_transform || extra.split_text || extra.distinct_rows) {
         // 引擎完成整個矩形的檢查與重算後，才一次提交畫面、草稿及歷程。
-        const {sheet,row,column,bottom,right,changes:items} = reply.filled || reply.pasted || reply.transformed;
+        const {sheet,row,column,bottom,right,changes:items} = reply.filled || reply.pasted || reply.transformed || reply.split || reply.distinct;
+        delete reply.distinct;
+        delete reply.split;
         delete reply.pasted;
         delete reply.filled;
         delete reply.transformed;
@@ -1214,7 +1216,7 @@ async function operation(action, extra = {}, replay = null, prepared = null) {
   finally { busy = false; enable(); }
 }
 function officeCanFind() {
-  return !!view && !!host && !busy && !dialog.open && !nameDialog.open && !special.open;
+  return !!view && !!host && !busy && !dialog.open && !nameDialog.open && !special.open && !splitDialog.open;
 }
 async function findSheetPage(extra, selected, current) {
   if (!officeCanFind()) throw Error(t[16]);
@@ -1901,10 +1903,18 @@ function installSpecialPaste(){
         message.textContent=items.length ? specialWords[10]+" · "+items.length : specialWords[11];
         for(const item of items.slice(0,3)){
           const line=createElement("div");
-          for(const part of [columnName(item.column)+item.row,item.before,"→",item.after]){
+          const formula=item.after_value!==undefined;
+          const fields=[columnName(item.column)+item.row,formula?"ƒ "+numberFormat.format(item.before_value):item.before];
+          if(mathMode) {
+            line.className="math";
+            fields.push(math.selectedOptions[0].text[0]+" "+item.operand);
+          }
+          fields.push("→",formula?numberFormat.format(item.after_value):item.after);
+          for(const [index,part] of fields.entries()){
             const field=createElement("span");
             field.textContent=part || "("+specialWords[14]+")";
-            field.title=field.textContent;
+            field.title=formula && index===1 ? item.before :
+              formula && index===fields.length-1 ? item.after : field.textContent;
             line.append(field);
           }
           list.append(line);
@@ -1967,6 +1977,214 @@ function installSpecialPaste(){
   };
 }
 installSpecialPaste();
+const splitDialog=$("split-dialog");
+function installRangePreview(){
+  const [title,separator,other,start,merge,trim,preview,asText,apply,replace,empty,check,invalid,oneColumn,...names]=labels(
+    "文字分欄|分隔符號|自訂符號|輸出起點|合併連續分隔符號|去除首尾空白|分欄預覽|結果以文字儲存|套用|允許覆寫標示的儲存格|沒有變更|請檢查分隔符號和資料。|請輸入起始儲存格，例如 B2。|請選取單欄資料。|逗號|定位字元|分號|空格|直線|自訂",
+    "区切り位置|区切り文字|その他の文字|出力先|連続する区切り文字をまとめる|前後の空白を削除|プレビュー|文字列として出力|適用|色付きのセルを上書きする|変更なし|区切り文字とデータを確認してください。|開始セルを入力してください（B2 など）。|1 列を選択してください。|コンマ|タブ|セミコロン|スペース|縦棒|その他",
+    "텍스트 나누기|구분 기호|사용자 지정 기호|시작 셀|연속 구분 기호 병합|앞뒤 공백 제거|미리 보기|텍스트로 저장|적용|강조한 셀 덮어쓰기|변경 없음|구분 기호와 데이터를 확인하세요.|시작 셀을 입력하세요 (예 B2).|한 열을 선택하세요.|쉼표|탭|세미콜론|공백|세로 막대|직접 입력",
+    "Text to columns|Delimiter|Custom character|Destination|Merge consecutive delimiters|Trim outer spaces|Preview|Output as text|Apply|Overwrite highlighted cells|No changes|Check the delimiter, data and range.|Enter a starting cell such as B2.|Select a single column.|Comma|Tab|Semicolon|Space|Vertical bar|Custom"
+  );
+  const button=$("split-text"),form=$("split-form"),sep=$("split-separator"),custom=$("split-other"),
+    dest=$("split-destination"),combine=$("split-merge"),strip=$("split-trim"),overwrite=$("split-overwrite"),
+    warning=$("split-warning"),confirm=$("split-apply"),message=$("split-message"),
+    header=$("split-head"),rows=$("split-rows"),scroll=$("split-scroll");
+  const [distinctTitle,rule,first,last,single,hasHeader,ignore,keys,all,none,required,from,to,kept,excluded,
+    listPreview,valuesOnly,failed]=labels(
+    "不重複清單|保留方式|每組第一筆|每組最後一筆|只出現一次的資料|首列為標題|忽略大小寫|比對欄位|全選|全不選|請至少選一個比對欄位。|來源|輸出|保留|排除|清單預覽|保留原表，公式輸出為值|請檢查比對欄與輸出位置。",
+    "重複しない行の抽出|残す行|各組の先頭|各組の末尾|1 回だけの行|先頭行は見出し|大文字と小文字を区別しない|照合する列|すべて選択|すべて解除|列を選択してください。|元|出力|残す|除外|プレビュー|元の表を残し、数式は値で出力|条件と出力先を確認してください。",
+    "고유 행 추출|유지할 행|첫 번째 행|마지막 행|한 번만 나타난 행|첫 행은 머리글|대소문자 무시|비교할 열|모두 선택|모두 해제|비교할 열을 선택하세요.|원본|출력|유지|제외|미리 보기|원본을 유지하고 수식은 값으로 출력|조건과 출력 위치를 확인하세요.",
+    "Extract distinct rows|Keep|First of each group|Last of each group|Rows occurring once|First row is a header|Ignore case|Compare columns|Select all|Clear all|Select a comparison column.|Source|Output|Kept|Excluded|List preview|Keep source, output formulas as values|Check the criteria and output range."
+  );
+  const distinctButton=$("distinct-rows"),keep=$("distinct-keep"),hasTitle=$("distinct-header"),
+    insensitive=$("distinct-case"),keyList=$("distinct-columns"),toggle=$("distinct-toggle");
+  for(const [control,caption] of [[keep,rule],[hasTitle,hasHeader],[insensitive,ignore]])
+    control.labels[0].textContent=caption;
+  [first,last,single].forEach((label,i)=>keep.add(new Option(label,["first","last","single"][i])));
+  $("distinct-legend").textContent=keys;
+  distinctButton.textContent=distinctTitle;
+  button.textContent=title;
+  queueMicrotask(()=>textTools.after(button,distinctButton));
+  for(const [control,caption] of [[sep,separator],[custom,other],[dest,start],[combine,merge],[strip,trim]])
+    control.labels[0].textContent=caption;
+  $("split-cancel").textContent=t[11];
+  confirm.textContent=apply;
+  [",","\t",";"," ","|",""].forEach((ch,i)=>sep.add(new Option(names[i]+(ch.trim()?"  "+ch:""),ch)));
+  let source,draft,serial=0,delay,distinct=false;
+  function labelColumns(){
+    for(const label of keyList.children){
+      const col=Number(label.firstChild.value);
+      const value=hasTitle.checked && view.cells[source.row-view.row]?.[col-view.column]?.display;
+      label.lastChild.textContent=label.title=columnName(col)+(value?" · "+value:"");
+    }
+  }
+  function chooseColumns(){
+    const list=document.createDocumentFragment();
+    for(let c=source.column;c<=source.right;c++){
+      const label=createElement("label"),check=createElement("input");
+      check.type="checkbox";
+      check.name="columns";
+      check.value=String(c);
+      check.defaultChecked=true;
+      label.append(check,createElement("span"));
+      list.append(label);
+    }
+    keyList.replaceChildren(list);
+    labelColumns();
+  }
+  toggle.onclick=()=>{
+    const select=!!keyList.querySelector(":not(:checked)[type=checkbox]");
+    for(const box of keyList.querySelectorAll("input")) box.checked=select;
+    previewRange();
+  };
+  function reset(){
+    clearTimeout(delay);
+    serial++;
+    draft=null;
+    overwrite.checked=false;
+    warning.hidden=true;
+    confirm.disabled=true;
+    header.replaceChildren();
+    rows.replaceChildren();
+    $("split-caption").textContent="";
+    scroll.removeAttribute("aria-busy");
+    scroll.scrollTo(0,0);
+    message.textContent="";
+  }
+  function renderPreview(block){
+    const {row,column,bottom,right,changes:items,unchanged}=block;
+    const area=columnName(column)+row+":"+columnName(right)+bottom;
+    $("split-caption").textContent=(distinct?listPreview:preview)+" "+area;
+    const stats=distinct ? kept+" "+block.kept_rows+" · "+excluded+" "+block.excluded_rows : (bottom-row+1)+" × "+(right-column+1);
+    message.textContent=area+" · "+stats+(items.length?"":" · "+empty);
+    const titles=header.insertRow();
+    function heading(line,text,scope){
+      const th=createElement("th");
+      th.scope=scope;
+      th.textContent=text;
+      if(distinct && !line.cells.length) th.dataset.source="";
+      line.append(th);
+    }
+    heading(titles,distinct?from+" → "+to:"#","col");
+    for(let c=column;c<=right;c++) heading(titles,columnName(c),"col");
+    const body=document.createDocumentFragment();
+    for(let r=row;r<=bottom;r++){
+      const tr=createElement("tr");
+      heading(tr,distinct?block.source_rows[r-row]+" → "+r:String(r),"row");
+      for(let c=column;c<=right;c++) tr.insertCell();
+      body.append(tr);
+    }
+    let conflicts=0;
+    const cleared=["清空","クリア","비우기","Clear"][languageIndex];
+    for(const item of [...items,...unchanged]){
+      const cell=body.children[item.row-row].cells[item.column-column+1];
+      const value=item.after.replace(/^'/,"");
+      cell.textContent=value;
+      cell.title=value;
+      if(item.before){
+        const prior=createElement("del"),next=createElement("span");
+        prior.textContent=item.before.replace(/^'/,"");
+        next.textContent=value || cleared;
+        cell.dataset.replace="";
+        cell.title=prior.textContent+" → "+next.textContent;
+        cell.replaceChildren(prior," → ",next);
+        aria(cell,"label",cell.title);
+        conflicts++;
+      }
+    }
+    rows.replaceChildren(body);
+    warning.hidden=!conflicts;
+    overwrite.labels[0].textContent=replace+" ("+conflicts+")";
+    confirm.disabled=!items.length || !!conflicts;
+  }
+  function previewRange(){
+    reset();
+    custom.parentElement.hidden=distinct || !!sep.value;
+    const delimiter=sep.value || custom.value;
+    let columns;
+    if(distinct){
+      columns=Array.from(keyList.querySelectorAll("input:checked"),box=>Number(box.value));
+      toggle.textContent=columns.length===keyList.childElementCount?none:all;
+      if(!columns.length){message.textContent=required;return;}
+    }else if(Array.from(delimiter).length!==1 || delimiter==='"'){message.textContent=check;return;}
+    const pos=/^([A-Z]{1,3})([1-9]\d{0,6})$/.exec(dest.value.trim().toUpperCase());
+    if(!pos){message.textContent=invalid;return;}
+    const column=Array.from(pos[1]).reduce((n,ch)=>n*26+ch.charCodeAt(0)-64,0),row=Number(pos[2]);
+    if(row>rowLimit || column+(distinct?source.right-source.column:1)>columnLimit){message.textContent=invalid;return;}
+    // 預覽僅讀取草稿。覆寫核准只適用於已核對的這次輸出，修改任何選項即重置。
+    const extra={row:row-(row-1)%pageRows,column:column-(column-1)%pageColumns};
+    const base={...source,destination:{row,column},trim:strip.checked,overwrite:true};
+    if(distinct) extra.distinct_rows={...base,columns,header:hasTitle.checked,keep:keep.value,ignore_case:insensitive.checked};
+    else extra.split_text={...base,delimiter,merge_delimiters:combine.checked};
+    const problem=distinct?failed:check;
+    if(!fitsRequest(extra,changes,sheetSteps)){message.textContent=t[35];return;}
+    const version=serial,current=()=>splitDialog.open && serial===version;
+    scroll.setAttribute("aria-busy","true");
+    delay=setTimeout(async()=>{
+      if(!current()) return;
+      try{
+        const body=request(extra);
+        const raw=await host.postMessage("sheet-page\n"+body,current);
+        if(!current()) return;
+        const reply=JSON.parse(raw);
+        if(reply.error){message.textContent=locale==="zh"?reply.error:problem;return;}
+        renderPreview(distinct?reply.distinct:reply.split);
+        draft={body,extra,reply};
+      }catch{if(current()) message.textContent=problem;}
+      finally{if(current()) scroll.removeAttribute("aria-busy");}
+    },120);
+  }
+  distinctButton.onclick=button.onclick=event=>{
+    if(!host || !view || busy || dialogOpen() || !commit()) return;
+    distinct=event.currentTarget===distinctButton;
+    const area=selection || sheetLocation();
+    const {sheet,row,column,bottom=row,right=column}=area;
+    if(anchor?.axis || (!distinct && right!==column)){status(oneColumn);return;}
+    if((bottom-row+1)*(right-column+1)>2048){status(t[35]);return;}
+    clearTimeout(timer);
+    source={sheet,row,column,bottom};
+    form.reset();
+    $("split-title").textContent=distinct?distinctTitle:title;
+    $("split-preview").textContent=distinct?listPreview:preview;
+    $("split-hint").textContent=distinct?valuesOnly:asText;
+    keep.parentElement.hidden=hasTitle.parentElement.hidden=insensitive.parentElement.hidden=$("distinct-keys").hidden=!distinct;
+    sep.parentElement.hidden=combine.parentElement.hidden=distinct;
+    sep.autofocus=!distinct;
+    keep.autofocus=distinct;
+    if(distinct){
+      source.right=right;
+      chooseColumns();
+    }
+    dest.value=right+(distinct?right-column+1:2)<=columnLimit?columnName(right+1)+row:"";
+    $("split-source").textContent=rangeReference(area);
+    splitDialog.showModal();
+    previewRange();
+  };
+  form.oninput=e=>{
+    if(e.target===overwrite) confirm.disabled=!draft || !overwrite.checked;
+    else {
+      if(e.target===hasTitle) labelColumns();
+      previewRange();
+    }
+  };
+  $("split-cancel").onclick=()=>splitDialog.close();
+  splitDialog.onclose=()=>{
+    if(splitDialog.open) return;
+    reset();
+    keyList.replaceChildren();
+    source=null;
+    if(needsRecalc && !busy) scheduleRecalc();
+  };
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if(!draft || confirm.disabled || !splitDialog.open || (!warning.hidden && !overwrite.checked)) return;
+    const {body,extra,reply}=draft;
+    if(body!==request(extra)){previewRange();return;}
+    splitDialog.close();
+    operation("page",extra,null,reply);
+  };
+}
+installRangePreview();
 async function clipboard(key,editing,valuesOnly=false,transpose,skip_blanks) {
   if (!host || !view || busy || (input.readOnly && key !== "c")) return;
   const range = !editing && selection;
@@ -2074,7 +2292,7 @@ window.addEventListener("keydown", event => {
 });
 window.addEventListener("agenticos-editor-close", async () => {
   if (!host) return;
-  const close = !busy && !manager.open && !nameDialog.open && !dialog.open && !special.open && await decision();
+  const close = !busy && !manager.open && !nameDialog.open && !dialog.open && !special.open && !splitDialog.open && await decision();
   host.postMessage(close ? "close" : "stay").catch(() => {});
 });
 window.addEventListener("agenticos-editor-open",async () => { await initialSheet; operation("selected"); });

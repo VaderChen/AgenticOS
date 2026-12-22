@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include "../kernel/messages.h"
 #include "host-display.h"
+#include "surface.h"
 #include "../kernel/kernel.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -44,6 +45,33 @@ static char *history[CLIPBOARD_HISTORY_LIMIT];
 static size_t history_count, history_pinned;
 static uint64_t history_revision;
 static bool history_enabled;
+static enum ClipboardPause pause_mode;
+static uint64_t pause_start;
+
+static const unsigned pause_minutes[CLIP_PAUSE_COUNT] = {
+  [CLIP_PAUSE_5]=5, [CLIP_PAUSE_15]=15, [CLIP_PAUSE_60]=60
+};
+bool clipboard_history_pause(enum ClipboardPause mode) {
+  if (!history_enabled || (unsigned)mode>=CLIP_PAUSE_COUNT) return false;
+  if (mode==pause_mode && !pause_minutes[mode]) return true;
+  pause_mode=mode;
+  pause_start=pause_minutes[mode] ? linux_retention_ms() : 0;
+  // 狀態改變不代表清單換版，避免清掉搜尋或尚未合併的勾選。
+  desktop_message_publish(DESKTOP_CONTENT_CHANGED,DESKTOP_CLIPBOARD_ENTRIES|DESKTOP_CLIPBOARD_SUMMARY);
+  return true;
+}
+struct ClipboardPauseState clipboard_history_pause_state(void) {
+  unsigned seconds=pause_minutes[pause_mode]*60;
+  if (seconds) {
+    uint64_t now=linux_retention_ms();
+    uint64_t elapsed=now>=pause_start ? (now-pause_start)/1000 : 0;
+    if (elapsed>=seconds) {
+      clipboard_history_pause(CLIP_RUNNING);
+      seconds=0;
+    } else seconds-=(unsigned)elapsed;
+  }
+  return (struct ClipboardPauseState){pause_mode,seconds};
+}
 
 bool clipboard_history_enabled(void) { return history_enabled; }
 uint64_t clipboard_history_revision(void) { return history_revision; }
@@ -101,11 +129,16 @@ void clipboard_history_clear(void) {
 void clipboard_history_enable(bool enabled) {
   if (enabled == history_enabled) return;
   history_enabled = enabled;
-  if (!enabled) clipboard_history_clear();
+  if (!enabled) {
+    pause_mode=CLIP_RUNNING;
+    pause_start=0;
+    clipboard_history_clear();
+  }
   history_changed(true);
 }
 static void remember(const char *text) {
-  if (!history_enabled || !*text || history_pinned == CLIPBOARD_HISTORY_LIMIT) return;
+  if (!history_enabled || !*text || history_pinned == CLIPBOARD_HISTORY_LIMIT ||
+      clipboard_history_pause_state().mode!=CLIP_RUNNING) return;
   size_t index = 0;
   while (index < history_count && strcmp(history[index],text)) ++index;
   if (index <= history_pinned && index < history_count) return;
@@ -227,6 +260,7 @@ static void poll_guest(void) {
   }
 }
 void clipboard_poll(void) {
+  if (pause_minutes[pause_mode]) clipboard_history_pause_state();
   if (guest_formats || (guest >= 0 && (image || *clipboard_files.path))) poll_guest();
 }
 void clipboard_clear_files(void) {

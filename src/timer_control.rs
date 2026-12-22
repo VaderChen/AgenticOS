@@ -1,4 +1,5 @@
 //! 桌面計時器只在已確認送達且狀態相符時回報成功。
+pub mod presets;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

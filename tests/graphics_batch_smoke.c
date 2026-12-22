@@ -734,6 +734,96 @@ static void check_partial_layer_upload(void) {
   graphics_stop();
 }
 
+static void check_ui_panel_packet(void) {
+  int sockets[2];
+  assert(!socketpair(AF_UNIX,SOCK_SEQPACKET,0,sockets));
+  connection=sockets[0];
+  capacity=3*sizeof source;
+  shared=mmap(NULL,capacity,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+  assert(shared!=MAP_FAILED);
+  struct GraphicsReply reply={.abi=GRAPHICS_ABI,.device="ui"};
+  struct FrameSpec f={.sw=W,.sh=H,.dw=W,.dh=H,.w=W,.h=H,.bar_height=28,.format={264,136,8,0}};
+  assert(accept_worker(&reply) && !graphics_frame_ui_panel(&f,source,NULL,NULL));
+  reply.device[GFX_UI_PANEL_BYTE]=(char)GFX_EXTENSION_UI_PANEL;
+  reply.device[GFX_EXACT_SOURCE_BYTE]=(char)GFX_EXTENSION_EXACT_SOURCE;
+  reply.device[GFX_UI_PANEL_BYTE-1]='x';
+  assert(accept_worker(&reply) && !graphics_supports_ui_panel());
+  reply.device[GFX_UI_PANEL_BYTE-1]=0;
+  assert(accept_worker(&reply) && graphics_supports_ui_panel());
+  fill();
+  struct Region pair[]={{96,50,32,3},{96,53,32,3}};
+  struct BatchLayout layout;
+  assert(!graphics_supports_ui_panel_batch());
+  reply.device[GFX_UI_PANEL_BATCH_BYTE]=(char)GFX_EXTENSION_UI_PANEL_BATCH;
+  assert(accept_worker(&reply) && !graphics_supports_ui_panel_batch());
+  reply.device[GFX_CAPABILITIES_BYTE]=GFX_CAP_UI_BATCH;
+  reply.device[GFX_UI_PANEL_BATCH_BYTE-1]='x';
+  assert(accept_worker(&reply) && !graphics_supports_ui_panel_batch());
+  reply.device[GFX_UI_PANEL_BATCH_BYTE-1]=0;
+  assert(accept_worker(&reply) && graphics_supports_ui_panel_batch());
+  assert(!graphics_frame_ui_panel_batch(&f,pair,1,source,NULL,NULL));
+  pair[1].y=52;
+  assert(!graphics_frame_ui_panel_batch(&f,pair,2,source,NULL,NULL));
+  pair[1].y=53;
+  struct FrameSpec p=f;
+  p.layer_pixels=W*H;
+  p.layer_rgba=GFX_EXACT_SOURCE;
+  source[51*W+99]=GFX_LAYER_TAG+7;
+  assert(graphics_panel_batch_layout(&p,pair,2,SIZE_MAX,&layout));
+  size_t limit=capacity;
+  capacity=layout.input_bytes-1;
+  assert(!graphics_frame_ui_panel_batch(&p,pair,2,source,layer,NULL));
+  capacity++;
+  for(unsigned i=0;i<2;++i) {
+    uint32_t status=i ? GFX_RETRY_TILES : GFX_OK;
+    assert(send(sockets[1],&status,sizeof status,0)==sizeof status);
+    struct GraphicsTransfer before=graphics_transfer_totals();
+    assert(graphics_frame_ui_panel_batch(&p,pair,2,source,layer,NULL)==!i);
+    struct GraphicsRequest sent;
+    assert(recv(sockets[1],&sent,sizeof sent,0)==sizeof sent && sent.op==GFX_UI_PANEL_BATCH);
+    assert(sent.count==2 && !sent.frame.layer_pixels && !memcmp(shared,pair,sizeof pair));
+    struct BatchTile tile=layout.tiles[0];
+    size_t index=(51-tile.source.y)*tile.source.w+99-tile.source.x;
+    assert(((uint32_t *)(shared+tile.input_offset))[index]==(layer[7]&0xffffff));
+    struct GraphicsTransfer after=graphics_transfer_totals();
+    assert(after.input_bytes==before.input_bytes+(i ? 0 : layout.input_bytes));
+    assert(after.output_bytes==before.output_bytes);
+  }
+  capacity=limit;
+  assert(!graphics_supports_ui_panel_batch() && graphics_supports_ui_panel() && supports_batch);
+  fill();
+  for (unsigned i=0;i<4;++i) {
+    if (i==1) {
+      f.layer_pixels=W*H;
+      source[51*W+99]=GFX_LAYER_TAG+7;
+    }
+    if (i==2) { f.x=99; f.y=51; f.w=1; f.h=1; }
+    uint32_t status=i==3 ? GFX_DMA_UNSUPPORTED : GFX_OK;
+    assert(send(sockets[1],&status,sizeof status,0)==sizeof status);
+    struct GraphicsTransfer before=graphics_transfer_totals();
+    assert(graphics_frame_ui_panel(&f,source,i?layer:NULL,NULL)==(status==GFX_OK));
+    struct GraphicsRequest sent;
+    assert(recv(sockets[1],&sent,sizeof sent,0)==sizeof sent && sent.op==GFX_UI_PANEL);
+    assert(sent.frame.layer_pixels==(i==1 ? W*H : 0));
+    size_t n=i<2 ? sizeof source*(i+1) : 4;
+    if (i<2) assert(!memcmp(shared,source,sizeof source));
+    if (i==1) assert(!memcmp(shared+sizeof source,layer,sizeof layer));
+    if (i>=2) assert(((uint32_t *)shared)[0]==(layer[7]&0xffffff));
+    struct GraphicsTransfer after=graphics_transfer_totals();
+    assert(after.input_bytes-before.input_bytes==(status ? 0 : n));
+    assert(after.output_bytes==before.output_bytes);
+  }
+  assert(!graphics_supports_ui_panel() && graphics_supports_tiles());
+  uint32_t ok=GFX_OK;
+  assert(send(sockets[1],&ok,sizeof ok,0)==sizeof ok);
+  assert(graphics_frame(&f,source,layer,NULL,false));
+  struct GraphicsRequest retry;
+  assert(recv(sockets[1],&retry,sizeof retry,0)==sizeof retry && retry.op==GFX_UI_TILE);
+  close(sockets[1]);
+  graphics_stop();
+  puts("桌面直寫能力協商、整幅與單點上傳、獨立圖層、零輸出與讀回重試通過。");
+}
+
 static void check_scanout_packet(void) {
   struct GraphicsReply reply = {.abi=GRAPHICS_ABI,.device="scanout"};
   reply.device[GFX_SCANOUT_BYTE] = (char)GFX_EXTENSION_SCANOUT;
@@ -1269,6 +1359,7 @@ int main(int argc, char **argv) {
   check_layer_runs();
   check_full_layer_upload();
   check_partial_layer_upload();
+  check_ui_panel_packet();
   check_scanout_packet();
   check_large_batch_declined();
   if (argc == 2 && !strcmp(argv[1],"--protocol-only")) return 0;

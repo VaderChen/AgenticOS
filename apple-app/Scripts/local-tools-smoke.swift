@@ -34,6 +34,16 @@ import SwiftUI
             guard let output = model.output else {
                 throw LocalToolFailure(tool.name + " " + (model.message ?? "沒有結果"))
             }
+            if tool.id == "trace_report" {
+                precondition(output.report?.rows.count == 2 && output.report?.rows[0][0] == "Frame")
+                precondition(Double(output.report?.rows[0][8] ?? "") == 7000 && Double(output.report?.rows[1][8] ?? "") == 13000)
+            }
+            if tool.id == "table_stack" {
+                precondition(output.report?.header == ["來源","料號","數量","倉位"])
+                precondition(output.report?.rows.count == 3 && output.report?.pageSize == 20)
+                precondition(output.report?.rows[0].prefix(3) == ["台北","01","2"])
+                precondition(output.report?.rows[2] == ["台中","03","3","A1"])
+            }
             if tool.id == "env_compare" {
                 precondition(output.report?.header == ["變數","狀態","基準行號","目標行號"])
                 precondition(output.report?.rows.count == 5)
@@ -50,6 +60,13 @@ import SwiftUI
                 precondition(model.output?.report?.rows.first == ["cart.ts", "7", "1", "0", "失去覆蓋"])
                 model.useExample()
                 await model.evaluate()
+            }
+            if tool.id == "test_stability" {
+                precondition(output.report?.rows.count == 2)
+                precondition(output.report?.rows.first?.first == "cart")
+                precondition(output.report?.rows.last?.first == "refund" && output.report?.rows.last?[6] == "2")
+                precondition(output.report?.rows.first?[4] == "通過 → 錯誤 → 通過")
+                precondition(output.report?.rows.first?.suffix(5) == ["2","0","1","3","33.33%"])
             }
             if tool.id == "junit_report" {
                 precondition(output.report?.rows.count == 2)
@@ -113,6 +130,25 @@ import SwiftUI
             count += 1
         }
         print("已驗證 \(model.catalog.count) 項工具及 \(count) 組輸入範例")
+        model.select(model.catalog.first { $0.id == "table_stack" })
+        model.useExample()
+        model.form?.edit("limit", value: "30")
+        let longValue = String(repeating: "a", count: 1100)
+        model.form?.rows[0].values["text"] = "編號,內容\n" + (1...30).map { "\($0),短" }.joined(separator: "\n")
+        model.form?.rows[1].values["text"] = "編號,內容\n" + (31...70).map { "\($0),\(longValue)" }.joined(separator: "\n")
+        await model.evaluate()
+        precondition(model.output?.report?.rows.count == 30 && model.page?.next == 30)
+        await model.movePage(to: model.page?.next)
+        let middle = model.output?.report?.rows ?? []
+        precondition(middle.count > 24 && middle.count < 30 && middle.first?.last == longValue)
+        await model.movePage(to: model.page?.next)
+        precondition(model.page?.previous == 30 && model.page?.next == nil)
+        precondition(model.output?.report?.rows.last?[1] == "70")
+        await model.movePage(to: model.page?.previous)
+        precondition(model.output?.report?.rows == middle && model.page?.previous == 0)
+        model.form?.edit("limit", value: "100")
+        await model.evaluate()
+        precondition(model.page?.previous == nil && model.output?.report?.rows.first?[1] == "1")
         model.select(model.catalog.first { $0.id == "env_compare" })
         model.useExample()
         model.form?.edit("target", value: "LOCAL=private-value-for-smoke")
@@ -121,7 +157,7 @@ import SwiftUI
             precondition(model.copy(item, to: board))
             precondition(board.string(forType: .string)?.contains("private-value-for-smoke") == false)
         }
-        for id in ["coverage_report","junit_report","env_compare","expense_claim","sales_quote","team_plan","shift_plan","purchase_plan","schema_migration","subscription_calendar","meeting_windows","storage_report","xml_inspect","compare_lists","log_query","budget_report","cashflow_report","aging_report","reconcile_report"] {
+        for id in ["trace_report","table_stack","coverage_report","junit_report","test_stability","env_compare","expense_claim","sales_quote","team_plan","shift_plan","purchase_plan","schema_migration","subscription_calendar","meeting_windows","storage_report","xml_inspect","compare_lists","log_query","budget_report","cashflow_report","aging_report","reconcile_report"] {
             model.select(model.catalog.first { $0.id == id })
             model.useExample()
             model.form?.values["limit"] = "1"
@@ -535,11 +571,11 @@ import SwiftUI
         precondition(model.output?.json == rejected)
         print("流程預檢、依賴順序、執行計時、指定輸出與錯誤攔截通過")
         model.switchInput(toForm: false)
-        model.useExample(batch: true)
+        model.useExample(.batch)
         precondition(model.form == nil && model.arguments["request"]?.contains("/rows") == true)
         model.switchInput(toForm: true)
         let batchExample = try model.resolved()
-        model.useExample(batch: true)
+        model.useExample(.batch)
         let batchForm = try model.resolved()
         precondition(batchForm == batchExample)
         await model.evaluate()
@@ -553,18 +589,42 @@ import SwiftUI
         await model.evaluate()
         precondition(model.output?.report?.summary.contains { $0.0 == "失敗資料索引" && $0.1 == "1" } == true)
         print("批次流程表單、預檢上限、順序、結果及重複識別碼驗證通過")
+        model.switchInput(toForm: false)
+        model.useExample(.quotes)
+        precondition(model.form == nil && model.arguments["request"]?.contains("/rates") == true)
+        model.switchInput(toForm: true)
+        let quotes = try model.resolved()
+        model.useExample(.quotes)
+        let quotesForm = try model.resolved()
+        precondition(quotesForm == quotes)
+        await model.evaluate()
+        precondition(model.output?.report?.planned == true && model.output?.report?.header.last == "共用設定")
+        precondition(model.output?.report?.rows == [["0","percentage_calc","—","0","1","✓"]])
+        await model.runPlannedFlow()
+        precondition(model.output?.report?.rows == [
+            ["0","A",#"{"total":"108.00"}"#], ["1","B",#"{"total":"270.00"}"#]
+        ])
+        model.form?.edit("inputs", value: #"{"rates":{},"items":[{"id":"A","amount":"100"}]}"#)
+        await model.evaluate()
+        precondition(model.output?.report?.summary.contains { $0.1 == "shared_schema_mismatch" } == true)
+        precondition(model.output?.report?.summary.contains { $0.0 == "失敗資料索引" } == false)
+        print("批次報價、共用設定、預檢欄位及整批拒絕通過")
         let mixedRows = #"{"rows":[{"name":"第一組","hours":"1/0"},{"name":"第二組","hours":"36 * 8"},{"name":"第三組","hours":"5 + 8"}]}"#
-        model.useExample(batch: true)
+        model.useExample(.batch)
         model.form?.edit("inputs", value: mixedRows)
         model.form?.edit("continue_on_error", value: "true")
+        model.form?.edit("timeout_ms", value: "30000")
         let originalBatch = try model.resolved()
         model.switchInput(toForm: false)
         model.switchInput(toForm: true)
         let restoredBatch = try model.resolved()
         precondition(originalBatch == restoredBatch && model.form?.values["continue_on_error"] == "true")
+        precondition(model.form?.values["timeout_ms"] == "30000")
         await model.evaluate()
         precondition(model.output?.report?.planned == true)
+        precondition(model.output?.report?.summary.contains { $0.0 == "流程時限（毫秒）" && $0.1 == "30000" } == true)
         await model.runPlannedFlow()
+        precondition(model.output?.report?.summary.contains { $0.0 == "流程時限（毫秒）" && $0.1 == "30000" } == true)
         precondition(model.output?.report?.summary.contains { $0.0 == "失敗筆數" && $0.1 == "1" } == true)
         precondition(model.output?.report?.rows == [
             ["0","—","—","invalid_input","0","call"],
@@ -732,9 +792,9 @@ import SwiftUI
         print("重複檔案的內容分組、大小範圍、取消、路徑及 JSON 剪貼簿通過")
         guard args.count > 2 else { return }
         let id = args.count > 3 ? args[3] : "table_tools"
-        let toolID = id == "flow-collect" ? "desktop.calculate_flow" : id == "storage-category" ? "storage_report" : id
+        let toolID = ["flow-collect", "flow-shared"].contains(id) ? "desktop.calculate_flow" : id == "storage-category" ? "storage_report" : id
         model.select(model.catalog.first { $0.id == toolID })
-        model.useExample(batch: toolID == "desktop.calculate_flow")
+        model.useExample(id == "flow-shared" ? .quotes : toolID == "desktop.calculate_flow" ? .batch : .single)
         if toolID == "tool_profile" {
             model.form?.edit("stream", value: """
             {"method":"item/started","params":{"threadId":"demo","turnId":"1","item":{"type":"mcpToolCall","server":"files","tool":"search","id":"a","status":"inProgress"}}}
@@ -742,6 +802,7 @@ import SwiftUI
             {"method":"item/completed","params":{"threadId":"demo","turnId":"1","item":{"type":"mcpToolCall","server":"files","tool":"read","id":"b","status":"failed","durationMs":30}}}
             """)
         }
+        if toolID == "desktop.calculate_flow" { model.form?.edit("timeout_ms", value: "5000") }
         if id == "flow-collect" {
             model.form?.edit("inputs", value: mixedRows)
             model.form?.edit("continue_on_error", value: "true")

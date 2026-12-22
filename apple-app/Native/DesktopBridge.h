@@ -59,6 +59,8 @@ void aos_metal_frames_destroy(AOSMetalFrames *frames);
 typedef struct {
     uint64_t published, presented, published_1s, presented_1s;
     uint64_t metal_snapshots, cpu_snapshots, fifo_presented, fifo_waits;
+    uint64_t direct_panel_regions, direct_panel_bytes;
+    uint64_t direct_panel_batches, direct_panel_batch_bytes;
     unsigned fifo_depth, fifo_peak;
     double p95_ms, longest_ms;
     uint64_t gpu_failures;

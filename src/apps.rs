@@ -27,7 +27,7 @@ pub(crate) fn builtin_manifests() -> Result<Vec<Manifest>> {
     manifests.push(crate::json_tools::manifest()?);
     manifests.push(crate::document_editor::manifest()?);
     for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL, crate::workbench_apps::CONTACTS, crate::workbench_apps::TASKS,
-               crate::workbench_apps::DAYBOOK, crate::workbench_apps::HABITS, crate::workbench_apps::LENDING, crate::workbench_apps::INVENTORY, crate::workbench_apps::CALENDAR,
+               crate::workbench_apps::DAYBOOK, crate::workbench_apps::SHOPPING, crate::workbench_apps::PACKING, crate::workbench_apps::OCCASIONS, crate::workbench_apps::HABITS, crate::workbench_apps::LENDING, crate::workbench_apps::INVENTORY, crate::workbench_apps::CALENDAR,
                crate::workbench_apps::WEATHER, crate::workbench_apps::MATTER, crate::workbench_apps::SPATIAL_AUDIO,
                crate::workbench_apps::SPREADSHEET, crate::workbench_apps::OFFICE,
                crate::workbench_apps::PRESENTATIONS, crate::workbench_apps::OFFICE_SUITE] {

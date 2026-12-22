@@ -59,6 +59,14 @@ article[data-active=true] .device-icon{background:var(--mint);color:var(--live)}
 .end strong{color:var(--live);font-weight:600}
 .end input{margin:0;accent-color:var(--accent);cursor:pointer;flex:none}
 .end input:disabled{cursor:default}
+.dimmer{display:grid;grid-template-columns:1fr auto;align-items:center;column-gap:12px;font-size:14px;padding:0 0 6px}
+.dimmer label{color:var(--hint)}
+.dimmer strong{color:var(--accent);font-weight:650}
+.dimmer input{grid-column:1/-1;margin:0;width:100%;min-height:33px;accent-color:var(--accent)}
+.dimmer input:enabled{cursor:pointer}
+.dimmer:has(input:disabled) strong,.reading strong{color:var(--ink)}
+.reading strong{white-space:nowrap;font-size:16px}
+.reading small{font-size:12px}
 .end input.fallback{appearance:none;width:40px;height:24px;border-radius:16px;padding:2px;border:1px solid var(--hint);background:var(--hint)}
 .end input.fallback:checked{background:var(--accent);border-color:var(--accent)}
 .end input.fallback:before{display:block;content:"";width:18px;height:18px;background:white;border-radius:50%}
@@ -100,6 +108,7 @@ dialog p{color:var(--hint);font-size:14px}
 <defs>
 <symbol id="home" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM8 12q4-3 8 0m-6 2.8q2-1.5 4 0M12 17.5h.01"/></symbol>
 <symbol id="plug" viewBox="0 0 24 24"><path d="M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v3m-2-9h4"/></symbol>
+<symbol id="sensor" viewBox="0 0 24 24"><path d="M9 4a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0ZM12 8v9m6-12h3m-3 4h2"/><circle cx="12" cy="17" r="1.5"/></symbol>
 <symbol id="bulb" viewBox="0 0 24 24"><path d="M9 17c0-3-4-4-4-8a7 7 0 1 1 14 0c0 4-4 5-4 8zM9 20h6m-5 2h4"/></symbol>
 <symbol id="unlink" viewBox="0 0 24 24"><path d="m10 13-3 3m7-7 3-3M8 9l-3 3a5 5 0 1 0 7 7l3-3M9 7l3-3a5 5 0 0 1 7 7l-2 2M3 3l18 18"/></symbol>
 </defs>

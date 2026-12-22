@@ -65,6 +65,81 @@ static void check_pins(void) {
   assert(!clipboard_history_count() && !clipboard_history_pinned_count());
 }
 
+#ifdef CLIPBOARD_TEST_CLOCK
+// 只替換測試連結的休眠計時來源，避免等待一小時或調整系統時間。
+static uint64_t clock_ms=86400000;
+uint64_t linux_retention_ms(void) { return clock_ms; }
+static void check_pause_deadline(void) {
+  const struct { enum ClipboardPause mode; unsigned duration; } times[]={
+    {CLIP_PAUSE_5,300}, {CLIP_PAUSE_15,900}, {CLIP_PAUSE_60,3600}
+  };
+  for (size_t i=0;i<sizeof times/sizeof *times;++i) {
+    clipboard_history_clear();
+    assert(clipboard_history_pause(times[i].mode));
+    assert(clipboard_history_pause_state().seconds==times[i].duration);
+    clock_ms+=1500;
+    assert(clipboard_history_pause_state().seconds==times[i].duration-1);
+    assert(clipboard_history_pause(times[i].mode));
+    clock_ms+=times[i].duration*1000-1;
+    assert(clipboard_history_pause_state().seconds==1);
+    uint64_t before=clipboard_history_revision();
+    assert(clipboard_copy("到期前"));
+    assert(clipboard_history_revision()==before && !clipboard_history_count());
+    ++clock_ms;
+    // 到期與複製同時發生，不依賴下一次畫面更新。
+    assert(clipboard_copy("到期後"));
+    assert(clipboard_history_pause_state().mode==CLIP_RUNNING);
+    assert(clipboard_history_count()==1 && !strcmp(clipboard_history_text(0),"到期後"));
+  }
+  assert(clipboard_history_pause(CLIP_PAUSE_5));
+  clock_ms+=86400000;
+  clipboard_poll();
+  assert(clipboard_history_pause_state().mode==CLIP_RUNNING);
+  assert(clipboard_history_pause(CLIP_PAUSE_MANUAL));
+  clock_ms+=86400000;
+  clipboard_poll();
+  assert(clipboard_history_pause_state().mode==CLIP_PAUSE_MANUAL);
+  puts("三種時長、重設期限、毫秒邊界、休眠後到期及不限時暫停通過");
+}
+#endif
+
+static void check_pause(void) {
+  char text[CLIPBOARD_CAPACITY];
+  clipboard_history_enable(false);
+  assert(!clipboard_history_pause(CLIP_PAUSE_MANUAL));
+  assert(!clipboard_history_pause(CLIP_RUNNING));
+  clipboard_history_enable(true);
+  assert(!clipboard_history_pause(CLIP_PAUSE_COUNT));
+  assert(clipboard_copy("原始文字") && clipboard_history_set_pinned(0,true));
+  assert(clipboard_copy("次要資料"));
+  uint64_t revision=clipboard_history_revision();
+  assert(clipboard_history_pause(CLIP_PAUSE_MANUAL));
+  assert(clipboard_copy("暫存測試"));
+  assert(clipboard_paste(text) && !strcmp(text,"暫存測試"));
+  assert(clipboard_history_count()==2 && clipboard_history_pinned_count()==1);
+  assert(clipboard_copy_formatted(CLIP_GRID,"{}\n格式測試"));
+  assert(clipboard_paste(text) && !strcmp(text,"格式測試"));
+  assert(clipboard_history_restore(0));
+  assert(clipboard_history_join((size_t[]){0,1},2,revision,CLIP_SPACE));
+  assert(clipboard_paste(text) && !strcmp(text,"原始文字 次要資料"));
+  assert(clipboard_history_revision()==revision);
+  assert(clipboard_history_pause(CLIP_RUNNING) && clipboard_history_count()==2);
+  assert(clipboard_copy("恢復後") && clipboard_history_count()==3);
+  assert(clipboard_history_pause(CLIP_PAUSE_MANUAL));
+  clipboard_clear();
+  assert(!clipboard_history_count() && !clipboard_has_text());
+  assert(clipboard_history_pause_state().mode==CLIP_PAUSE_MANUAL);
+#ifdef CLIPBOARD_TEST_CLOCK
+  check_pause_deadline();
+#endif
+  clipboard_history_enable(false);
+  assert(clipboard_history_pause_state().mode==CLIP_RUNNING);
+  clipboard_history_enable(true);
+  assert(clipboard_copy("重新開啟") && clipboard_history_count()==1);
+  clipboard_history_enable(false);
+  puts("暫停保留釘選、複製、富文字、合併、恢復不補錄及關閉清除通過");
+}
+
 int main(void) {
   char pasted[CLIPBOARD_CAPACITY];
   assert(!clipboard_has_text());
@@ -119,4 +194,5 @@ int main(void) {
   assert(!clipboard_history_count() && !clipboard_history_pinned_count());
   assert(!clipboard_has_text());
   assert(!clipboard_paste(pasted));
+  check_pause();
 }

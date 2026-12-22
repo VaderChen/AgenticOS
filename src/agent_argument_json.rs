@@ -121,10 +121,11 @@ impl Format {
             | "print_plan"
             | "tool_profile"
             | "local_ai_tokens"
+            | "context_preview"
             | "usage_report"
             | "project_schedule"
             | "frame_report"
-            | "budget_report" | "aging_report" | "reconcile_report" | "output_check" | "output_eval" | "env_compare" | "schema_migration" | "junit_report" | "har_report" | "coverage_report" | "table_profile" | "cashflow_report" | "subscription_calendar" | "storage_report"
+            | "budget_report" | "aging_report" | "reconcile_report" | "output_check" | "output_eval" | "env_compare" | "schema_migration" | "junit_report" | "test_stability" | "table_stack" | "trace_report" | "har_report" | "coverage_report" | "table_profile" | "cashflow_report" | "subscription_calendar" | "storage_report"
             | "mail_merge"
             | "table_compare"
             | "inference_report"
@@ -227,9 +228,12 @@ mod tests {
     #[test]
     fn workspace_operations_are_fixed_before_dispatch() {
         for name in [
+            "shopping_query", "shopping_list_create", "shopping_list_update", "shopping_list_delete", "shopping_add", "shopping_update", "shopping_mark", "shopping_delete",
+            "packing_query", "packing_trip_create", "packing_trip_update", "packing_trip_delete", "packing_add", "packing_update", "packing_mark", "packing_delete",
+            "occasion_query", "occasion_create", "occasion_update", "occasion_delete",
             "habit_query", "habit_create", "habit_mark", "habit_update", "habit_delete",
             "daybook_query", "lending_query", "lending_history", "lending_create", "lending_update", "lending_return", "lending_undo_return", "lending_delete",
-            "inventory_query", "inventory_create", "inventory_update", "inventory_pick", "inventory_withdraw", "inventory_delete",
+            "inventory_query", "inventory_create", "inventory_update", "inventory_count_preview", "inventory_count", "inventory_pick", "inventory_withdraw", "inventory_delete",
             "task_query", "task_create", "task_update", "task_delete",
             "contacts_query",
             "calendar_query",
@@ -258,7 +262,7 @@ mod tests {
             );
             let require_revision = !matches!(
                 name,
-                "habit_query" | "daybook_query" | "lending_query" | "inventory_query" | "task_query" | "contacts_query"
+                "shopping_query" | "packing_query" | "occasion_query" | "habit_query" | "daybook_query" | "lending_query" | "inventory_query" | "task_query" | "contacts_query"
                     | "calendar_query" | "calendar_availability" | "calendar_import_preview"
             );
             for raw in [

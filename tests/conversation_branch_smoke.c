@@ -710,7 +710,7 @@ static void archived_conversation_smoke(void) {
     puts("原生對話選單的封存、F6 搜尋、還原確認及清單刷新通過。");
 }
 
-static void context_compaction_smoke(void) {
+static void context_compaction_smoke(const char *path) {
     on_frame(CONVERSATION_EDIT_FRAME,"ready");
     on_frame(CONVERSATION_EDIT_FRAME,"archive-search");
     on_frame(CONVERSATION_EDIT_FRAME,"context-compaction");
@@ -746,7 +746,27 @@ static void context_compaction_smoke(void) {
     snprintf(reply,sizeof reply,"done\t%u\tok",nonce);
     on_frame(CONVERSATION_EDIT_FRAME,reply);
     assert(!window_get(WIN_THREAD_OPTIONS)->open && same(draft,"尚未送出的草稿"));
-    puts("壓縮與清除上下文的選單、錯誤狀態及草稿保存通過。");
+    // 舊服務沒有清單，選單維持舊的動作與順序。新清單按識別碼核對設定。
+    assert(open_thread_options(0));
+    assert(thread_menu_count() == 6);
+    on_frame(CONVERSATION_EDIT_FRAME,"auto-context\tsource");
+    assert(thread_menu_count() == 6);
+    press(KEY_ESCAPE);
+    for (unsigned enabled=0;enabled<2;++enabled) {
+        on_frame(CONVERSATION_EDIT_FRAME,enabled ? "auto-context\tsource" : "auto-context\tother");
+        assert(open_thread_options(0));
+        assert(thread_menu_count() == 7);
+        assert(thread_menu_caption(5) == (enabled ? T_context_auto_disable : T_context_auto_enable));
+        for (unsigned i=0;i<5;++i) press(KEY_DOWN);
+        render(enabled ? NULL : path);
+        press(KEY_ENTER);
+        assert(sscanf(selection,"%u",&nonce) == 1 && ends_with(selection,
+               enabled ? "\tsource\tauto-context\t0" : "\tsource\tauto-context\t1"));
+        snprintf(reply,sizeof reply,"done\t%u\tok",nonce);
+        on_frame(CONVERSATION_EDIT_FRAME,reply);
+        assert(same(draft,"尚未送出的草稿"));
+    }
+    puts("壓縮與清除上下文、自動摘要、舊版選單、錯誤狀態及草稿保存通過。");
 }
 
 static void conversation_read_smoke(const char *screenshot) {
@@ -1843,7 +1863,7 @@ int main(int argc,char **argv) {
         return 0;
     }
     if (getenv("AOS_CONTEXT_COMPACTION_SMOKE")) {
-        context_compaction_smoke();
+        context_compaction_smoke(argc >= 3 ? argv[2] : NULL);
         return 0;
     }
     if (getenv("AOS_MESSAGE_FORK_SMOKE")) {
@@ -2207,6 +2227,15 @@ int main(int argc,char **argv) {
     on_frame(PROMPT_USAGE_FRAME,recalled_event);
     render(NULL);
     assert(usage_region_pixels(267,23) != without_excerpts);
+    uint64_t before_summary = usage_region_pixels(249,41);
+    snprintf(recalled_event,sizeof recalled_event,"compact-v1\t%u\t1\t2\t1",usage_serial+1);
+    on_frame(PROMPT_USAGE_FRAME,recalled_event);
+    render(NULL);
+    assert(usage_region_pixels(249,41)==before_summary);
+    snprintf(recalled_event,sizeof recalled_event,"compact-v1\t%u\t1\t2\t1",usage_serial);
+    on_frame(PROMPT_USAGE_FRAME,recalled_event);
+    render(NULL);
+    assert(usage_region_pixels(249,41)!=before_summary);
     uint64_t latest_pixels = usage_card_pixels();
     const struct Window *usage_window = window_get(WIN_USAGE);
     int tab_x = usage_window->x+usage_window->w/2;

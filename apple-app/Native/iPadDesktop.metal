@@ -51,9 +51,13 @@ struct SnapshotLayout {
     uint width, stride, groups, mode, height, sourceStride, slotBit;
 };
 
-// 以一次無號乘法混合四個位元組，只保留最高八位。取樣相同仍需核對實際像素。
-inline uchar2 snapshot_samples(uint2 pixels) {
-    return uchar2((pixels * 0x01030507u) >> 24);
+// 每半段混合起點與中點的取樣，再將高、低四位互斥或。兩半共用一個位元組。
+// 取樣只能證明像素有變化。取樣相同仍須逐像素比對。
+inline uchar snapshot_signature(uint4 pixels) {
+    const uchar4 points = uchar4((pixels * 0x01030507u) >> 24);
+    const uchar2 mixed = points.xz + 2 * points.yw;
+    const uchar2 folded = mixed ^ (mixed >> 4);
+    return (folded.x & 0x0fu) | (folded.y << 4);
 }
 
 // 一個 SIMD 群組檢查同一列的一段像素。CPU 只讀取每段的變動旗標。
@@ -84,34 +88,34 @@ kernel void desktop_snapshot(device const uint *source [[buffer(0)]],
         return;
     }
     // 只有 lane 0 存取遮罩，避免不同執行緒同時讀寫同一個位元組。
-    const uint valid = layout.mode == 0 ? 0u : simd_broadcast_first(lane == 0 ? uint(synced[block]) : 0u);
+    const uint state = simd_broadcast_first(lane == 0 ? uint(synced[block]) : 0u);
     const uint dst = position.y * layout.stride;
     const uint src = position.y * layout.sourceStride;
     // 一個位元組容納兩組三槽遮罩，分別追蹤前後各兩批像素。
     const uint slot = layout.slotBit * 0x11u;
-    const bool restoreFirst = layout.mode != 0 && !(valid & layout.slotBit);
-    const bool restoreLast = layout.mode != 0 && !(valid & (layout.slotBit << 4));
-    device uchar2 *samples = (device uchar2 *)(synced + ((layout.groups * layout.height + 1u) & ~1u));
+    const bool restoreFirst = layout.mode != 0 && !(state & layout.slotBit);
+    const bool restoreLast = layout.mode != 0 && !(state & (layout.slotBit << 4));
+    device uchar *samples = synced + layout.groups * layout.height;
     bool front = false, back = false;
-    uchar2 signature = 0;
+    uchar signature = 0;
     // 完整區段沒有列尾遮罩，先發出四批互不相依的讀取。
     if (full) {
         const uint a = first, b = a + lanes, c = b + lanes, d = c + lanes;
         const uint4 pixels = uint4(source[src + a], source[src + b], source[src + c], source[src + d]);
-        // 同一條執行緒已取得各半段的起點和中點，混合兩處的取樣，不增加緩衝區。
-        // 中點權重為二，兩點同色時相當於乘三，保留原有八位元取樣的區別。
-        if (lane == 0) signature = snapshot_samples(pixels.xz) + 2 * snapshot_samples(pixels.yw);
-        // 每半段的混合取樣不同即可證明該半段有變動。相同時仍逐像素比對。
-        // 只有 lane 0 讀寫快取。遮罩最高位表示取樣有效，CPU 接手時會一起清除。
+        if (lane == 0) signature = snapshot_signature(pixels);
+        // 回填時各半段獨立判斷。已同步時只在上幀也有變動、且本幀兩半都確定
+        // 改變時整段覆寫，避免單點或窄條更新反覆擴大寫入範圍。
         uint proven = 0;
-        if ((restoreFirst || restoreLast) && (valid & 0x80u)) {
+        if ((state & 0x80u) && (restoreFirst || restoreLast || (state & changedBit))) {
             if (lane == 0) {
-                const bool2 different = signature != samples[block];
-                proven = uint(restoreFirst && different.x) | (uint(restoreLast && different.y) << 1);
+                const uchar diff = signature ^ samples[block];
+                const bool2 different = bool2(diff & 0x0fu, diff & 0xf0u);
+                proven = (state & changedBit) && all(different) ? 3u :
+                         uint(restoreFirst && different.x) | (uint(restoreLast && different.y) << 1);
             }
             proven = simd_broadcast_first(proven);
         }
-        // 需回填且取樣已證明改變的半段，省略該半段的舊畫面讀取。
+        // 直接覆寫的半段無須先讀取舊畫面。
         bool2 left = true, right = true;
         if (!(proven & 1u)) left = pixels.xy != uint2(previous[dst + a], previous[dst + b]);
         if (!(proven & 2u)) right = pixels.zw != uint2(previous[dst + c], previous[dst + d]);
@@ -141,16 +145,15 @@ kernel void desktop_snapshot(device const uint *source [[buffer(0)]],
     }
     const uint dirty = (simd_any(front) ? 7u : 0u) | (simd_any(back) ? 0x70u : 0u);
     if (lane == 0) {
-        const uint old = layout.mode == 0 ? uint(synced[block]) : valid;
         if (dirty || restoreFirst || restoreLast) {
-            if (full && (dirty || !(old & 0x80u))) {
+            if (full && (dirty || !(state & 0x80u))) {
                 samples[block] = signature;
             }
-            synced[block] = uchar((old & ~(dirty | changedBit)) | slot |
+            synced[block] = uchar((state & ~(dirty | changedBit)) | slot |
                                   (dirty ? changedBit : 0u) | (full ? 0x80u : 0u));
-        } else if (old & changedBit) {
+        } else if (state & changedBit) {
             // 靜止區段只在變動後的第一幀清除旗標，後續不再寫入。
-            synced[block] = uchar(old & ~changedBit);
+            synced[block] = uchar(state & ~changedBit);
         }
     }
 }
@@ -166,13 +169,21 @@ kernel void web_snapshot_changes(device uint4 *pixels [[buffer(0)]],
     const uint base = i * 4;
     uint mark = 0;
     if (base < params.x) {
-        const uint4 prior = previous[i];
+        // 靜止頁面每 16 個像素共用一個索引。文字和細節直接讀取原來的四個像素。
+        uint4 prior;
+        if (params.y & 2u) {
+            uint entry = ((device const uint *)previous)[i >> 2u];
+            prior = entry >= 0xff000000u ? uint4(entry) : previous[entry + (i & 3u)];
+        } else {
+            prior = previous[i];
+        }
+        const bool bgra = (params.y & 1u) != 0;
         uint4 p = pixels[i];
         // 不透明 BGRA 已是目的格式。即使省下寫回，仍須和上一張比對。
-        if (!params.y || any(p < 0xff000000u)) {
+        if (!bgra || any(p < 0xff000000u)) {
             for (uint j = 0; j < 4; ++j) {
                 uchar4 c = as_type<uchar4>(p[j]);
-                if (!params.y) c = c.zyxw;
+                if (!bgra) c = c.zyxw;
                 p[j] = as_type<uint>(addsat(c, uchar4(255 - c.w)));
             }
             pixels[i] = p;

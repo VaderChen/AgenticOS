@@ -8,7 +8,9 @@ mod storage_change;
 pub(crate) mod env_compare;
 mod trace_cli;
 pub(crate) mod coverage;
+pub(crate) mod stack;
 pub(crate) mod har;
+pub(crate) mod trace;
 pub(crate) mod junit;
 pub(crate) mod claim;
 pub(crate) mod quote;
@@ -45,7 +47,7 @@ const MAX_INPUT: usize = 65536;
 
 // 共用分析介面的套件以同一份清單取得視窗角色與內建套件。
 pub(crate) fn analysis_view(id: &str) -> bool {
-    matches!(id, RECONCILE | BUDGET | AGING | PROFILE | CASH | STORAGE | env_compare::ID | junit::ID | har::ID | coverage::ID | claim::ID | quote::ID | shifts::ID | teams::ID | purchase::ID | subscriptions::ID | CHECK | STUDIO | crate::table_mask::ID | crate::world_time::windows::ID | schema::ID | schema::migration::ID | eval::ID)
+    matches!(id, RECONCILE | BUDGET | AGING | PROFILE | CASH | STORAGE | env_compare::ID | junit::ID | junit::stability::ID | stack::ID | trace::ID | har::ID | coverage::ID | claim::ID | quote::ID | shifts::ID | teams::ID | purchase::ID | subscriptions::ID | CHECK | STUDIO | crate::table_mask::ID | crate::world_time::windows::ID | schema::ID | schema::migration::ID | eval::ID)
 }
 
 #[derive(Deserialize)]
@@ -497,11 +499,20 @@ pub fn cli(command: &str, args: &[String]) -> Result<()> {
         println!("{}", reconcile::files(args)?);
         return Ok(());
     }
+    if command == "--table-stack" {
+        return stack::cli(args);
+    }
+    if command == "--trace-report" {
+        return trace::cli(args);
+    }
     if command == "--har-report" {
         return har::cli(args);
     }
     if command == "--coverage-report" {
         return coverage::cli(args);
+    }
+    if command == "--test-stability" {
+        return junit::stability::cli(args);
     }
     if command == "--junit-report" {
         return junit::cli(args);
@@ -626,6 +637,24 @@ pub fn cli(command: &str, args: &[String]) -> Result<()> {
 }
 
 pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
+    if id == stack::ID {
+        return crate::apps::parse(&json!({
+            "format":1, "revision":1, "id":id, "category":"productivity",
+            "name":{"zh-TW":"多表彙整","en":"Append Tables","ja":"テーブルの追加","ko":"표 이어 붙이기"},
+            "fields":[], "actions":[],
+            "view":{"type":"web","html":include_str!("../apps/table-stack/index.html"),
+                    "script":include_str!("../apps/table-stack/app.js")}
+        }).to_string());
+    }
+    if id == trace::ID {
+        return crate::apps::parse(&json!({
+            "format":1, "revision":1, "id":id, "category":"development",
+            "name":{"zh-TW":"執行時間軸","en":"Execution Timeline","ja":"実行タイムライン","ko":"실행 타임라인"},
+            "fields":[], "actions":[],
+            "view":{"type":"web","html":include_str!("../apps/trace-report/index.html"),
+                    "script":include_str!("../apps/trace-report/app.js")}
+        }).to_string());
+    }
     if id == har::ID {
         return crate::apps::parse(&json!({
             "format":1, "revision":1, "id":id, "category":"development",
@@ -642,6 +671,15 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
             "fields":[], "actions":[],
             "view":{"type":"web","html":include_str!("../apps/coverage-report/index.html"),
                     "script":include_str!("../apps/coverage-report/app.js")}
+        }).to_string());
+    }
+    if id == junit::stability::ID {
+        return crate::apps::parse(&json!({
+            "format":1, "revision":1, "id":id, "category":"development",
+            "name":{"zh-TW":"測試穩定度","en":"Test Stability","ja":"テストの安定性","ko":"테스트 안정성"},
+            "fields":[], "actions":[],
+            "view":{"type":"web","html":include_str!("../apps/test-stability/index.html"),
+                    "script":include_str!("../apps/test-stability/app.js")}
         }).to_string());
     }
     if id == junit::ID {
@@ -748,7 +786,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
     }
     if id == STUDIO {
         return crate::apps::parse(&json!({
-            "format":1, "revision":2, "id":id, "category":"development",
+            "format":1, "revision":3, "id":id, "category":"development",
             "name":{"zh-TW":"Agent 流程工作台","en":"Agent Flow Studio","ja":"エージェントフロー","ko":"에이전트 흐름"},
             "fields":[], "actions":[],
             "view":{"type":"web","html":include_str!("../apps/flow-studio/index.html"),

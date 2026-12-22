@@ -1271,14 +1271,35 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
     session.handle(&Frame(b'I', "games.go".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
     assert!(response.starts_with(&format!("C\t2\t5\t0\t0\t{game_count}\n")) && response.contains("games.go\t1\t"));
+    // 已安裝的應用可能超過單一視窗。逐頁核對順序、筆數、安裝狀態和頁面重疊處。
+    let mut installed = session.store.desktop.apps.iter()
+        .filter(|(_, app)| app.installed && !CatalogRequest::system_tool(app))
+        .map(|(id, _)| id.clone()).collect::<Vec<_>>();
+    for id in ["games.go", "studio.paint", "office.shopping", "office.packing"] {
+        assert!(installed.iter().any(|s| s == id));
+    }
+    let check_page = |response: &str, offset: usize, expected: &[String]| {
+        let start = offset.saturating_sub((apps::CATALOG_WINDOW - 6) / 2);
+        let mut lines = response.lines();
+        assert_eq!(lines.next().unwrap(), format!("C\t3\t7\t{offset}\t{start}\t{}", expected.len()));
+        let ids = lines.map(|row| {
+            let mut fields = row.split('\t');
+            let id = fields.next().unwrap();
+            assert_eq!(fields.next(), Some("1"));
+            id
+        });
+        assert!(ids.eq(expected.iter().skip(start).take(apps::CATALOG_WINDOW).map(String::as_str)));
+    };
+    for offset in (0..installed.len()).step_by(6) {
+        session.handle(&Frame(b'F', format!("C\t3\t7\t{offset}\t6")))?;
+        let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
+        check_page(&response, offset.min(installed.len().saturating_sub(6)), &installed);
+    }
     session.handle(&Frame(b'F', "C\t3\t7\t0\t6".into()))?;
-    let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
-    assert!(response.starts_with("C\t3\t7\t0\t0\t"));
-    assert!(response.contains("games.go\t1\t") && response.contains("studio.paint\t1\t"));
-    assert!(response.lines().skip(1).all(|row| row.split('\t').nth(1) == Some("1")));
+    check_page(&wait_frame(&mut peer, |frame| frame.0 == b'f')?.1, 0, &installed);
     session.handle(&Frame(b'Z', "games.go".into()))?;
-    let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
-    assert!(response.starts_with("C\t3\t7\t0\t0\t") && !response.contains("games.go\t"));
+    installed.retain(|s| s != "games.go");
+    check_page(&wait_frame(&mut peer, |frame| frame.0 == b'f')?.1, 0, &installed);
     session.handle(&Frame(b'F', "C\t4\t0\t0\t6".into()))?;
     let response = wait_frame(&mut peer, |frame| frame.0 == b'f')?.1;
     assert!(response.starts_with("C\t4\t0\t0\t0\t") && response.contains("games.go\t0\t"));
@@ -5536,9 +5557,50 @@ fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
         Ok(serde_json::from_str(payload)?)
     };
     request(&mut session,"desktop","list_apps")?;
-    let apps = receive(&mut peer)?;
+    // 同一個實際連線依回傳的 offset 逐次續讀，不能用測試直接存取原文取代。
+    let complete = |session: &mut Session, peer: &mut UnixStream| -> Result<serde_json::Value> {
+        let first = receive(peer)?;
+        if first.get("read_with").is_none() { return Ok(first); }
+        assert_eq!(first["read_with"], "desktop.read_tool_result");
+        let reference = first["call_id"].as_str().context("缺少桌面續讀參照")?;
+        assert!(reference.starts_with("history:"));
+        let total = first["total_bytes"].as_u64().context("缺少工具原文長度")? as usize;
+        let mut offset = first["offset"].clone();
+        let mut text = String::new();
+        loop {
+            assert_eq!(offset, text.len().to_string());
+            let deadline = retention_clock().as_millis()+2000;
+            let body = serde_json::json!({"namespace":"desktop","name":"read_tool_result",
+                "arguments":{"call_id":reference,"offset":offset}});
+            session.handle(&Frame(CONTROL,format!("1\t{deadline}\tmcp\t{body}")))?;
+            let part = receive(peer)?;
+            assert_eq!(part["call_id"], reference, "{part}");
+            let chunk = part["chunk"].as_str().context("缺少結果分頁")?;
+            assert!(!chunk.is_empty() && chunk.len() <= 2048);
+            text.push_str(chunk);
+            assert!(text.len() <= total);
+            offset = part["next_offset"].clone();
+            if offset.is_null() { break; }
+        }
+        assert_eq!(text.len(), total);
+        Ok(serde_json::from_str(&text)?)
+    };
+    let apps = complete(&mut session, &mut peer)?;
     // 各組試算保留舊套件的工具別名，新桌面只安裝整合入口。
-    let listed = apps.as_array().unwrap();
+    let listed = apps.as_array().context("桌面清單格式錯誤")?;
+    assert_eq!(listed.len(), session.store.desktop.apps.len());
+    assert!(listed.iter().any(|a| a["id"] == "office.shopping" && a["installed"] == true));
+    assert!(listed.iter().any(|a| a["id"] == "office.packing" && a["installed"] == true));
+    assert!(listed.iter().any(|a| a["id"] == "office.occasions" && a["installed"] == true));
+    // 固定測試 8 KiB 通道門檻和 12 KiB 模型預覽門檻，不依賴當前套件數量。
+    let previous = session.device.clone();
+    for size in [10, 2750, 5100] {
+        session.device = serde_json::json!({"model":"機".repeat(size),"kernel":"Linux"});
+        request(&mut session,"desktop","system_info")?;
+        let result=complete(&mut session,&mut peer)?;
+        assert_eq!(result, session.device);
+    }
+    session.device = previous;
     for &id in crate::agent::local_tools::APPS {
         let installed = listed.iter().any(|a| a["id"] == id && a["installed"] == true);
         assert_eq!(installed, crate::daily::parent(id).is_none(), "安裝狀態不符 {id}");
@@ -6367,7 +6429,7 @@ fn desktop_copy_only_requires_original_web_view() -> Result<()> {
                     match kind {
                         crate::wire::APP_DOCUMENT if !text.starts_with("window\t") => role = Some(text),
                         b'h' => {
-                            let analysis = matches!(id, crate::reports::STUDIO | crate::reports::RECONCILE | crate::reports::BUDGET | crate::reports::AGING | crate::agent::local_tools::eval::ID | crate::reports::junit::ID | crate::json_tools::schema::migration::ID | crate::json_tools::schema::ID | crate::reports::PROFILE | crate::reports::CASH | crate::reports::STORAGE | crate::reports::CHECK);
+                            let analysis = matches!(id, crate::reports::STUDIO | crate::reports::RECONCILE | crate::reports::BUDGET | crate::reports::AGING | crate::agent::local_tools::eval::ID | crate::reports::junit::ID | crate::reports::junit::stability::ID | crate::json_tools::schema::migration::ID | crate::json_tools::schema::ID | crate::reports::PROFILE | crate::reports::CASH | crate::reports::STORAGE | crate::reports::CHECK);
                             assert_eq!(role.as_deref(), trusted.then_some(if analysis { "analysis" } else { "copy-only" }), "{id}");
                             assert_eq!(text.starts_with(include_str!("copy-only.js")), trusted && !analysis, "{id}");
                             break;
@@ -6398,7 +6460,7 @@ fn desktop_copy_only_requires_original_web_view() -> Result<()> {
         check(&mut session, id, true)?;
         assert_eq!(session.app, crate::daily::parent(id).unwrap().id);
     }
-    for id in [crate::json_tools::ID, crate::tool_profile::ID, crate::reports::STUDIO, crate::reports::RECONCILE, crate::reports::BUDGET, crate::reports::AGING, crate::agent::local_tools::eval::ID, crate::reports::junit::ID, crate::json_tools::schema::migration::ID, crate::json_tools::schema::ID, crate::reports::PROFILE, crate::reports::CASH, crate::reports::STORAGE, crate::reports::CHECK] {
+    for id in [crate::json_tools::ID, crate::tool_profile::ID, crate::reports::STUDIO, crate::reports::RECONCILE, crate::reports::BUDGET, crate::reports::AGING, crate::agent::local_tools::eval::ID, crate::reports::junit::ID, crate::reports::junit::stability::ID, crate::json_tools::schema::migration::ID, crate::json_tools::schema::ID, crate::reports::PROFILE, crate::reports::CASH, crate::reports::STORAGE, crate::reports::CHECK] {
         check(&mut session, id, true)?;
         let app = session.store.desktop.apps.get_mut(id).unwrap();
         app.rendered_view = app.manifest.view.clone();
@@ -6407,6 +6469,109 @@ fn desktop_copy_only_requires_original_web_view() -> Result<()> {
         app.rendered_view = None;
         app.manifest.revision += 1;
         check(&mut session, id, false)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn automatic_context_is_opt_in_bounded_persistent_and_preserves_recent_turns() -> Result<()> {
+    use crate::responses::InputUsage;
+    #[derive(Default)]
+    struct Probe {
+        summaries: usize,
+        answers: usize,
+        mode: &'static str,
+        stop: Option<Arc<AtomicBool>>,
+    }
+    struct Auto(Arc<std::sync::Mutex<Probe>>);
+    impl Model for Auto {
+        fn dialogue_byte_budget(&self) -> Option<usize> { Some(12288) }
+        fn set_cancel(&mut self, stop: Arc<AtomicBool>) { self.0.lock().unwrap().stop = Some(stop); }
+        fn clear_cancel(&mut self) { self.0.lock().unwrap().stop = None; }
+        fn take_input_usage(&mut self) -> Option<InputUsage> {
+            Some(InputUsage { input_tokens: 51, cached_tokens: Some(10) })
+        }
+        fn round(&mut self, history: &[Value], tools: &[Value], _: &str,
+                 _: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
+            let mut log = self.0.lock().unwrap();
+            let text = serde_json::to_string(history)?;
+            assert!(text.len() <= 12288);
+            assert!(!text.contains("私有結果"));
+            if text.contains("Create a compact reference") {
+                assert!(!text.contains("固定指示"));
+                log.summaries += 1;
+                assert!(tools.is_empty());
+                assert!(!text.contains("最近一") && !text.contains("最近二") && !text.contains("新問題"));
+                if log.mode == "stop" { log.stop.as_ref().unwrap().store(true, Ordering::Release); }
+                let items = if log.mode == "reject" { vec![serde_json::json!({"type":"function_call","name":"refused"})] } else { vec![] };
+                return Ok(Round { text: "摘要成功".into(), items });
+            }
+            assert!(text.contains("新問題") && text.contains("固定指示"));
+            assert_eq!(text.contains("摘要成功"), log.mode == "auto");
+            assert!(text.contains("最近一") && text.contains("最近二"));
+            log.answers += 1;
+            Ok(Round { text: "已回答".into(), items: vec![] })
+        }
+    }
+
+    for mode in ["off", "reject", "stop", "auto"] {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path())?;
+        store.update(|desktop| {
+            let thread = &mut desktop.threads[0];
+            thread.messages.push(Message { role: "system".into(), content: "固定指示".into() });
+            for query in ["舊問題", "最近一", "最近二"] {
+                thread.messages.push(Message { role: "user".into(), content: query.into() });
+                thread.messages.push(Message { role: "tool".into(), content: "私有結果".into() });
+                thread.messages.push(Message { role: "assistant".into(), content:
+                    if query == "舊問題" { "舊".repeat(5200) } else { "回覆".into() } });
+            }
+            Ok(())
+        })?;
+        let original = store.desktop.active()?.clone();
+        let id = &original.id;
+        let (host, mut peer) = UnixStream::pair()?;
+        peer.set_read_timeout(Some(Duration::from_secs(4)))?;
+        let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
+        let probe = Arc::new(std::sync::Mutex::new(Probe { mode, ..Probe::default() }));
+        session.provider = Some(("fixture".into(), Box::new(Auto(probe.clone()))));
+        if mode != "off" {
+            session.handle(&Frame(CONVERSATION_EDIT, format!("40\t{id}\tauto-context\t1")))?;
+            wait_frame(&mut peer, |frame| frame.0 == CONVERSATION_EDIT && frame.1 == "done\t40\tok")?;
+            assert!(conversation_export::snapshot(dir.path())?.threads[0].auto_compact);
+        }
+        let result = std::thread::scope(|scope| -> Result<()> {
+            let read = scope.spawn(|| wait_frame(&mut peer, |frame| frame.0 == b'S' && frame.1 == "test-end"));
+            let result = session.query("新問題");
+            session.wire.send(b'S', "test-end")?;
+            read.join().unwrap()?;
+            result
+        });
+        if mode == "stop" {
+            assert!(result.is_err());
+        } else { result?; }
+        let saved = session.store.desktop.active()?;
+        assert!(saved.messages.starts_with(&original.messages));
+        assert_eq!(saved.checkpoint().map(|p| p.through), (mode == "auto").then_some(4));
+        let log = probe.lock().unwrap();
+        assert_eq!(log.answers, usize::from(mode != "stop"));
+        assert_eq!(log.summaries, match mode { "off" => 0, "auto" => 2, _ => 1 });
+        if mode != "stop" {
+            let usage = saved.last_reply_usage.as_ref().unwrap();
+            assert_eq!(usage.rounds as usize, log.summaries + 1);
+            assert_eq!(usage.input_tokens, usage.rounds as u64 * 51);
+        }
+        drop(log);
+        if mode != "auto" { continue; }
+        let branch = saved.fork("new".into(), saved.messages.len(), "分支".into(), false)?;
+        assert!(!branch.auto_compact && branch.checkpoint().is_some());
+        session.handle(&Frame(b'g', "v1\t92\t草稿".into()))?;
+        wait_frame(&mut peer, |f| f.0 == PROMPT_USAGE && f.1 == "compact-v1\t92\t1\t2\t1")?;
+        session.handle(&Frame(crate::wire::DESKTOP_PLAN_CONTROL,
+            format!("43\t{}\tauto-context-off\t{id}", retention_clock().as_millis() + 2000)))?;
+        wait_frame(&mut peer, |f| f.0 == crate::wire::DESKTOP_PLAN_CONTROL && f.1 == "43\ts")?;
+        let file = conversation_export::snapshot(dir.path())?;
+        assert!(!file.threads[0].auto_compact && file.threads[0].checkpoint().is_some());
     }
     Ok(())
 }

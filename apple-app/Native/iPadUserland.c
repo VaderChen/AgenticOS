@@ -55,6 +55,8 @@ struct AOSMetalFrames {
     uint64_t gpu_failures;
     uint64_t copied_bytes, snapshots, cpu_snapshots, async_snapshots, transfers, transfer_ns, transfer_cpu_ns;
     uint64_t shared_snapshots, shared_published;
+    uint64_t direct_panel_regions, direct_panel_bytes;
+    uint64_t direct_panel_batches, direct_panel_batch_bytes;
     uint64_t fifo_sequence[AOS_METAL_FRAME_SLOTS], fifo_attempt[AOS_METAL_FRAME_SLOTS];
     uint64_t fifo_queued, fifo_presented, fifo_waits, fifo_retries;
     double fifo_displayed[AOS_METAL_FRAME_SLOTS], fifo_last_time;
@@ -269,6 +271,8 @@ AOSFrameStats aos_metal_frame_stats(AOSMetalFrames *frames) {
     AOSGPUHistory gpu = frames->gpu_history;
     AOSFrameStats stats = {.gpu_failures = frames->gpu_failures, .published = frames->sequence, .presented = frames->presentations,
         .metal_snapshots = frames->snapshots + frames->shared_snapshots,
+        .direct_panel_regions = frames->direct_panel_regions, .direct_panel_bytes = frames->direct_panel_bytes,
+        .direct_panel_batches = frames->direct_panel_batches, .direct_panel_batch_bytes = frames->direct_panel_batch_bytes,
         .cpu_snapshots = frames->cpu_snapshots, .fifo_depth = frames->fifo_count,
         .fifo_peak = frames->fifo_peak, .fifo_presented = frames->fifo_presented,
         .fifo_waits = frames->fifo_waits};
@@ -483,7 +487,7 @@ static bool begin_snapshot(struct FrameTransfer transfer, uint64_t cpu_start) {
 // /proc/agenticos-framebuffer 一次開檔只讀一份數字。列距與解析度在佇列存續期間固定。
 static PyObject *frame_statistics(AOSMetalFrames *frames) {
     AOSFrameStats s = aos_metal_frame_stats(frames);
-    return Py_BuildValue("{s:K,s:K,s:K,s:K,s:d,s:d,s:I,s:K,s:K,s:K,s:K,s:I,s:I,s:K,s:K,s:I,s:I,s:I,s:K}",
+    return Py_BuildValue("{s:K,s:K,s:K,s:K,s:d,s:d,s:I,s:K,s:K,s:K,s:K,s:I,s:I,s:K,s:K,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K}",
         "published", (unsigned long long)s.published, "presented", (unsigned long long)s.presented,
         "published_1s", (unsigned long long)s.published_1s, "presented_1s", (unsigned long long)s.presented_1s,
         "p95_ms", s.p95_ms, "longest_ms", s.longest_ms,
@@ -495,7 +499,11 @@ static PyObject *frame_statistics(AOSMetalFrames *frames) {
         "fifo_depth", s.fifo_depth, "fifo_peak", s.fifo_peak,
         "fifo_presented", (unsigned long long)s.fifo_presented, "fifo_waits", (unsigned long long)s.fifo_waits,
         "gpu_samples_1s", s.gpu_samples_1s, "gpu_p95_us", s.gpu_p95_us, "gpu_max_us", s.gpu_max_us,
-        "gpu_failures", (unsigned long long)s.gpu_failures);
+        "gpu_failures", (unsigned long long)s.gpu_failures,
+        "direct_panel_regions", (unsigned long long)s.direct_panel_regions,
+        "direct_panel_bytes", (unsigned long long)s.direct_panel_bytes,
+        "direct_panel_batches", (unsigned long long)s.direct_panel_batches,
+        "direct_panel_batch_bytes", (unsigned long long)s.direct_panel_batch_bytes);
 }
 
 static PyObject *publish_frame(PyObject *capsule, PyObject *arguments) {
@@ -569,15 +577,28 @@ static PyObject *publish_frame(PyObject *capsule, PyObject *arguments) {
 
 static PyMethodDef frame_callback = {"publish_frame", publish_frame, METH_VARARGS, NULL};
 
-void *aos_metal_framebuffer_target(PyObject *present, unsigned width, unsigned height) {
+void *aos_metal_framebuffer_target(PyObject *present, unsigned width, unsigned height, AOSMetalFrames **owner) {
     if (!PyCFunction_Check(present) || PyCFunction_GetFunction(present) != publish_frame) return NULL;
     AOSMetalFrames *frames = PyCapsule_GetPointer(PyCFunction_GetSelf(present), "AgenticOS.Frames");
     if (!frames) return NULL;
     pthread_mutex_lock(&frames->lock);
     void *target = frames->use_gpu && frames->writing < 0 && width == frames->width && height == frames->height
         ? aos_snapshot_source(frames->snapshot) : NULL;
+    if (target) *owner = frames;
     pthread_mutex_unlock(&frames->lock);
     return target;
+}
+
+// 只有命令完成後才累加。切換顯示模式會建立新佇列，避免把不同尺寸的計數混在一起。
+void aos_metal_framebuffer_written(AOSMetalFrames *frames, unsigned regions, uint64_t bytes) {
+    pthread_mutex_lock(&frames->lock);
+    frames->direct_panel_regions += regions;
+    frames->direct_panel_bytes += bytes;
+    if (regions > 1) {
+        frames->direct_panel_batches++;
+        frames->direct_panel_batch_bytes += bytes;
+    }
+    pthread_mutex_unlock(&frames->lock);
 }
 
 struct FrameFactory {

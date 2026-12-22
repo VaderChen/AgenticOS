@@ -278,6 +278,8 @@ struct DesktopFrameSample: Codable {
     // 舊版即時查詢沒有列距、槽數及同步路徑，保留其原有欄位。
     let framebuffer_slots, framebuffer_row_bytes: Int?
     let metal_snapshots, cpu_snapshots, fifo_presented, fifo_waits: UInt64?
+    let direct_panel_regions, direct_panel_bytes: UInt64?
+    let direct_panel_batches, direct_panel_batch_bytes: UInt64?
     let fifo_depth, fifo_peak: UInt32?
     let app_footprint_bytes: UInt64?
     // 舊版桌面沒有快照統計，查詢時仍可解碼原有的畫格資料。
@@ -379,6 +381,8 @@ final class LinuxDesktopProcess {
                                   framebuffer_slots: video.textures.count, framebuffer_row_bytes: video.rowBytes,
                                   metal_snapshots: stats.metal_snapshots, cpu_snapshots: stats.cpu_snapshots,
                                   fifo_presented: stats.fifo_presented, fifo_waits: stats.fifo_waits,
+                                  direct_panel_regions: stats.direct_panel_regions, direct_panel_bytes: stats.direct_panel_bytes,
+                                  direct_panel_batches: stats.direct_panel_batches, direct_panel_batch_bytes: stats.direct_panel_batch_bytes,
                                   fifo_depth: stats.fifo_depth, fifo_peak: stats.fifo_peak,
                                   app_footprint_bytes: DesktopFrameSample.footprint(),
                                   webview_buffers: web.buffers, webview_buffer_bytes: web.bytes,

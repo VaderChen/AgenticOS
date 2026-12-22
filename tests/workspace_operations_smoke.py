@@ -6,14 +6,14 @@ import subprocess
 import sys
 import tempfile
 
-queries = {"habit_query", "daybook_query", "lending_query", "inventory_query", "task_query", "contacts_query", "calendar_query",
+queries = {"shopping_query", "packing_query", "occasion_query", "habit_query", "daybook_query", "lending_query", "inventory_query", "task_query", "contacts_query", "calendar_query",
            "calendar_availability", "calendar_import_preview"}
-previews = {"lending_history", "inventory_pick", "contacts_merge_preview"}
-additions = {"habit_create", "lending_create", "inventory_create", "task_create", "contacts_create", "calendar_create", "calendar_import"}
+previews = {"lending_history", "inventory_pick", "inventory_count_preview", "contacts_merge_preview"}
+additions = {"shopping_list_create", "shopping_add", "packing_trip_create", "packing_add", "occasion_create", "habit_create", "lending_create", "inventory_create", "task_create", "contacts_create", "calendar_create", "calendar_import"}
 modifications = {
-    f"{app}_{action}" for app in ("habit", "lending", "inventory", "task", "contacts", "calendar")
+    f"{app}_{action}" for app in ("shopping", "shopping_list", "packing", "packing_trip", "occasion", "habit", "lending", "inventory", "task", "contacts", "calendar")
     for action in ("update", "delete")
-} | {"habit_mark", "lending_return", "lending_undo_return", "inventory_withdraw", "contacts_merge"}
+} | {"shopping_mark", "packing_mark", "habit_mark", "lending_return", "lending_undo_return", "inventory_withdraw", "inventory_count", "contacts_merge"}
 tools = sorted(queries | previews | additions | modifications)
 
 

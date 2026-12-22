@@ -96,8 +96,15 @@ static void check_fifo(void) {
     AOSFrameStats stats = aos_metal_frame_stats(q);
     assert(stats.fifo_peak == 2 && !stats.fifo_depth && stats.fifo_presented == 4);
     assert(stats.fifo_waits == 5 && stats.metal_snapshots == 4 && stats.cpu_snapshots == 1);
+    assert(!stats.direct_panel_bytes && !stats.direct_panel_regions);
+    aos_metal_framebuffer_written(q, 3, 8192);
+    aos_metal_framebuffer_written(q, 1, 4);
     PyObject *metrics = frame_statistics(q);
-    assert(metrics && PyDict_Size(metrics) == 19);
+    assert(metrics && PyDict_Size(metrics) == 23);
+    assert(PyLong_AsLong(PyDict_GetItemString(metrics, "direct_panel_regions")) == 4);
+    assert(PyLong_AsLong(PyDict_GetItemString(metrics, "direct_panel_bytes")) == 8196);
+    assert(PyLong_AsLong(PyDict_GetItemString(metrics, "direct_panel_batches")) == 1);
+    assert(PyLong_AsLong(PyDict_GetItemString(metrics, "direct_panel_batch_bytes")) == 8192);
     assert(PyLong_AsLong(PyDict_GetItemString(metrics, "gpu_samples_1s")) == 0);
     assert(PyLong_AsLong(PyDict_GetItemString(metrics, "framebuffer_slots")) == 2);
     assert(PyLong_AsLong(PyDict_GetItemString(metrics, "framebuffer_row_bytes")) == PITCH * 4);

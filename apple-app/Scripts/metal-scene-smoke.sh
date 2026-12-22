@@ -16,6 +16,65 @@ cat >"$work/main.m" <<'OBJC'
 #import "iPadGraphics.m"
 #include <assert.h>
 
+// 不等待計時器，將各類暫存的期限分開移到下一幀之前。
+static void check_scratch(AOSGraphics *g) {
+    g.pipeline = desktop_compute_pipeline(g.device, @"compose_agenticos");
+    assert(g.pipeline);
+    g.ribbonGroupRows = MIN((NSUInteger)16, g.pipeline.maxTotalThreadsPerThreadgroup / 8);
+    struct GraphicsRequest scene = {.op=GFX_SCENE, .count=3, .frame={.dw=1921,.dh=1080}};
+    struct GraphicsRequest ribbon = {.op=GFX_ORB_RASTER,
+        .frame={.sw=640,.sh=360,.dw=640,.dh=360,.w=640,.h=360,.format={264,136,8,0},
+                .orb={.cx=320,.cy=180,.span=310,.level=ORB_RIBBON|89,.tick=63,
+                      .left=0xf08010,.middle=0x20acce,.right=0x6633ff}}};
+    struct GraphicsRequest ui = {.op=GFX_COMPOSE,
+        .frame={.sw=16,.sh=16,.dw=16,.dh=16,.w=16,.h=16,.format={264,136,8,0}}};
+    struct Vertex v[]={{-1,-1,.5,{51,0,0,255}},{3,-1,.5,{51,0,0,255}},{-1,3,.5,{51,0,0,255}}};
+    size_t bytes = 1921*1080*4 + sizeof v;
+    id<MTLBuffer> storage = [g.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    assert(storage);
+    // 桌布是下一幀的資料來源，不應被當作暫存回收。
+    id<MTLBuffer> wallpaper = [g.device newBufferWithLength:4096 options:MTLResourceStorageModeShared];
+    assert(wallpaper);
+    g.wallpaperPixels = wallpaper;
+    [g trimScratchAt:UINT64_MAX];
+    uint64_t scenes = g.sceneTrims, ribbons = g.ribbonTrims, masks = g.maskTrims;
+    NSData *reference = nil;
+    for (unsigned i=0; i<2; ++i) @autoreleasepool {
+        memcpy(storage.contents,v,sizeof v);
+        assert(render(g,&scene,storage,bytes,nil,NULL) && g.sceneDepth && g.sceneDeadline);
+        uint32_t *out = (uint32_t *)((uint8_t *)storage.contents + sizeof v);
+        for (unsigned p=0; p<1921*1080; ++p) assert(out[p] == 0xff000033);
+        for (unsigned p=0; p<640*360; ++p) ((uint32_t *)storage.contents)[p] = GFX_ORB_PIXEL;
+        assert(render(g,&ribbon,storage,bytes,nil,NULL) && g.ribbonReady && g.ribbonDeadline);
+        assert(g.ribbonPixels && g.sceneDepth);
+        NSData *pixels = [NSData dataWithBytes:g.ribbonPixels.contents length:640*360*4];
+        if (reference) assert([pixels isEqualToData:reference]);
+        else reference = pixels;
+        [g trimScratchAt:MIN(g.sceneDeadline,g.ribbonDeadline)-1];
+        assert(g.sceneDepth && g.ribbonReady && g.ribbonPixels);
+        // 一般介面更新必須能回收已到期的場景，光帶緩衝區仍可重用。
+        g.sceneDeadline = 1;
+        g.ribbonDeadline = UINT64_MAX;
+        assert(render(g,&ui,storage,bytes,nil,NULL));
+        assert(!g.sceneDepth && !g.sceneColor && !g.sceneVertices && !g.sceneDeadline);
+        assert(!g.ribbonReady && g.ribbonPixels && g.wallpaperPixels == wallpaper);
+        unsigned map[640];
+        for (unsigned p=0; p<640; ++p) map[p]=p;
+        struct OrbMask mask = {0};
+        assert(graphics_orb_mask(&mask,&ribbon.frame,storage.contents,map,map) && mask.count);
+        g.maskScratch = mask;
+        g.maskDeadline = 1;
+        g.ribbonDeadline = 1;
+        assert(render(g,&ui,storage,bytes,nil,NULL));
+        assert(!g.ribbonPixels && !g.ribbonDeadline && !g.maskDeadline);
+        assert(!g.maskScratch.rows && !g.maskScratch.runs && !g.maskScratch.capacity && !g.maskScratch.height);
+        [g trimScratchAt:UINT64_MAX];
+        assert(g.sceneTrims == scenes+i+1 && g.ribbonTrims == ribbons+i+1 && g.maskTrims == masks+i+1);
+        assert(g.wallpaperPixels == wallpaper);
+    }
+    puts("場景、光帶與遮罩獨立回收，桌布保留，重建後逐像素一致。");
+}
+
 int main(void) {
     @autoreleasepool {
         AOSGraphics *g = [AOSGraphics new];
@@ -113,10 +172,13 @@ int main(void) {
         assert(g.directScenes==directFrames && g.directSceneBytes==directBytes);
         printf("%s 共 %llu 幀，%u 幀重用附件，%u 幀直接輸出，省去 %llu 位元組複製，逐像素檢查通過\n",
             g.device.name.UTF8String,g.scenes,reused,directFrames,(unsigned long long)directBytes);
+        check_scratch(g);
     }
 }
 OBJC
 frameworks="$(xcode-select -p)/Library/Frameworks"
+xcrun clang -O2 -c ../linux/graphics/damage.c -o "$work/damage.o"
 xcrun clang -INative -O2 -fobjc-arc -F"$frameworks" -I"$frameworks/Python3.framework/Headers" \
-    -framework Foundation -framework Metal -Wl,-dead_strip "$work/main.m" -o "$work/check"
+    -framework Foundation -framework Metal -Wl,-dead_strip "$work/main.m" "$work/damage.o" \
+    ../linux/graphics/orb-raster.c -o "$work/check"
 "$work/check"

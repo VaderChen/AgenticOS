@@ -43,7 +43,7 @@ static bool supports_theme_effects, supports_theme_glass;
 static bool supports_theme_wallpaper, supports_theme_share;
 static bool supports_dma, dma_active, supports_scanout, supports_scanout_batch, supports_scanout_patches, supports_scanout_shared;
 static bool supports_video, supports_video_effects;
-static bool supports_wallpaper_upload, supports_wallpaper_share, supports_dma_panel;
+static bool supports_wallpaper_upload, supports_wallpaper_share, supports_dma_panel, supports_ui_panel, supports_ui_panel_batch;
 static bool prefer_immediate_reply;
 enum { STARTUP_TIMEOUT_MS = 5000, BOARD_STARTUP_TIMEOUT_MS = 20000 };
 enum { BOARD_WORKER, NVIDIA_WORKER, GNU_WORKER, MUSL_WORKER };
@@ -116,7 +116,8 @@ static void record_transfer(const struct GraphicsRequest *r, size_t input, size_
     pixels = graphics_orb_layout(f, &raster) ? graphics_orb_samples(&raster) : (size_t)f->dw * f->dh;
     start = input;
   }
-  size_t output = r->op == GFX_DMA_PANEL ? 0 : pixels * graphics_output_pixel_bytes(f->layer_rgba);
+  size_t output = r->op == GFX_DMA_PANEL || r->op == GFX_UI_PANEL ? 0 :
+                  pixels * graphics_output_pixel_bytes(f->layer_rgba);
   size_t end = input + output;
   count_transfer(input, output);
   mark_transfer((struct ByteRange){start, end > rejected_edges_end ? end : rejected_edges_end});
@@ -240,6 +241,7 @@ static void close_service(void) {
   name[0] = 0;
   device_kind = GFX_DEVICE_UNKNOWN;
   supports_tiles = supports_batch = supports_edges = supports_color_filters = false;
+  supports_ui_panel = supports_ui_panel_batch = false;
   supports_batch_edges = false;
   supports_batch_shared = false;
   supports_large_batch = false;
@@ -277,6 +279,8 @@ enum GraphicsDeviceKind graphics_device_kind(void) { return device_kind; }
 bool graphics_supports_tiles(void) { return connection >= 0 && supports_tiles; }
 bool graphics_supports_dma(void) { return connection >= 0 && supports_dma; }
 bool graphics_supports_dma_panel(void) { return connection >= 0 && supports_dma_panel; }
+bool graphics_supports_ui_panel_batch(void) { return graphics_supports_ui_panel() && supports_batch && supports_ui_panel_batch; }
+bool graphics_supports_ui_panel(void) { return connection >= 0 && supports_ui_panel; }
 bool graphics_supports_video(void) { return graphics_supports_dma() && supports_video; }
 bool graphics_supports_wallpaper_upload(void) { return connection >= 0 && supports_wallpaper_upload; }
 bool graphics_supports_theme_share(void) {
@@ -340,6 +344,8 @@ static bool accept_worker(const struct GraphicsReply *reply) {
   if ((reply->abi != GRAPHICS_ABI && reply->abi != 6) || reply->status || !reply->device[0])
     return false;
   supports_tiles = reply->abi == GRAPHICS_ABI;
+  supports_ui_panel = supports_tiles && !reply->device[GFX_UI_PANEL_BYTE-1] &&
+      (unsigned char)reply->device[GFX_UI_PANEL_BYTE] == GFX_EXTENSION_UI_PANEL;
   supports_packed_output = supports_tiles && !reply->device[GFX_PACKED_OUTPUT_BYTE-1] &&
       (unsigned char)reply->device[GFX_PACKED_OUTPUT_BYTE] == GFX_EXTENSION_PACKED_OUTPUT;
   supports_theme_effects = supports_tiles && !reply->device[GFX_THEME_EFFECTS_BYTE-1] &&
@@ -354,6 +360,8 @@ static bool accept_worker(const struct GraphicsReply *reply) {
       (unsigned char)reply->device[GFX_EXACT_SOURCE_BYTE] == GFX_EXTENSION_EXACT_SOURCE;
   unsigned caps = (unsigned char)reply->device[GFX_CAPABILITIES_BYTE];
   supports_batch = supports_tiles && (caps & GFX_CAP_UI_BATCH);
+  supports_ui_panel_batch = supports_batch && supports_ui_panel && !reply->device[GFX_UI_PANEL_BATCH_BYTE-1] &&
+      (unsigned char)reply->device[GFX_UI_PANEL_BATCH_BYTE] == GFX_EXTENSION_UI_PANEL_BATCH;
   supports_large_batch = supports_batch && !reply->device[GFX_LARGE_BATCH_BYTE-1] &&
       (unsigned char)reply->device[GFX_LARGE_BATCH_BYTE] == GFX_EXTENSION_LARGE_BATCH;
   supports_edges = supports_tiles && (caps & GFX_CAP_EDGE_PATCHES);
@@ -956,6 +964,51 @@ static bool collect_batch_edges(const struct FrameSpec *base, const struct Regio
   return false;
 }
 
+static uint32_t submit_batch(const struct FrameSpec *base, const struct BatchLayout *layout,
+                             unsigned batched, unsigned op, const uint32_t *src,
+                             const uint32_t *layer, const struct LayerRow *rows) {
+  for (unsigned i = 0; i < batched; ++i) {
+    if (!(layout->source_copies & (1u << i))) continue;
+    const struct BatchTile *tile = &layout->tiles[i];
+    copy_layer_tile(base, &tile->source, src, layer, rows, (uint32_t *)(shared + tile->input_offset));
+  }
+  struct GraphicsRequest request = {.op=op, .count=batched, .frame=*base};
+  request.frame.layer_pixels = 0;  /* 圖層索引已在來源小區塊解析。 */
+  request.frame.layer_rgba = graphics_worker_color_flags(request.frame.layer_rgba,
+                                                        supports_color_filters,supports_warmth);
+  uint32_t status;
+  if (send(connection, &request, sizeof request, MSG_NOSIGNAL) != sizeof request ||
+      !receive(&status, sizeof status, 4000) ||
+      (status != GFX_OK && status != GFX_RETRY_TILES)) {
+    transfer_failed();
+    return GFX_ERROR;
+  }
+  return status;
+}
+
+bool graphics_frame_ui_panel_batch(const struct FrameSpec *base, const struct Region *areas, unsigned count,
+                                   const uint32_t *src, const uint32_t *layer, const struct LayerRow *rows) {
+  if (!graphics_supports_ui_panel_batch() || !src || !graphics_extent(base->sw,base->sh) ||
+      base->layer_pixels > base->sw * base->sh || (base->layer_pixels && !layer)) return false;
+  struct FrameSpec frame = *base;
+  if (supports_exact_source) frame.layer_rgba |= GFX_EXACT_SOURCE;
+  struct BatchLayout layout;
+  size_t limit = supports_large_batch ? GFX_LARGE_BATCH_MAX_BYTES : GFX_BATCH_MAX_BYTES;
+  if (!graphics_panel_batch_layout(&frame,areas,count,capacity < limit ? capacity : limit,&layout))
+    return false;
+  panel_input.pixels = NULL;
+  memcpy(shared,areas,count * sizeof *areas);
+  uint32_t status = submit_batch(&frame,&layout,count,GFX_UI_PANEL_BATCH,src,layer,rows);
+  if (status == GFX_ERROR) return false;
+  mark_transfer((struct ByteRange){0,layout.input_bytes});
+  if (status == GFX_RETRY_TILES) {
+    supports_ui_panel_batch = false;
+    return false;
+  }
+  count_transfer(layout.input_bytes,0);
+  return true;
+}
+
 unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas, unsigned count,
                               const uint32_t *src, const uint32_t *layer,
                               const struct LayerRow *rows, const uint32_t *pixels[],
@@ -1010,24 +1063,9 @@ unsigned graphics_frame_batch(const struct FrameSpec *base, struct Region *areas
     shared_input = graphics_batch_share_sources(&layout,batched,limit);
   memcpy(shared,submitted,batched * sizeof *areas);
   if (patched) memcpy(shared + batched * sizeof *areas,edge_counts,batched * sizeof *edge_counts);
-  for (unsigned i = 0; i < batched; ++i) {
-    if (!(layout.source_copies & (1u << i))) continue;
-    const struct BatchTile *tile = &layout.tiles[i];
-    copy_layer_tile(base, &tile->source, src, layer, rows, (uint32_t *)(shared + tile->input_offset));
-  }
-  struct GraphicsRequest request = {.op = patched ? GFX_UI_BATCH_EDGES :
-                                          shared_input ? GFX_UI_BATCH_SHARED : GFX_UI_BATCH,
-                                    .count = batched, .frame = *base};
-  request.frame.layer_pixels = 0;  /* 圖層索引已在來源小區塊解析。 */
-  request.frame.layer_rgba = graphics_worker_color_flags(request.frame.layer_rgba,
-                                                        supports_color_filters,supports_warmth);
-  uint32_t status;
-  if (send(connection, &request, sizeof request, MSG_NOSIGNAL) != sizeof request ||
-      !receive(&status, sizeof status, 4000) ||
-      (status != GFX_OK && status != GFX_RETRY_TILES)) {
-    transfer_failed();
-    return 0;
-  }
+  unsigned op = patched ? GFX_UI_BATCH_EDGES : shared_input ? GFX_UI_BATCH_SHARED : GFX_UI_BATCH;
+  uint32_t status = submit_batch(base,&layout,batched,op,src,layer,rows);
+  if (status == GFX_ERROR) return 0;
   if (status == GFX_RETRY_TILES) {
     if (large_batch) supports_large_batch = false;
     else if (patched) supports_batch_edges = false;
@@ -1107,10 +1145,10 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
   if (!supports_packed_output || r.op == GFX_ORB_RASTER || r.op == GFX_SCENE)
     r.frame.layer_rgba &= ~GFX_OUTPUT_PACK_MASK;
   unsigned pixel_bytes = graphics_output_pixel_bytes(r.frame.layer_rgba);
-  bool panel = r.op == GFX_DMA_PANEL;
-  bool full_panel = panel && tile && !tile->x && !tile->y &&
+  bool panel = r.op == GFX_DMA_PANEL || r.op == GFX_UI_PANEL;
+  bool full_panel = r.op == GFX_DMA_PANEL && tile && !tile->x && !tile->y &&
                     tile->w == r.frame.sw && tile->h == r.frame.sh;
-  bool dma = panel || r.op == GFX_DMA_COMPOSE;
+  bool dma = r.op == GFX_DMA_PANEL || r.op == GFX_DMA_COMPOSE;
   size_t extra = dma || packing == LAYER_RESOLVE ? 0 : (size_t)r.frame.layer_pixels * 4;
   size_t panel_bytes = panel ? 0 : (size_t)r.frame.dw * r.frame.dh * pixel_bytes;
   if ((extra && !layer) || connection < 0 || startup_memory >= 0 ||
@@ -1193,7 +1231,11 @@ static const uint32_t *submit(struct GraphicsRequest r, const void *data,
     transfer_failed();
     return NULL;
   }
-  if (status) return NULL;
+  if (status) {
+    /* 在本次連線改走讀回，避免每幀對無法直接寫入的面板重傳來源。 */
+    if (r.op == GFX_UI_PANEL) supports_ui_panel = false;
+    return NULL;
+  }
   record_transfer(&r, size + extra, rejected_edges_end);
   if (full_panel) {
     panel_input.pixels = data;
@@ -1226,12 +1268,12 @@ bool graphics_frame_dma_panel(const struct FrameSpec *f,const uint32_t *src,bool
 }
 static const uint32_t *frame(const struct FrameSpec *f, const uint32_t *src, const uint32_t *layer,
                              const struct LayerRow *rows, bool compact_orb,
-                             GraphicsEdgeWriter edges, bool *applied) {
+                             GraphicsEdgeWriter edges, bool *applied, bool direct) {
   if (!graphics_extent(f->sw, f->sh) || !graphics_extent(f->dw, f->dh) ||
       f->layer_pixels > f->sw * f->sh || (f->layer_pixels && !layer) ||
       (!compact_orb && !src))
     return NULL;
-  struct GraphicsRequest r = {.op = compact_orb ? GFX_ORB_RASTER : GFX_COMPOSE, .frame = *f};
+  struct GraphicsRequest r = {.op = direct ? GFX_UI_PANEL : compact_orb ? GFX_ORB_RASTER : GFX_COMPOSE, .frame = *f};
   if (!graphics_region(f) || f->bar_height >= f->sh) return NULL;
   if (!compact_orb && supports_tiles) {
     bool partial = f->w < f->dw || f->h < f->dh;
@@ -1259,8 +1301,8 @@ static const uint32_t *frame(const struct FrameSpec *f, const uint32_t *src, con
         first_block = layer_start = 0;
       }
       bool saves_quarter = count + transfer.end - layer_start <= (canvas_pixels + transfer.end) * 3 / 4;
-      if (small || resolve || saves_quarter) {
-        r.op = GFX_UI_TILE;
+      if (direct || small || resolve || saves_quarter) {
+        if (!direct) r.op = GFX_UI_TILE;
         r.frame.layer_pixels -= layer_start;
         r.frame.layer_rgba |= first_block << GFX_LAYER_START_SHIFT;
         enum LayerPacking packing = resolve ? LAYER_RESOLVE :
@@ -1276,13 +1318,17 @@ static const uint32_t *frame(const struct FrameSpec *f, const uint32_t *src, con
 }
 const uint32_t *graphics_frame(const struct FrameSpec *f, const uint32_t *src,
                                const uint32_t *layer, const struct LayerRow *rows, bool compact_orb) {
-  return frame(f, src, layer, rows, compact_orb, NULL, NULL);
+  return frame(f, src, layer, rows, compact_orb, NULL, NULL, false);
+}
+bool graphics_frame_ui_panel(const struct FrameSpec *f,const uint32_t *src,const uint32_t *layer,
+                             const struct LayerRow *rows) {
+  return graphics_supports_ui_panel() && frame(f, src, layer, rows, false, NULL, NULL, true);
 }
 const uint32_t *graphics_frame_edges(const struct FrameSpec *f, const uint32_t *src,
                                      const uint32_t *layer, const struct LayerRow *rows,
                                      GraphicsEdgeWriter edges, bool *applied) {
   *applied = false;
-  return frame(f, src, layer, rows, false, edges, applied);
+  return frame(f, src, layer, rows, false, edges, applied, false);
 }
 const uint32_t *graphics_scale_panel(const void *source, size_t stride, unsigned pixel_bytes,
                                      unsigned sw, unsigned sh, unsigned dw, unsigned dh, struct PixelFormat format) {

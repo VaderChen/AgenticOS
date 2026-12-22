@@ -182,7 +182,7 @@ static int serve(struct Gpu *g, int sock, int memfd) {
     return 2;
   close(memfd);
   struct GraphicsReply reply = {.abi = GRAPHICS_ABI};
-  snprintf(reply.device, GFX_SCANOUT_SHARED_BYTE-1, "%s", gpu_name(g));
+  snprintf(reply.device, GFX_UI_PANEL_BYTE-1, "%s", gpu_name(g));
   if (gpu_dma_supported(g)) {
     reply.device[GFX_VIDEO_BYTE] = (char)GFX_EXTENSION_VIDEO;
     reply.device[GFX_VIDEO_EFFECTS_BYTE] = (char)GFX_EXTENSION_VIDEO_EFFECTS;

@@ -29,6 +29,13 @@ def request(root, mode, deferred):
     return replies[2]["structuredContent"]
 
 
+def prompt(method, params, flag="--allow"):
+    body = json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params))
+    response = subprocess.check_output([binary, "--local-tool", "--prompt-request", flag, name],
+                                       input=body, text=True, timeout=30)
+    return json.loads(response)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     sub = root / "nested.png"
@@ -79,7 +86,34 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert result["ages"]["buckets"] == report["ages"]["buckets"]
             else:
                 assert result["categories"] == report["categories"]
-    for term in ("各類型大型檔案", "largest files by age", "檔案大小分布", "files by size range"):
+    # 使用相同資料核對三個檢視。稀疏檔的邏輯長度與實際配置空間不同。
+    (root / "<img onerror=alert(1)>.txt").write_text("長檔名測試")
+    combined = json.loads(subprocess.check_output(
+        [monitor,"disk-usage",tmp,"2","--files","--types","--ages","--sizes","--json"]))
+    def verify(data):
+        for key in ("categories", "sizes", "regular_allocated_bytes", "regular_logical_bytes", "duplicate_links"):
+            assert data[key] == combined[key], key
+        assert data["ages"]["buckets"] == combined["ages"]["buckets"]
+        assert data["regular_logical_bytes"] > data["regular_allocated_bytes"]
+        assert data["ages"]["allocated_bytes"] == data["sizes"]["allocated_bytes"] == data["regular_allocated_bytes"]
+    for deferred in (False, True):
+        verify(request(root, "overview", deferred))
+    listing = prompt("prompts/list", {})["result"]["prompts"]
+    entry, = [item for item in listing if item["name"] == "directory-space"]
+    assert entry["_meta"]["agenticos/tools"] == [name]
+    params = dict(name=entry["name"], arguments=dict(path=tmp))
+    for method in ["agenticos/checkPrompt", "agenticos/runPrompt"]:
+        assert "error" in prompt(method, params, "--deny")
+        for path in ("relative/path", "", "/tmp/\0"):
+            assert "error" in prompt(method, dict(params, arguments=dict(path=path)))
+    assert prompt("agenticos/checkPrompt", params)["result"]["dispatched"] is False
+    workflow = prompt("agenticos/runPrompt", params)["result"]
+    step, = workflow["results"]
+    assert step["name"] == name
+    verify(step["result"])
+    if len(sys.argv)>3:
+        Path(sys.argv[3]).write_text(json.dumps(dict(entry=entry,workflow=workflow),ensure_ascii=False))
+    for term in ("資料夾空間分析", "directory space overview", "各類型大型檔案", "largest files by age", "檔案大小分布", "files by size range"):
         data = subprocess.check_output([binary, "--find-tools", term, "--limit", "1", "--json"])
         assert json.loads(data)["matches"][0]["tool"]["name"] == name
-    print("分組排行、硬連結、工具搜尋及一般與按需 MCP 通過")
+    print("三種分組與合併掃描、硬連結、稀疏檔、範本權限、搜尋與一般及按需 MCP 通過")

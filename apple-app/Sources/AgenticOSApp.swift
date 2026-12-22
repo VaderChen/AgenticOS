@@ -36,7 +36,7 @@ enum AgenticOSInstance {
                     } else if let payload, CFDataGetLength(payload) <= 512,
                               let args = try? JSONSerialization.jsonObject(with: payload as Data) as? [String: Any],
                               let request = ConversationTurns.Query(arguments: args) {
-                        let page = conversation.turnPage(filter: request.filter, cursor: request.cursor, limit: request.limit)
+                        let page = conversation.turnPage(filter: request.filter, cursor: request.cursor, limit: request.limit, minimumMS: request.minimumMS)
                         let answer = page?.fields ?? ["error": "翻頁位置無效或已切換對話，請從第一頁重新查詢。"]
                         data = (try? JSONSerialization.data(withJSONObject: answer)) ?? Data()
                     } else { data = Data() }
@@ -71,7 +71,7 @@ enum AgenticOSInstance {
     static func conversationTurns(in directory: URL, arguments: [String: Any]) -> [String: Any] {
         guard ConversationTurns.Query(arguments: arguments) != nil,
               let request = try? JSONSerialization.data(withJSONObject: arguments), request.count <= 512 else {
-            return ["error": "請核對篩選條件、翻頁位置與筆數（1 至 20）。"]
+            return ["error": "請核對篩選條件、耗時下限（1 至 4294967295 毫秒）、翻頁位置與筆數（1 至 20）。"]
         }
         guard let response = query(in: directory, message: 3, payload: request),
               let object = try? JSONSerialization.jsonObject(with: response) as? [String: Any] else {
@@ -81,17 +81,17 @@ enum AgenticOSInstance {
     }
 
     static func turnCommand(_ options: ArraySlice<String>, in directory: URL) -> Never {
-        let help = "--conversation-turns [--filter all|tools|failed|reused|incomplete] [--limit 1..20] [--cursor 上頁的 next_cursor]"
+        let help = "--conversation-turns [--filter all|tools|failed|reused|incomplete|retried] [--min-duration-ms 1..4294967295] [--limit 1..20] [--cursor 上頁的 next_cursor]"
         if options.elementsEqual(["--help"]) { print(help); exit(EXIT_SUCCESS) }
         var args: [String: Any] = [:]
         var pairs = options.makeIterator()
         while let key = pairs.next() {
-            let field = String(key.dropFirst(2))
-            guard ["--limit","--filter","--cursor"].contains(key), args[field] == nil, let value = pairs.next() else {
+            let field = key == "--min-duration-ms" ? "min_duration_ms" : String(key.dropFirst(2))
+            guard ["--limit","--filter","--cursor","--min-duration-ms"].contains(key), args[field] == nil, let value = pairs.next() else {
                 print(AppleDisplayTools.encode(["error": help]))
                 exit(EXIT_FAILURE)
             }
-            if key == "--limit" { args[field] = Int(value) ?? 0 }
+            if key == "--limit" || key == "--min-duration-ms" { args[field] = Int(value) ?? 0 }
             else { args[field] = value }
         }
         let result = conversationTurns(in: directory, arguments: args)
@@ -173,6 +173,20 @@ enum AgenticOSInstance {
 }
 #endif
 
+struct ModelRetryLabel: View {
+    let retry: ModelRetry
+
+    var body: some View {
+        Label {
+            Text("等待模型重試") + Text(verbatim: "  \(retry.attempt)/\(ModelRetry.delays.count) · \(retry.delayMS) ms")
+        } icon: {
+            Image(systemName: "arrow.clockwise")
+        }
+        .font(.subheadline).monospacedDigit()
+        .accessibilityIdentifier("model-retry")
+    }
+}
+
 @main @MainActor
 struct AgenticOSApp: App {
     @State private var conversation: Conversation
@@ -203,8 +217,11 @@ struct AgenticOSApp: App {
         var directory = URL.applicationSupportDirectory.appending(path: "AgenticOS", directoryHint: .isDirectory)
         #if os(macOS)
         let args = Array(CommandLine.arguments.dropFirst())
-        if let mode = args.first, ["--mcp","--local-tool","--time-zone","--storage-report","--env-compare","--tool-profile","--junit-report","--coverage-report","--har-report","--team-plan"].contains(mode) {
+        if let mode = args.first, ["--mcp","--local-tool","--matter","--time-zone","--storage-report","--env-compare","--tool-profile","--junit-report","--test-stability","--coverage-report","--trace-report","--har-report","--table-stack","--team-plan"].contains(mode) {
             LocalToolRunner.forward(args)
+        }
+        if args.first == "--provider-models" || args.first == "--provider-mcp" {
+            ProviderModelCommand.run(args)
         }
         if args.first == "--conversation-turns" {
             AgenticOSInstance.turnCommand(args.dropFirst(), in: directory)
@@ -216,14 +233,15 @@ struct AgenticOSApp: App {
                 let annotations = ["readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false]
                 let tool: [String: Any] = [
                     "name": "apple_conversation_usage",
-                    "description": "查詢 Apple 桌面執行中的工具數、本批次完成、排隊、錯誤及合併數、最近一次送出的 tool_attempt（狀態、派送、回覆、未確認及修改類操作數）、最多八筆工具摘要 tool_reviews（recorded_at_ms 為 Unix 毫秒，interrupted 為上次修改檢查點，reviewed 只代表使用者已核對，不保證成功）、待核對筆數 tool_reviews_pending、保存狀態 tool_reviews_saved、已保存的最近回覆與累計 token 用量、工具執行次數、錯誤、重用與耗時。available=false 表示無法取得。未回報為 null，快取已含於輸入，推理已含於輸出。只提供統計，不含對話內容。unconfirmed_writes 大於零時請先核對狀態，勿直接重送。",
+                    "description": "查詢 Apple 桌面已保存的回覆耗時 reply_timing（有計時才提供，含最近和累計等待、首段預覽、摘要、重試和工具批次等待毫秒數）、重試等待狀態 model_retry（只在等待時提供 attempt、delay_ms 及可用的 http_status）、已保存回覆的重試次數 retries 與等待毫秒 retry_delay_ms（有重試時提供）、自動摘要開關 auto_compact、已存摘要長度 context_summary_bytes（UTF-8 位元組）、執行中的工具數、本批次完成、排隊、錯誤及合併數、最近一次送出的 tool_attempt（狀態、派送、回覆、未確認及修改類操作數）、最多八筆工具摘要 tool_reviews（recorded_at_ms 為 Unix 毫秒，interrupted 為上次修改檢查點，reviewed 只代表使用者已核對，不保證成功）、待核對筆數 tool_reviews_pending、保存狀態 tool_reviews_saved、已保存的最近回覆與累計 token 用量、工具執行次數、錯誤、重用與耗時。available=false 表示無法取得。未回報為 null，快取已含於輸入，推理已含於輸出。只提供統計，不含對話內容。unconfirmed_writes 大於零時請先核對狀態，勿直接重送。",
                     "inputSchema": ["type": "object", "properties": [String: Any](), "additionalProperties": false] as [String: Any],
                     "annotations": annotations
                 ]
                 let turns: [String: Any] = [
                     "name": "apple_conversation_turns",
-                    "description": "從最新到最早查閱目前 Apple 桌面已保存回覆的逐輪用量與工具統計，不含對話文字、名稱、參數或結果。number 從 1 起算。filter 可選 tools 有工具、failed 有工具失敗、reused 有重用、incomplete 輸入或輸出回報不全。limit 預設 10。以 next_cursor 續查至 null，切換環境或重開後須重新查詢。未回報的數字為 null。工具耗時為各次執行的總和。",
+                    "description": "從最新到最早查閱目前 Apple 桌面已保存回覆的逐輪用量與工具統計，不含對話文字、名稱、參數或結果。number 從 1 起算。filter 可選 tools 有工具、failed 有工具失敗、reused 有重用、incomplete 輸入或輸出回報不全、retried 有模型重試。可合併 min_duration_ms 篩選總耗時達指定毫秒數的回覆。timing 只在有計時時提供，含 duration_ms、first_preview_ms、summary_ms、重試實際等待 retry_wait_ms 和工具批次實際等待 tool_wait_ms。limit 預設 10。以 next_cursor 續查至 null，切換環境或重開後須重新查詢。未回報的數字為 null。工具耗時為各次執行的總和。",
                     "inputSchema": ["type": "object", "properties": [
+                        "min_duration_ms": ["type": "integer", "minimum": 1, "maximum": UInt32.max] as [String: Any],
                         "filter": ["type": "string", "enum": ConversationTurns.Filter.allCases.map(\.rawValue)] as [String: Any],
                         "limit": ["type": "integer", "minimum": 1, "maximum": 20] as [String: Any],
                         "cursor": ["type": "string", "minLength": 1, "maxLength": 96] as [String: Any]
@@ -414,7 +432,11 @@ struct ConversationView: View {
                         }
                         HStack(spacing: 9) {
                             ProgressView().controlSize(.small)
-                            Text("正在取得回覆").font(.subheadline).foregroundStyle(.secondary)
+                            if let retry = conversation.usage.retry {
+                                ModelRetryLabel(retry: retry)
+                            } else {
+                                Text("正在取得回覆").font(.subheadline).foregroundStyle(.secondary)
+                            }
                         }
                         .accessibilityIdentifier("reply-pending")
                     }
@@ -556,6 +578,7 @@ struct ProviderSettingsView: View {
     @State private var apiKey: String
     @State private var stream: Bool
     @State private var validationMessage: String?
+    @State private var showModels = false
     let onSave: (ProviderSettings) -> Void
     let local: LocalModelSettings?
 
@@ -581,6 +604,10 @@ struct ProviderSettingsView: View {
                         #endif
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("provider-url")
+                        .onChange(of: baseURL) { previous, current in
+                            if !apiKey.isEmpty && previous != current { apiKey = "" }
+                            validationMessage = nil
+                        }
                     TextField("模型名稱", text: $model)
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -588,7 +615,18 @@ struct ProviderSettingsView: View {
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("provider-model")
                     SecureField("API 金鑰", text: $apiKey)
-                    Text("金鑰只保留在這次 App 執行期間。").font(.footnote).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("provider-key")
+                    Text("金鑰只保留在這次 App 執行期間。更改網址會清空金鑰。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("瀏覽模型", systemImage: "list.bullet.rectangle") { showModels = true }
+                        .accessibilityIdentifier("provider-browse")
+                        .sheet(isPresented: $showModels) {
+                            ProviderModelPicker(settings: ProviderSettings(baseURL: baseURL, model: model, apiKey: apiKey)) { id in
+                                model = id
+                                validationMessage = nil
+                                showModels = false
+                            }
+                        }
                     Toggle("串流顯示回覆", isOn: $stream)
                         .accessibilityIdentifier("provider-stream")
                     Text("邊生成邊顯示文字。服務不支援串流時，請關閉此選項。")

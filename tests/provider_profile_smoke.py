@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory() as temp:
     if sys.platform == "linux":
         assert {"file_closed_tabs", "file_manager_tabs", "terminal_reopen_status"} <= names
         assert not names.intersection({"file_close_tab", "file_reopen_tab", "file_duplicate_tab",
-                                       "file_focus_tab", "file_place_tab"})
+                                       "file_focus_tab", "file_place_tab", "file_pin_tab"})
     for tool in replies[2]["tools"]:
         assert tool["annotations"]["readOnlyHint"] == (tool["name"] not in {"local_image_generate", "host_file_present", "terminal_open", "terminal_focus_tab", "terminal_place_tab"})
         if tool["name"] == "host_file_present":

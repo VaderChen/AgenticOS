@@ -9,9 +9,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) const TOOLS: &[&str] = &[
+    "matter_status",
+    "matter_devices",
+    "matter_discover",
+    "matter_set_power",
+    "matter_set_brightness",
+];
+
 const HELP: &str = "agenticos --matter status | list | discover
-agenticos --matter pair                 從標準輸入讀取一行配對碼
+agenticos --matter mcp [--allow 工具清單]  預設僅查詢服務和裝置\nagenticos --matter pair                 從標準輸入讀取一行配對碼
 agenticos --matter on|off 裝置 端點      設定指定端點的開關
+agenticos --matter brightness 裝置 端點 百分比  僅調整已開啟的燈，整數 1 至 100
 agenticos --matter unpair 裝置          解除本機控制器的配對";
 
 fn socket() -> Result<PathBuf> {
@@ -93,6 +102,9 @@ fn request(body: Value, until: Option<Instant>) -> Result<Value> {
                 "invalid_code" => "配對碼格式錯誤",
                 "unknown_device" => "找不到已配對的裝置",
                 "unsupported_endpoint" => "此端點不支援開關",
+                "unsupported_brightness" => "此端點不支援燈具調光",
+                "light_off" => "請先確認燈具已開啟",
+                "invalid_percent" => "亮度須為 1 至 100 的整數",
                 "too_large" => "裝置清單超過回覆上限",
                 _ => "Matter 操作未確認，請先查閱裝置狀態",
             }
@@ -112,12 +124,27 @@ fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn control(action: &str, id: &str, endpoint: &str) -> Result<Value> {
-    ensure!(matches!(action, "on" | "off"), "開關只接受 on 或 off");
+fn target(id: &str, endpoint: &str) -> Result<u16> {
     validate_id(id)?;
     let endpoint = endpoint.parse::<u16>().context("請提供數字端點")?;
     ensure!((1..=65534).contains(&endpoint), "端點超出範圍");
+    Ok(endpoint)
+}
+
+fn control(action: &str, id: &str, endpoint: &str) -> Result<Value> {
+    ensure!(matches!(action, "on" | "off"), "開關只接受 on 或 off");
+    let endpoint = target(id, endpoint)?;
     Ok(json!({"action":action,"id":id,"endpoint":endpoint}))
+}
+
+fn brightness(id: &str, endpoint: &str, percent: &str) -> Result<Value> {
+    let endpoint = target(id, endpoint)?;
+    let percent = percent
+        .parse::<u8>()
+        .ok()
+        .filter(|n| (1..=100).contains(n))
+        .context("亮度須為 1 至 100 的整數")?;
+    Ok(json!({"action":"brightness","id":id,"endpoint":endpoint,"percent":percent}))
 }
 
 fn pairing(code: &str) -> Result<Value> {
@@ -148,9 +175,22 @@ fn pairing(code: &str) -> Result<Value> {
 enum DesktopCommand {
     List {},
     Discover {},
-    Pair { code: String },
-    Unpair { id: String },
-    Power { id: String, endpoint: u16, on: bool },
+    Pair {
+        code: String,
+    },
+    Unpair {
+        id: String,
+    },
+    Power {
+        id: String,
+        endpoint: u16,
+        on: bool,
+    },
+    Brightness {
+        id: String,
+        endpoint: u16,
+        percent: u8,
+    },
 }
 fn desktop_command(data: &[u8]) -> Result<Value> {
     ensure!(data.len() <= 1024, "要求過大");
@@ -162,6 +202,11 @@ fn desktop_command(data: &[u8]) -> Result<Value> {
             validate_id(&id)?;
             json!({"action":"unpair","id":id})
         }
+        DesktopCommand::Brightness {
+            id,
+            endpoint,
+            percent,
+        } => brightness(&id, &endpoint.to_string(), &percent.to_string())?,
         DesktopCommand::Power { id, endpoint, on } => {
             control(if on { "on" } else { "off" }, &id, &endpoint.to_string())?
         }
@@ -217,12 +262,18 @@ pub(crate) fn tool(
         "matter_devices" => json!({"action":"list"}),
         "matter_discover" => json!({"action":"discover"}),
         "matter_set_power" => control(&args["power"], &args["id"], &args["endpoint"])?,
+        "matter_set_brightness" => brightness(&args["id"], &args["endpoint"], &args["percent"])?,
         _ => bail!("未知的 Matter 工具"),
     };
     request(body, until)
 }
 
 pub fn cli(args: &[String]) -> Result<()> {
+    if let [mode, rest @ ..] = args
+        && mode == "mcp"
+    {
+        return crate::agent::local_tools::matter_mcp(rest);
+    }
     let body = match args {
         [] => {
             println!("{HELP}");
@@ -242,6 +293,7 @@ pub fn cli(args: &[String]) -> Result<()> {
             validate_id(id)?;
             json!({"action":"unpair","id":id})
         }
+        [s, id, ep, percent] if s == "brightness" => brightness(id, ep, percent)?,
         [s, id, ep] => control(s, id, ep)?,
         _ => bail!("{HELP}"),
     };
@@ -283,6 +335,25 @@ mod tests {
             desktop_command(br#"{"action":"power","id":"peer1","endpoint":2,"on":false}"#).unwrap(),
             json!({"id":"peer1","action":"off","endpoint":2})
         );
+    }
+    #[test]
+    fn brightness_requires_an_explicit_valid_target_and_percent() {
+        for value in ["0", "101", "1.1", "25%", "1e2", "", "-10", "30\n"] {
+            assert!(brightness("light", "1", value).is_err());
+        }
+        for value in [1, 50, 100] {
+            let req = json!({"action":"brightness","id":"light","endpoint":1,"percent":value});
+            assert_eq!(desktop_command(req.to_string().as_bytes()).unwrap(), req);
+            assert_eq!(brightness("light", "1", &value.to_string()).unwrap(), req);
+        }
+        for invalid in [
+            r#"{"action":"brightness","id":"light","endpoint":1,"percent":45,"on":true}"#,
+            r#"{"action":"brightness","id":"light","endpoint":0,"percent":45}"#,
+            r#"{"action":"brightness","id":"light","endpoint":1,"percent":0}"#,
+            r#"{"action":"brightness","id":"*","endpoint":1,"percent":45}"#,
+        ] {
+            assert!(desktop_command(invalid.as_bytes()).is_err());
+        }
     }
     #[test]
     fn only_explicit_power_commands_for_valid_endpoints() {

@@ -325,7 +325,7 @@ struct TablePreview {
   char data[];
 };
 struct Files {
-  bool airdrop;
+  bool airdrop, tab_pinned;
   char tab_id[17];
   uint64_t last_visit;
   struct Files *closed_next;
@@ -1062,12 +1062,13 @@ static void prepare_selection_request(void) {
   files->batch_report = false;
 }
 
-static bool select_filter(const char *query) {
-  if (files->child > 0 || files->dir[0] != '/' || !*query || strlen(query)>1024 || strpbrk(query,"\r\n\t")) return false;
-  if (!start_ordered(SELECT_NAMES,"select-filter",files->dir,query,NULL,listing_options(files->order))) return false;
-  prepare_selection_request();
-  return true;
-}
+enum FilterSelection { FILTER_REPLACE, FILTER_ADD, FILTER_REMOVE, FILTER_KEEP, FILTER_COUNT };
+static const struct { const char *wire; unsigned title, hint; } selection_filters[FILTER_COUNT] = {
+  [FILTER_REPLACE] = {"filter",T_files_select_matches,T_files_select_criteria},
+  [FILTER_ADD] = {"add",T_files_select_add,T_files_select_add_hint},
+  [FILTER_REMOVE] = {"remove",T_files_select_remove,T_files_select_remove_hint},
+  [FILTER_KEEP] = {"keep",T_files_select_keep,T_files_select_keep_hint},
+};
 
 static void select_names(const char *anchor, const char *target) {
   bool started;
@@ -1079,8 +1080,9 @@ static void select_names(const char *anchor, const char *target) {
   if (started) prepare_selection_request();
 }
 
-static void invert_selection(void) {
-  char *args[SELECTION_LIMIT+9] = {"agenticos","--files","--ui"};
+/* 反選與條件調整共用目前分頁的排序、顯示範圍及原始檔名。 */
+static bool select_with_picks(const char *mode,const char *query) {
+  char *args[SELECTION_LIMIT+11] = {"agenticos","--files","--ui"};
   char order[24];
   size_t n = 3;
   if (files->view == TRASH) {
@@ -1095,12 +1097,40 @@ static void invert_selection(void) {
       args[n++] = "--sort";
       args[n++] = order;
     }
-    args[n++] = "select-inverse";
+    args[n++] = query ? "select-filter" : "select-inverse";
     args[n++] = files->dir;
+    if (query) {
+      args[n++] = (char *)query;
+      args[n++] = (char *)mode;
+    }
   }
   for (int i = 0; i < files->picked.count; ++i) args[n++] = files->picked.names[i];
   args[n] = NULL;
-  if (run_request(SELECT_NAMES,"/opt/agenticos/agenticos",args)) prepare_selection_request();
+  if (!run_request(SELECT_NAMES,"/opt/agenticos/agenticos",args)) return false;
+  prepare_selection_request();
+  return true;
+}
+
+static void invert_selection(void) {
+  select_with_picks(NULL,NULL);
+}
+
+static bool select_filter(enum FilterSelection mode,const char *query) {
+  if (files->child > 0 || files->dir[0] != '/' || !*query || strlen(query)>1024 || strpbrk(query,"\r\n\t")) return false;
+  if (mode != FILTER_REPLACE) return select_with_picks(selection_filters[mode].wire,query);
+  if (!start_ordered(SELECT_NAMES,"select-filter",files->dir,query,NULL,listing_options(files->order))) return false;
+  prepare_selection_request();
+  return true;
+}
+
+static bool can_select_filter(void) {
+  return files->view == SEARCH_FORM && files->search_mode == SEARCH_CRITERIA && !files->search_edit_results &&
+         !files->search_path && !files->search_from_trash && files->dir[0] == '/';
+}
+
+static void apply_selection_filter(enum FilterSelection mode) {
+  if (files->child <= 0 && !desktop_commit_input() && !select_filter(mode,files->input) && !files->notice)
+    notify(T_files_search_criteria_invalid);
 }
 
 static void list_with_options(const char *dir, size_t start_at, struct ListingOptions view) {
@@ -1290,10 +1320,19 @@ static void select_tab(int index) {
   desktop_invalidate();
 }
 
-bool files_reorder_tab(int from,int to) {
-  if (!files || !window_get(WIN_FILES)->open || files->confirmation || files_layout_pending() ||
-      from < 0 || to < 0 || from >= tab_count || to >= tab_count) return false;
-  if (from == to) return true;
+// 釘選區連續靠左，只有切換釘選狀態可以跨區。搬移時仍以原分頁物件保持焦點。
+static int pinned_tab_count(void) {
+  int count=0;
+  while (count<tab_count && tabs[count]->tab_pinned) ++count;
+  return count;
+}
+
+static bool same_tab_group(int from,int to) {
+  return from>=0 && from<tab_count && to>=0 && to<tab_count &&
+         tabs[from]->tab_pinned==tabs[to]->tab_pinned;
+}
+
+static void place_tab(int from,int to) {
   files_drag_cancel();
   struct Files *tab = tabs[from];
   if (from < to) memmove(tabs+from,tabs+from+1,(size_t)(to-from)*sizeof *tabs);
@@ -1303,6 +1342,12 @@ bool files_reorder_tab(int from,int to) {
     if (tabs[i] == files) { active_tab = i; break; }
   }
   desktop_invalidate();
+}
+
+bool files_reorder_tab(int from,int to) {
+  if (!files || !window_get(WIN_FILES)->open || files->confirmation || files_layout_pending() ||
+      !same_tab_group(from,to)) return false;
+  if (from!=to) place_tab(from,to);
   return true;
 }
 
@@ -1632,10 +1677,11 @@ size_t files_layout_snapshot(unsigned char *data,size_t capacity) {
     if (top > UINT32_MAX) top = UINT32_MAX;
     if (index <= active_tab) data[5] = data[4];
     ++data[4];
-    if (tab->icon_view == FILE_SMALL_ICONS) data[3] = '3';
+    if (tab->tab_pinned) data[3] = '4';
+    else if (tab->icon_view == FILE_SMALL_ICONS && data[3] < '3') data[3] = '3';
     else if (tab->icon_view && data[3] < '2') data[3] = '2';
     data[used++] = tab->order.column | (tab->order.descending << 2) |
-                   (tab->show_hidden << 3) | (trash << 4) | (tab->icon_view << 5);
+                   (tab->show_hidden << 3) | (trash << 4) | (tab->icon_view << 5) | (tab->tab_pinned << 7);
     data[used++] = length & 255;
     data[used++] = length >> 8;
     for (unsigned shift = 0; shift < 32; shift += 8) data[used++] = (top >> shift) & 255;
@@ -1658,7 +1704,7 @@ static bool can_replace_tabs(void) {
 
 unsigned char files_layout_restore(const unsigned char *data,size_t size) {
   if (size < 6 || size > FILE_LAYOUT_LIMIT || memcmp(data,"AOF",3) ||
-      (data[3] < '1' || data[3] > '3') ||
+      (data[3] < '1' || data[3] > '4') ||
       !data[4] || data[4] > FILE_TABS || data[5] >= data[4]) return 6;
   unsigned count = data[4], focus = data[5];
   struct { const unsigned char *path; unsigned length,flags; uint32_t top; } record[FILE_TABS];
@@ -1668,7 +1714,9 @@ unsigned char files_layout_restore(const unsigned char *data,size_t size) {
     const unsigned char *row = data+offset;
     unsigned flags = row[0], length = row[1] | (unsigned)row[2]<<8;
     offset += 7;
-    if (flags > (data[3] == '3' ? 95u : data[3] == '2' ? 63u : 31u) || length >= PATH_MAX || length > size-offset ||
+    // AOF4 以最高位表示釘選，檢查分組順序後才替換目前分頁。
+    if ((flags & 128) && (data[3] != '4' || (i && !(record[i-1].flags & 128)))) return 6;
+    if ((flags & 127) > (data[3] >= '3' ? 95u : data[3] == '2' ? 63u : 31u) || length >= PATH_MAX || length > size-offset ||
         (length ? data[offset] != '/' || memchr(data+offset,0,length) : !(flags & 16))) return 6;
     record[i].path = data+offset;
     record[i].length = length;
@@ -1691,7 +1739,8 @@ unsigned char files_layout_restore(const unsigned char *data,size_t size) {
     tab->stream = tab->selection = -1;
     tab->order = (struct FileOrder){record[i].flags & 3,record[i].flags & 4};
     tab->show_hidden = (record[i].flags & 8) != 0;
-    tab->icon_view = (enum FilePresentation)(record[i].flags >> 5);
+    tab->icon_view = (enum FilePresentation)((record[i].flags >> 5) & 3);
+    tab->tab_pinned = (record[i].flags & 128) != 0;
   }
   if (window_focus() == WIN_FILES) desktop_discard_input();
   workspace.sidebar.kind = SIDEBAR_NONE;
@@ -1786,6 +1835,7 @@ static void remove_tab(int index) {
 }
 
 static void close_tab(int index) {
+  if (tabs[index]->tab_pinned) { notify(T_files_tab_protected); return; }
   if (tab_count > 1) remember_closed_tab(tabs[index]);
   remove_tab(index);
 }
@@ -1800,6 +1850,12 @@ static int tab_move_target(enum FileTabAction action,int index) {
   }
 }
 
+static bool close_candidate(enum FileTabAction action,int keep,int index) {
+  if (tabs[index]->tab_pinned || index==keep) return false;
+  return action==FILE_TAB_CLOSE_OTHERS ||
+         (action==FILE_TAB_CLOSE_LEFT && index<keep) || (action==FILE_TAB_CLOSE_RIGHT && index>keep);
+}
+
 static bool tab_action_can(enum FileTabAction action,int index) {
   if (!files || !window_get(WIN_FILES)->open || files->confirmation || files_layout_pending() ||
       index < 0 || index >= tab_count) return false;
@@ -1808,20 +1864,34 @@ static bool tab_action_can(enum FileTabAction action,int index) {
   case FILE_TAB_MOVE_LEFT: case FILE_TAB_MOVE_RIGHT:
   case FILE_TAB_MOVE_FIRST: case FILE_TAB_MOVE_LAST: {
     int target=tab_move_target(action,index);
-    return target>=0 && target<tab_count && target!=index;
+    return target!=index && same_tab_group(index,target);
   }
-  case FILE_TAB_CLOSE: return true;
-  case FILE_TAB_CLOSE_OTHERS: return tab_count > 1;
-  case FILE_TAB_CLOSE_LEFT: return index > 0;
-  case FILE_TAB_CLOSE_RIGHT: return index+1 < tab_count;
+  case FILE_TAB_PIN: return tab_drag.from<0 && !transfer_drag.tab &&
+                           (tabs[index]->tab_pinned || tab_location_ready(tabs[index]));
+  case FILE_TAB_CLOSE: return !tabs[index]->tab_pinned;
+  case FILE_TAB_CLOSE_OTHERS: case FILE_TAB_CLOSE_LEFT: case FILE_TAB_CLOSE_RIGHT:
+    for (int i=0;i<tab_count;++i) if (close_candidate(action,index,i)) return true;
+    return false;
   case FILE_TAB_REOPEN: return tab_count < FILE_TABS && closed_count;
   default: return false;
   }
 }
 
+// 重複要求相同狀態不得再次換位。回傳的是異動後的位置。
+static int set_tab_pinned(int index,bool pinned) {
+  if (!tab_action_can(FILE_TAB_PIN,index)) return -1;
+  if (tabs[index]->tab_pinned==pinned) return index;
+  int destination=pinned_tab_count()-(pinned ? 0 : 1);
+  tabs[index]->tab_pinned=pinned;
+  if (!pinned && tabs[index]->notice==T_files_tab_protected) tabs[index]->notice=0;
+  place_tab(index,destination);
+  return destination;
+}
+
 bool files_apply_tab_action(enum FileTabAction action,int index) {
   if (index == -1) index = active_tab;
   if (!tab_action_can(action,index)) return false;
+  if (action == FILE_TAB_PIN) return set_tab_pinned(index,!tabs[index]->tab_pinned)>=0;
   if (action == FILE_TAB_REOPEN) return reopen_closed_tab();
   int target=tab_move_target(action,index);
   if (target>=0) return files_reorder_tab(index,target);
@@ -1833,15 +1903,13 @@ bool files_apply_tab_action(enum FileTabAction action,int index) {
       .show_hidden=source->show_hidden,.trash=trash,.icon_view=source->icon_view,
     };
     if (!append_tab()) return false;
-    files_reorder_tab(tab_count-1,index+1);
+    files_reorder_tab(tab_count-1,source->tab_pinned ? pinned_tab_count() : index+1);
     load_tab_location(&location);
   } else if (action == FILE_TAB_CLOSE) close_tab(index);
   else {
     select_tab(index);
-    int first = action == FILE_TAB_CLOSE_RIGHT ? index+1 : 0;
-    int last = action == FILE_TAB_CLOSE_LEFT ? index-1 : tab_count-1;
-    for (int i = last; i >= first; --i)
-      if (i != index) close_tab(i);
+    for (int i=tab_count-1;i>=0;--i)
+      if (close_candidate(action,index,i)) close_tab(i);
   }
   return true;
 }
@@ -1870,6 +1938,11 @@ const char *files_tab_history_label(int row) {
   for (unsigned char *p=(unsigned char *)label; *p; ++p)
     if (*p<32 || *p==127) *p=' ';
   return label;
+}
+
+bool files_tab_context_pinned(void) {
+  int index=context_tab_index();
+  return index>=0 && tabs[index]->tab_pinned;
 }
 
 bool files_tab_context_can(enum FileTabAction action) {
@@ -5878,6 +5951,10 @@ static void toggle_search_option(unsigned option) {
 
 bool files_search_shortcut(unsigned key,bool down) {
   if (!files) return false;
+  if (key >= KEY_1 && key <= KEY_4 && can_select_filter()) {
+    if (down) apply_selection_filter((enum FilterSelection)(key-KEY_1));
+    return true;
+  }
   if (files->view == SEARCH_FORM && files->search_mode == SEARCH_TEXT && (key == KEY_I || key == KEY_R || key == KEY_B)) {
     if (down) {
       toggle_search_option(key == KEY_I ? TEXT_MATCH_CASE : key == KEY_R ? TEXT_MATCH_REGEX : TEXT_MATCH_WORD);
@@ -6609,7 +6686,11 @@ static const struct SearchPreset search_types[] = {
   {"storage:linked",T_files_storage_linked,T_files_short_linked},
   {"storage:compact",T_files_storage_compact,T_files_short_compact},
   {"suffix:none",T_files_suffix_none,T_files_short_suffix_none},
-  {"suffix:present",T_files_suffix_present,T_files_short_suffix_present}
+  {"suffix:present",T_files_suffix_present,T_files_short_suffix_present},
+  {"owner:me",T_files_owner_me,T_files_short_owner_me},
+  {"owner:other",T_files_owner_other,T_files_short_owner_other},
+  {"group:primary",T_files_group_primary,T_files_short_group_primary},
+  {"group:other",T_files_group_other,T_files_short_group_other}
 };
 enum { SEARCH_TYPES = sizeof search_types / sizeof *search_types };
 enum { SEARCH_PRESETS_WIDTH = 280+66*(SEARCH_TYPES>SEARCH_DATES ? SEARCH_TYPES : SEARCH_DATES) };
@@ -6649,7 +6730,10 @@ static int search_preset_capacity(int w) {
     if (w>=280+96*(TAG_COUNT+1)) return TAG_COUNT+1;
     return w>=280+96*4 ? 4 : 2;
   }
-  return w >= SEARCH_PRESETS_WIDTH ? search_preset_total() : w >= SEARCH_DATES_WIDTH ? SEARCH_DATES : w >= 280+66*8 ? 8 : 4;
+  // 每次增加四個位置，讓寬視窗也能利用最後一頁之前的空間。
+  int capacity=(w-280)/(66*4)*4;
+  if (capacity<4) capacity=4;
+  return capacity<search_preset_total() ? capacity : search_preset_total();
 }
 static int search_preset_start(int w) {
   if (files->preset_page==PRESET_SIZE) return 0;
@@ -6694,9 +6778,16 @@ static const char *search_preset_token(const char *query,size_t *length,int inde
   bool tags=files->preset_page==PRESET_TAG;
   bool category=tags || files->preset_page==PRESET_TYPE;
   const char *key=category ? search_preset(index) : files->preset_page==PRESET_SIZE ? (files->allocated_sizes ? "allocated:" : "size:") : date_fields[files->date_field].key;
-  static const char *const keys[] = {"kind:","type:","perm:","storage:","suffix:","tag:","-tag:","ext:","-ext:","dir:","-dir:","glob:","-glob:","scope:","depth:","size:","allocated:","modified:","accessed:","created:","sort:"};
-  // 副檔名有無只能擇一，切換時就地替換，保留其餘搜尋條件。
-  if (category && !strncmp(key,"suffix:",7)) { key="suffix:"; category=false; }
+  static const char *const keys[] = {"kind:","type:","perm:","storage:","suffix:","owner:","group:","tag:","-tag:","ext:","-ext:","dir:","-dir:","glob:","-glob:","scope:","depth:","size:","allocated:","modified:","accessed:","created:","sort:"};
+  // 同一欄只接受一個值。切換預設值時也能取代手動輸入的 UID 或 GID。
+  static const char *const exclusive[] = {"suffix:","owner:","group:"};
+  if (category) for (size_t i=0;i<sizeof exclusive/sizeof *exclusive;++i) {
+    if (!strncmp(key,exclusive[i],strlen(exclusive[i]))) {
+      key=exclusive[i];
+      category=false;
+      break;
+    }
+  }
   const char *space=" \t\r\n";
   *length=0;
   if (!query) return NULL;
@@ -6933,13 +7024,10 @@ static struct ControlRect tag_search_button(void) {
   saved.x += saved.w+8;
   return saved;
 }
-static bool can_select_filter(void) {
-  return files->view == SEARCH_FORM && files->search_mode == SEARCH_CRITERIA && !files->search_edit_results &&
-         !files->search_path && !files->search_from_trash && files->dir[0] == '/';
-}
-
-static struct ControlRect select_filter_button(void) {
-  return (struct ControlRect){18,249,88,30};
+static struct ControlRect select_filter_button(int w,enum FilterSelection mode) {
+  int width = (w-36-8*(FILTER_COUNT-1))/FILTER_COUNT;
+  if (width>116) width=116;
+  return (struct ControlRect){18+mode*(width+8),249,width,30};
 }
 
 static struct ControlRect search_option_button(unsigned option) {
@@ -7977,8 +8065,13 @@ size_t files_selected_page(unsigned offset,char *reply,size_t capacity) {
 size_t files_selection_request(const char *action,char *reply,size_t capacity) {
   if (!window_get(WIN_FILES)->open || !supports_selection_mode() || files->confirmation) return 0;
   bool legacy = !strcmp(action,"status") || !strcmp(action,"on") || !strcmp(action,"off");
-  if (!strncmp(action,"filter:",7)) {
-    if (files->view != BROWSER || !select_filter(action+7)) return 0;
+  const char *query = strchr(action,':');
+  if (query) {
+    enum FilterSelection mode = FILTER_REPLACE;
+    size_t len = (size_t)(query-action);
+    while (mode < FILTER_COUNT && (strlen(selection_filters[mode].wire)!=len ||
+           memcmp(action,selection_filters[mode].wire,len))) ++mode;
+    if (files->view != BROWSER || mode == FILTER_COUNT || !select_filter(mode,query+1)) return 0;
   } else if (!legacy && strcmp(action,"info")) {
     enum FileAction op;
     if (!strcmp(action,"same")) op = FILE_SELECT_EXTENSION;
@@ -10214,9 +10307,15 @@ void files_tap(int x, int y, int w, int h) {
   }
   if (files->child > 0) return;
   if (files->view != BROWSER && files->view != TRASH) {
-    if (can_select_filter() && control_contains(select_filter_button(),x,y)) {
-      if (!desktop_commit_input() && !select_filter(files->input) && !files->notice) notify(T_files_search_criteria_invalid);
-    } else if (files->view == SEARCH_FORM && control_contains(saved_searches_button(),x,y)) {
+    if (can_select_filter()) {
+      for (enum FilterSelection mode=FILTER_REPLACE; mode<FILTER_COUNT; ++mode) {
+        if (control_contains(select_filter_button(w,mode),x,y)) {
+          apply_selection_filter(mode);
+          return;
+        }
+      }
+    }
+    if (files->view == SEARCH_FORM && control_contains(saved_searches_button(),x,y)) {
       open_saved_searches();
     } else if (files->view == SEARCH_FORM && control_contains(tag_search_button(),x,y)) {
       if (files->search_mode==SEARCH_NAMES) {
@@ -13107,20 +13206,36 @@ static void files_draw_body(int w, int h, bool folder_menu) {
                           tr(T_files_search_content_filter),focused);
           control_hint(field,T_files_search_content_filter_hint);
         } else if (files->search_mode == SEARCH_CRITERIA) {
-          if (can_select_filter()) {
-            struct ControlRect box = select_filter_button();
-            control_card(box.x,box.y,box.w,box.h);
-            row_label(box.x,box.y,box.w,box.h,tr(T_files_select_matches),INK,1,true);
-            control_hint(box,T_files_select_criteria);
-          }
+          bool selection = can_select_filter();
           struct ControlRect tag = tag_search_button();
           int x = tag.x+tag.w+12;
           int width = w-x-38;
-          control_card(x,tag.y,w-x-18,72);
-          row_label(x+10,tag.y+2,width,17,tr(T_files_search_criteria_hint),DIM,1,false);
-          row_label(x+10,tag.y+19,width,17,search_criteria_examples,DIM,1,false);
-          row_label(x+10,tag.y+36,width,17,tr(tags ? T_files_tag_status_hint : T_files_search_depth_hint),DIM,1,false);
-          row_label(x+10,tag.y+53,width,17,tags ? "tag:red tag:blue -tag:gray ext:pdf" : search_metadata_examples,DIM,1,false);
+          bool columns = selection && width >= 650;
+          int col = columns ? width/2 : width;
+          control_card(x,tag.y,w-x-18,selection ? 36 : 72);
+          if (!selection || columns || !tags) {
+            row_label(x+10,tag.y+1,col,17,tr(T_files_search_criteria_hint),DIM,1,false);
+            row_label(x+10,tag.y+18,col,17,search_criteria_examples,DIM,1,false);
+          }
+          if (!selection || columns || tags) {
+            int left = columns ? x+10+col : x+10;
+            int top = tag.y+(selection ? 1 : 36);
+            row_label(left,top,col,17,tr(tags ? T_files_tag_status_hint : T_files_search_depth_hint),DIM,1,false);
+            row_label(left,top+17,col,17,tags ? "tag:red tag:blue -tag:gray ext:pdf" : search_metadata_examples,DIM,1,false);
+          }
+          if (selection) {
+            for (enum FilterSelection mode=FILTER_REPLACE; mode<FILTER_COUNT; ++mode) {
+              struct ControlRect box = select_filter_button(w,mode);
+              control_card(box.x,box.y,box.w,box.h);
+              row_label(box.x,box.y,box.w,box.h,tr(selection_filters[mode].title),INK,1,true);
+              control_hint(box,selection_filters[mode].hint);
+            }
+            struct ControlRect last=select_filter_button(w,FILTER_KEEP);
+            int left=last.x+last.w+12;
+            char count[96];
+            snprintf(count,sizeof count,tr(T_files_selected_count),(unsigned)files->picked.count);
+            if (text_width(count)<=w-left-18) row_label(left,last.y,w-left-18,last.h,count,DIM,1,false);
+          }
         }
       }
     }
@@ -13788,6 +13903,7 @@ bool files_drag_motion(int x,int y,int w,int h,bool down,bool copy) {
     }
     bool moved = tab_drag.moved || abs(x-tab_drag.x) >= 7 || abs(y-tab_drag.y) >= 7;
     int to = moved ? tab_drop(tabs_layout(w),x,y) : -1;
+    if (!same_tab_group(tab_drag.from,to)) to=-1;
     if (!down) {
       int from = tab_drag.from;
       files_drag_cancel();
@@ -13947,6 +14063,13 @@ size_t files_tab_by_id(char action,int position,const char *id,char *out,size_t 
     if (!files_reorder_tab(index,position-1)) return 0;
     index=position-1;
   } else if (position) return 0;
+  else if (action=='p' || action=='u') {
+    index=set_tab_pinned(index,action=='p');
+    if (index<0) return 0;
+    int n=snprintf(out,capacity,"v4\t%s\t%d\t%d\t%d\n",tabs[index]->tab_id,
+                   index+1,index==active_tab,tabs[index]->tab_pinned);
+    return n>0 && (size_t)n<capacity ? (size_t)n : 0;
+  }
   else if (action=='L' || action=='R' || action=='F' || action=='E') {
     // 同一個桌面事件內定位、移動並確認，避免分頁清單查詢後又有增減。
     enum FileTabAction move=action=='L' ? FILE_TAB_MOVE_LEFT : action=='R' ? FILE_TAB_MOVE_RIGHT :
@@ -13959,7 +14082,7 @@ size_t files_tab_by_id(char action,int position,const char *id,char *out,size_t 
   }
   else if (action=='c') {
     // 讓遠端操作可還原，保留最後一頁並避免中斷檔案工作。
-    if (tab_count<=1 || !can_replace_tabs() || tabs[index]->folder_transfer ||
+    if (tab_count<=1 || tabs[index]->tab_pinned || !can_replace_tabs() || tabs[index]->folder_transfer ||
         !remember_closed_tab(tabs[index])) return 0;
     remove_tab(index);
     index=active_tab;
@@ -14027,10 +14150,14 @@ size_t files_tabs_status(char *reply,size_t capacity,int version) {
     memcpy(reply+used,view,suffix);
     used += suffix;
     if (version>=4) {
-      if (capacity-used<19) return 0;
+      if (capacity-used<(version>=5 ? 21u : 19u)) return 0;
       reply[used++]='\t';
       memcpy(reply+used,tab->tab_id,16);
       used+=16;
+      if (version>=5) {
+        reply[used++]='\t';
+        reply[used++]=tab->tab_pinned ? '1' : '0';
+      }
     }
     reply[used++] = '\n';
     reply[used] = 0;
@@ -14050,18 +14177,22 @@ static void draw_tabs(int w) {
     int index = strip.first+i;
     struct ControlRect r = tab_rect(strip,i);
     control_row(r.x,r.y,r.w,r.h,index==active_tab);
-    int end = r.x+r.w-(tab_count>1 ? 30 : 8);
+    bool pinned=tabs[index]->tab_pinned;
+    int end = r.x+r.w-(tab_count>1 || pinned ? 30 : 8);
     if (index != active_tab && tabs[index]->child > 0) {
       linux_activity(r.x+5,r.y+5,ACCENT);
       row_label(r.x+29,r.y,end-r.x-29,r.h,tab_label(tabs[index]),INK,1,false);
     } else {
       row_label(r.x+8,r.y,end-r.x-8,r.h,tab_label(tabs[index]),INK,1,false);
     }
-    if (tab_count>1) {
+    if (pinned) {
+      linux_icon(IC_PIN,r.x+r.w-24,r.y+7,16,ACCENT,0);
+      control_hint((struct ControlRect){r.x+r.w-28,r.y,28,r.h},T_files_unpin_tab);
+    } else if (tab_count>1) {
       linux_icon(IC_CLOSE,r.x+r.w-24,r.y+7,16,DIM,0);
       control_hint((struct ControlRect){r.x+r.w-28,r.y,28,r.h},T_hint_close_tab);
-      if (!tab_drag.moved) control_hint((struct ControlRect){r.x,r.y,r.w-28,r.h},T_files_drag_tab);
     }
+    if (tab_count>1 && !tab_drag.moved) control_hint((struct ControlRect){r.x,r.y,r.w-28,r.h},T_files_drag_tab);
   }
   struct ControlRect reopen = reopen_tab_button(w);
   if (reopen.w) {
@@ -14129,7 +14260,8 @@ void files_window_tap(int x, int y, int w, int h) {
       struct ControlRect r = tab_rect(strip,i);
       if (!control_contains(r,x,y)) continue;
       int index = strip.first+i;
-      if (tab_count>1 && x >= r.x+r.w-28) close_tab(index);
+      if (tabs[index]->tab_pinned && x >= r.x+r.w-28) set_tab_pinned(index,false);
+      else if (tab_count>1 && x >= r.x+r.w-28) close_tab(index);
       else select_tab(index);
       return;
     }
@@ -14137,6 +14269,10 @@ void files_window_tap(int x, int y, int w, int h) {
 }
 
 bool files_tab_key(unsigned key, bool down, bool reverse) {
+  if (reverse && key == KEY_P) {
+    if (down) files_apply_tab_action(FILE_TAB_PIN,-1);
+    return true;
+  }
   if (reverse && key == KEY_0) {
     if (down && files) {
       int index=tab_neighbor("recent");

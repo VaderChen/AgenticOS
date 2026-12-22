@@ -1,5 +1,89 @@
 # Agentic Office 試算表
 
+## 擷取不重複清單
+
+例如依「門市」和「商品」找出各店每項商品最近一次的進貨數量。若進貨紀錄已依日期由舊到新排列，選「每組最後一筆」即可。程式按列的位置判斷先後，不會自行排序日期。
+
+1. 選取含標題的資料，例如 `A1:C6`。在「常用」的「編輯」選「不重複清單」，也能從「搜尋指令」開啟。
+2. 勾選「首列為標題」，在「比對欄位」只勾門市和商品。清單仍會輸出所有欄位，包含數量。
+3. 選「每組最後一筆」。預覽會顯示原始列號與輸出列號。例如 `4 → 2` 表示原表第 4 列會成為新清單第 2 列。保留與排除的筆數不含標題。
+4. 確認輸出起點，預設為右側的 `D1`。若有既存內容，請移至空白區，或核對標示的新舊值後允許覆寫。無論如何設定，都不能和原表重疊。
+5. 按「套用」後可以整批復原和重做，按 Esc 取消。儲存或另存才會寫入檔案。
+
+預設會比較所有欄並保留各組第一筆。選「只出現一次的資料」會排除整組重複資料。完全空白的列會略過，其餘的列即使比對欄為空也會參與分組。清單依保留列在來源中的先後排列。若沒有符合條件的資料，會停止並保留既有內容。
+
+「忽略大小寫」與「去除首尾空白」只影響文字比對。文字 `001` 和數字 `1` 會分開計算。清單保留文字、數字和布林值，公式取重算後的值，日期取底層數值。不複製原表樣式。一次最多選 2,048 格，來源含錯誤值時會指出位置並停止。
+
+### 終端機與本機 MCP
+
+以下在空目錄建立範例，用 `jq` 取得檔案版本，預覽原始列號及修改，再將結果另存。兩個檔名都須尚未使用。
+
+```sh
+agenticos --spreadsheet save - "$PWD/進貨紀錄.xlsx" --stdin <<'JSON'
+{"paste":{"sheet":0,"row":1,"column":1,"tsv":"門市\t商品\t數量\n信義店\t筆記本\t24\n中山店\t鉛筆\t36\n信義店\t筆記本\t48\n信義店\t鉛筆\t12\n中山店\t鉛筆\t60"}}
+JSON
+rev=$(agenticos --spreadsheet read "$PWD/進貨紀錄.xlsx" | jq -r .revision)
+req=$(jq -nc --arg r "$rev" '{revision:$r,distinct_rows:{sheet:0,row:1,column:1,bottom:6,right:3,columns:[1,2],header:true,keep:"last"}}')
+printf '%s' "$req" | agenticos --spreadsheet read "$PWD/進貨紀錄.xlsx" --stdin | jq .distinct
+printf '%s' "$req" | agenticos --spreadsheet save "$PWD/進貨紀錄.xlsx" "$PWD/各店最近進貨.xlsx" --stdin
+```
+
+上例會取第 1、4、5、6 列，輸出至 `D1:F4`。三筆數量依序為 48、12、60。
+
+一般及按需 MCP 都可先用 `spreadsheet_read` 讀取絕對路徑 `path` 的版本，再將上例 `req` 的 JSON 字串放入 `request` 預覽。核對 `distinct.source_rows`、`distinct.changes` 和 `distinct.unchanged` 後，用 `spreadsheet_save` 加上絕對路徑 `output` 另存，或用 `spreadsheet_update` 更新原檔。版本變更時請重新讀取和預覽。
+
+| `distinct_rows` 欄位 | 意義 |
+| --- | --- |
+| `sheet`、`row`、`column`、`bottom`、`right` | 工作表從 0 起算，起訖列欄從 1 起算，包含兩端 |
+| `columns` | 來源內不重複的工作表絕對欄號，省略時比對全部欄 |
+| `keep` | `first` 保留第一筆（預設）、`last` 保留最後一筆、`single` 只留出現一次的列 |
+| `header`、`trim`、`ignore_case` | 首列為標題、修剪比對文字、忽略大小寫，預設皆為 `false` |
+| `destination` | 同一張表的輸出起點，例如 `{"row":10,"column":6}`。預設在來源右側 |
+| `overwrite` | 預設 `false`。若要替換非空白格，先以 `true` 唯讀預覽新舊值，確認後再寫入 |
+
+`source_rows` 包含勾選的標題列。`input_rows`、`kept_rows`、`excluded_rows` 分別為來源、保留及排除筆數，均不含標題。`blank_rows` 已計入排除筆數。此操作與貼上、填滿、文字整理和分欄請分次執行。
+
+## 將一欄文字拆成多欄
+
+例如訂單中的 `001,"鉛筆, 2B",中山店` 可以拆成三格，品名仍為「鉛筆, 2B」，編號保留前導零。介面參考 [Excel 的資料剖析精靈](https://support.microsoft.com/zh-tw/excel/get-started/split-text-into-different-columns-with-the-convert-text-to-columns-wizard)，可同時預覽分隔方式和輸出位置。
+
+1. 選一欄中的連續儲存格，例如 `A2:A5`。在「常用」的「編輯」按「文字分欄」，或從「搜尋指令」找到它。
+2. 選擇逗號、定位字元、分號、空格、直線或一個自訂符號。中文全形逗號請選「自訂」再輸入 `，`。可勾選合併連續分隔符號或去除首尾空白。
+3. 輸出起點預設為同張表的右鄰，例如 `B2`。也能輸入其他位置，例如 `F20`。在預覽中捲動可查看全部列和欄。先確認標出的原值及新值，若要取代既有資料再勾選允許覆寫。修改設定後需重新確認。
+4. 按「套用」後可以整批復原或重做，按 Esc 可取消預覽。按「儲存」或「另存新檔」才會寫入磁碟。
+
+每個來源格算一筆資料。雙引號包住的分隔符號會留在原欄，連續兩個雙引號表示一個引號。換行保留在儲存格內。預設保留連續分隔符號間的空欄，合併時保留首尾空欄及明確引用的空字串。每列不足的欄位補空白，目的範圍內原有的資料可能因此清空。
+
+輸出使用文字，保留 `001`、日期字串及等號開頭的文字。來源若為公式，採用重算後的值。數字和日期取底層數值，不複製其顯示格式。使用錯誤值、引號未成對、整欄都找不到分隔符號或輸出超過 2,048 格時，整批操作會停止。
+
+### 在終端機預覽及另存
+
+在 AgenticOS 終端機的空目錄中執行以下範例。需要 `jq` 且兩個檔名都還沒使用過。先核對預覽列出的變更，再執行最後一行。
+
+```sh
+agenticos --spreadsheet save - "$PWD/訂單匯入.xlsx" --stdin <<'JSON'
+{"edits":[{"sheet":0,"row":1,"column":1,"input":"匯入清單"},{"sheet":0,"row":1,"column":2,"input":"編號"},{"sheet":0,"row":1,"column":3,"input":"品項"},{"sheet":0,"row":1,"column":4,"input":"門市"},{"sheet":0,"row":2,"column":1,"input":"001,筆記本,信義店"},{"sheet":0,"row":3,"column":1,"input":"002,\"鉛筆, 2B\",中山店"},{"sheet":0,"row":4,"column":1,"input":"003,便利貼,松山店"},{"sheet":0,"row":5,"column":1,"input":"004,資料夾,大安店"}]}
+JSON
+rev=$(agenticos --spreadsheet read "$PWD/訂單匯入.xlsx" | jq -r .revision)
+req=$(jq -nc --arg r "$rev" '{revision:$r,split_text:{sheet:0,row:2,bottom:5,column:1,delimiter:",",destination:{row:2,column:2}}}')
+printf '%s' "$req" | agenticos --spreadsheet read "$PWD/訂單匯入.xlsx" --stdin | jq .split
+printf '%s' "$req" | agenticos --spreadsheet save "$PWD/訂單匯入.xlsx" "$PWD/訂單分欄.xlsx" --stdin
+```
+
+### 本機 MCP
+
+先以 `spreadsheet_read` 讀取 XLSX 絕對路徑 `path`，取回目前的 `revision`。再以相同路徑將上例的 `req` JSON 字串傳入 `request` 預覽。確認 `split.changes` 後可用 `spreadsheet_save` 搭配新檔的絕對路徑 `output` 另存，或用 `spreadsheet_update` 寫回原檔。原檔版本變更時須重新讀取。一般與按需 MCP 使用相同參數。
+
+| `split_text` 欄位 | 意義 |
+| --- | --- |
+| `sheet`、`row`、`bottom`、`column` | 工作表從 0 起算，列和欄從 1 起算。包含起訖列 |
+| `delimiter` | 一個 Unicode 字元，可用 `\t`，不可用雙引號或其他控制字元 |
+| `destination` | 選填，指定同一工作表上的起點 `{"row":2,"column":2}`。預設為來源最上格的右鄰 |
+| `trim`、`merge_delimiters` | 去除各欄首尾空白、合併連續分隔符號，皆預設關閉 |
+| `overwrite` | 預設關閉，若要變更非空白格會拒絕整批操作。明確設為 `true` 可先用唯讀請求檢查新舊值，確認後才能決定是否寫回 |
+
+回覆的 `changes` 只列變更，`unchanged` 列出相同的非空白結果。文字輸入前的單引號代表文字型別，不會顯示在儲存格中。分欄、貼上、填滿和文字整理請分次進行。
+
 ## 在選取範圍內連續輸入
 
 拖曳選取多格，或在位址欄輸入 `A1:B3` 並按 Enter。藍框標示目前儲存格，位址欄保留整個範圍。
@@ -248,6 +332,43 @@ CLI 的 `--spreadsheet read` 和 MCP 的 `spreadsheet_read` 可用相同的選�
 | 轉置貼上 | 交換列和欄，空欄跟著轉置，請先複製資料 |
 
 未按 Shift 時，空欄仍會清除目的格。鍵盤的 Ctrl+Shift+V 或 Command+Shift+V 維持「只貼上值」。空格、數字 0、布林值 FALSE 和公式都算內容。復原只會回復這次實際修改的儲存格。
+
+## 選擇性貼上與批次調價
+
+例如要把 B2 到 B4 的單價全部調高 5%，先在空格輸入 `1.05` 並複製該格。選取 B2 到 B4，開啟「常用」的「選擇性貼上」，選「乘以複製值」。也可在格線按 Ctrl+Alt+V 或 Command+Option+V。快捷鍵不會接管公式列的文字貼上。
+
+預覽會顯示目的範圍、變更格數及前三筆差異。若 B2 原有 120，預覽會顯示 `120 × 1.05 → 126`。確認後按「套用」，整批可一次復原或重做。Esc 或「取消」會關閉對話框，不套用這次貼上。要寫入檔案仍須儲存。
+
+- 開啟對話框時讀取一次剪貼簿。請先複製資料，剪下的資料請用一般貼上。
+- 預設只貼上值。直接貼上時可取消勾選，讓來源公式依目的地調整相對參照。外部文字若包含等號開頭的內容，請先確認來源可信。
+- 選取多格時預設「重複填滿選區」。選區的高和寬須分別為來源高度和寬度的整數倍。勾選轉置時先交換列、欄，再重複填入。不重複時從選區左上角貼上一份。
+- 運算以目的格為左側，來源使用複製當時的數值。減法為「原值減複製值」，除法為「原值除以複製值」。空白視為零，勾選「略過空白」會保留來源空格對應的目的格。直接貼上的空白會清除目的格。
+- 目的格若有數值公式，會保留原本的參照並加上運算。若參照的資料也在本次修改範圍，公式會依整批更新後的值重新計算。預覽中以 ƒ 標示這類格子，移到數值上可查閱公式。
+- 運算請使用十進位數字，最多 15 位有效數字。除法結果取 15 位有效數字。編號、文字、布林值、除以零、精度不足或運算結果無效時，整批取消。日期格式的數值格使用底層序號運算，原有儲存格格式會保留。
+
+### 本機指令範例
+
+在 AgenticOS 終端機執行。第一行建立新檔，第二行取得版本，後續指令先預覽再另存新檔。範例使用 `jq`，兩個檔名都應尚未存在。
+
+```sh
+printf '%s' '{"paste":{"sheet":0,"row":2,"column":2,"tsv":"120\n60\n40"}}' | agenticos --spreadsheet save - "$PWD/採購.xlsx" --stdin
+rev=$(agenticos --spreadsheet read "$PWD/採購.xlsx" | jq -r .revision)
+req=$(jq -nc --arg r "$rev" '{revision:$r,paste:{sheet:0,row:2,column:2,bottom:4,right:2,tsv:"1.05",operation:"multiply"}}')
+printf '%s' "$req" | agenticos --spreadsheet read "$PWD/採購.xlsx" --stdin | jq .pasted
+printf '%s' "$req" | agenticos --spreadsheet save "$PWD/採購.xlsx" "$PWD/調價後.xlsx" --stdin
+```
+
+### Agent 參數
+
+本機 MCP 可在 `spreadsheet_read` 的 `request` JSON 字串中提供同一份要求。核對 `pasted.changes` 後用 `spreadsheet_save` 指定 `output` 另存，或以 `spreadsheet_update` 寫回原檔。請保留原版本，版本衝突時重新讀取與預覽。
+
+| `paste` 欄位 | 用途 |
+| --- | --- |
+| `bottom`、`right` | 同時指定選區末列與末欄，含兩端。省略時只貼一份。工作表從 0 起算，列與欄從 1 起算。 |
+| `operation` | 可選 `add`、`subtract`、`multiply`、`divide`。省略時直接貼上。運算的 `tsv` 請提供數值快照，不接收原始公式。 |
+| `transpose`、`skip_blanks` | 分別控制轉置與略過來源空白，預設皆為 false。 |
+
+運算預覽的每筆變更保留 `before`、`after`，並以 `operand` 回傳運算使用的來源數字字串。目的格為公式時還會附上 `before_value` 與 `after_value`。使用 `copy_range` 時可指定 `include_values:true`，將回覆中的 `values.tsv` 與 `values.origin` 一起傳給 `paste`，避免將編號文字當成數值。平鋪後最多 2,048 格，包含略過的空格，整批復原資料最多 512 KiB。
 
 ## CLI 與本機 MCP
 

@@ -62,6 +62,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert report == json.loads(cli("junit_report", value=request))
     assert report == mcp([], [("junit_report", request)])[3]["structuredContent"]
     print("Mac App 的 JUnit 分檔命令、退出條件、本機工具及 MCP 一致")
+    good = "<testsuite><testcase name='cart'/></testsuite>"
+    bad = good.replace("cart'/>", "cart'><error/></testcase>")
+    first = Path(tmp)/"pass.xml"
+    first.write_text(good)
+    data = json.loads(run("--test-stability","--run",str(first),"--run","-","--run",str(first),
+                          "--fail-on","unstable",data=bad,ok=False))
+    assert data["summary"]["unstable"] == 1 and data["items"][0]["failure_rate_bps"] == 3333
+    request = dict(request=json.dumps(dict(runs=[good,bad,good])))
+    assert data == json.loads(cli("test_stability",value=request))
+    assert data == mcp([], [("test_stability",request)])[3]["structuredContent"]
+    print("Mac App 多輪測試、退出條件、本機工具及 MCP 一致")
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -186,6 +197,14 @@ expected_batch = json.loads(cli("--calculate-flow",value=batch))
 assert expected_batch["result"] == [{"index":0,"id":"A","result":{"total":"40"}},{"index":1,"id":"B","result":{"total":"12"}}]
 assert mcp([], [(call[0],{"request":json.dumps(batch)})])[3]["structuredContent"] == expected_batch
 print("同一批資料在 Mac App 命令列與 MCP 回覆一致")
+batch["timeout_ms"] = 30000
+assert json.loads(cli("--plan-flow",value=batch))["timeout_ms"] == 30000
+query = json.dumps(batch)
+bounded = dict(expected_batch, timeout_ms=30000)
+assert json.loads(cli("--calculate-flow",value=batch)) == bounded
+assert mcp([], [(call[0],{"request":query})])[3]["structuredContent"] == bounded
+assert mcp(["--defer-tools"], [("agenticos.call",dict(name=call[0],arguments={"request":query}))])[3]["structuredContent"] == bounded
+print("Mac App 流程時限在預檢、CLI、標準與按需 MCP 一致")
 batch["continue_on_error"] = True
 batch["inputs"]["rows"].insert(1, {"key":"HIDDEN_ROW","expr":"1/0"})
 partial = json.loads(cli("--calculate-flow", value=batch, ok=False))
@@ -199,7 +218,7 @@ print("Mac App 逐筆失敗時的 CLI 結束碼、MCP 錯誤狀態與成功結�
 batch["row_indices"] = [item["index"] for item in partial["result"] if "error" in item]
 batch["inputs"]["rows"][1]["expr"] = "7*6"
 plan = json.loads(cli("--plan-flow",value=batch))
-assert plan["max_calls"] == 1 and plan["batch"]["row_indices"] == [1]
+assert plan["max_calls"] == 1 and plan["batch"]["row_indices"] == [1] and plan["timeout_ms"] == 30000
 retried = json.loads(cli("--calculate-flow",value=batch))
 assert retried["result"] == [{"index":1,"id":"HIDDEN_ROW","result":{"total":"42"}}]
 assert retried["batch"]["total_rows"] == 3 and retried["batch"]["completed"] == 1

@@ -25,9 +25,24 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR, APP_EDITOR_CONTACTS, APP_EDITOR_TASKS, APP_EDITOR_INVENTORY, APP_EDITOR_LENDING, APP_EDITOR_MATTER, APP_EDITOR_HABITS, APP_EDITOR_DAYBOOK,
+enum AppEditor { APP_EDITOR_NONE, APP_EDITOR_TEXT, APP_EDITOR_IMAGE, APP_EDITOR_MAIL, APP_EDITOR_CALENDAR, APP_EDITOR_CONTACTS, APP_EDITOR_TASKS, APP_EDITOR_INVENTORY, APP_EDITOR_LENDING, APP_EDITOR_MATTER, APP_EDITOR_HABITS, APP_EDITOR_OCCASIONS, APP_EDITOR_SHOPPING, APP_EDITOR_PACKING, APP_EDITOR_DAYBOOK,
                  APP_EDITOR_WEATHER, APP_EDITOR_COPY, APP_EDITOR_LOG, APP_EDITOR_FRAME, APP_EDITOR_WORKFLOWS, APP_EDITOR_ANALYSIS, APP_EDITOR_REGEX, APP_EDITOR_ARCHIVE, APP_EDITOR_UART, APP_EDITOR_REA, APP_EDITOR_SPATIAL, APP_EDITOR_TABLE, APP_EDITOR_SPREADSHEET, APP_EDITOR_OFFICE,
                  APP_EDITOR_OFFICE_SUITE, APP_EDITOR_SLIDES };
+// 只允許本機資料頁面傳送 JSON 和複製請求。未知的編輯器不能回落到其他資料來源。
+static enum DailyPage workspace_page(enum AppEditor editor) {
+  switch (editor) {
+  case APP_EDITOR_CONTACTS: return DAILY_CONTACTS;
+  case APP_EDITOR_TASKS: return DAILY_TASKS;
+  case APP_EDITOR_INVENTORY: return DAILY_INVENTORY;
+  case APP_EDITOR_HABITS: return DAILY_HABITS;
+  case APP_EDITOR_SHOPPING: return DAILY_SHOPPING;
+  case APP_EDITOR_PACKING: return DAILY_PACKING;
+  case APP_EDITOR_OCCASIONS: return DAILY_OCCASIONS;
+  case APP_EDITOR_LENDING: return DAILY_LENDING;
+  case APP_EDITOR_DAYBOOK: return DAILY_DAYBOOK;
+  default: return DAILY_NONE;
+  }
+}
 enum CloseChoice { CLOSE_CANCEL, CLOSE_RETRY, CLOSE_FORCE, CLOSE_CHOICES };
 static char next_title[180], next_layout_id[49], *script;
 static bool next_game, next_board_files, next_mail_settings, skip_view;
@@ -311,8 +326,11 @@ void app_view_poll(void) {
                (!strcmp(request,"log-open") || !strcmp(request,"log-refresh") || !strcmp(request,"log-system"))) {
       if (visible && !av->pending_view && !app_document_busy()) app_document_log_request(editor_id,request);
       else webview_editor_reply(editor_id,"E\tunavailable");
-    } else if (av->active_editor == APP_EDITOR_ANALYSIS && !strncmp(request,"table-copy\n",11)) {
-      /* 報表只經前景另存選檔器匯出，目的檔名由使用者指定。 */
+    } else if (av->active_editor == APP_EDITOR_ANALYSIS &&
+               (!strncmp(request,"table-copy\n",11) ||
+                (!strcmp(av->layout_id,"office.table-stack") && !strcmp(request,"table-open")) ||
+                (!strcmp(av->layout_id,"development.test-stability") && !strcmp(request,"report-open")))) {
+      /* 僅經前景選檔器匯入或另存，報表不得指定來源及目的路徑。 */
       if (visible && !locked && !av->pending_view && !app_document_busy())
         app_document_request(editor_id,request);
       else webview_editor_reply(editor_id,"E\tunavailable");
@@ -410,24 +428,19 @@ void app_view_poll(void) {
         app_document_daily_request(editor_id,request+7,DAILY_MATTER);
       else webview_editor_reply(editor_id,"E\tinvalid");
     }
-    else if (av->active_editor == APP_EDITOR_CONTACTS || av->active_editor == APP_EDITOR_TASKS || av->active_editor == APP_EDITOR_INVENTORY || av->active_editor == APP_EDITOR_HABITS || av->active_editor == APP_EDITOR_LENDING || av->active_editor == APP_EDITOR_DAYBOOK) {
+    else if (workspace_page(av->active_editor) != DAILY_NONE) {
       if (locked || av->pending_view || app_document_busy()) webview_editor_reply(editor_id,"E\tunavailable");
       else if (!strncmp(request,"clip\n",5)) app_document_request(editor_id,request);
       else if (av->active_editor == APP_EDITOR_DAYBOOK &&
                (!strcmp(request,"daily-calendar") || !strcmp(request,"daily-tasks") ||
-                !strcmp(request,"daily-inventory") || !strcmp(request,"daily-habits") || !strcmp(request,"daily-lending"))) {
+                !strcmp(request,"daily-inventory") || !strcmp(request,"daily-occasions") || !strcmp(request,"daily-habits") || !strcmp(request,"daily-lending"))) {
         send_frame(APP_DOCUMENT_FRAME,request);
         webview_editor_reply(editor_id,"OK");
       }
       else if (av->active_editor == APP_EDITOR_CONTACTS && !strncmp(request,"mailto:",7))
         webview_editor_reply(editor_id,app_view_open_mailto(request) ? "OK" : "E\tunavailable");
       else if (*request=='{') {
-        enum DailyPage page = av->active_editor == APP_EDITOR_DAYBOOK ? DAILY_DAYBOOK :
-                              av->active_editor == APP_EDITOR_HABITS ? DAILY_HABITS :
-                              av->active_editor == APP_EDITOR_LENDING ? DAILY_LENDING :
-                              av->active_editor == APP_EDITOR_INVENTORY ? DAILY_INVENTORY :
-                              av->active_editor == APP_EDITOR_TASKS ? DAILY_TASKS : DAILY_CONTACTS;
-        app_document_daily_request(editor_id,request,page);
+        app_document_daily_request(editor_id,request,workspace_page(av->active_editor));
       }
       else webview_editor_reply(editor_id,"E\tinvalid");
     }
@@ -601,6 +614,9 @@ void app_view_message(char kind, const char *text) {
                          !strcmp(text,"mail") ? APP_EDITOR_MAIL : !strcmp(text,"calendar") ? APP_EDITOR_CALENDAR :
                          !strcmp(text,"daybook") ? APP_EDITOR_DAYBOOK :
                          !strcmp(text,"matter") ? APP_EDITOR_MATTER :
+                         !strcmp(text,"occasions") ? APP_EDITOR_OCCASIONS :
+                         !strcmp(text,"shopping") ? APP_EDITOR_SHOPPING :
+                         !strcmp(text,"packing") ? APP_EDITOR_PACKING :
                          !strcmp(text,"habits") ? APP_EDITOR_HABITS :
                          !strcmp(text,"lending") ? APP_EDITOR_LENDING :
                          !strcmp(text,"inventory") ? APP_EDITOR_INVENTORY :

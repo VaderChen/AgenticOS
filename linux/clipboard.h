@@ -42,6 +42,11 @@ void clipboard_clear(void);
 void clipboard_append(char *dst, size_t capacity, const char *text);
 bool clipboard_history_enabled(void);
 void clipboard_history_enable(bool enabled);
+/* 暫停只影響新增記錄。秒數向上取整，手動模式不設期限。 */
+enum ClipboardPause { CLIP_RUNNING, CLIP_PAUSE_MANUAL, CLIP_PAUSE_5, CLIP_PAUSE_15, CLIP_PAUSE_60, CLIP_PAUSE_COUNT };
+struct ClipboardPauseState { enum ClipboardPause mode; unsigned seconds; };
+bool clipboard_history_pause(enum ClipboardPause mode);
+struct ClipboardPauseState clipboard_history_pause_state(void);
 uint64_t clipboard_history_revision(void);
 size_t clipboard_history_count(void);
 size_t clipboard_history_pinned_count(void);

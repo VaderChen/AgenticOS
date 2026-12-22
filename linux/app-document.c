@@ -26,7 +26,7 @@
 
 enum Operation { IDLE, PICK_ARCHIVE, PICK_PACK, PICK_EXTRACT, PICK_REA, PICK_LOG, PICK_STORAGE, PICK_OPEN, PICK_QUERY, PICK_TABLE, PICK_TABLE_COPY, COPY_TABLE, PICK_COPY, READ_TEXT, READ_QUERY, READ_TABLE, WRITE_TEXT, COPY_TEXT, MARKDOWN,
                  PICK_IMAGE, PICK_IMAGE_SAVE, READ_IMAGE, SAVE_IMAGE, IMPORT_BITMAP, EXPORT_BITMAP,
-                 PICK_MAIL_ATTACH, PICK_MAIL_SAVE, PICK_CALENDAR_SAVE, PICK_CALENDAR_OPEN, MAIL, MAIL_SEND, MAIL_SAVE, CALENDAR, CALENDAR_SAVE, CALENDAR_OPEN, CONTACTS, TASKS, INVENTORY, HABITS, LENDING, DAYBOOK, MATTER, WEATHER, REA_HEX, REA_FILE, LOG_FILE, LOG_SYSTEM, FRAME_TRANSFER, PROMPT_REQUEST, ANALYSIS_REQUEST, STORAGE_LIST, REGEX_TOOL, SPATIAL,
+                 PICK_MAIL_ATTACH, PICK_MAIL_SAVE, PICK_CALENDAR_SAVE, PICK_CALENDAR_OPEN, MAIL, MAIL_SEND, MAIL_SAVE, CALENDAR, CALENDAR_SAVE, CALENDAR_OPEN, CONTACTS, TASKS, INVENTORY, HABITS, OCCASIONS, SHOPPING, PACKING, LENDING, DAYBOOK, MATTER, WEATHER, REA_HEX, REA_FILE, LOG_FILE, LOG_SYSTEM, FRAME_TRANSFER, PROMPT_REQUEST, ANALYSIS_REQUEST, STORAGE_LIST, REGEX_TOOL, SPATIAL,
                  PICK_SHEET, PICK_SHEET_COPY, PICK_SHEET_PDF, SHEET_OPEN, SHEET_PDF, SHEET_NEW, SHEET_PAGE, SHEET_SAVE, SHEET_UPDATE, OFFICE_STATUS, ARCHIVE_OPEN, ARCHIVE_PAGE, ARCHIVE_VERIFY, ARCHIVE_PACK, ARCHIVE_EXTRACT, ARCHIVE_EDIT };
 enum { MAIL_ATTACHMENTS = 4 };
 #include "app-view.h"
@@ -183,14 +183,15 @@ static void begin(enum Operation operation) {
     args[1] = "--matter-ui";
     args[2] = NULL;
     break;
-  case DAYBOOK:
-    args[1] = "--daybook-ui";
+  case DAYBOOK: case HABITS: case OCCASIONS: case SHOPPING: case PACKING: case LENDING: case INVENTORY: case TASKS: case CONTACTS: {
+    static char *const commands[] = {
+      [DAYBOOK]="--daybook-ui", [HABITS]="--habits-ui", [OCCASIONS]="--occasions-ui", [PACKING]="--packing-ui", [SHOPPING]="--shopping-ui",
+      [LENDING]="--lending-ui", [INVENTORY]="--inventory-ui", [TASKS]="--tasks-ui", [CONTACTS]="--contacts-ui"
+    };
+    args[1] = commands[operation];
     args[2] = NULL;
     break;
-  case HABITS: case LENDING: case INVENTORY: case TASKS: case CONTACTS:
-    args[1] = operation == HABITS ? "--habits-ui" : operation == LENDING ? "--lending-ui" : operation == INVENTORY ? "--inventory-ui" : operation == TASKS ? "--tasks-ui" : "--contacts-ui";
-    args[2] = NULL;
-    break;
+  }
   case CALENDAR: case WEATHER: case MAIL: case MAIL_SEND: case MAIL_SAVE:
     args[1] = operation == CALENDAR ? "--calendar-ui" : operation == WEATHER ? "--weather-ui" : "--mail-ui";
     args[2] = NULL;
@@ -371,13 +372,14 @@ void app_document_request(unsigned id,const char *request) {
   ds->doc.request = id;
   bool table = !strcmp(request,"table-open");
   bool query = !strcmp(request,"query-open");
-  if (query || table || !strcmp(request,"open")) {
+  bool report = !strcmp(request,"report-open");
+  if (query || table || report || !strcmp(request,"open")) {
     char directory[PATH_MAX];
     snprintf(directory,sizeof directory,"%s",*ds->doc.path ? ds->doc.path : ".");
     char *slash = strrchr(directory,'/');
     if (slash) slash[slash == directory ? 1 : 0] = 0;
     ds->doc.operation = query ? PICK_QUERY : table ? PICK_TABLE : PICK_OPEN;
-    file_picker_open(content_window((unsigned)(ds-documents)),directory,query ? "json" : table ? "csv,tsv,json,jsonl,ndjson" : "*",chosen,NULL);
+    file_picker_open(content_window((unsigned)(ds-documents)),directory,report ? "xml" : query ? "json" : table ? "csv,tsv,json,jsonl,ndjson" : "*",chosen,NULL);
   } else if (!strcmp(request,"new")) {
     forget_file();
     reply("D\t\n");
@@ -728,6 +730,9 @@ void app_document_daily_request(unsigned id,const char *request,enum DailyPage p
     case DAILY_WEATHER: begin(WEATHER); break;
     case DAILY_MATTER: begin(MATTER); break;
     case DAILY_DAYBOOK: begin(DAYBOOK); break;
+    case DAILY_SHOPPING: begin(SHOPPING); break;
+    case DAILY_PACKING: begin(PACKING); break;
+    case DAILY_OCCASIONS: begin(OCCASIONS); break;
     case DAILY_HABITS: begin(HABITS); break;
     case DAILY_LENDING: begin(LENDING); break;
     case DAILY_INVENTORY: begin(INVENTORY); break;
@@ -1052,7 +1057,7 @@ void app_document_poll(void) {
                        ds->doc.operation==ANALYSIS_REQUEST || ds->doc.operation==STORAGE_LIST;
   if ((foreground_read && (guarded || hal.millis()>=ds->doc.deadline ||
                     window_focus()!=app_view_owner() || !window_content_visible(app_view_owner()))) ||
-      ((ds->doc.operation == WEATHER || ds->doc.operation == MATTER || ds->doc.operation == DAYBOOK || ds->doc.operation == HABITS || ds->doc.operation == LENDING || ds->doc.operation == INVENTORY || ds->doc.operation == TASKS || ds->doc.operation == CONTACTS || ds->doc.operation == REA_HEX || ds->doc.operation == REA_FILE || ds->doc.operation == REGEX_TOOL || ds->doc.operation == CALENDAR || ds->doc.operation == CALENDAR_SAVE || ds->doc.operation == CALENDAR_OPEN || ds->doc.operation == SPATIAL) &&
+      ((ds->doc.operation == WEATHER || ds->doc.operation == MATTER || ds->doc.operation == DAYBOOK || ds->doc.operation == OCCASIONS || ds->doc.operation == SHOPPING || ds->doc.operation == PACKING || ds->doc.operation == HABITS || ds->doc.operation == LENDING || ds->doc.operation == INVENTORY || ds->doc.operation == TASKS || ds->doc.operation == CONTACTS || ds->doc.operation == REA_HEX || ds->doc.operation == REA_FILE || ds->doc.operation == REGEX_TOOL || ds->doc.operation == CALENDAR || ds->doc.operation == CALENDAR_SAVE || ds->doc.operation == CALENDAR_OPEN || ds->doc.operation == SPATIAL) &&
        (guarded || hal.millis() >= ds->doc.deadline)) ||
       (ds->doc.operation >= SHEET_OPEN && (guarded || hal.millis() >= ds->doc.deadline)) ||
       (ds->doc.operation >= MAIL && ds->doc.operation <= MAIL_SAVE && (!*ds->mail_phrase || hal.millis() >= ds->doc.deadline)) ||

@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 
 binary = sys.argv[1]
@@ -453,3 +454,84 @@ for flags in [["--desktop-agent"],["--allow",allow],["--allow",allow,"--defer-to
     assert [p["progress"] for p in progress]==list(range(5)) and all(p["total"]==4 for p in progress)
     assert "北區" not in dump(progress) and "修正" not in dump(progress)
 print("選列重跑、原序與錯誤列號、分頁上限、識別碼、權限、工作台、桌面 Agent 和 MCP 進度通過")
+
+# 每筆和共用物件的同名鍵分開解析。巢狀、跳脫、同前綴的欄位都以完整路徑區分。
+settings = {"算式": "99+1", "執行": True, "保密": secret, "值": [{"數字": 9007199254740993}, {"數字": False}]}
+cfg = dict(pointer="/輸~1入/列", id="/名稱", shared="/輸~1入/列~0設定",
+           shared_schema=dict(type="object", required=["算式"], properties={"算式": {"type":"string"}}))
+values = {"輸/入": {"列": data["資料/列"], "列~設定": settings}}
+shared_case = dict(batch=cfg, inputs=values,
+    calls=[plan["calls"][0], dict(name="calculate", arguments={"expression": ref("/算式", "shared")},
+                                  when={"from":"shared","expect":[dict(pointer="/執行", equals=True)],
+                                        "otherwise": {"result":"略過"}})],
+    outputs={"當筆": ref("/result", 0), "共用": ref("/result", 1)})
+common_result = cli(shared_case)
+assert [i["result"] for i in common_result["result"]] == [{"當筆":"45","共用":"100"},{"當筆":"104","共用":"100"}]
+assert view(shared_case)["structuredContent"] == common_result
+only = dict(shared_case, row_indices=[1])
+assert cli(only)["result"] == common_result["result"][1:]
+preview = cli(dict(only, plan_only=True))
+assert preview["plan"][1]["when"] == {"from":"shared","checks":1} and preview["plan"][1]["shared"]
+assert preview["plan"][1]["deferred"] == 0 and not preview["plan"][1]["depends_on"]
+assert not {"result","inputs","profile"} & preview.keys() and "99+1" not in dump(preview)
+shared_json = dict(only, calls=[dict(name="json_tools", arguments={
+    "mode":"compact","text":ref("/值", "shared", each="/數字", format="json")})])
+del shared_json["outputs"]
+assert json.loads(cli(shared_json)["result"][0]["result"]["text"]) == [9007199254740993, False]
+
+# 相同批次讀取多頁。混合綁定中即使另有待執行的前步引用，缺少共用資料也須在預檢時發現。
+joined = deepcopy(tables)
+joined["batch"] = dict(pointer="/rows", shared="/defaults")
+joined["inputs"] = {"defaults": {"keys": ["id"]}, "rows": [tables["inputs"]]*2}
+joined["calls"][1]["arguments"]["request"]["bindings"]["/keys"] = ref("/keys", "shared")
+combined = cli(joined)
+assert [v["result"] for v in combined["result"]] == [cli(tables)["result"]]*2
+del joined["inputs"]["defaults"]["keys"]
+missing = cli(dict(joined, continue_on_error=True, profile=True), fail=True)
+error(missing, "missing_reference", 1)
+assert missing["batch"]["phase"] == "preflight" and missing["batch"]["completed"] == 0
+
+for path in ["", "/", "非指標", "/~3", cfg["pointer"], "/輸~1入", "/輸~1入/列/0",
+             "/輸~1入/列/1/內文", None, 0, False, []]:
+    malformed = dict(shared_case, batch=dict(cfg, shared=path))
+    # "/" 是指向空鍵的有效指標，但本資料沒有這個欄位。
+    bad = cli(malformed, fail=True)
+    assert (bad.get("error") == "invalid_shared_input" if path == "/" else not bad), bad
+for malformed in [dict(pointer=cfg["pointer"], shared_schema={}), dict(cfg,shared_schema={"$ref":secret})]:
+    assert cli(dict(shared_case, batch=malformed), fail=True) == {}
+for item, reason in [(None,"invalid_shared_input"), ([secret],"invalid_shared_input"),
+                     ({"算式":1},"shared_schema_mismatch"), ({},"shared_schema_mismatch")]:
+    malformed = dict(only, inputs={"輸/入":{"列":data["資料/列"],"列~設定":item}},
+                     profile=True, continue_on_error=True, failure_context=True)
+    for preview in [False, True]:
+        bad = cli(dict(malformed, plan_only=preview), fail=True)
+        assert bad["error"] == reason and bad["batch"]["completed"] == 0 and bad["batch"]["phase"] == "preflight"
+        assert bad.get("plan_only", False) == preview and not bad["ok"] and not bad["dispatched"]
+        assert not {"result","failed_row","failed_index","profile","result_bytes"} & bad.keys()
+        reply = view(dict(malformed,plan_only=preview))
+        assert reply["isError"] and reply["structuredContent"] == bad
+# 共用規格檢查超量也必須在執行第一步前停止，不受選列與容錯選項影響。
+costly = deepcopy(only)
+costly["batch"]["shared_schema"] = {"properties": {"文字": {"allOf": [{"minLength": 1}]*16}}}
+costly["inputs"]["輸/入"]["列~設定"]["文字"] = "x"*17000
+for preview in (False, True):
+    bad = cli(dict(costly, continue_on_error=True, plan_only=preview), fail=True)
+    assert bad["error"] == "shared_schema_limit" and bad["batch"]["phase"] == "preflight"
+    assert bad["batch"]["completed"] == 0 and "failed_row" not in bad and "result" not in bad
+
+for unit in [dict(shared_case, batch={"pointer":cfg["pointer"]}),
+             dict(inputs=values, calls=shared_case["calls"])]:
+    error(cli(unit,fail=True), "invalid_reference", 1)
+disabled = deepcopy(shared_case)
+disabled["inputs"]["輸/入"]["列~設定"]["執行"] = False
+disabled["calls"][1]["arguments"]["expression"] = ref("/不存在","shared")
+skipped = cli(dict(disabled,profile=True))
+assert all(row["skipped"] == [1] and row["result"]["共用"] == "略過" for row in skipped["result"])
+assert skipped["profile"][1]["calls"] == 0
+assert cli(disabled, "--deny", "calculate", fail=True)["error"] == "unavailable"
+# 不可從任一筆跨到其他資料列，或讓 shared 在未指定時退回 inputs。
+for source in ["inputs","shared"]:
+    forbidden = dict(only, calls=[dict(name="text_stats",arguments=dict(text=ref("/輸~1入/列/0/名稱",source)))])
+    del forbidden["outputs"]
+    error(cli(forbidden,fail=True),"missing_reference")
+print("批次共用與當筆同名鍵、共用條件、投影、混合綁定、預檢、選列、路徑及回覆隔離通過")

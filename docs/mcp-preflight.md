@@ -318,6 +318,28 @@ printf '%s' '{"calls":[{"name":"calculate","arguments":{"expression":"36 * 8"}},
 
 送出 `"profile":true` 時，成功報告增加依步驟排列的 `profile` 陣列。每筆的 `elapsed_us` 涵蓋該步的引用、計算、續頁及輸出擷取，`calls` 為實際呼叫次數。可配合 `result_bytes` 分析資料量。失敗時不回傳計時、大小及部分結果。預設關閉計時。支援狀態見 `capabilities.experimental["agenticos/calculateFlow"]` 的 `inputs` 與 `profiling`。
 
+### 限制整個流程的執行時間
+
+在最外層設定 `timeout_ms`，可接受 1 至 600000 的整數，單位為毫秒。省略時沿用原本的工具與工作階段限制。下例為整批保留 5 秒，開啟停止位置診斷。
+
+```sh
+agenticos --local-tool --calculate-flow --allow calculate <<'JSON'
+{
+  "timeout_ms": 5000,
+  "failure_context": true,
+  "batch": {"pointer": "/rows"},
+  "inputs": {"rows": [{"expr": "6 * 7"}, {"expr": "9 + 3"}]},
+  "calls": [{"name": "calculate", "arguments": {"expression": {"from": "inputs", "pointer": "/expr"}}}]
+}
+JSON
+```
+
+兩筆結果依序為 42 和 12。預檢與執行報告會帶回設定值 `timeout_ms`。單獨預檢只檢查設定，實際執行時才開始計時。計時使用單調時鐘，涵蓋執行時的整批預檢、各筆計算、續頁與輸出檢查。限時從引擎處理流程開始計算，排隊、傳輸和啟動工具服務的時間另計。
+
+引擎在步驟間、每頁呼叫前後及交付結果前檢查時限。當下正在執行的同步呼叫會先返回，因此實際等待時間可能較長。逾時後整批停止，即使指定 `continue_on_error` 也不交付部分結果。CLI 以非零狀態結束，標準 MCP 的 `isError` 為真。請讀取 `error` 為 `flow_timeout` 的報告，依 `failed_index`、批次原始索引 `failed_row`、選用的 `stopped.stage` 和 `stopped.page` 縮小資料範圍或調整時限。
+
+MCP 可透過 `capabilities.experimental["agenticos/calculateFlow"].timeout` 確認支援情況。使用 `desktop.calculate_flow` 或按需工具時，將 `timeout_ms` 放進序列化前的流程物件。[Codex 的工具時限](https://github.com/openai/codex/blob/main/codex-rs/cli/src/mcp_cmd.rs)以秒設定，若要收到流程逾時報告，請為用戶端額外預留往返時間。[LocalAI 的 stdio 設定](https://localai.io/docs/features/mcp/index.print.html)可沿用[工作台範例](../apps/flow-studio/README.md#codex-與-localai)。
+
 ### 將前一步的結果交給下一步
 
 使用 `--local-tool --calculate-flow`，或將相同的 JSON 物件交給 MCP 擴充方法 `agenticos/calculateFlow` 的 `params`。可在初始化回覆的 `capabilities.experimental` 查詢支援狀態。以下範例接續圍棋棋譜試下一手，再重播新棋譜並確認黑棋提了 1 子。
@@ -499,6 +521,32 @@ JSON
 - 成功時 `batch.completed` 為筆數，頂層 `completed` 為總步數。`result_bytes` 和選用的 `profile` 依範本步驟彙總各筆的用量。
 - 預設在某筆失敗時立即停止。回覆的 `failed_row` 及步驟錯誤的 `failed_index` 都從 0 起算。`batch.phase` 為 `preflight` 或 `execute`，不會回傳先前的結果或識別碼。
 - 每批 1 至 16 筆，含預留續頁最多 16 次工具呼叫。整份輸入和最終結果陣列各限 64 KiB，所有步驟共用 256 KiB 的結果額度。可將資料拆批並重用同一份 `--template`。
+
+### 批次共用設定
+
+需要讓整批商品使用同一個稅率時，將 `batch.shared` 指向 `inputs` 內的獨立物件。下例的 `/a` 讀取當筆金額，`/b` 讀取共用百分比。兩筆各加計 8%，依序得到 `108.00` 和 `270.00`。
+
+```sh
+agenticos --local-tool --calculate-flow --allow percentage_calc <<'JSON'
+{
+  "batch": {
+    "pointer": "/items", "id": "/id", "shared": "/rates",
+    "shared_schema": {"type":"object","required":["rate"],"properties":{"rate":{"type":"string","minLength":1}}}
+  },
+  "inputs": {"rates":{"rate":"8"},"items":[{"id":"A","amount":"100"},{"id":"B","amount":"250"}]},
+  "calls": [{"name":"percentage_calc","arguments":{"request":{
+    "json":{"mode":"adjust","a":null,"b":null},
+    "bindings":{"/a":{"from":"inputs","pointer":"/amount"},"/b":{"from":"shared","pointer":"/rate"}}
+  }}}],
+  "outputs": {"total":{"from":0,"pointer":"/value"}}
+}
+JSON
+```
+
+- `batch.pointer` 和 `batch.shared` 都是從 `inputs` 根物件算起的非空 JSON Pointer。兩條路徑不可相同，也不能互相包含。使用 `--template` 時，路徑與驗證規格寫在範本內，標準輸入只放含有 `items` 和 `rates` 的物件。
+- `"from":"inputs"` 只讀當筆資料，`"from":"shared"` 只讀共用物件。兩者可有同名欄位，互不覆蓋。步驟參數、`bindings` 和 `when` 可使用共用來源，`outputs` 仍須取自步驟結果。整份輸入包含共用物件在內最多 64 KiB。
+- `batch.shared_schema` 選填，僅在指定 `batch.shared` 時可用。預檢只驗證一次共用設定，各筆仍由 `input_schema` 驗證。共用物件缺失或型別錯誤會得到 `invalid_shared_input`，不符合規格會得到 `shared_schema_mismatch`，檢查超量會得到 `shared_schema_limit`。這三種情況下 `batch.phase` 為 `preflight`，`batch.completed` 為 0，不會標記 `failed_row` 或執行工具。選列與 `continue_on_error` 也適用。
+- 以 `--plan-flow` 預檢時，`batch.shared` 為 `true`，引用共用設定的步驟會標示 `"shared":true`。MCP 可從 `capabilities.experimental["agenticos/calculateFlow"].batch.shared` 確認支援。啟動服務時使用 `agenticos --mcp --allow desktop.calculate_flow,percentage_calc`，再把上例的 JSON 物件序列化一次，交給 `desktop.calculate_flow` 的 `arguments.request`。詳見 [Codex 與 LocalAI 設定](../apps/flow-studio/README.md#codex-與-localai)。
 
 ### 單筆出錯時繼續
 

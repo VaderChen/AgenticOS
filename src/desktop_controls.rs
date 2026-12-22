@@ -2,6 +2,70 @@
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
+pub const CLIPBOARD_PAUSES: [&str; 4] = ["manual", "5m", "15m", "60m"];
+
+#[derive(Debug, Serialize)]
+pub struct ClipboardHistoryStatus {
+    pub enabled: bool,
+    pub count: u8,
+    pub pinned: u8,
+    pub limit: u8,
+    pub recording: bool,
+    pub paused: bool,
+    pub pause: Option<&'static str>,
+    pub remaining_seconds: Option<u16>,
+}
+
+impl ClipboardHistoryStatus {
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let invalid = "剪貼簿記錄狀態無效";
+        let (mode, seconds) = match bytes {
+            [0, 1, _, _, _, _] => (0, 0),
+            [0, 2, _, _, _, _, mode, hi, lo] => (*mode, u16::from_be_bytes([*hi, *lo])),
+            _ => anyhow::bail!(invalid),
+        };
+        let (enabled, count, pinned, limit) = (bytes[2], bytes[3], bytes[4], bytes[5]);
+        ensure!(enabled <= 1 && limit > 0 && pinned <= count && count <= limit
+            && (enabled == 1 || (count == 0 && mode == 0)), invalid);
+        let pause = if mode == 0 {
+            None
+        } else {
+            Some(*CLIPBOARD_PAUSES.get(usize::from(mode - 1)).context(invalid)?)
+        };
+        let remaining_seconds = match pause {
+            None | Some("manual") => {
+                ensure!(seconds == 0, invalid);
+                None
+            }
+            Some(period) => {
+                let minutes = period.strip_suffix('m').context(invalid)?.parse::<u16>()?;
+                ensure!((1..=minutes * 60).contains(&seconds), invalid);
+                Some(seconds)
+            }
+        };
+        Ok(Self { enabled: enabled == 1, count, pinned, limit, recording: enabled == 1 && mode == 0,
+                  paused: mode != 0, pause, remaining_seconds })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn clipboard_pause_status_requires_a_consistent_duration() {
+    let read = ClipboardHistoryStatus::decode;
+    assert!(read(&[0, 1, 1, 4, 1, 20]).unwrap().recording);
+    assert_eq!(read(&[0, 2, 1, 4, 1, 20, 1, 0, 0]).unwrap().pause, Some("manual"));
+    let timed = read(&[0, 2, 1, 4, 1, 20, 2, 1, 44]).unwrap();
+    assert!(!timed.recording && timed.paused && timed.remaining_seconds == Some(300));
+    for bad in [
+        &[0, 2, 1, 1, 1, 20, 2, 1, 45][..], &[0, 2, 0, 0, 0, 20, 1, 0, 0],
+        &[0, 2, 1, 1, 1, 20, 1, 0, 1], &[0, 2, 1, 0, 1, 20, 2, 0, 3],
+        &[0, 2, 1, 0, 0, 20, 3, 0, 0], &[0, 2, 1, 0, 0, 20, 5, 0, 0],
+        &[0, 2, 1, 1, 0, 20, 0, 0, 0, 0], &[0, 1, 1, 2, 1], &[4], &[],
+    ] {
+        assert!(read(bad).is_err());
+    }
+}
+
 pub const CLIPBOARD_VIEWS: [&str; 3] = ["all", "pinned", "unpinned"];
 pub const CLIPBOARD_SEPARATORS: [(&str, &str); 6] = [
     ("line", "\n"),
@@ -364,34 +428,8 @@ mod tests {
     }
 }
 
-pub const FOCUS_ACTIONS: [&str; 9] = [
-    "start", "pause", "resume", "reset", "set-5", "set-15", "set-25", "set-45", "set-60",
-];
-
-pub fn focus_confirmed(value: &serde_json::Value, action: &str) -> bool {
-    let Some(left) = value["remaining_ms"].as_u64() else {
-        return false;
-    };
-    let Some(duration) = value["duration_ms"].as_u64() else {
-        return false;
-    };
-    if duration == 0 || left > duration {
-        return false;
-    }
-    match value["state"].as_str() {
-        Some("idle") => {
-            left == duration
-                && (matches!(action, "status" | "reset")
-                    || (FOCUS_ACTIONS.contains(&action)
-                        && action.strip_prefix("set-").and_then(|s| s.parse::<u64>().ok())
-                            .and_then(|m| m.checked_mul(60_000)) == Some(duration)))
-        }
-        Some("running") => left > 0 && matches!(action, "status" | "start" | "resume"),
-        Some("paused") => left > 0 && matches!(action, "status" | "pause"),
-        Some("finished") => left == 0 && action == "status",
-        _ => false,
-    }
-}
+mod focus;
+pub use focus::{FOCUS_ACTIONS, decode_focus, focus_confirmed};
 
 pub fn file_tab_id(id: &str) -> bool {
     id.len() == 16
@@ -409,6 +447,8 @@ pub fn file_tab_request(action: &str, id: &str, position: &str) -> Option<String
     }
     let code = match (action, position.as_bytes()) {
         ("focus", b"0") => 'f',
+        ("pin-id", b"0") => 'p',
+        ("unpin-id", b"0") => 'u',
         ("close-id", b"0") => 'c',
         ("reopen-id", b"0") => 'r',
         ("duplicate-id", b"0") => 'd',
@@ -453,6 +493,7 @@ pub fn file_tab_confirmed(
                 }
         }
         "focus" => actual == id && value["active"] == true,
+        "pin-id" | "unpin-id" => actual == id && value["pinned"] == (action == "pin-id"),
         "close-id" => actual != id && value["closed_tab_id"] == id && value["active"] == true,
         "duplicate-id" | "reopen-id" => actual != id && value["source_tab_id"] == id && value["active"] == true,
         "move-id" if actual == id && matches!(position, "left" | "right" | "first" | "last") => {

@@ -103,6 +103,13 @@ impl Lot {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Count {
+    id: String,
+    quantity: u32,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum View {
@@ -138,6 +145,16 @@ enum Request {
         revision: String,
         id: String,
         item: Fields,
+    },
+    InventoryCountPreview {
+        revision: String,
+        today: Option<String>,
+        counts: Vec<Count>,
+    },
+    InventoryCount {
+        revision: String,
+        today: String,
+        counts: Vec<Count>,
     },
     InventoryDelete {
         revision: String,
@@ -250,6 +267,41 @@ impl Stock {
         Ok(result)
     }
 
+    // 先核對整批，再套用差異。各批的單位可以不同，只合計批次數。
+    fn count(&mut self, counts: Vec<Count>, commit: bool) -> Result<Value> {
+        ensure!((1..=24).contains(&counts.len()), "一次盤點 1 至 24 批");
+        let mut seen = BTreeSet::new();
+        let mut updates = Vec::with_capacity(counts.len());
+        let mut rows = Vec::with_capacity(counts.len());
+        let (mut increased, mut decreased) = (0, 0);
+        for count in &counts {
+            ensure!(count.quantity <= MAX_QUANTITY, "盤點數量超出範圍");
+            let n = self.index(&count.id)?;
+            ensure!(seen.insert(n), "盤點批次不可重複");
+            let lot = &self.items[n];
+            let delta = i64::from(count.quantity) - i64::from(lot.quantity);
+            increased += usize::from(delta > 0);
+            decreased += usize::from(delta < 0);
+            if delta != 0 {
+                updates.push((n, count.quantity));
+            }
+            rows.push(json!({
+                "id":lot.id, "unit":lot.unit, "previous":lot.quantity,
+                "quantity":count.quantity, "delta":delta,
+            }));
+        }
+        let changed = updates.len();
+        if commit {
+            for (index, quantity) in updates {
+                self.items[index].quantity = quantity;
+            }
+        }
+        Ok(json!({
+            "items":rows, "increased":increased, "decreased":decreased,
+            "unchanged":rows.len()-changed, "changed":changed, "applied":if commit {changed} else {0},
+        }))
+    }
+
     fn handle(&mut self, req: Request, now: NaiveDate) -> Result<Value> {
         use Request::*;
         let date = now.to_string();
@@ -266,7 +318,8 @@ impl Stock {
                 offset,
                 ..
             } => (Some(revision), today.as_ref(), *offset),
-            InventoryWithdraw {
+            InventoryCountPreview { revision, today, .. } => (Some(revision), today.as_ref(), 0),
+            InventoryCount { revision, today, .. } | InventoryWithdraw {
                 revision, today, ..
             } => (Some(revision), Some(today), 0),
             InventoryCreate { revision, .. }
@@ -280,7 +333,10 @@ impl Stock {
         if expected.is_some_and(|r| r != &self.revision) || day.is_some_and(|d| d != &date) {
             return Ok(json!({"error":"inventory_changed"}));
         }
-        let write = !matches!(req, InventoryQuery { .. } | InventoryPick { .. });
+        let mut write = !matches!(
+            req,
+            InventoryQuery { .. } | InventoryPick { .. } | InventoryCountPreview { .. }
+        );
         let mut result = match req {
             InventoryQuery {
                 view,
@@ -370,6 +426,12 @@ impl Stock {
                 let n = self.index(&id)?;
                 self.items[n].apply(item)?;
                 json!({"item":self.items[n]})
+            }
+            InventoryCountPreview { counts, .. } => self.count(counts, false)?,
+            InventoryCount { counts, .. } => {
+                let report = self.count(counts, true)?;
+                write = report["applied"] != 0;
+                report
             }
             InventoryDelete { id, .. } => {
                 let n = self.index(&id)?;

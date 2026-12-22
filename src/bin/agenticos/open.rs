@@ -536,6 +536,8 @@ struct FileTabs<'a> {
 #[derive(Serialize)]
 struct FileTab<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pinned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     tab_id: Option<&'a str>,
     position: usize,
     active: bool,
@@ -649,7 +651,7 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
     let header: Vec<_> = lines.next().context(FORMAT)?.split('\t').collect();
     let (version,open,closed,preferences) = match header.as_slice() {
         [version @ ("v1" | "v2"), open, closed] => (*version,*open,*closed,None),
-        [version @ ("v3" | "v4"), open, closed, mode, width, visible] => {
+        [version @ ("v3" | "v4" | "v5"), open, closed, mode, width, visible] => {
             ensure!(matches!(*mode,"list" | "icons" | "small-icons"),FORMAT);
             let width = width.parse::<u16>().context(FORMAT)?;
             let visible = visible.parse::<u16>().context(FORMAT)?;
@@ -664,7 +666,12 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
     let mut tabs = Vec::new();
     for line in lines {
         let mut fields: Vec<_> = line.split('\t').collect();
-        let tab_id = if version=="v4" {
+        let pinned = if version=="v5" {
+            let pinned=bit(fields.pop().context(FORMAT)?)?;
+            ensure!(!pinned || tabs.last().is_none_or(|t:&FileTab<'_>|t.pinned==Some(true)), FORMAT);
+            Some(pinned)
+        } else {None};
+        let tab_id = if matches!(version,"v4"|"v5") {
             let id=fields.pop().context(FORMAT)?;
             ensure!(agenticos::desktop_controls::file_tab_id(id) &&
                 !tabs.iter().any(|tab:&FileTab<'_>|tab.tab_id==Some(id)), FORMAT);
@@ -692,6 +699,7 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
         );
         let (directory, directory_hex) = tab_directory(dir)?;
         tabs.push(FileTab {
+            pinned,
             tab_id,
             position: tabs.len() + 1,
             active: bit(active)?,
@@ -719,7 +727,7 @@ fn parse_file_tabs(body: &str) -> anyhow::Result<FileTabs<'_>> {
 
 pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --file-tabs [--json]\n      agenticos --file-tabs closed [--json]\n      agenticos --file-tabs focus 分頁ID|first|last|previous|next|recent [--json]\n      agenticos --file-tabs duplicate-id|close-id|reopen-id 分頁ID [--json]\n      agenticos --file-tabs move-id 分頁ID 新編號|left|right|first|last [--json]\n      agenticos --file-tabs move 原編號 新編號\n      agenticos --file-tabs view list|icons|small-icons\n      agenticos --file-tabs sidebar 160..460|default\n      agenticos --file-tabs duplicate [分頁編號]\n      agenticos --file-tabs close|close-others|close-left|close-right 分頁編號\n      agenticos --file-tabs reopen";
+    const USAGE: &str = "用法  agenticos --file-tabs [--json]\n      agenticos --file-tabs closed [--json]\n      agenticos --file-tabs focus 分頁ID|first|last|previous|next|recent [--json]\n      agenticos --file-tabs pin-id|unpin-id|duplicate-id|close-id|reopen-id 分頁ID [--json]\n      agenticos --file-tabs move-id 分頁ID 新編號|left|right|first|last [--json]\n      agenticos --file-tabs move 原編號 新編號\n      agenticos --file-tabs view list|icons|small-icons\n      agenticos --file-tabs sidebar 160..460|default\n      agenticos --file-tabs duplicate [分頁編號]\n      agenticos --file-tabs close|close-others|close-left|close-right 分頁編號\n      agenticos --file-tabs reopen";
     match args {
         [action] if action == "closed" => return closed_file_tabs(false),
         [action, flag] if action == "closed" && flag == "--json" => return closed_file_tabs(true),
@@ -735,7 +743,7 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
         ensure!(status == 0, "無法執行分頁操作，請確認桌面已解鎖且指定分頁或重開紀錄可用");
         Ok(())
     };
-    if args.first().is_some_and(|s|matches!(s.as_str(),"focus"|"move-id"|"duplicate-id"|"close-id"|"reopen-id")) {
+    if args.first().is_some_and(|s|matches!(s.as_str(),"focus"|"move-id"|"pin-id"|"unpin-id"|"duplicate-id"|"close-id"|"reopen-id")) {
         use agenticos::desktop_controls::{file_tab_request,file_tab_confirmed};
         let json=args.last().is_some_and(|s|s=="--json");
         let (action,id,slot)=match &args[..args.len()-usize::from(json)] {
@@ -753,7 +761,12 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
         socket.take(65).read_to_string(&mut body)?;
         ensure!(body.len()<=64 && body.ends_with('\n'),"分頁回覆不完整");
         let fields:Vec<_>=body.trim_end().split('\t').collect();
+        let mut pinned=None;
         let (actual,index,active,movement)=match fields[..] {
+            ["v4",actual,index,active @ ("0"|"1"),pin @ ("0"|"1")] if matches!(action,"pin-id"|"unpin-id") => {
+                pinned=Some(pin=="1");
+                (actual,index,active,None)
+            }
             ["v1",actual,index,active @ ("0"|"1")] => (actual,index,active,None),
             ["v3",actual,index,"1",before,count,selector] if action=="focus" && selector==id && request.starts_with('j') =>
                 (actual,index,"1",Some((before.parse::<u8>()?,count.parse::<u8>()?))),
@@ -769,10 +782,12 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
             result["previous_position"]=before.into();
             result["tab_count"]=count.into();
         }
+        if let Some(pin)=pinned {result["pinned"]=pin.into();}
         if action=="close-id" {result["closed_tab_id"]=id.into();}
         if matches!(action,"duplicate-id"|"reopen-id") {result["source_tab_id"]=id.into();}
         ensure!(file_tab_confirmed(&result,action,id,slot),"分頁結果未確認，請查閱分頁清單");
         if json {println!("{result}");}
+        else if let Some(pin)=pinned {println!("分頁 {actual} {}，位於第 {index} 個位置",if pin {"已釘選"} else {"已取消釘選"});}
         else if action=="close-id" {println!("已關閉 {id}，目前分頁 {actual} 位於第 {index} 個位置");}
         else {println!("分頁 {actual} 位於第 {index} 個位置");}
         return Ok(());
@@ -832,7 +847,8 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
         }
         _ => bail!(USAGE),
     };
-    let (status, socket) = file_tabs_channel(b"i")?;
+    let (status, socket) = file_tabs_channel(b"k")?;
+    let (status, socket) = if status == 4 { file_tabs_channel(b"i")? } else { (status, socket) };
     let (status, socket) = if status == 4 { file_tabs_channel(b"p")? } else { (status, socket) };
     let (status, socket) = if status == 4 { file_tabs_channel(b"g")? } else { (status, socket) };
     let (status, socket) = if status == 4 { file_tabs_channel(b"")? } else { (status, socket) };
@@ -855,14 +871,15 @@ pub(super) fn file_tabs(args: &[String]) -> anyhow::Result<()> {
     } else if report.tabs.is_empty() {
         println!("目前沒有檔案管理員分頁");
     } else {
-        println!("編號\t分頁 ID\t目前\t檢視\t排列\t資料夾");
+        println!("編號\t分頁 ID\t目前\t釘選\t檢視\t排列\t資料夾");
         for tab in report.tabs {
             let current = if tab.active { "*" } else { "" };
             let directory = tab
                 .directory
                 .as_deref()
                 .map_or_else(|| "-".to_owned(), |path| format!("{path:?}"));
-            println!("{}\t{}\t{}\t{}\t{}\t{}", tab.position, tab.tab_id.unwrap_or("-"), current, tab.view, tab.presentation, directory);
+            let pin = match tab.pinned { Some(true) => "是", Some(false) => "否", None => "-" };
+            println!("{}\t{}\t{}\t{}\t{}\t{}\t{}", tab.position, tab.tab_id.unwrap_or("-"), current, pin, tab.view, tab.presentation, directory);
         }
         println!("可重新開啟的分頁  {}", report.recently_closed);
     }
@@ -1135,10 +1152,13 @@ pub(super) fn selected_files(args: &[String]) -> anyhow::Result<()> {
 
 pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders | empty-files | no-extension | today | yesterday | this-week | last-week | this-month | last-month | hidden | links | filter 條件] [--json]";
+    const USAGE: &str = "用法  agenticos --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders | empty-files | no-extension | today | yesterday | this-week | last-week | this-month | last-month | hidden | links | filter 條件 | filter-add 條件 | filter-remove 條件 | filter-keep 條件] [--json]";
     let (action, json) = match args {
-        [action, _, rest @ ..] if action == "filter" && (rest.is_empty() || rest == ["--json"]) => {
-            ("filter", !rest.is_empty())
+        [action, query, rest @ ..]
+            if matches!(action.as_str(), "filter" | "filter-add" | "filter-remove" | "filter-keep")
+                && (rest.is_empty() || rest == ["--json"]) => {
+            ensure!(query != "--json" || !rest.is_empty() || action == "filter", USAGE);
+            (action.as_str(), !rest.is_empty())
         }
         [] => ("status", false),
         [option] if option=="--help" || option=="-h" => {
@@ -1174,10 +1194,10 @@ pub(super) fn file_selection(args: &[String]) -> anyhow::Result<()> {
         "hidden" => "hidden",
         "no-extension" => "noext",
         "links" => "links",
-        "filter" => {
+        "filter" | "filter-add" | "filter-remove" | "filter-keep" => {
             let query = args.get(1).context(USAGE)?;
             super::files::validate_selection_filter(query.as_ref()).context("請指定目前資料夾的篩選條件，例如 ext:txt size:>0B")?;
-            filter = format!("filter:{query}");
+            filter = format!("{}:{query}", action.strip_prefix("filter-").unwrap_or(action));
             &filter
         }
         _ => bail!(USAGE),
@@ -1751,12 +1771,15 @@ pub(super) fn browser_open(args: &[String]) -> anyhow::Result<()> {
 }
 
 pub(super) fn clipboard_history(args: &[String]) -> anyhow::Result<()> {
-    use agenticos::desktop_controls::{CLIPBOARD_VIEWS, clipboard_separator};
+    use agenticos::desktop_controls::{CLIPBOARD_PAUSES, CLIPBOARD_VIEWS, ClipboardHistoryStatus, clipboard_separator};
     const USAGE: &str = "用法  agenticos --clipboard-history [all | pinned | unpinned] [--separator line|paragraph|tab|space|comma|none]
       agenticos --clipboard-history clear | clear-unpinned
+      agenticos --clipboard-history pause [manual | 5m | 15m | 60m] [--json]
+      agenticos --clipboard-history resume [--json]
       agenticos --clipboard-history status [--json]
 指定分隔方式只會開啟視窗。按 F8 勾選，F9 切換分隔方式，Shift+F8 反轉順序，Enter 複製。
-查詢只顯示記錄開關、總筆數、釘選筆數與容量上限。開啟清單不會自動啟用記錄。";
+暫停時保留原記錄和一般複製貼上，預設手動恢復。F5 暫停或恢復，Shift+F5 輪切時長。
+查詢只顯示狀態、剩餘時間、筆數與容量上限。暫停及恢復都不會啟用已關閉的記錄。";
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let prepared;
     let action = match args.as_slice() {
@@ -1773,24 +1796,42 @@ pub(super) fn clipboard_history(args: &[String]) -> anyhow::Result<()> {
             prepared = format!("{scope}\t{separator}");
             &prepared
         }
-        ["status"] | ["status", "--json"] => {
-            let socket = desktop_channel(b'c', b"status")
-                .map_err(|(_, error)| anyhow::Error::msg(error))?;
-            let mut data = Vec::new();
-            socket.take(7).read_to_end(&mut data)?;
-            let [0, 1, enabled, count, pinned, limit] = data.as_slice() else {
-                anyhow::bail!("無法取得剪貼簿記錄狀態，請確認桌面已解鎖並支援此功能");
+        ["status" | "pause" | "resume", ..] => {
+            let json = args.last() == Some(&"--json");
+            let command = &args[..args.len() - usize::from(json)];
+            let request = match command {
+                ["status"] => "status2".to_owned(),
+                ["resume"] => "resume".to_owned(),
+                ["pause"] => "pause:manual".to_owned(),
+                ["pause", duration] if CLIPBOARD_PAUSES.contains(duration) => format!("pause:{duration}"),
+                _ => anyhow::bail!("{USAGE}"),
             };
-            anyhow::ensure!(*enabled <= 1 && *limit > 0 && pinned <= count && count <= limit
-                && (*enabled == 1 || *count == 0), "剪貼簿記錄狀態無效");
-            let enabled = *enabled == 1;
-            if args.len() == 2 {
-                println!("{}", serde_json::json!({
-                    "enabled": enabled, "count": count, "pinned": pinned, "limit": limit
-                }));
+            let exchange = |action: &str| -> anyhow::Result<Vec<u8>> {
+                let socket = desktop_channel(b'c', action.as_bytes())
+                    .map_err(|(_, error)| anyhow::Error::msg(error))?;
+                let mut data = Vec::new();
+                socket.take(10).read_to_end(&mut data)?;
+                Ok(data)
+            };
+            let mut data = exchange(&request)?;
+            // 只有明確拒絕新版唯讀要求時才改查舊版。變更命令一律不重送。
+            if request == "status2" && data == [4] {
+                data = exchange("status")?;
+            }
+            anyhow::ensure!(data.len() > 1, "無法取得記錄狀態，請確認桌面已解鎖、已開啟記錄並支援此操作");
+            let status = ClipboardHistoryStatus::decode(&data)?;
+            if request != "status2" {
+                anyhow::ensure!(data[1] == 2 && status.enabled && status.pause == request.strip_prefix("pause:"),
+                    "記錄狀態與要求不符，請先查詢狀態");
+            }
+            if json {
+                println!("{}", serde_json::to_string(&status)?);
             } else {
-                let state = if enabled { "已啟用" } else { "已關閉" };
-                println!("剪貼簿記錄{state} · {count} / {limit} 筆 · 已釘選 {pinned} 筆");
+                let state = if !status.enabled { "已關閉".into() }
+                    else if let Some(s) = status.remaining_seconds { format!("已暫停 · 剩餘 {}:{:02}", s/60, s%60) }
+                    else if status.paused { "已暫停 · 等候手動恢復".into() }
+                    else { "已啟用".into() };
+                println!("剪貼簿記錄{state} · {} / {} 筆 · 已釘選 {} 筆", status.count, status.limit, status.pinned);
             }
             return Ok(());
         }
@@ -3577,9 +3618,26 @@ fn window_response(request: &str) -> anyhow::Result<String> {
     Ok(body)
 }
 
+#[cfg(target_os = "linux")]
+fn workspace_header<'a>(fields: &[&'a str]) -> anyhow::Result<(&'a str, &'a str, &'a str, &'a str, Vec<&'a str>)> {
+    use agenticos::window_layout::{valid_workspace_revision, workspace_ids, workspace_name};
+    use anyhow::{Context, bail, ensure};
+    let ["d3", current, count, order, revision, names @ ..] = fields else {
+        bail!("桌面服務未提供名稱和版本，請重新查詢");
+    };
+    let ids = workspace_ids(order).context("桌面順序不符")?;
+    ensure!(
+        valid_workspace_revision(revision) && revision.starts_with(ids[0])
+            && count.parse::<usize>().ok() == Some(ids.len()) && ids.len() == names.len()
+            && names.iter().all(|label| workspace_name::valid(label.as_bytes())),
+        "桌面清單、名稱或版本不符"
+    );
+    Ok((current, count, order, revision, names.to_vec()))
+}
+
 fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法  agenticos --windows desktop list|new|new-background [--json]\n      agenticos --windows desktop switch|close 桌面編號 [--json]\n      agenticos --windows desktop move 視窗ID[,視窗ID...]|focused 桌面編號|new [--json]\n      agenticos --windows desktop open 視窗ID[,視窗ID...] 背景桌面編號|new [--json]\n      open 支援 terminal、files、monitor、hardware、calculator、clock、text-editor、development，保留已開啟的視窗位置。\n      最多 8 個桌面。new 會切換至新桌面，new-background 會留在原桌面。move 搭配 new 會建立背景桌面並移入視窗，保留目前桌面。";
+    const USAGE: &str = "用法  agenticos --windows desktop list|new|new-background [--json]\n      agenticos --windows desktop switch|close 桌面編號 [--json]\n      agenticos --windows desktop rename 桌面編號 名稱 [--revision 清單版本] [--json]\n      使用單行名稱，至多 96 UTF-8 位元組。空字串清除自訂名稱。清單版本取自 list --json 的 revision。\n      agenticos --windows desktop reorder 原編號 新編號 [--order 清單順序] [--json]\n      移到指定的最終位置，保留原桌面的焦點。可用 list --json 取得 order，避免編號過期。\n      agenticos --windows desktop move 視窗ID[,視窗ID...]|focused 桌面編號|new [--json]\n      agenticos --windows desktop open 視窗ID[,視窗ID...] 背景桌面編號|new [--json]\n      open 支援 terminal、files、monitor、hardware、calculator、clock、text-editor、development，保留已開啟的視窗位置。\n      最多 8 個桌面。new 會切換至新桌面，new-background 會留在原桌面。move 搭配 new 會建立背景桌面並移入視窗，保留目前桌面。";
     const LIMIT: u8 = 8;
     if matches!(command, [help] if help == "--help") {
         println!("{USAGE}");
@@ -3590,8 +3648,51 @@ fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
         ensure!((1..=LIMIT).contains(&number), "桌面編號須為 1 至 {LIMIT}");
         Ok(number)
     };
+    let mut expected = None;
+    let mut rename = None;
     let request = match command {
         [] => "desktop\tlist".to_owned(),
+        [op, target, name, rest @ ..] if op == "rename" => {
+            let target = number(target)?;
+            ensure!(agenticos::window_layout::workspace_name::valid(name.as_bytes()),
+                "桌面名稱須為單行，不含頭尾空白或控制字元，至多 96 UTF-8 位元組");
+            let body;
+            let revision = match rest {
+                [] => {
+                    body = window_response("desktop\tv3\tlist")?;
+                    let fields: Vec<_> = body.lines().next().unwrap_or("").split('\t').collect();
+                    let (_, _, _, version, labels) = workspace_header(&fields)?;
+                    ensure!(usize::from(target) <= labels.len(), "找不到指定的桌面");
+                    version
+                }
+                [flag, value] if flag == "--revision" => value,
+                _ => bail!("{USAGE}"),
+            };
+            ensure!(agenticos::window_layout::valid_workspace_revision(revision), "桌面清單版本格式不符");
+            rename = Some((usize::from(target) - 1, name.as_str()));
+            format!("desktop\trename\t{target}\t{revision}\t{name}")
+        }
+        [op, source, target, rest @ ..] if op == "reorder" => {
+            number(source)?;
+            number(target)?;
+            let body;
+            let order = match rest {
+                [] => {
+                    body = window_response("desktop\tv2\tlist")?;
+                    let fields: Vec<_> = body.lines().next().unwrap_or("").split('\t').collect();
+                    let ["d2", _, count, order] = fields.as_slice() else {
+                        bail!("桌面服務未提供順序，請先查詢桌面清單");
+                    };
+                    ensure!(order.split(',').count() == number(count)? as usize, "桌面數量不符");
+                    *order
+                }
+                [flag, value] if flag == "--order" => value,
+                _ => bail!("{USAGE}"),
+            };
+            expected = Some(agenticos::window_layout::reordered_workspaces(order, source, target)
+                .context("請核對桌面順序與編號")?);
+            format!("desktop\treorder\t{source}\t{target}\t{order}")
+        }
         [op] if matches!(op.as_str(), "list" | "new" | "new-background") => format!("desktop\t{op}"),
         [op, value] if matches!(op.as_str(), "switch" | "close") => {
             format!("desktop\t{op}\t{}", number(value)?)
@@ -3612,13 +3713,38 @@ fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
         }
         _ => bail!("{USAGE}"),
     };
-    let body = window_response(&request)?;
+    let mut body = window_response(&request.replacen("desktop\t", "desktop\tv3\t", 1))?;
+    // 只有舊桌面明確拒絕版本指令時才使用舊格式。逾時及不完整回覆一律不重送。
+    if body == "E\tdesktop-command\n" && rename.is_none() {
+        body = window_response(&request.replacen("desktop\t", "desktop\tv2\t", 1))?;
+        if body == "E\tdesktop-command\n" && expected.is_none() {
+            body = window_response(&request)?;
+        }
+    }
     let mut rows = body.lines();
     let header = rows.next().context("桌面回覆未完整")?;
     match header {
         "E\tunsupported" => bail!("此程式不支援背景開啟"),
         "E\tforeground" => bail!("請指定其他桌面或 new"),
         "E\talready-open" => bail!("視窗已在其他桌面，請先查詢桌面清單"),
+        "E\tdesktop-command" if rename.is_some() => {
+            if json {
+                println!("{}", serde_json::json!({"error":"desktop_rename_unsupported","execution_state":"not_dispatched","dispatched":false}));
+            }
+            bail!("目前的桌面服務不支援改名");
+        }
+        "E\tdesktop-changed" | "E\tdesktop-number" if rename.is_some() => {
+            if json {
+                println!("{}", serde_json::json!({"error":"desktop_list_changed","execution_state":"not_dispatched","dispatched":false}));
+            }
+            bail!("桌面清單已變更或編號超出範圍，請重新取得清單");
+        }
+        "E\tdesktop-order" => {
+            if json {
+                println!("{}", serde_json::json!({"error":"desktop_order_changed","execution_state":"not_dispatched","dispatched":false}));
+            }
+            bail!("桌面順序已變更，請重新取得清單");
+        }
         "E\tdesktop-limit" => bail!("已建立最多 {LIMIT} 個虛擬桌面"),
         "E\tdesktop-number" => bail!("找不到指定的桌面"),
         "E\tlast-desktop" => bail!("至少需要保留一個桌面"),
@@ -3628,9 +3754,27 @@ fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
         _ => {}
     }
     let fields: Vec<_> = header.split('\t').collect();
-    let ["d1", current, count] = fields.as_slice() else {
-        bail!("虛擬桌面回覆格式不符");
+    let mut names = Vec::new();
+    let mut revision = None;
+    let (current, count, order) = match fields.as_slice() {
+        ["d1", current, count] if expected.is_none() && rename.is_none() => (*current, *count, None),
+        ["d2", current, count, order] if rename.is_none() => (*current, *count, Some(*order)),
+        ["d3", ..] => {
+            let (current, count, order, stamp, labels) = workspace_header(&fields)?;
+            if let Some((index, name)) = rename {
+                ensure!(labels.get(index) == Some(&name), "未確認桌面名稱，請重新查詢");
+            }
+            revision = Some(stamp);
+            names = labels;
+            (current, count, Some(order))
+        }
+        _ => bail!("虛擬桌面回覆格式不符"),
     };
+    if let Some(order) = order {
+        let ids = agenticos::window_layout::workspace_ids(order).context("桌面順序不符")?;
+        ensure!(ids.len() == number(count)? as usize, "桌面清單數量不符");
+        ensure!(expected.as_deref().is_none_or(|value| value == order), "未確認桌面順序，請重新查詢");
+    }
     let (current, count) = (number(current)?, number(count)?);
     ensure!(current <= count, "目前的桌面編號超出範圍");
     #[derive(Serialize)]
@@ -3641,11 +3785,14 @@ fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
     #[derive(Serialize)]
     struct Desktop<'a> {
         number: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<&'a str>,
         windows: Vec<DesktopWindow<'a>>,
     }
     let mut desktops: Vec<_> = (1..=count)
         .map(|number| Desktop {
             number,
+            name: names.get(usize::from(number - 1)).copied().filter(|name| !name.is_empty()),
             windows: Vec::new(),
         })
         .collect();
@@ -3669,15 +3816,20 @@ fn virtual_desktops(command: &[String], json: bool) -> anyhow::Result<()> {
             });
     }
     if json {
-        println!(
-            "{}",
-            serde_json::json!({"current":current,"desktops":desktops})
-        );
+        let mut result = serde_json::json!({"current":current,"desktops":desktops});
+        if let Some(stamp) = revision {
+            result["revision"] = stamp.into();
+        }
+        if let Some(order) = order {
+            result["order"] = order.into();
+        }
+        println!("{result}");
     } else {
         for desktop in desktops {
             println!(
-                "桌面 {}{}",
+                "桌面 {}{}{}",
                 desktop.number,
+                desktop.name.map(|name| format!(" · {name}")).unwrap_or_default(),
                 if desktop.number == current {
                     "（目前）"
                 } else {
@@ -3981,13 +4133,14 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
         println!("{}", serde_json::to_string(&result)?);
         Ok(())
     };
-    const USAGE: &str = "用法  agenticos --timer list|pause-all|resume-all|reset-paused|restart-finished|clear-finished [--json]\n      agenticos --timer start 秒數 [名稱] [--json]\n      agenticos --timer rename ID 名稱 [--json]\n      agenticos --timer pause|resume|reset|restart|add-minute|subtract-minute|duplicate|cancel ID [--json]";
+    const USAGE: &str = "用法  agenticos --timer presets [--json]\n      agenticos --timer save-preset 格號 秒數 [名稱] [--json]\n      agenticos --timer start-preset|reset-preset 格號 [--json]\n      agenticos --timer list|pause-all|resume-all|reset-paused|restart-finished|clear-finished [--json]\n      agenticos --timer start 秒數 [名稱] [--json]\n      agenticos --timer rename ID 名稱 [--json]\n      agenticos --timer pause|resume|reset|restart|add-minute|subtract-minute|duplicate|cancel ID [--json]";
     if matches!(args, [help] if help == "--help") {
         println!("{USAGE}");
         return Ok(());
     }
     let json = !receipt && args.last().is_some_and(|option| option == "--json");
     let command = &args[..args.len() - usize::from(json)];
+    let preset = agenticos::timer_control::presets::Request::parse(command);
     let request = match command {
         [verb] if verb == "list" || agenticos::timer_control::GROUP_ACTIONS.contains(&verb.as_str()) => verb.clone(),
         [verb, value] | [verb, value, _] if verb == "start" => {
@@ -4013,7 +4166,7 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
             ensure!(id > 0, "{USAGE}");
             format!("{verb}\t{id}")
         }
-        _ => bail!("{USAGE}"),
+        _ => preset.as_ref().context(USAGE)?.wire(),
     };
     let mut channel = match start_desktop_request(b'z', request.as_bytes()) {
         Ok(channel) => channel,
@@ -4036,7 +4189,22 @@ pub(super) fn timer(args: &[String]) -> anyhow::Result<()> {
     );
     let mut lines = body.lines();
     match lines.next() {
-        Some("v1") => {}
+        Some("presets-v1") => {
+            let rows = preset.context("未要求常用時間")?.rows(lines)?;
+            if receipt {
+                println!("{}", serde_json::to_string(&Receipt::Applied(rows))?);
+            } else if json {
+                println!("{}", serde_json::to_string(&rows)?);
+            } else {
+                println!("SLOT\tDURATION_S\tCUSTOM\tTIMER_ID\tTITLE");
+                for row in rows {
+                    let id = row.timer_id.map(|n| n.to_string()).unwrap_or_default();
+                    println!("{}\t{}\t{}\t{}\t{}",row.slot,row.duration_seconds,row.custom,id,row.title);
+                }
+            }
+            return Ok(());
+        }
+        Some("v1") if preset.is_none() => {}
         Some(line) if receipt && matches!(line, "E\tfull" | "E\tinvalid" | "E\tstate" | "E\tio") => {
             return report(Receipt::Rejected(line[2..].to_owned()));
         }
@@ -4557,6 +4725,8 @@ struct DisplayFrameWork {
     vulkan_input_bytes: u64,
     vulkan_output_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    direct_panel_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     vulkan_reused_pixels: Option<u64>,
 }
 
@@ -4604,6 +4774,15 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
     use anyhow::{Context, ensure};
     let line = text.strip_suffix('\n').context("畫面狀態回覆未完整")?;
     let mut fields: Vec<_> = line.split('\t').collect();
+    // v8 將直接寫入 framebuffer 的資料量和共享區回傳量分開。
+    let direct_panel_bytes = if fields.first() == Some(&"v8") {
+        ensure!(fields.len() == 31, "面板直寫統計欄位數無效");
+        let bytes = fields.pop().context("缺少面板直寫量")?.parse::<u64>()?;
+        fields[0] = "v7";
+        Some(bytes)
+    } else {
+        None
+    };
     // v7 保留 v6 全部欄位，尾端加上最近 120 次有效送出耗時統計。
     let mut submit_history = None;
     if fields.first() == Some(&"v7") {
@@ -4651,6 +4830,7 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
                 vulkan_requests: requests.parse()?,
                 vulkan_input_bytes: input.parse()?,
                 vulkan_output_bytes: output.parse()?,
+                direct_panel_bytes,
                 vulkan_reused_pixels: reused,
             };
             (&frame_fields[..frame_fields.len() - 5], Some(work))
@@ -4683,7 +4863,12 @@ fn parse_display_status(text: &str) -> anyhow::Result<DisplayStatus<'_>> {
     );
     ensure!(*frame != "none" || submit.is_none(), "畫面合成送出耗時無效");
     if let Some(work) = &work {
-        let valid_transfer = if kms {
+        let direct = work.direct_panel_bytes.unwrap_or_default();
+        let valid_transfer = if direct > 0 {
+            !kms && *bits == "32" && work.vulkan_requests > 0 && work.updated_regions > 0
+                && direct % 4 == 0 && direct / 4 <= work.updated_pixels
+                && (*frame == "vulkan" || flags.is_some_and(|value| value & 2 != 0))
+        } else if kms {
             work.vulkan_requests > 0 && work.vulkan_output_bytes == 0
         } else {
             (work.vulkan_requests == 0) == (work.vulkan_output_bytes == 0)
@@ -4803,6 +4988,21 @@ mod display_status_tests {
         assert_eq!(status["output"]["interface"], "fbdev");
         assert_eq!(status["composition"]["scanout_stats"]["presented_frames"], 25);
         assert!(parse_display_status(&reply.replace("\t3000\t0\t", "\t3000\t1\t")).is_err());
+        let header = fields.replace("\t16\t", "\t32\t");
+        let direct = format!("v8\t{header}\t0\t60000\t231\t2\t1500\t1\t8192\t0\t0\t0\t0\t0\t1\t231\t231\t231\t0\t6000\n");
+        let status = serde_json::to_value(parse_display_status(&direct)?)?;
+        assert_eq!(status["output"]["interface"], "fbdev");
+        assert_eq!(status["composition"]["last_frame_work"]["direct_panel_bytes"], 6000);
+        assert_eq!(status["composition"]["last_frame_work"]["vulkan_output_bytes"], 0);
+        assert_eq!(status["composition"]["submit_history"]["samples"], 1);
+        let mixed = direct.replace("\t1\t8192\t0\t", "\t2\t8192\t400\t").replace("\t6000\n", "\t5600\n");
+        assert_eq!(parse_display_status(&mixed)?.composition.last_frame_work.unwrap().vulkan_output_bytes, 400);
+        for invalid in ["0", "3", "6004"] {
+            assert!(parse_display_status(&direct.replace("\t6000\n", &format!("\t{invalid}\n"))).is_err());
+        }
+        assert!(parse_display_status(&direct.replace("\t32\t", "\t24\t")).is_err());
+        assert!(parse_display_status(&direct.replace("\t0\t60000\t", "\t8\t60000\t")).is_err());
+        assert!(parse_display_status(&direct.replace("\t6000\n", "\n")).is_err());
         Ok(())
     }
 }
@@ -5247,7 +5447,7 @@ pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
     use anyhow::ensure;
     // 救援 USB 可單獨更新程式，舊桌面仍接受原版查詢。
     let mut body = String::new();
-    for request in [b"v7".as_slice(), b"v6", b"v5", b"v4", b"v3", b"v2", b""] {
+    for request in [b"v8".as_slice(), b"v7", b"v6", b"v5", b"v4", b"v3", b"v2", b""] {
         let (reply, response) = display_info_reply(request)?;
         if reply == 4 && !request.is_empty() { continue; }
         ensure!(reply == 0, "目前的桌面未提供顯示資訊");
@@ -5298,6 +5498,9 @@ pub(super) fn display_info(json: bool) -> anyhow::Result<()> {
             println!("上次畫面更新\t{} 區，{} 像素", work.updated_regions, work.updated_pixels);
             println!("Vulkan 工作程序\t{} 次，送出 {} B，回傳 {} B",
                      work.vulkan_requests, work.vulkan_input_bytes, work.vulkan_output_bytes);
+            if let Some(bytes) = work.direct_panel_bytes {
+                println!("上次面板直寫\t{bytes} B");
+            }
             if let Some(pixels) = work.vulkan_reused_pixels {
                 println!("上次 Vulkan 重用\t{pixels} 像素");
             }
@@ -5697,7 +5900,7 @@ fn editor_reply(channel: UnixStream, json: bool) -> anyhow::Result<()> {
 
 pub(super) fn conversation_compact(args: &[String]) -> anyhow::Result<()> {
     use anyhow::{Context, bail, ensure};
-    const USAGE: &str = "用法 agenticos --conversation-compact start|reset 對話識別碼 [--json]";
+    const USAGE: &str = "用法 agenticos --conversation-compact start|reset|auto-on|auto-off 對話識別碼 [--json]";
     if matches!(args, [help] if help == "--help" || help == "-h") {
         println!("{USAGE}");
         return Ok(());
@@ -5708,6 +5911,8 @@ pub(super) fn conversation_compact(args: &[String]) -> anyhow::Result<()> {
     };
     let [action, id] = args else { bail!("{USAGE}"); };
     let (command, state, message) = match action.as_str() {
+        "auto-on" => ("auto-context-on", "auto-on", "已啟用自動摘要，額外推論會使用目前模型"),
+        "auto-off" => ("auto-context-off", "auto-off", "已關閉自動摘要，保留現有摘要"),
         "start" => ("compact-thread", "accepted", "已接受上下文壓縮要求"),
         "reset" => ("reset-thread-context", "reset", "已清除上下文摘要"),
         _ => bail!("{USAGE}"),

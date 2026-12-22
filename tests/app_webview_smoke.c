@@ -76,7 +76,7 @@ void app_document_rea_request(unsigned id,const char *request) {
   rea_requests++;
   webview_editor_reply(id,"{}");
 }
-static unsigned prompt_reads,analysis_reads,storage_reads,analysis_exports;
+static unsigned prompt_reads,analysis_reads,storage_reads,analysis_exports,report_imports;
 void app_document_storage_request(unsigned id) {
   storage_reads++;
   webview_editor_reply(id,"{}");
@@ -102,6 +102,9 @@ void app_document_regex_request(unsigned id,const char *request) {
   regex_requests++;
   webview_editor_reply(id,"{}");
 }
+static unsigned shopping_reads,shopping_copies;
+static unsigned packing_reads,packing_copies;
+static unsigned occasion_reads,occasion_copies,occasion_opens;
 static unsigned habit_reads,habit_copies,habit_opens;
 static unsigned daybook_reads,daybook_copies,daybook_opens,matter_reads;
 static unsigned contact_reads,contact_copies,task_reads,task_copies,stock_reads,stock_copies,lending_reads,lending_copies;
@@ -115,6 +118,24 @@ void app_document_daily_request(unsigned id,const char *request,enum DailyPage p
   if(page==DAILY_DAYBOOK){
     assert(id==7 && !strcmp(request,"{\"op\":\"daybook_query\"}"));
     ++daybook_reads;
+    webview_editor_reply(id,"{}");
+    return;
+  }
+  if(page==DAILY_SHOPPING){
+    assert(id==7 && !strcmp(request,"{\"op\":\"shopping_query\"}"));
+    ++shopping_reads;
+    webview_editor_reply(id,"{}");
+    return;
+  }
+  if(page==DAILY_PACKING){
+    assert(id==7 && !strcmp(request,"{\"op\":\"packing_query\"}"));
+    ++packing_reads;
+    webview_editor_reply(id,"{}");
+    return;
+  }
+  if(page==DAILY_OCCASIONS){
+    assert(id==7 && !strcmp(request,"{\"op\":\"occasion_query\"}"));
+    ++occasion_reads;
     webview_editor_reply(id,"{}");
     return;
   }
@@ -153,14 +174,33 @@ static bool shutting_down;
 bool power_waiting(void) { return shutting_down; }
 void app_document_request(unsigned id,const char *request) {
   if (av->active_editor == APP_EDITOR_ANALYSIS) {
-    assert(id==17 && !strcmp(request,"table-copy\ntsv\nA4\t24"));
-    ++analysis_exports;
+    assert(id==17);
+    if (!strcmp(request,"report-open")) ++report_imports;
+    else { assert(!strcmp(request,"table-copy\ntsv\nA4\t24")); ++analysis_exports; }
     webview_editor_reply(id,"{}");
     return;
   }
   if (av->active_editor == APP_EDITOR_DAYBOOK) {
     assert(id==7 && !strcmp(request,"clip\nagenda"));
     ++daybook_copies;
+    webview_editor_reply(id,"OK");
+    return;
+  }
+  if (av->active_editor == APP_EDITOR_SHOPPING) {
+    assert(id==7 && !strcmp(request,"clip\nshopping"));
+    ++shopping_copies;
+    webview_editor_reply(id,"OK");
+    return;
+  }
+  if (av->active_editor == APP_EDITOR_PACKING) {
+    assert(id==7 && !strcmp(request,"clip\npacking"));
+    ++packing_copies;
+    webview_editor_reply(id,"OK");
+    return;
+  }
+  if (av->active_editor == APP_EDITOR_OCCASIONS) {
+    assert(id==7 && !strcmp(request,"clip\noccasions"));
+    ++occasion_copies;
     webview_editor_reply(id,"OK");
     return;
   }
@@ -273,6 +313,7 @@ void send_frame(char kind, const char *text) {
     else if (!strcmp(text,"spreadsheet-open")) ++spreadsheet_launches;
     else if (!strcmp(text,"office-open")) ++office_launches;
     else if (!strcmp(text,"slides-open")) ++slide_launches;
+    else if (!strcmp(text,"daily-occasions")) ++occasion_opens;
     else if (!strcmp(text,"daily-habits")) ++habit_opens;
     else if (!strcmp(text,"daily-tasks")) ++daybook_opens;
     else if (!strcmp(text,"office-home")) ++office_home_launches;
@@ -706,15 +747,17 @@ size_t display_sample_line(char *out,size_t capacity) {
 }
 static void check_frame_access(void) {
   const char *roles[]={"copy-only","regex","frame-report","frame-report","frame-report","frame-report","frame-report"};
-  for (unsigned mode=0;mode<6;mode++) for (unsigned i=0;i<7;i++) {
+  for (unsigned mode=0;mode<7;mode++) for (unsigned i=0;i<7;i++) {
     app_view_message('o',"Frame");
+    if (mode==6 && i!=1) app_view_message(APP_DOCUMENT_FRAME,"window\tdevelopment.test-stability");
     if (mode==4 && i!=1) app_view_message(APP_DOCUMENT_FRAME,"window\tutilities.storage-report");
-    app_view_message(APP_DOCUMENT_FRAME,(mode==4 && i>=1) || ((mode==3 || mode==5) && i>=2) ? "analysis" : mode==2 && i>=2 ? "agent-workflows" : roles[i]);
+    app_view_message(APP_DOCUMENT_FRAME,((mode==4 || mode==6) && i>=1) || ((mode==3 || mode==5) && i>=2) ? "analysis" : mode==2 && i>=2 ? "agent-workflows" : roles[i]);
     int peer=open_app(WEB_EDITOR_SUPPORT);
     locked_screen=i==2;
     visible=i!=3;
     focused=i==4 ? WIN_MEDIA : WIN_CONTENT;
-    const char *cmd=mode==5 ? (i==5 ? "save\n/tmp" : "table-copy\ntsv\nA4\t24") :
+    const char *cmd=mode==6 ? (i==5 ? "report-open\n/tmp/a.xml" : "report-open") :
+                    mode==5 ? (i==5 ? "save\n/tmp" : "table-copy\ntsv\nA4\t24") :
                     mode==4 ? (i==5 ? "storage-pick\n/tmp" : "storage-pick") : i==5 ? (mode==3 ? "prompt\n{}" : "open") : mode==3 ? "analysis\n{}" : mode==2 ? "prompt\n{}" : mode ? "frame-transfer" : "frame-samples";
     struct WebPacket request={WEB_EDITOR_REQUEST,17,0,strlen(cmd)},result;
     deliver(peer,&request,sizeof request);
@@ -729,7 +772,8 @@ static void check_frame_access(void) {
     assert(prompt_reads==(mode>2 || (mode==2 && i==6)));
     assert(analysis_reads==(mode>3 || (mode==3 && i==6)));
     assert(storage_reads==(mode>4 || (mode==4 && i==6)));
-    assert(analysis_exports==(mode==5 && i==6));
+    assert(analysis_exports==(mode>5 || (mode==5 && i==6)));
+    assert(report_imports==(mode==6 && i==6));
     locked_screen=false;
     visible=true;
     focused=WIN_CONTENT;
@@ -799,6 +843,12 @@ static void check_app_permissions(void) {
     {"habits","daily-habits"}, {"habits","{\"op\":\"habit_query\"}"}, {"habits","clip\nhabits"}, {"daybook","daily-habits"},
     {"copy-only","matter-authorize"}, {"matter","clip\nsecret"}, {"matter","matter-authorize"},
     {"matter","matter\n{\"action\":\"list\"}"},
+    {"occasions","mailto:fake@test"}, {"occasions","ics\n{}"}, {"copy-only","{\"op\":\"occasion_query\"}"},
+    {"occasions","daily-occasions"}, {"occasions","{\"op\":\"occasion_query\"}"}, {"occasions","clip\noccasions"}, {"daybook","daily-occasions"},
+    {"packing","mailto:fake@test"}, {"packing","ics\n{}"}, {"copy-only","{\"op\":\"packing_query\"}"},
+    {"packing","daily-occasions"}, {"packing","{\"op\":\"packing_query\"}"}, {"packing","clip\npacking"},
+    {"shopping","mailto:fake@test"}, {"shopping","ics\n{}"}, {"copy-only","{\"op\":\"shopping_query\"}"},
+    {"shopping","daily-occasions"}, {"shopping","{\"op\":\"shopping_query\"}"}, {"shopping","clip\nshopping"},
   };
   for (size_t i = 0; i < sizeof pages/sizeof *pages; ++i) {
     app_view_message('o',"Workbench");
@@ -815,6 +865,9 @@ static void check_app_permissions(void) {
     assert(uart_requests == (i >= 10));
     assert(daybook_reads == (i>=34) && daybook_copies == (i>=35) && daybook_opens == (i>=36));
     assert(matter_reads == (i>=47));
+    assert(shopping_reads == (i>=65) && shopping_copies == (i>=66));
+    assert(packing_reads == (i>=59) && packing_copies == (i>=60));
+    assert(occasion_reads == (i>=52) && occasion_copies == (i>=53) && occasion_opens == (i>=54));
     assert(habit_reads == (i>=41) && habit_copies == (i>=42) && habit_opens == (i>=43));
     assert(lending_reads == (i>=28) && lending_copies == (i>=29));
     assert(stock_reads == (i>=23) && stock_copies == (i>=24));

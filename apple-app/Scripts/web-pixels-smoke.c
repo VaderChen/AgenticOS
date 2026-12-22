@@ -165,7 +165,61 @@ static void check_mask_edges(void) {
     puts("WebView 遮罩 147456 組首尾與位移核對通過");
 }
 
+static void check_idle(void) {
+    uint32_t source[520], next[520], packed[600], mask[18];
+    for (uint32_t i = 0; i < 520; ++i) {
+        // 包含純白、黑、透明、有細節和看起來像索引的資料。
+        const uint32_t colors[] = {0xffffffffu, 0xff000000u, 0x00000004u, 0xff050607u, 0};
+        source[i] = colors[(i / 16) % 5];
+        if (i % 80 == 63) source[i] ^= 1;
+    }
+    for (uint32_t count = 1; count <= 520; ++count) {
+        uint32_t words = aos_web_pack_idle(source, count, NULL, 600);
+        assert(words && words % 4 == 0 && words < 600);
+        assert(!aos_web_pack_idle(source, count, packed, words - 1));
+        packed[words] = 0xabcdefu;
+        assert(aos_web_pack_idle(source, count, packed, words) == words && packed[words] == 0xabcdefu);
+        memcpy(next, source, count * 4);
+        for (uint32_t i = 0; i <= count; ++i) {
+            if (i < count) next[i] ^= 1u << (i % 32);
+            memset(mask, 0xff, sizeof mask);
+            aos_web_idle_mask(packed, next, count, mask);
+            assert(mask[(count + 31) / 32] == UINT32_MAX);
+            for (uint32_t j = 0; j < (count + 31) / 32; ++j)
+                assert(mask[j] == (i < count && j == i / 32 ? 1u << (i % 32) : 0u));
+            if (i < count) next[i] = source[i];
+        }
+    }
+    // 用舊的白底轉換取得參考結果。連續像素跨列，最後一組為任意長度。
+    for (int blue = 0; blue <= 1; ++blue) {
+        uint8_t input[520 * 4 + 1];
+        for (unsigned i = 0; i < 520; ++i) {
+            uint8_t *p = input + 1 + i * 4;
+            p[0] = 26;
+            p[1] = 48;
+            p[2] = 19;
+            p[3] = i % 41 ? 255 : 63;
+        }
+        for (uint32_t count = 1; count <= 520; ++count) {
+            unsigned bytes = count * 4;
+            assert(aos_web_pixels_on_white(input + 1, bytes, bytes, (uint8_t *)source, bytes, bytes, count, 1, blue));
+            assert(aos_web_pack_idle(source, count, packed, 600));
+            assert(aos_web_matches_idle_white(input + 1, count, blue, packed));
+            for (uint32_t i = 0; i < count; ++i) {
+                input[1 + i * 4] ^= 1;
+                assert(!aos_web_matches_idle_white(input + 1, count, blue, packed));
+                input[1 + i * 4] ^= 1;
+            }
+        }
+    }
+    puts("靜止畫面 RGBA 與 BGRA 白底比對、透明度、錯位來源及逐像素變更通過");
+    assert(!aos_web_pack_idle(source, 0, NULL, 0));
+    assert(!aos_web_pack_idle(source, AOS_WEB_MAX_PIXELS + 1, NULL, UINT32_MAX));
+    puts("WebView 靜止基準 520 種長度、逐位元變動、索引界線及不完整尾組通過");
+}
+
 int main(void) {
+    check_idle();
     check_mask_edges();
     check_rows();
     check_sparse();

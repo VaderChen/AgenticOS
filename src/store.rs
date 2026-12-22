@@ -99,6 +99,8 @@ pub struct Thread {
     pub(crate) fork_draft: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) context_checkpoint: Option<ContextCheckpoint>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) auto_compact: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_saved_run: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1480,6 +1482,9 @@ impl Store {
                             | crate::workbench_apps::MAIL
                             | crate::workbench_apps::DAYBOOK
                             | crate::workbench_apps::MATTER
+                            | crate::workbench_apps::SHOPPING
+                            | crate::workbench_apps::PACKING
+                            | crate::workbench_apps::OCCASIONS
                             | crate::workbench_apps::HABITS
                             | crate::workbench_apps::LENDING
                             | crate::workbench_apps::INVENTORY

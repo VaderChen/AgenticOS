@@ -315,6 +315,18 @@ fn launch() -> Result<()> {
                 ensure!(args.next().is_none(), "請透過標準輸入提供今日總覽 JSON");
                 return agenticos::daily_workspace::run_daybook();
             }
+            "--shopping" | "--shopping-ui" => {
+                ensure!(args.next().is_none(), "請透過標準輸入提供採買清單 JSON");
+                return agenticos::daily_workspace::run_shopping();
+            }
+            "--packing" | "--packing-ui" => {
+                ensure!(args.next().is_none(), "請透過標準輸入提供行李清單 JSON");
+                return agenticos::daily_workspace::run_packing();
+            }
+            "--occasions" | "--occasions-ui" => {
+                ensure!(args.next().is_none(), "請透過標準輸入提供紀念日與倒數 JSON");
+                return agenticos::daily_workspace::run_occasions();
+            }
             "--habits" | "--habits-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供習慣追蹤 JSON");
                 return agenticos::daily_workspace::run_habits();
@@ -366,7 +378,7 @@ fn launch() -> Result<()> {
                 if args == ["--desktop"] { return open::frame_report(); }
                 return agenticos::frame_report::cli(&args);
             }
-            "--reconcile-report" | "--budget-report" | "--aging-report" | "--env-compare" | "--junit-report" | "--har-report" | "--coverage-report" | "--schema-migration" | "--output-check" | "--output-eval" | "--table-profile" | "--cashflow" | "--expense-claim" | "--sales-quote" | "--team-plan" | "--shift-plan" | "--purchase-plan" | "--subscriptions" | "--storage-report" => return agenticos::reports::cli(&arg, &args.collect::<Vec<_>>()),
+            "--reconcile-report" | "--budget-report" | "--aging-report" | "--env-compare" | "--junit-report" | "--test-stability" | "--table-stack" | "--trace-report" | "--har-report" | "--coverage-report" | "--schema-migration" | "--output-check" | "--output-eval" | "--table-profile" | "--cashflow" | "--expense-claim" | "--sales-quote" | "--team-plan" | "--shift-plan" | "--purchase-plan" | "--subscriptions" | "--storage-report" => return agenticos::reports::cli(&arg, &args.collect::<Vec<_>>()),
             "--mail-merge" => return agenticos::mail_merge::cli(&args.collect::<Vec<_>>()),
             "--table-compare" => return agenticos::table_compare::cli(&args.collect::<Vec<_>>()),
             "--inference-report" => return agenticos::inference_report::cli(&args.collect::<Vec<_>>()),
@@ -818,8 +830,11 @@ fn launch() -> Result<()> {
                 println!("  --budget-report   彙總各項預算、實支與承諾支出，列出超支項目");
                 println!("  --aging-report    依往來對象或單號統計帳款餘額與逾期天數");
                 println!("  --env-compare      比對 .env 設定，僅列變數名稱、狀態與行號");
+                println!("  --table-stack       按欄名追加多份 CSV、TSV 或 JSON 表格，可追蹤來源和去重");
+                println!("  --trace-report      分析執行時間軸、巢狀耗時與事件 P95 變化");
                 println!("  --har-report        離線分析 HAR 請求、HTTP 失敗與端點 P95 變化");
                 println!("  --coverage-report   比較 LCOV 行覆蓋率，找出未覆蓋的新增行與退步");
+                println!("  --test-stability    分析多輪 JUnit 測試的反覆變化、連續失敗與缺測");
                 println!("  --junit-report      分析 JUnit XML，找出新失敗、缺少與變慢的案例");
                 println!("  --schema-migration  逐行比較新舊 JSON Schema 的驗證結果與變動");
                 println!("  --output-eval     批次核對 Agent 輸出與基準，支援 --fail-on regression 或 failure");
@@ -843,6 +858,9 @@ fn launch() -> Result<()> {
                 println!("  --compare-versions   比較語意化版本並列出可更新版本");
                 println!("  --raid-capacity      比較磁碟陣列可用容量及備援開銷");
                 println!("  --daybook            以 JSON 查詢行程、待辦、借還、庫存期限及已分享的習慣");
+                println!("  --shopping           以 JSON 管理採買清單、預算與實付金額");
+                println!("  --packing            以 JSON 管理旅程、行李清單與裝箱進度");
+                println!("  --occasions          以 JSON 管理紀念日、生日與單次倒數");
                 println!("  --habits             以 JSON 管理每週習慣、打卡、補登及查詢連續完成次數");
                 println!("  --lending            以 JSON 登記、查詢、續借及分次歸還物品");
                 println!("  --inventory          以 JSON 查詢、盤點與領用庫存");
@@ -912,7 +930,7 @@ fn launch() -> Result<()> {
                     println!("  --browser-performance [--json]  取樣一秒的瀏覽器畫面更新與桌面重繪");
                     println!("  --browser-status [--wait] [--json]  查詢瀏覽器狀態，可等待首張畫面");
                     println!("  --browser-open 網址 | --stdin | --tabs  在 Chrome 開啟網頁，--tabs 每行一個網址");
-                    println!("  --clipboard-history --help  篩選與合併剪貼簿記錄、查詢狀態或清除");
+                    println!("  --clipboard-history --help  暫停、恢復、篩選或合併剪貼簿記錄");
                     println!("  --airdrop --help          附近裝置探索與 AirDrop 傳輸");
                     println!("  --clipboard-text --help    讀寫桌面剪貼簿文字，或合併多段文字後複製");
                     println!("  --display-info      查閱桌面合成器和螢幕輸出，可用 --retry 重試 Vulkan");
@@ -928,7 +946,7 @@ fn launch() -> Result<()> {
                     println!("  --display-color     查閱、設定或切換色彩濾鏡");
                     println!("  --display-motion    查閱或設定減少動態效果");
                     println!("  --magnifier        查閱、設定或切換桌面放大鏡");
-                    println!("  --timer              列出、建立、暫停、繼續、延長、重新開始或移除倒數計時器");
+                    println!("  --timer              管理倒數計時器及五格常用時間");
                     println!("  --stopwatch --help   查看碼表、開始、暫停、繼續、分圈、歸零或匯出 CSV");
                     println!("  --alarm --help       開啟、查詢、排定或停止鬧鐘");
                     println!("  --windows --help     查閱與排列視窗、管理虛擬桌面");
@@ -948,14 +966,14 @@ fn launch() -> Result<()> {
                     println!("  --terminal-tabs [--json | --status-json | reopen | move-left ID | move-right ID | move-to ID 位置 [--json]]  查閱、排序或重新開啟終端機分頁");
                     println!("  --terminal-panes zoom|restore|swap|move new|分頁識別碼  調整目前的分割窗格");
                     println!("  --media-queue --help  查閱、加入、切換、重排與移除播放項目");
-                    println!("  --focus-timer [status | start | pause | resume | reset | set-5 | set-15 | set-25 | set-45 | set-60] [--json]  控制桌面番茄鐘");
+                    println!("  --focus-timer [status | start | pause | resume | reset | set-5 | set-15 | set-25 | set-45 | set-60 | cycle | single | skip-break] [--json]  控制桌面番茄鐘與四輪循環");
                     println!("  --widgets [list | show ID | hide ID | place ID COL ROW COLS ROWS] [--json]  查閱與調整桌面 Widget");
                     println!("  --on-screen-keyboard [status | show | hide] [--json]  查閱或切換螢幕鍵盤");
                     println!("  --dock [--json | move ID before|after ID]  查閱或重排 Dock 釘選項目");
                     println!("  --terminal-layout save|open|show [--json]  儲存、開啟或查閱終端機配置");
-                    println!("  --file-tabs --help   查閱、切換、排列、複製、關閉或重開檔案分頁");
+                    println!("  --file-tabs --help   查閱、釘選、切換、排列、複製、關閉或重開檔案分頁");
                     println!("  --selected-files [續讀游標] [--json] 查詢一般資料夾的已選名稱");
-                    println!("  --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders | empty-files | no-extension | today | yesterday | this-week | last-week | this-month | last-month | hidden | links | filter 條件] [--json] 調整檔案勾選");
+                    println!("  --file-selection [status | on | off | info | all | invert | clear | same-extension | same-category | same-size | larger | smaller | newer | older | same-day | same-stem | files | folders | empty-files | no-extension | today | yesterday | this-week | last-week | this-month | last-month | hidden | links | filter 條件 | filter-add 條件 | filter-remove 條件 | filter-keep 條件] [--json] 調整檔案勾選");
                     println!("  --file-transfers --help   查閱、暫停、繼續或取消檔案傳輸");
                     println!("  --video --help     Vulkan 影片生成");
                 }
@@ -976,7 +994,7 @@ fn launch() -> Result<()> {
                 #[cfg(target_os = "linux")]
                 println!("  --conversation-open --help      在桌面開啟對話或指定訊息");
                 #[cfg(target_os = "linux")]
-                println!("  --conversation-compact start|reset ID [--json]   壓縮較早的對話上下文或清除摘要");
+                println!("  --conversation-compact start|reset|auto-on|auto-off ID [--json]   壓縮對話、清除摘要或切換自動摘要");
                 println!("  --reply-status --help  查詢待接續或已記錄的回覆");
                 println!("  --reply-history --help   查閱回覆嘗試的結果或等待指定執行結束");
                 println!("  --reply-follow --help    追蹤單次回覆，支援 --output-schema 驗證完整結果、--output-last-message 另存新檔");

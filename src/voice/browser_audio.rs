@@ -39,16 +39,8 @@ fn start_stream(
     }
 }
 
-// 每次寫入不超過 PIPE_BUF，避免部分樣本落入下一批。暫時塞滿時，
-// 播放器初始化期間共用同一個期限，之後依批次長度等待，最多 10 ms。
-fn send_batch(
-    pipe: &mut (impl Write + AsRawFd),
-    samples: &[u8],
-    unit: usize,
-    startup: &mut Option<Instant>,
-) -> io::Result<bool> {
-    debug_assert!(samples.len() <= PIPE_BATCH && samples.len() % unit == 0);
-    let write = |pipe: &mut dyn Write| match pipe.write(samples) {
+fn write_packet(pipe: &mut dyn Write, samples: &[u8]) -> io::Result<bool> {
+    match pipe.write(samples) {
         Ok(n) if n == samples.len() => Ok(true),
         Ok(_) => Err(io::ErrorKind::WriteZero.into()),
         Err(e)
@@ -60,8 +52,19 @@ fn send_batch(
             Ok(false)
         }
         Err(e) => Err(e),
-    };
-    if write(pipe)? {
+    }
+}
+
+// 每次寫入不超過 PIPE_BUF，避免部分樣本落入下一批。暫時塞滿時，
+// 播放器初始化期間共用同一個期限，之後依批次長度等待，最多 10 ms。
+fn send_batch(
+    pipe: &mut (impl Write + AsRawFd),
+    samples: &[u8],
+    unit: usize,
+    startup: &mut Option<Instant>,
+) -> io::Result<bool> {
+    debug_assert!(samples.len() <= PIPE_BATCH && samples.len() % unit == 0);
+    if write_packet(pipe, samples)? {
         return Ok(true);
     }
     let mut waiter = libc::pollfd {
@@ -90,7 +93,7 @@ fn send_batch(
     if ready <= 0 {
         return Ok(false);
     }
-    write(pipe)
+    write_packet(pipe, samples)
 }
 
 fn alsa_order(samples: &mut [u8]) {
@@ -191,6 +194,35 @@ pub fn run(requested: Option<&str>) -> Result<()> {
     }
     close_browser_speaker(&mut speaker);
     result.context("瀏覽器音訊傳輸中斷")
+}
+
+/// 與瀏覽器共用裝置選擇、空間音訊和程序生命週期。接受 48 kHz、雙聲道 S16_LE。
+pub struct PcmSpeaker {
+    child: Option<Child>,
+}
+impl PcmSpeaker {
+    pub fn open() -> io::Result<Self> {
+        Ok(Self {
+            child: Some(open_browser_speaker(false)?),
+        })
+    }
+    /// 桌面計時器不能等待裝置，塞滿時保留聲道對齊並丟棄整批。
+    pub fn send(&mut self, pcm: &[u8]) -> io::Result<bool> {
+        if pcm.len() > PIPE_BATCH || pcm.len() % STEREO_FRAME != 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let pipe = self
+            .child
+            .as_mut()
+            .and_then(|c| c.stdin.as_mut())
+            .ok_or(io::ErrorKind::BrokenPipe)?;
+        write_packet(pipe, pcm)
+    }
+}
+impl Drop for PcmSpeaker {
+    fn drop(&mut self) {
+        close_browser_speaker(&mut self.child);
+    }
 }
 
 fn open_browser_speaker(surround: bool) -> std::io::Result<Child> {

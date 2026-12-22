@@ -8,6 +8,14 @@ const fields = new Map();
 const drafts = new Map();
 let catalog = [], selected, sequence = 0, copied = '', pending = false;
 const examples = {
+  get 'context-review'(){
+    return {request:JSON.stringify({budget_bytes:12288,compare_bytes:[4096,8192,16384],draft:'還有哪些工作未完成？',messages:[
+      {role:'user',content:'整理發行前的測試清單。'},
+      {role:'assistant',content:'早期紀錄，測試環境與原始結果。'.repeat(200)},
+      {role:'user',content:'列出手機測試。'},{role:'assistant',content:'直向和橫向均通過。'},
+      {role:'user',content:'還有桌面嗎？'},{role:'assistant',content:'等待桌面測試。'}
+    ]},null,2)};
+  },
   'reconcile-review': {request:JSON.stringify({ledger:'A-10,60\nA-10,40\nB-02,-20\nC-03,10',statement:'A-10,100\nB-02,-10',filter:'review'},null,2)},
   'budget-review': {request:JSON.stringify({data:'設備,12000,8900,4100\n場地,8000,6000,500'},null,2)},
   'aging-review': {request:JSON.stringify({as_of:'2026-12-31',data:'青禾,A001,2026-12-01,1200,300\n明川,B013,2027-01-10,850'},null,2)},
@@ -28,7 +36,7 @@ const examples = {
   'schedule-review': {expression:'0 9 * * MON-FRI',after:'2026-12-16T08:00'},
   'image-layout': {source:'4032x3024',target:'1920x1080',anchor:'center',paper:'297x210',ppi:'300'}
 };
-const shortFields = new Set(['source','target','anchor','paper','ppi','pid','decimals','expression','after','minimum_minutes','key']);
+const shortFields = new Set(['path','source','target','anchor','paper','ppi','pid','decimals','expression','after','minimum_minutes','key']);
 const names = {
   references:'全部單號數',reference:'單號',review:'待核對',ledger:'帳本',statement:'對帳單',ledger_rows:'帳本筆數',statement_rows:'對帳單筆數',
   ledger_count:'該單帳本筆數',statement_count:'該單對帳單筆數',ledger_total:'帳本合計',statement_total:'對帳單合計',difference:'差額',absolute_difference:'差額絕對值合計',
@@ -114,7 +122,7 @@ function select(item) {
     const choices=item._meta?.['agenticos/choices']?.[arg.name];
     const menu=Array.isArray(choices)&&choices.length>0;
     const multiline=!menu&&!shortFields.has(arg.name);
-    const row=el('div',undefined,'field'+(multiline?' multiline':'')+(arg.name==='request'||arg.name==='text'?' wide':''));
+    const row=el('div',undefined,'field'+(multiline?' multiline':'')+(arg.name==='request'||arg.name==='text'||arg.name==='path'?' wide':''));
     const input=el(menu?'select':multiline?'textarea':'input');
     if(menu)for(const value of choices){
       const label=item.name==='process-io'?ioLabels[value]:value;
@@ -367,6 +375,103 @@ function ioRanking(data){
     logical?'邏輯讀寫含快取與管線，無法據此推算磁碟流量。':'寫入依核心標記髒頁的時間記帳。程序合計與裝置實際吞吐量可能不同。'));
   return view;
 }
+function directorySpace(data) {
+  const view=el('div',undefined,'memory-summary directory-space');
+  const size=n=>n<1024?n+' B':amount(n/1024);
+  const labels={
+    images:'圖片',audio:'音訊',video:'影片',documents:'文件',archives:'壓縮檔',packages:'套件',
+    'disk-images':'磁碟映像',models:'模型',code:'程式碼','hard-links':'硬連結',other:'其他',metadata:'中繼資料',
+    week:'7 天內',month:'超過 7 至 30 天',year:'超過 30 至 365 天',older:'超過 365 天',future:'未來時間',unknown:'時間未知',
+    zero:'未配置空間',under_1m:'未滿 1 MiB','1m_10m':'1 至未滿 10 MiB','10m_100m':'10 至未滿 100 MiB',
+    '100m_1g':'100 MiB 至未滿 1 GiB',at_least_1g:'1 GiB 以上'
+  };
+  const modes=[
+    ['類型','kind',data.categories,data.allocated_bytes],
+    ['修改時間','period',data.ages.buckets,data.ages.allocated_bytes],
+    ['配置大小','range',data.sizes.buckets,data.sizes.allocated_bytes]
+  ];
+  view.append(memoryValues([['總配置空間',size(data.allocated_bytes)],['一般檔案',data.files_count.toLocaleString('zh-TW')+' 個'],
+    ['檔案配置空間',size(data.regular_allocated_bytes)],['檔案邏輯大小',size(data.regular_logical_bytes)]]));
+  const skipped=[['讀取失敗',data.read_errors],['略過掛載點',data.skipped_mounts],['略過循環',data.skipped_cycles],
+    ['略過重複硬連結',data.duplicate_links]].filter(([,n])=>n>0).map(([label,n])=>label+' '+n);
+  if(skipped.length)view.append(el('p',skipped.join('，')+'。','coverage'));
+  const label=el('label','分組方式','row'),select=el('select'),groups=el('div');
+  for(const [title,key] of modes)select.add(new Option(title,key));
+  label.append(select);
+  view.append(label,groups);
+  function render(){
+    const [,key,rows,total]=modes[select.selectedIndex];
+    groups.replaceChildren(el('small',key==='kind'?'含中繼資料，按檔案類型統計。':'僅計一般檔案。'));
+    if(!rows.length)groups.append(el('p','此資料夾沒有一般檔案。'));
+    for(const row of rows){
+      const header=el('div',undefined,'row');
+      header.append(el('b',labels[row[key]]||row[key]),el('small',row.items+' 項'),el('span',size(row.allocated_bytes),'push'));
+      const files=row.largest_files||[],item=el(files.length?'details':'div',undefined,'group');
+      const title=files.length?el('summary'):item;
+      title.append(header,meter(row.allocated_bytes,total));
+      if(files.length)item.append(title);
+      for(const file of files){
+        const line=el('div',undefined,'file');
+        line.append(el('bdi',file.name),el('small',size(file.allocated_bytes)));
+        item.append(line);
+      }
+      groups.append(item);
+    }
+  }
+  select.onchange=render;
+  render();
+  return view;
+}
+function contextReport(data) {
+  const comparison=data.comparison;
+  const view=el('div',undefined,'memory-summary context-report');
+  const number=n=>n.toLocaleString('zh-TW');
+  const capacity=n=>n==null?'無符合項目':n%1024?number(n)+' B':n/1024+' KiB';
+  const range=([start,end])=>start===end?'第 '+start+' 則':'第 '+start+'–'+end+' 則';
+  view.append(memoryValues([
+    ['完整原文最小容量',capacity(comparison.smallest_full_bytes)],
+    ['無須新摘要的最小容量',capacity(comparison.smallest_fit_bytes)],
+    ['歷史訊息',data.history_messages+' 則'+(data.draft_included?' ＋ 草稿':'')]
+  ]));
+  const wrap=el('div',undefined,'table'),grid=el('table');
+  wrap.tabIndex=0;
+  wrap.setAttribute('role','region');
+  wrap.setAttribute('aria-label','對話容量比較');
+  grid.createCaption().textContent='依候選容量試算，單位為位元組。';
+  const head=grid.createTHead().insertRow();
+  for(const title of ['容量','已用與餘量','保留原文','略過原文','摘要計畫']){
+    const th=el('th',title);th.scope='col';head.append(th);
+  }
+  const body=grid.createTBody();
+  for(const row of comparison.items){
+    const tr=body.insertRow(),plan=row.compaction_plan;
+    tr.dataset.plan=plan.status;
+    const header=el('th',capacity(row.budget_bytes));
+    header.scope='row';
+    if(row.budget_bytes===data.budget_bytes)header.append(el('small','主預算'));
+    tr.append(header);
+    const spare=row.remaining_bytes;
+    tr.insertCell().append(number(row.dialogue_bytes),meter(row.dialogue_bytes,row.budget_bytes),
+      el('small',(spare<0?'超出 ':'剩餘 ')+number(Math.abs(spare)),spare<0?'over':''));
+    const retained=tr.insertCell();
+    retained.append(row.retained_history_messages+' 則');
+    if(row.summarized_history_messages)retained.append(el('small','另摘要 '+row.summarized_history_messages+' 則'));
+    const omitted=tr.insertCell();
+    omitted.append(row.omitted_history_messages+' 則');
+    if(row.omitted_range)omitted.append(el('small',range(row.omitted_range)));
+    if(row.recalled_history_messages)omitted.append(el('small','另引 '+row.recalled_history_messages+' 則片段'));
+    const action=tr.insertCell();
+    if(plan.status==='ready'){
+      action.append('可摘要 '+plan.batches+' 批',el('small',range([plan.first,plan.through])));
+    }else{
+      action.textContent=({fits:row.summarized_history_messages?'沿用摘要':'完整保留',
+        manual:'超過自動批次上限',no_room:'近期訊息過長',no_history:'無舊問答可摘要'})[plan.status]||'無法判定';
+    }
+  }
+  wrap.append(grid);
+  view.append(wrap,el('p','只計對話 JSON，未計工具與系統提示。摘要計畫尚未執行。','coverage'));
+  return view;
+}
 function drawStep({name,result},index) {
   const out=$('output');
   out.append(el('p',(index+1)+' · '+name,'muted'));
@@ -375,7 +480,9 @@ function drawStep({name,result},index) {
     try { data=JSON.parse(result.stdout); } catch { data=result.stdout; }
   }
   const info=el('dl');
-  const summary=name==='rank_io_processes'&&Array.isArray(data?.processes)?ioRanking(data)
+  const summary=name==='context_preview'&&Array.isArray(data?.comparison?.items)?contextReport(data)
+    :name==='directory_file_rankings'&&data?.categories&&data.ages?.buckets&&data.sizes?.buckets?directorySpace(data)
+    :name==='rank_io_processes'&&Array.isArray(data?.processes)?ioRanking(data)
     :name==='process_tree_memory'&&Array.isArray(data?.top)?treeMemory(data)
     :name==='top_memory_changes'&&Array.isArray(data?.largest_increases)&&Array.isArray(data?.largest_decreases)?memoryChanges(data)
     :name==='memory_status'&&data?.total_bytes>0?systemMemory(data):null;

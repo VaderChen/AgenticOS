@@ -2,6 +2,27 @@
 
 到「應用程式庫」的「開發」分類開啟「Agent 工作範本」。搜尋中文標題、範本 ID 或工具名稱，選取範本後即可查看會用到的工具和順序。清單依平台、可用工具及本次呼叫的允許與排除設定產生。任一步驟不可用，整個範本就不會列出。
 
+## 比較對話容量
+
+在「比較對話容量」貼入含 `messages` 的對話 JSON，或按範例按鈕，再執行範本。結果分開列出可保留全部原文的最小候選容量，以及沿用既有摘要時無須再摘要的最小候選容量。窄視窗可捲動表格查閱各欄。預覽提示會包含原文，試算結果只列出計數、範圍與摘要計畫。
+
+範本 ID 為 `context-review`，需要 `context_preview`，參數 `request` 為最多 32 KiB 的 JSON 字串。完整欄位、CLI 範例和已存對話的用法見[對話上下文與自動摘要](../../docs/conversation-context.md#比較對話容量)。
+
+## 資料夾空間分析
+
+在 Linux 或 Mac App 的 Linux 桌面選擇「資料夾空間分析」，輸入該環境內的絕對路徑並執行。切換「類型」、「修改時間」、「配置大小」會沿用同一次掃描。展開分組可查看實際配置空間最大的兩個檔案及相對路徑。要更新資料請重新執行。
+
+三種分組會重複顯示同一批檔案，請分開判讀。類型統計包含資料夾等中繼資料，另外兩種只計入一般檔案。稀疏檔的邏輯大小可能大於實際配置空間。硬連結只計一次，不追蹤符號連結，不跨掛載點。若有讀取失敗或略過的項目，畫面會列出數量。結果含檔名，分享前請確認。
+
+~~~sh
+agenticos-monitor disk-usage /etc/agenticos 2 --types --ages --sizes --files --json
+agenticos --local-tool directory_file_rankings '{"path":"/etc/agenticos","group_by":"overview","limit":"2"}'
+printf '%s\n' '{"path":"/etc/agenticos"}' | agenticos --local-tool --run-prompt directory-space - --allow directory_file_rankings
+agenticos --mcp --allow directory_file_rankings
+~~~
+
+MCP 可直接呼叫 `directory_file_rankings`。`group_by` 支援 `type`、`age`、`size` 或 `overview`，`limit` 為每組 1 到 8 筆。也可將 `{"name":"directory-space","arguments":{"path":"/etc/agenticos"}}` 傳給 `agenticos/checkPrompt` 或 `agenticos/runPrompt`。預檢只核對參數與權限，執行時才存取資料夾。
+
 ## 程序讀寫排行
 
 在 Linux 選「程序讀寫排行」，選好指標後按「執行範本」。兩次掃描間隔一秒，只比較兩次都能讀取、PID 與啟動時間相同且相關計數器沒有倒退的程序。每個程序按自身取樣間隔計算速率。長條顯示所選指標相對於第一名的比例。

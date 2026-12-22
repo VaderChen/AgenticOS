@@ -19,7 +19,7 @@ static uint32_t storage[2*N],screen[N],other[N];
 static unsigned copies,reply;
 static int connection, startup_memory=-1;
 static bool transfer_released, supports_packed_output, supports_edges, supports_color_filters;
-static bool supports_warmth, supports_exact_source=true;
+static bool supports_warmth, supports_exact_source=true, supports_ui_panel;
 static struct { size_t end; } retained;
 static bool receive(void *p,size_t n,int ms) {
   assert(n==4 && ms>0);

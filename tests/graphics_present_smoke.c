@@ -43,6 +43,9 @@ static unsigned warmth_level;
 static unsigned shown_bar = LINUX_STATUS_HEIGHT;
 static struct OrbSpec shown_orb;
 static bool batch_service;
+static bool direct_service, reject_direct, direct_batch_service, reject_batch;
+static unsigned direct_batches;
+static unsigned direct_calls;
 static unsigned batch_calls;
 static uint32_t batch_result[GFX_DAMAGE_MAX_REGIONS][128];
 static unsigned calls, fail_on_call, desktop_ready;
@@ -245,6 +248,8 @@ static FILE *test_fopen(const char *path, const char *mode) {
   assert(!strcmp(mode,"r"));
   return value ? fmemopen((void *)value,strlen(value),"r") : NULL;
 }
+const struct ChatWebDriver chat_web_driver = {0};
+void desktop_chat_install(const struct ChatWebDriver *driver) { assert(driver == &chat_web_driver); }
 void webview_desktop_ready(void) { desktop_ready++; }
 const uint32_t *graphics_scale_panel(const void *source,size_t stride,unsigned pixel_bytes,unsigned sw,unsigned sh,
                                      unsigned dw,unsigned dh,struct PixelFormat format) {
@@ -285,6 +290,8 @@ bool linux_layer_dma(void) { return web_generation != 0; }
 bool linux_layer_dma_needs_pixels(void) { return false; }
 bool graphics_dma_active(void) { return web_generation != 0; }
 bool graphics_supports_dma_panel(void) { return false; }
+bool graphics_supports_ui_panel(void) { return direct_service; }
+bool graphics_supports_ui_panel_batch(void) { return direct_batch_service; }
 bool graphics_frame_dma_panel(const struct FrameSpec *f,const uint32_t *p,bool same) {
   (void)f; (void)p; (void)same; assert(false); return false;
 }
@@ -368,6 +375,35 @@ static void worker_tile(const struct FrameSpec *f, struct Region area, uint32_t 
       for (unsigned byte = 0; byte < bytes; ++byte) *dest++ = color >> (8 * byte);
     }
   }
+}
+bool graphics_frame_ui_panel(const struct FrameSpec *f,const uint32_t *src,const uint32_t *layer,
+                             const struct LayerRow *rows) {
+  assert(!present_pending && direct_service && gpu_online && src == source && !layer && !rows);
+  assert(fix.line_length == 4*f->dw && !var.xoffset && !var.yoffset);
+  ++direct_calls;
+  if (reject_direct) return false;
+  for (unsigned y=f->y; y<f->y+f->h; ++y)
+    for (unsigned x=f->x; x<f->x+f->w; ++x)
+      ((uint32_t *)panel)[y*f->dw+x] = worker_color(f,x,y);
+  ++mock_transfer.requests;
+  mock_transfer.input_bytes += f->w*f->h*4;
+  return true;
+}
+bool graphics_frame_ui_panel_batch(const struct FrameSpec *f,const struct Region *areas,unsigned count,
+                                    const uint32_t *src,const uint32_t *layer,const struct LayerRow *rows) {
+  assert(!present_pending && direct_batch_service && gpu_online && src==source && !layer && !rows);
+  assert(count==2 && fix.line_length==4*f->dw);
+  direct_batches++;
+  if (reject_batch) return false;
+  ++mock_transfer.requests;
+  for (unsigned i=0;i<count;++i) {
+    struct Region a=areas[i];
+    mock_transfer.input_bytes+=a.w*a.h*4;
+    for (unsigned y=a.y; y<a.y+a.h; ++y)
+      for (unsigned x=a.x; x<a.x+a.w; ++x)
+        ((uint32_t *)panel)[y*f->dw+x] = worker_color(f,x,y);
+  }
+  return true;
 }
 unsigned graphics_frame_batch(const struct FrameSpec *f, struct Region *areas, unsigned count,
                               const uint32_t *src, const uint32_t *layer,
@@ -483,7 +519,7 @@ static void show(unsigned expected_pans, const char *renderer, unsigned async_pa
   unsigned bytes = var.bits_per_pixel / 8;
   for (unsigned y = 0; y < var.yres; y++) {
     const uint8_t *row = panel + (size_t)(y + var.yoffset) * fix.line_length;
-    assert(row[0] == 0xa5 && row[fix.line_length - 1] == 0xa5);
+    if (var.xoffset) assert(row[0] == 0xa5 && row[fix.line_length - 1] == 0xa5);
     for (unsigned x = 0; x < var.xres; x++) {
       uint32_t value = expect_color(x,y,gpu_online,display_output_colors());
       assert(!memcmp(row + (var.xoffset + x) * bytes, &value, bytes));
@@ -1253,6 +1289,56 @@ int main(int argc, char **argv) {
   filter_mode = COLOR_FILTER_OFF;
   show(1,NULL,0);
   assert(calls == 1);
+  if (var.bits_per_pixel == 32) {
+    struct fb_var_screeninfo old = var;
+    unsigned pitch = fix.line_length;
+    direct_service = true;
+    force_present = true;
+    show(1,NULL,0);
+    assert(calls == 1 && !direct_calls);
+    var.transp = (struct fb_bitfield){0};
+    var.xoffset = var.yoffset = 0;
+    fix.line_length = var.xres*4;
+    force_present = true;
+    show(1,NULL,0);
+    assert(!calls && direct_calls == 1 && !last_display_work.vulkan.output_bytes);
+    assert(last_display_work.direct_panel_bytes == W*H*4);
+    assert(display_info_line(display_line,sizeof display_line,7));
+    assert(strstr(display_line,"\t1\t576000\t0\t0\t0\t"));
+    assert(display_info_line(display_line,sizeof display_line,8));
+    assert(strstr(display_line,"\t1\t576000\t1\t2304000\t0\t") && strstr(display_line,"\t2304000\n"));
+    if (!angle) printf("桌面直寫回覆 %s",display_line);
+    change_apart(0x953112);
+    show(1,NULL,0);
+    assert(!calls && direct_calls == 3 && !last_display_work.vulkan.output_bytes);
+    assert(last_display_work.direct_panel_bytes == last_display_work.pixels*4);
+    direct_batch_service = true;
+    unsigned prior=direct_batches;
+    change_apart(0x204798);
+    show(1,NULL,0);
+    assert(direct_batches == prior+1 && !calls && direct_calls == 3);
+    assert(last_display_work.vulkan.requests == 1 && !last_display_work.vulkan.output_bytes);
+    assert(last_display_work.direct_panel_bytes == last_display_work.pixels*4);
+    reject_batch = true;
+    batch_service = true;
+    change_apart(0x1188bb);
+    show(1,NULL,0);
+    assert(direct_batches == prior+2 && !calls && direct_calls == 3);
+    assert(!last_display_work.direct_panel_bytes && last_display_work.vulkan.output_bytes);
+    reject_batch = direct_batch_service = batch_service = false;
+    reject_direct = true;
+    change_apart(0x214796);
+    show(1,NULL,0);
+    assert(calls == 2 && direct_calls == 5 && last_display_work.vulkan.output_bytes);
+    assert(!last_display_work.direct_panel_bytes);
+    direct_service = false;
+    var = old;
+    fix.line_length = pitch;
+    memset(panel,0xa5,bytes);
+    force_present = true;
+    show(1,NULL,0);
+    puts("面板直寫、雙區更新、拒絕後原幀回退與非標準列距檢查通過。");
+  }
   shown_orb = (struct OrbSpec){.cx=W/2,.cy=H/2,.span=42,.tick=0x173849};
   unsigned radius=shown_orb.span*92/240;
   for (unsigned y=shown_orb.cy-radius;y<=shown_orb.cy+radius;y++)

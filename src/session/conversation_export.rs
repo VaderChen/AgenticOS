@@ -89,10 +89,11 @@ pub(super) fn snapshot(directory: &Path) -> Result<Snapshot> {
 pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     use crate::agent::{DIALOGUE_WINDOW_BYTES, LOCAL_DIALOGUE_WINDOW_BYTES, conversation_context};
 
-    const USAGE: &str = "用法  agenticos --conversation-context [--thread 對話識別碼] [--summary] [--json] [--local] [--stdin-draft] [--data-dir 目錄]";
+    const USAGE: &str = "用法  agenticos --conversation-context [--thread 對話識別碼] [--summary] [--json] [--local] [--compare-bytes 4096,8192,16384] [--stdin-draft] [--data-dir 目錄]";
     let mut json = false;
     let mut local = false;
     let mut draft_input = false;
+    let mut budgets = None;
     let mut directory = None;
     let mut thread_id = None;
     let mut show_summary = false;
@@ -101,6 +102,12 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--json" if !json => json = true,
             "--local" if !local => local = true,
             "--stdin-draft" if !draft_input => draft_input = true,
+            "--compare-bytes" if budgets.is_none() => {
+                let values = args.next().context(USAGE)?;
+                budgets = Some(values.split(',').take(8)
+                    .map(|s| s.trim().parse::<usize>().context(USAGE))
+                    .collect::<Result<Vec<_>>>()?);
+            }
             "--data-dir" if directory.is_none() => directory = Some(PathBuf::from(args.next().context(USAGE)?)),
             "--thread" if thread_id.is_none() => thread_id = Some(args.next().context(USAGE)?),
             "--summary" if !show_summary => show_summary = true,
@@ -126,6 +133,10 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
     let budget = if local { LOCAL_DIALOGUE_WINDOW_BYTES } else { DIALOGUE_WINDOW_BYTES };
     let memory = crate::store::load_global_memory_prompt(&directory)?;
     let context = conversation_context(&thread.messages, &draft, budget, memory.as_ref(), thread.checkpoint())?;
+    let compaction_plan = super::context_compaction::plan(thread, &draft, memory.as_ref(), &context)?;
+    let comparison = budgets.map(|values| super::context_compaction::compare(
+        thread, &draft, memory.as_ref(), &context, &compaction_plan, values,
+    )).transpose()?;
     let summary = show_summary.then(|| thread.checkpoint().map(|point| point.summary.as_str())).flatten();
     let mut out = io::stdout().lock();
     if json {
@@ -133,6 +144,10 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         struct Report<'a> {
             #[serde(flatten)]
             context: crate::agent::ConversationContext,
+            auto_compact: bool,
+            compaction_plan: super::context_compaction::Plan,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            comparison: Option<super::context_compaction::Comparison>,
             last_reply_usage: Option<&'a crate::prompt_usage::ReplyUsage>,
             conversation_usage: Option<crate::prompt_usage::ReplyUsage>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -142,12 +157,14 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
         let last_reply_usage = thread.last_reply_usage.as_ref();
         serde_json::to_writer(&mut out, &Report {
-            context, last_reply_usage, conversation_usage: thread.conversation_usage(), summary,
+            context, auto_compact: thread.auto_compact, compaction_plan, comparison, last_reply_usage, conversation_usage: thread.conversation_usage(), summary,
             local_inference: last_reply_usage.and_then(|usage| usage.inference.as_ref()).map(|sample| sample.report()),
         })?;
         writeln!(out)?;
     } else {
         writeln!(out, "歷史訊息  {} / {}", context.retained_history_messages, context.history_messages)?;
+        writeln!(out, "透過摘要帶入  {} 則，略過完整原文  {} 則", context.summarized_history_messages, context.omitted_history_messages)?;
+        writeln!(out, "自動摘要  {}，{}", if thread.auto_compact { "開啟" } else { "關閉" }, compaction_plan.description())?;
         if let Some(through) = context.compacted_through {
             writeln!(out, "已摘要至原始訊息第 {through} 則")?;
             if let Some(summary) = summary { writeln!(out, "{summary}")?; }
@@ -157,6 +174,20 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
                 context.recalled_history_messages, context.recalled_read_cursors.join("、"))?;
         }
         writeln!(out, "對話預算  {} / {} 位元組", context.dialogue_bytes, context.budget_bytes)?;
+        if let Some(report) = &comparison {
+            writeln!(out, "比較容量（位元組）  已用  餘量  原文  摘要  略過  摘要計畫")?;
+            for row in &report.items {
+                writeln!(out, "{}  {}  {}  {}  {}  {}  {}", row.budget_bytes,
+                    row.dialogue_bytes, row.remaining_bytes, row.retained_history_messages,
+                    row.summarized_history_messages, row.omitted_history_messages,
+                    row.compaction_plan.description())?;
+            }
+            if let Some(n) = report.smallest_fit_bytes {
+                writeln!(out, "候選中不需額外摘要的最小容量  {n} 位元組")?;
+            } else {
+                writeln!(out, "候選容量皆需摘要或縮短內容")?;
+            }
+        }
         if context.global_memory_bytes > 0 {
             writeln!(out, "其中全局記憶  {} 位元組", context.global_memory_bytes)?;
         }

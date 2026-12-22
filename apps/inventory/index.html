@@ -72,6 +72,43 @@ form{display:grid;gap:14px}
 #plan li{display:grid;grid-template-columns:1fr auto;gap:6px;font-size:14px}
 #plan li strong{text-align:right}
 #planFooter{justify-content:flex-end;flex-wrap:wrap}
+#counting{width:min(700px,96vw);max-height:96vh;max-height:96dvh;overflow-wrap:anywhere}
+#countForm{gap:10px;grid-template-columns:minmax(0,1fr)}
+#countPager{justify-content:center;flex-wrap:wrap;font-size:14px}
+#countSummary{padding:9px 12px;border-radius:8px;background:var(--tint);font-weight:550}
+.countScroll{overflow:auto;max-height:52vh;max-height:52dvh;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+#counting table{width:100%;border-spacing:0;table-layout:fixed}
+#counting th,#counting td{text-align:right;padding:9px 10px;border-bottom:1px solid var(--line)}
+#counting tbody tr:last-child>*{border-bottom:0}
+#counting tr>:first-child{width:42%;position:sticky;left:0;text-align:left;background:var(--surface)}
+#counting tr>:nth-child(3){width:22%}
+#counting thead th{position:sticky;top:0;z-index:1;color:var(--muted);font-size:14px;font-weight:550;background:var(--side)}
+#counting thead th:first-child{z-index:2;background:var(--side)}
+#counting tbody tr:focus-within>*{background:var(--tint)}
+#counting small{display:block;font-weight:400}
+#counting input{padding:6px 8px;text-align:right;scroll-margin-block:55px 12px}
+#counting td:last-child{font-weight:600}
+#counting .gain{color:var(--accent)}
+#counting .loss{color:var(--danger)}
+#countEdit{margin-right:auto}
+@media(max-height:540px) and (min-width:640px){
+ header{padding-block:8px}
+ section{gap:8px;padding-block:10px}
+ #items li{padding-block:5px}
+ #counting{padding-block:14px}
+ #countForm{gap:8px}
+ #counting th,#counting td{padding-block:5px}
+ .countScroll{max-height:55vh;max-height:min(62dvh,100dvh - 184px)}
+}
+@media(max-width:580px){
+ #counting{padding:12px;font-size:14px}
+ #counting th,#counting td{padding:7px 4px}
+ #counting tr>:first-child{width:32%}
+ #counting tr>:nth-child(3){width:31%}
+ #counting input{padding:5px 3px;font-size:16px}
+ #counting .row,#counting footer{gap:6px}
+ #counting small,#counting thead th{font-size:13px}
+}
 @media(max-width:770px){
  main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr)}
  aside{display:flex;align-items:center;gap:6px;padding:6px 10px;border:0;border-bottom:1px solid var(--line)}
@@ -90,7 +127,8 @@ form{display:grid;gap:14px}
  .due{grid-column:1;grid-row:2;padding-inline-start:5px}
  aside label{min-width:0;flex:none;max-width:39%}
  #items li>button:not(.info){justify-self:end}
- #scope{flex-wrap:wrap}#scope h2{flex-basis:100%}
+ #scope{flex-wrap:wrap;gap:6px}#scope h2{flex-basis:100%}
+ #scope time{margin-right:auto}
  #status:not(:empty){flex-basis:100%}
  dialog{padding:14px}
  .pair{grid-template-columns:minmax(0,1fr)}
@@ -108,12 +146,32 @@ form{display:grid;gap:14px}
 </aside>
 <section aria-labelledby="heading">
 <div class="row"><input id="search" type="search" maxlength="160"><select id="location"></select></div>
-<div class="row" id="scope"><h2 id="heading" class="fill"></h2><time id="date"></time><button id="copy" data-t="copy"></button></div>
+<div class="row" id="scope"><h2 id="heading" class="fill"></h2><time id="date"></time><button id="copy" data-t="copy"></button><button id="stocktake" data-t="stocktake"></button></div>
 <div id="empty" class="panel" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18v13H3zM2 3h20v5H2zM9 12h6"/></svg><p></p></div>
 <ul id="items" aria-labelledby="heading"></ul>
 <footer><span id="status" role="status"></span><button id="prev" data-t="prev"></button><span id="page"></span><button id="next" data-t="next"></button></footer>
 </section>
 </main>
+<dialog id="counting" aria-labelledby="countTitle">
+<form id="countForm" aria-labelledby="countTitle">
+<div class="row"><h2 id="countTitle" class="fill" data-t="stocktake"></h2><small id="countTotal" role="status"></small></div>
+<small id="countHelp" data-t="countHelp"></small>
+<p id="countSummary" role="status" hidden></p>
+<div class="countScroll" tabindex="0" role="region" aria-labelledby="countTitle">
+<table>
+<thead><tr><th scope="col" data-t="lot"></th><th scope="col" data-t="book"></th><th scope="col" id="actual" data-t="actual"></th><th scope="col" data-t="delta"></th></tr></thead>
+<tbody id="countRows"></tbody>
+</table>
+</div>
+<div id="countPager" class="row">
+<button id="countPrev" type="button" data-t="prev"></button><span id="countPage"></span><button id="countNext" type="button" data-t="next"></button>
+</div>
+<p role="alert"></p>
+<footer><button type="button" data-close data-t="cancel"></button><button type="button" id="countEdit" data-t="countEdit" hidden></button>
+<button id="countReview" type="submit" class="primary" data-t="countReview"></button>
+<button id="countApply" type="button" class="primary" data-t="countApply" hidden></button></footer>
+</form>
+</dialog>
 <dialog id="editor" aria-labelledby="editTitle">
 <form id="editForm">
 <h1 id="editTitle"></h1>

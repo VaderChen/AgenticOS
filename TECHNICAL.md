@@ -1593,11 +1593,13 @@ agenticos --clipboard-history all
 agenticos --clipboard-history status --json
 ```
 
-前三條指令開啟對應的篩選頁。Agent 可透過本機工具或 MCP 呼叫 `desktop_open_clipboard_history`，指定 `view` 為 `all`、`pinned` 或 `unpinned`。工具只回傳開啟結果與請求的檢視，不提供記錄內容或清除操作。記錄關閉時會顯示啟用提示。唯讀工具 `desktop_clipboard_history_status` 和 `status --json` 只會傳回開關 `enabled`、總筆數 `count`、釘選筆數 `pinned` 和容量 `limit`，不會取得文字、檔名、圖片或搜尋詞。這些操作均要求桌面已解鎖，且不會自動啟用記錄。
+前三條指令開啟對應的篩選頁。Agent 可透過本機工具或 MCP 呼叫 `desktop_open_clipboard_history`，指定 `view` 為 `all`、`pinned` 或 `unpinned`。工具只回傳開啟結果與請求的檢視，不提供記錄內容或清除操作。記錄關閉時會顯示啟用提示。唯讀工具 `desktop_clipboard_history_status` 和 `status --json` 回傳開關 `enabled`、總筆數 `count`、釘選筆數 `pinned`、容量 `limit`、記錄狀態 `recording`、暫停狀態 `paused`、模式 `pause` 及剩餘秒數 `remaining_seconds`，不會取得文字、檔名、圖片或搜尋詞。這些操作均要求桌面已解鎖，且不會自動啟用記錄。
+
+按 F5 暫停或恢復，Shift+F5 輪切時長。記錄只在新增入口檢查暫停狀態，切換模式保留項目版本、釘選和合併選取。桌面小工具收起預覽，放開時只會複製按下時已顯示且版本相符的項目。倒數使用系統休眠計時來源。桌面通道保留 `cstatus` 的六位元組格式。`cstatus2` 的第二個位元組為 2，另附模式一位元組（0 正常、1 手動、2 至 4 依序代表 5、15、60 分鐘）及大端序兩位元組剩餘秒數。只有唯讀狀態查詢遇到舊版拒絕時才降版。變更回覆包含同一份狀態，桌面鎖定或記錄關閉時拒絕。[操作與工具說明](docs/clipboard-merge.md#暫停新增記錄)
 
 點項目右側的圖釘，或選取後按 F6，可釘選或取消釘選。釘選項目排在最前方，後續複製會優先淘汰最舊的未釘選項目。20 筆都已釘選時，新複製的文字仍可正常貼上，取消釘選即可讓後續複製加入記錄。可移除單筆、清除全部，或點工具列的時鐘圖示只清除未釘選項目。在已解鎖的桌面帳號可執行 `agenticos --clipboard-history clear` 或 `agenticos --clipboard-history clear-unpinned`，指令只回報操作狀態。所有記錄都暫存於記憶體，鎖定螢幕、關閉記錄或結束桌面工作階段時會一併清除。
 
-在已解鎖的桌面帳號可用 `指令 | agenticos --clipboard-text set` 將 UTF-8 文字複製到桌面剪貼簿，再用 `agenticos --clipboard-text get` 原樣輸出有效的剪貼簿文字。指令保留換行與 Tab，CRLF 沿用桌面剪貼簿的換行正規化，並共用 16 KiB 上限。啟用剪貼簿記錄時，複製的文字也會列入記錄。[Windows 終端機剪貼簿寫入](https://learn.microsoft.com/windows-server/administration/windows-commands/clip) · [PowerShell 剪貼簿讀取](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/get-clipboard)
+在已解鎖的桌面帳號可用 `指令 | agenticos --clipboard-text set` 將 UTF-8 文字複製到桌面剪貼簿，再用 `agenticos --clipboard-text get` 原樣輸出有效的剪貼簿文字。指令保留換行與 Tab，CRLF 沿用桌面剪貼簿的換行正規化，並共用 16 KiB 上限。啟用剪貼簿記錄且未暫停時，複製的文字也會列入記錄。[Windows 終端機剪貼簿寫入](https://learn.microsoft.com/windows-server/administration/windows-commands/clip) · [PowerShell 剪貼簿讀取](https://learn.microsoft.com/powershell/module/microsoft.powershell.management/get-clipboard)
 
 ### 憑證金庫
 
@@ -2148,9 +2150,48 @@ Agent 可搜尋「檔案內容正規表示式」找到 `cli.host_pattern_search`
 
 執行 `agenticos --focus-timer start` 開始。用 `pause` 暫停、`resume` 繼續，或用 `reset` 取消本輪並回到待命。暫停保留毫秒精度。到期後以 `start` 開始新一輪。一般倒數計時器的批次指令不會影響番茄鐘。
 
-執行 `agenticos --focus-timer status --json` 或呼叫本機 MCP `desktop_focus_timer`，可取得狀態 `state`（`idle`、`running`、`paused`、`finished`）、總長 `duration_ms` 和剩餘時間 `remaining_ms`。透過 `desktop_control_focus_timer` 的 `action` 傳入上述操作。若連線中斷，先查詢目前狀態，避免重複執行。
+執行 `agenticos --focus-timer status --json` 或呼叫本機 MCP `desktop_focus_timer`，可取得狀態 `state`（`idle`、`running`、`paused`、`finished`）、目前階段的總長 `duration_ms` 和剩餘時間 `remaining_ms`。透過 `desktop_control_focus_timer` 的 `action` 傳入上述操作。若連線中斷，先查詢目前狀態，避免重複執行。
+
+#### 四輪專注與休息
+
+預設為單次。點卡片標題列的「單次」切到「四輪」，選好每輪的專注分鐘數，再按播放。前 3 輪各接 5 分鐘短休息，第 4 輪接 15 分鐘長休息。各階段自動銜接，最後停在完成畫面。以每輪 25 分鐘計算，完整循環需 130 分鐘。標題列顯示目前階段和輪次，進度環按目前階段的時間計算。
+
+- 休息時按右下角的「跳過休息」或向右箭頭，就能進到下一輪。如果卡片只有一格高，按標題列的輪次箭頭。跳過最後一次休息會直接完成。
+- 在休息時也能暫停。暫停時跳過短休息，下一輪會等你按播放。重設會停止整組循環，保留模式與每輪時長。待命或完成時可切回「單次」。
+- 隱藏卡片不會暫停計時。桌面延後更新時從原定交界時間繼續計算，只顯示最近一次通知，並沿用勿擾與螢幕鎖定設定。重新啟動桌面後恢復單次 25 分鐘。
+
+在已解鎖的桌面執行下列命令即可開始四輪循環。只想選模式時，執行第一行即可。
+
+```sh
+agenticos --focus-timer cycle
+agenticos --focus-timer set-25
+agenticos --focus-timer start
+agenticos --focus-timer status --json
+```
+
+`desktop_control_focus_timer` 的 `action` 接受 `cycle`、`single`、`skip-break` 及原有的開始、暫停、繼續、重設和時長指令。下例在目前的休息階段執行一次跳過。若還在專注中，桌面會拒絕這次操作。
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_control_focus_timer","arguments":{"action":"skip-break"}}}
+```
+
+單次模式仍只回傳原有三個欄位。四輪模式多回傳 `mode`（`cycle`）、`phase`（`focus`、`short_break`、`long_break` 或 `complete`）、`round`（1 至 4）、`rounds`（4）及每輪的 `focus_ms`。完成時 `remaining_ms` 為 0，`duration_ms` 保留末段的 900000 毫秒。以下是第 2 輪短休息暫停時的回覆範例。
+
+```json
+{"state":"paused","mode":"cycle","phase":"short_break","round":2,"rounds":4,"focus_ms":1500000,"duration_ms":300000,"remaining_ms":274500}
+```
+
+在專案根目錄可直接執行 `cc -std=c11 -O2 tests/focus_cycle_smoke.c -o build/focus-cycle-smoke && build/focus-cycle-smoke`，核對五種時長、每段交界和跨日暫停。
+
+整合測試時單獨將 `linux/desktop-design.c` 以 `-Dhal=controls_test_clock` 編譯，連結 `tests/desktop_controls_smoke.c` 的時鐘與 `tests/window_occlusion_raster.c` 的畫布。在隔離容器中執行 `python3 tests/desktop_controls_smoke.py --cycle-clock` 可逐毫秒推進各階段。正式桌面不接受調整計時時鐘的請求。
 
 ### 倒數計時器
+
+「常用時間」預設為 1、3、5、10、15 分鐘，從左到右編號 1 至 5。先調整時、分、秒和選填名稱，再按圖釘、選擇要寫入的格子。按迴轉箭頭後選擇格子，可還原該格的內建時間。選格前可按 Esc 或再按原圖示取消。鍵盤操作使用 Tab 移動焦點、Enter 選取。自訂格以圓點或短線標示。點自訂格會帶入名稱和時長，可繼續調整，按播放才開始倒數。
+
+常用設定獨立存放於 `/etc/agenticos/timer-presets.state`，只有自訂格會寫入。更新時先同步暫存檔再以改名取代舊檔。讀取時檢查版本、每列格號、重複編號、時長及名稱。檔案不完整時使用內建值。既有倒數仍存於 `timers.state`，儲存或還原常用時間不改變任何正在倒數、已暫停或已到期的項目。
+
+[常用時間的命令與 MCP 工具](apps/local-tools/README.md#計時器常用時間)共用已解鎖桌面的計時器通道。啟動時桌面在同一個事件內取得該格設定，使用一般計時器的容量檢查與儲存程序，再回覆新編號。讀取、寫入、還原和啟動可分別授權。若啟動回覆不明，使用 `desktop_timers` 核對，避免重複啟動。
 
 倒數清單上的「全部暫停」、「全部繼續」和「清除已到期」分別作用於進行中、已暫停和已到期的倒數。「重設已暫停的計時器」會將暫停中的項目還原為各自的完整時長，保留暫停狀態。仍在倒數與已到期的項目不受影響。終端機與 MCP 可使用 `reset-paused`。「全部繼續」包含先前個別暫停的項目。終端機可用 `agenticos --timer pause-all --json`，也可改用 `resume-all` 或 `clear-finished`。本機 MCP 的 `desktop_timer_group` 接受相同的 `action`，回傳操作後各狀態筆數。
 
@@ -3455,6 +3496,8 @@ Linux 的 `cli:host_file_open_info` 可查詢檔案相容的程式。使用者�
 [JSON 工具](apps/json-tools/README.md)可在「比對 / 合併」預覽部分設定變更。命令列使用 `agenticos --json-tools merge 原始檔 合併檔`，本機 MCP 使用 `json_merge`。物件逐層合併，欄位值 `null` 會移除欄位，陣列整組替換。
 
 JSON 工具的「取值」、`agenticos --json-tools select /items/0/id` 及 `cli:json_pointer` 都會保留選取值的 JSON 原文。路徑上若有重複的同名鍵，會回報歧義。命令列與 Agent 共用 `--transform` 的查找邏輯。若下一步需要字串內文，可用 `--transform` 的 `select` 步驟解開字串引號及跳脫序列。
+
+[測試穩定度](apps/test-stability/README.md)由桌面、Mac 本機工具、`--test-stability` 與 MCP `test_stability` 共用 JUnit 案例解析器。只對實際出現的案例保存輪次、狀態、行號和耗時，輸出當頁時才補齊缺測欄位。系統選檔器只接受前景視窗的固定請求，工具僅處理傳入的文字。單次轉為失敗與反覆變化分別統計，退出條件依未篩選的摘要判斷。一般 MCP 清單與純計算連線依同一份計算工具目錄標示唯讀，實際調用仍受允許清單約束。
 
 應用程式庫的[表格工具](apps/table-tools/README.md)與 `agenticos --table`、`cli:table_tools` 可轉換 CSV、TSV、JSON 二維字串陣列及 JSON 物件陣列（`records`）。物件欄位依首次出現順序合併，查詢固定保留標題列。缺欄及 null 轉成空字串，物件陣列輸出值一律為字串。工具結果轉換也支援 `table` 步驟。指定 `from`、`to` 與 `action` 即可轉換格式、轉置或保留每組重複列的第一列。預覽只呈現前 100 列、20 欄，複製和 CLI 使用完整轉換結果。桌面「篩選與排序」、命令列 `--table csv tsv --query`、`cli:table_query` 與工具結果的 `table_query` 步驟可用 `starts_with`、`ends_with`、`not_contains` 和 `not_equals` 篩選前綴、後綴或排除文字。文字區分大小寫並保留前後空白。查詢依序執行篩選、分組或樞紐分析、穩定排序、依欄去重、分頁和選欄。預設按文字排序，指定 `sort.numeric` 為 `true` 時按十進位數值排序，空白和非數值排在最後。欄號從 1 起算，標題列可選擇保留。
 

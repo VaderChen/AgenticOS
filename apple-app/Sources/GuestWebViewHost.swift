@@ -51,6 +51,7 @@ final class WebSnapshotUsage: Sendable {
     // 小面積的命令提交成本高於 NEON 轉換，優先保留給較大的快照。
     static let minimumMetalPixels = 1280 * 1024
     static let idleThreshold: TimeInterval = 0.5
+    static let packingThreshold: TimeInterval = 1.5
     struct Counts: Sendable {
         var buffers = 0, bytes = 0, metalBytes = 0
         var metalFrames: UInt64 = 0, metalFailures: UInt64 = 0
@@ -218,7 +219,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
     private var finished = false
     private var snapshotActive = false
     private var awaitingAck = false
-    private var previousFrame = Data()
+    private var previousFrame = SnapshotBase.raw(Data())
     private let snapshotUsage: WebSnapshotUsage
     private let idlePool: IdlePool
     private var snapshotRenderer: SnapshotRenderer
@@ -299,7 +300,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
     }
 
     private func releaseSnapshots() {
-        previousFrame = Data()
+        previousFrame = .raw(Data())
         snapshotRenderer = SnapshotRenderer(usage: snapshotUsage, idlePool: idlePool)
     }
 
@@ -486,7 +487,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
 
     private func resize(_ x: UInt32, _ y: UInt32) {
         if width != x || height != y {
-            previousFrame = Data()
+            previousFrame = .raw(Data())
             snapshotRevision &+= 1
             wakeSnapshots(resizing: width > 0 && height > 0 && finished)
         }
@@ -723,10 +724,11 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             // WebKit 只在主執行緒取圖。讀取像素時保持單張在途，避免排隊或覆寫尚未送完的畫面。
             let previous = self.previousFrame, still = self.unchangedSince != nil
             let idle = self.unchangedDuration >= WebSnapshotUsage.idleThreshold
+            let pack = self.unchangedDuration >= WebSnapshotUsage.packingThreshold
             let delta = self.supportsDelta, spans = self.supportsSpans, rows = self.rowMode
             Task { @MainActor [weak self] in
                 let update = await renderer.prepare(bitmap, width: x, height: y, prior: previous,
-                                                    still: still, delta: delta, spans: spans, rows: rows, idle: idle)
+                                                    still: still, delta: delta, spans: spans, rows: rows, idle: idle, pack: pack)
                 guard let self, self.reader != nil, self.generation == expected else { return }
                 var contended = false
                 defer { self.finishSnapshot(contended: contended) }
@@ -762,14 +764,14 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         }
 
         func convert(_ pixels: any MTLBuffer, maskOffset: Int, previous: any MTLBuffer,
-                     count: Int, bgra: Bool, usage: WebSnapshotUsage) -> Bool {
+                     count: Int, bgra: Bool, usage: WebSnapshotUsage, packed: Bool) -> Bool {
             // Metal 每條執行緒讀寫四個像素，最後一組不可跨進遮罩或超過舊圖。
             let vectors = (count + 3) / 4
-            guard count > 0, vectors * 16 <= maskOffset, vectors * 16 <= previous.length,
+            guard count > 0, vectors * 16 <= maskOffset, packed ? ((count + 15) / 16) * 4 <= previous.length : vectors * 16 <= previous.length,
                   maskOffset + ((count + 31) / 32) * 4 <= pixels.length,
                   let command = queue.makeCommandBuffer(),
                   let encoder = command.makeComputeCommandEncoder() else { return false }
-            var params = SIMD2(UInt32(count), bgra ? 1 : 0)
+            var params = SIMD2(UInt32(count), (bgra ? 1 : 0) | (packed ? 2 : 0))
             encoder.setComputePipelineState(pipeline)
             encoder.setBuffer(pixels, offset: 0, index: 0)
             encoder.setBuffer(previous, offset: 0, index: 1)
@@ -787,11 +789,86 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         }
     }
 
+    // 只有建構時寫入。CPU 和 Metal 比對都只讀取同一份索引與原色。
+    fileprivate final class IdlePixels: @unchecked Sendable {
+        let count: Int
+        let metal: (any MTLBuffer)?
+        private let storage: UnsafeMutableRawPointer
+        private let bytes: Int
+        private let usage: WebSnapshotUsage
+
+        init?(_ prior: Data, device: (any MTLDevice)?, usage: WebSnapshotUsage) {
+            // 小頁面和照片保留原圖。只在能省下至少四分之一時建立索引。
+            guard prior.count >= 1024 * 1024, prior.count % 4 == 0,
+                  prior.count <= AOS_WEB_MAX_PIXELS * 4 else { return nil }
+            let pixels = UInt32(prior.count / 4)
+            let words = prior.withUnsafeBytes {
+                aos_web_pack_idle($0.bindMemory(to: UInt32.self).baseAddress, pixels, nil, pixels * 3 / 4)
+            }
+            guard words > 0 else { return nil }
+            let length = Int(words) * 4
+            let buffer = device?.makeBuffer(length: length, options: .storageModeShared)
+            // 只有用 CPU 比對的頁面才用一般記憶體，避免讓大視窗失去 GPU 路徑。
+            guard device == nil || buffer != nil,
+                  let address = buffer?.contents() ?? malloc(length) else { return nil }
+            let used = prior.withUnsafeBytes {
+                aos_web_pack_idle($0.bindMemory(to: UInt32.self).baseAddress, pixels,
+                                  address.assumingMemoryBound(to: UInt32.self), words)
+            }
+            guard used == words else {
+                if buffer == nil { free(address) }
+                return nil
+            }
+            self.usage = usage
+            self.storage = address
+            count = Int(pixels)
+            metal = buffer
+            bytes = length
+            usage.adjust(1, bytes: bytes, metal: buffer != nil)
+        }
+
+        deinit {
+            if metal == nil { free(storage) }
+            usage.adjust(-1, bytes: bytes, metal: metal != nil)
+        }
+
+        #if arch(arm64) && !targetEnvironment(simulator)
+        func matches(_ source: UnsafePointer<UInt8>, bgra: Bool) -> Bool {
+            aos_web_matches_idle_white(source, UInt32(count), bgra, storage.assumingMemoryBound(to: UInt32.self))
+        }
+        #endif
+
+        func compare(_ frame: Data, mask: UnsafeMutablePointer<UInt32>) {
+            precondition(frame.count == count * 4)
+            frame.withUnsafeBytes {
+                aos_web_idle_mask(storage.assumingMemoryBound(to: UInt32.self),
+                                  $0.bindMemory(to: UInt32.self).baseAddress, UInt32(count), mask)
+            }
+        }
+    }
+
+    private enum SnapshotBase: Sendable {
+        case raw(Data), packed(IdlePixels)
+
+        var raw: Data {
+            if case let .raw(frame) = self { return frame }
+            return Data()
+        }
+
+        var packed: IdlePixels? {
+            if case let .packed(idle) = self { return idle }
+            return nil
+        }
+
+        var isEmpty: Bool { packed == nil && raw.isEmpty }
+        var count: Int { packed.map { $0.count * 4 } ?? raw.count }
+    }
+
     private enum RowMode: Sendable { case none, single, groups }
 
     private enum SnapshotUpdate: Sendable {
         case unchanged, idleContention
-        case compactBaseline(Data)
+        case compactBaseline(SnapshotBase)
         case frame(Data, kind: Int, payload: Data)
     }
 
@@ -838,7 +915,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         }
 
         private func draw(_ image: CGImage, width: Int, height: Int, previous: Data?,
-                          comparison: (any MTLBuffer)?) -> Bool {
+                          comparison: (any MTLBuffer)?, packed: IdlePixels?) -> Bool {
             changeMask = nil
             changeSpan = nil
             let stride = width * 4
@@ -860,7 +937,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
                                                 vImage_Flags(kvImageNoAllocate)) == kvImageNoError {
                     if let metal, let comparison, let gpu = SnapshotMetal.shared {
                         if gpu.convert(metal, maskOffset: capacity, previous: comparison,
-                                       count: width * height, bgra: bgra, usage: usage) {
+                                       count: width * height, bgra: bgra, usage: usage, packed: packed != nil) {
                             let mask = UnsafePointer(storage.advanced(by: capacity).assumingMemoryBound(to: UInt32.self))
                             let span = aos_web_mask_span(mask, UInt32(width * height))
                             changeMask = mask
@@ -875,6 +952,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
                     }
                     let pixels = storage.assumingMemoryBound(to: UInt8.self)
                     let count = stride * height
+                    if previous != nil, let packed, packed.matches(pixels, bgra: bgra) { return false }
                     if let previous, previous.count == stride * height {
                         let same = previous.withUnsafeBytes { (prior: UnsafeRawBufferPointer) in
                             aos_web_matches_white(pixels, count, stride,
@@ -905,15 +983,20 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         }
 
         func render(_ image: CGImage, width: Int, height: Int, previous: Data?,
-                    comparison: (any MTLBuffer)? = nil) -> Data? {
+                    comparison: (any MTLBuffer)? = nil, packed: IdlePixels? = nil) -> Data? {
             let count = width * height * 4
             guard count <= capacity else { return nil }
+            if let packed {
+                guard packed.count == width * height else { return nil }
+                // Metal 緩衝區與索引須來自同一個物件，才能用偏移量取回原色。
+                if let comparison, comparison !== packed.metal { return nil }
+            }
             // 直接呼叫時也保護仍作為比對基準的畫格。
             if let previous, previous.withUnsafeBytes({ owns($0.baseAddress) }) {
                 return SnapshotBitmap(width: width, height: height, useMetal: metal != nil, usage: usage)?
                     .render(image, width: width, height: height, previous: previous)
             }
-            guard draw(image, width: width, height: height, previous: previous, comparison: comparison) else { return nil }
+            guard draw(image, width: width, height: height, previous: previous, comparison: comparison, packed: packed) else { return nil }
             return Data(bytesNoCopy: storage, count: count,
                         deallocator: .custom { [self] _, _ in withExtendedLifetime(self) {} })
         }
@@ -958,6 +1041,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         private let usage: WebSnapshotUsage
         private let idlePool: IdlePool
         private var idleSlot: IdleSlot?
+        private var triedPacking = false
 
         init(useMetal: Bool = true, usage: WebSnapshotUsage = WebSnapshotUsage(), idlePool: IdlePool = IdlePool()) {
             self.idlePool = idlePool
@@ -997,14 +1081,16 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             return buffer
         }
 
-        func prepare(_ image: CGImage, width: Int, height: Int, prior: Data,
-                     still: Bool, delta: Bool, spans: Bool, rows: RowMode = .none, idle: Bool = false) -> SnapshotUpdate? {
+        func prepare(_ image: CGImage, width: Int, height: Int, prior: SnapshotBase,
+                     still: Bool, delta: Bool, spans: Bool, rows: RowMode = .none,
+                     idle: Bool = false, pack: Bool = false) -> SnapshotUpdate? {
             guard width > 0, height > 0, width <= WEB_MAX_EDGE, height <= WEB_MAX_EDGE,
                   width * height <= AOS_WEB_MAX_PIXELS else { return nil }
             func convert() -> SnapshotUpdate? {
                 convertFrame(image, width: width, height: height, prior: prior, still: still, delta: delta, spans: spans, rows: rows)
             }
             let sharing = idle && still && prior.count == width * height * 4
+            if !sharing { triedPacking = false }
             if !sharing && idleSlot == nil { return convert() }
             let needed = SnapshotBitmap.capacityFor(width: width, height: height)
             if idleSlot?.group != IdleSlot.group(for: needed) { idleSlot = nil }
@@ -1033,7 +1119,19 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
                 return result
             }
             // 取得鎖後 CPU 判定沒有變化也可能回傳 nil，僅在確實未取得鎖時重走自己的轉換。
-            if let borrowed { return borrowed }
+            if let borrowed {
+                // 只處理已確認送達的基準。先交還共用暫存，再估算及寫入索引。
+                if sharing, pack, !triedPacking, case .raw(let data) = prior {
+                    if case .frame? = borrowed { return borrowed }
+                    triedPacking = true
+                    if let bitmap = owner(of: data),
+                       let packed = IdlePixels(data, device: bitmap.metal?.device, usage: usage) {
+                        snapshotBuffers.removeAll { $0 === bitmap }
+                        return .compactBaseline(.packed(packed))
+                    }
+                }
+                return borrowed
+            }
             let result = convert()
             if !sharing { return result }
             if case .frame? = result { return result }
@@ -1046,24 +1144,25 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             }
         }
 
-        private func convertFrame(_ image: CGImage, width: Int, height: Int, prior: Data,
+        private func convertFrame(_ image: CGImage, width: Int, height: Int, prior base: SnapshotBase,
                                   still: Bool, delta: Bool, spans: Bool, rows: RowMode) -> SnapshotUpdate? {
             let size = width * height
-            let comparable = prior.count == size * 4
+            let prior = base.raw
+            let comparable = base.count == size * 4
+            let packed = comparable ? base.packed : nil
             // 閒置頁面借用同組較大的共用暫存時，仍須保留它給其他頁面使用。
             guard let bitmap = acquire(width: width, height: height, settled: comparable && idleSlot == nil) else { return nil }
             // 只比對已傳送的同尺寸基準。CPU 在畫面有變化時不必查詢緩衝區。
             let gpu = comparable && bitmap.metal != nil && size >= WebSnapshotUsage.minimumMetalPixels
-            let baseline = gpu ? owner(of: prior) : nil
-            guard let frame = bitmap.render(image, width: width, height: height,
-                                            previous: still ? prior : nil, comparison: baseline?.metal) else {
-                return nil
-            }
-            if prior.count == frame.count {
-                let mask = bitmap.changeMask
+            let baseline = gpu && packed == nil ? owner(of: prior) : nil
+            let comparison = gpu ? (packed?.metal ?? baseline?.metal) : nil
+            guard let frame = bitmap.render(image, width: width, height: height, previous: still ? prior : nil,
+                                            comparison: comparison, packed: packed) else { return nil }
+            guard comparable else { return .frame(frame, kind: WEB_FRAME, payload: frame) }
+            func update(_ mask: UnsafePointer<UInt32>?) -> SnapshotUpdate {
                 let span: WebPixelSpan
-                if let changes = bitmap.changeSpan {
-                    span = changes
+                if let mask {
+                    span = bitmap.changeSpan ?? aos_web_mask_span(mask, UInt32(size))
                 } else {
                     span = prior.withUnsafeBytes { before in
                         frame.withUnsafeBytes { after in
@@ -1073,9 +1172,9 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
                 }
                 // 首次確認相同時，轉換好的像素能直接替換過大的基準，不必複製或重送。
                 if span.count == 0 {
-                    if !still, let old = baseline ?? owner(of: prior),
+                    if !still, packed == nil, let old = baseline ?? owner(of: prior),
                        old.capacity - bitmap.capacity >= Self.shrinkThreshold {
-                        return .compactBaseline(frame)
+                        return .compactBaseline(.raw(frame))
                     }
                     return .unchanged
                 }
@@ -1107,8 +1206,16 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
                         return .frame(frame, kind: WEB_FRAME | WEB_RAW_DELTA_FLAG, payload: patch)
                     }
                 }
+                return .frame(frame, kind: WEB_FRAME, payload: frame)
             }
-            return .frame(frame, kind: WEB_FRAME, payload: frame)
+            // 非 Metal 格式和 GPU 失敗時只需一份暫時遮罩，不配置完整舊畫格。
+            if let packed, bitmap.changeMask == nil {
+                return withUnsafeTemporaryAllocation(of: UInt32.self, capacity: (size + 31) / 32) { mask in
+                    packed.compare(frame, mask: mask.baseAddress!)
+                    return update(UnsafePointer(mask.baseAddress!))
+                }
+            }
+            return update(bitmap.changeMask)
         }
 
         private func rowPatch(from prior: Data, to frame: Data, span: WebPixelSpan,
@@ -1176,7 +1283,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         }
         if !previousFrame.isEmpty { resizingStillPage = false }
         unchangedSince = nil
-        previousFrame = frame
+        previousFrame = .raw(frame)
         awaitingAck = true
         send(kind, UInt32(width), UInt32(height), data: payload)
     }

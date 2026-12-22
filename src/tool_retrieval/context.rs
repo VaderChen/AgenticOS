@@ -24,6 +24,10 @@ impl Query<'_> {
         }).any(|token| {
             token.split_once(':').is_some_and(|(key, value)| {
                 !value.is_empty() && match key {
+                    "owner" | "group" => value == "other"
+                        || (key == "owner" && value == "me")
+                        || (key == "group" && value == "primary")
+                        || value.bytes().all(|b| b.is_ascii_digit()),
                     "suffix" => matches!(value, "none" | "present"),
                     "allocated" | "size" => value.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '<' | '>' | '=')),
                     "storage" => matches!(value, "linked" | "compact"),
@@ -47,10 +51,19 @@ impl Query<'_> {
         let creation = self.any(FILES)
             && self.any("建立日期|建立時間|建立的|新增的|creation date|date created|created|作成日|作成した|생성일|생성된");
         let select = self.any("勾選|選取|select|選択|선택");
-        if select && (criteria || creation) {
+        let ownership = self.any(FILES)
+            && self.any("擁有者|所有者|群組|屬於我|我擁有|owner|owned by|ownership|group id|uid|gid|グループ|自分の|소유자|소유한|그룹");
+        let refine = self.any("加選|縮小選取|取消勾選|加入選取|從選取移除|to selection|from selection|to the selection|from the selection|refine file selection|選択に追加|選択から除外|選択を絞|선택에추가|선택에서제외|선택항목좁히기")
+            || self.any("勾選|選取|selected|selection|選択中|선택한")
+                && self.any("只保留|僅保留|再加入|剔除|keep only|keep matching|絞り込|だけ残|남기기")
+            || criteria && self.any("只保留|keep only|deselect|選択解除|선택해제");
+        if refine && (criteria || self.any(FILES) || ownership || creation) {
+            return Some("desktop_file_refine_selection");
+        }
+        if select && (criteria || creation || ownership) {
             return Some("desktop_file_select_filter");
         }
-        if !criteria && !suffix && !(find && (storage || attributes || creation)) {
+        if !criteria && !suffix && !(find && (storage || attributes || creation || ownership)) {
             return None;
         }
         let content = self.any("內容|內文|文字|包含字串|grep|inside files|content|contents|containing|search text|find text|text in|内容|本文|文字列|내용|본문|문자열");
@@ -83,6 +96,9 @@ impl Query<'_> {
         }
         if files && restore {
             return Some("file_reopen_tab");
+        }
+        if files && self.any("釘選|固定分頁|固定頁籤|取消固定|pin|unpin|タブを固定|固定解除|탭고정") {
+            return Some("file_pin_tab");
         }
         if files && self.any("複製分頁|複製一個分頁|建立副本|duplicate|複製する|タブを複製|탭복제") {
             return Some("file_duplicate_tab");

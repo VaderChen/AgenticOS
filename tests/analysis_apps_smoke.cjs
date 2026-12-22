@@ -97,6 +97,57 @@ async function verify(browser,id) {
     assert(!('plan_only' in JSON.parse(clip)));
     await click('run');
     assert.equal((await read()).修改,1);
+    const beforeLimit=requests;
+    assert.equal(await page.getAttribute('#timeout','aria-invalid'),'false');
+    for(const bad of ['0','600001','1.5']){
+      await page.fill('#timeout',bad);
+      await page.press('#timeout','Tab');
+      assert(await page.isVisible('#timeoutError'));
+      assert.match(await page.getAttribute('#timeout','aria-describedby'),/timeoutError/);
+      await page.click('#check');
+      assert(await page.locator('#timeout').evaluate(n=>n===document.activeElement));
+      await page.press('#timeout','Control+Enter');
+    }
+    assert.equal(requests,beforeLimit);
+    await page.fill('#timeout','30000');
+    assert(await page.isHidden('#timeoutError'));
+    assert.equal(await page.getAttribute('#timeout','aria-describedby'),'timeoutHint');
+    for(const button of ['copyPlan','copyRequest']){
+      await click(button);
+      assert.equal(JSON.parse(clip).timeout_ms,30000);
+    }
+    await click('check');
+    assert.match(await page.textContent('#resultNote'),/30000 毫秒/);
+    await click('run');
+    assert.match(await page.textContent('#status'),/30000 毫秒/);
+    await page.click('#template');
+    const configured=JSON.parse(await page.inputValue('#source'));
+    await page.fill('#source',JSON.stringify({...configured,timeout_ms:600000}));
+    assert(await page.isDisabled('#timeout'));
+    assert.equal(await page.inputValue('#timeout'),'600000');
+    await click('copyRequest');
+    assert.equal((clip.match(/"timeout_ms"/g)||[]).length,1);
+    assert.equal(JSON.parse(clip).timeout_ms,600000);
+    await page.fill('#source',JSON.stringify({...configured,timeout_ms:'5'}));
+    await page.click('#inputs');
+    const invalidPreset=requests;
+    await page.click('#check');
+    assert.match(await page.textContent('#problem'),/timeout_ms/);
+    assert.equal(requests,invalidPreset);
+    await page.fill('#source',JSON.stringify(configured));
+    assert(await page.isEnabled('#timeout'));
+    assert.equal(await page.inputValue('#timeout'),'');
+    await page.fill('#timeout','1');
+    const changes=Array.from({length:1600},(_,i)=>i+',7').join('\n');
+    const compare={name:'table_compare',arguments:{request:JSON.stringify({
+      before:'id,qty',after:'id,qty\n'+changes,keys:['id'],limit:100})},
+      collect:{pointer:'/changes',each:'/key/0',max_pages:16}};
+    await page.fill('#source',JSON.stringify({calls:[compare]}));
+    await click('run');
+    assert.match(await page.textContent('#status'),/步驟 1.*逾時/);
+    assert.match(await page.textContent('#resultNote'),/1 毫秒/);
+    assert(await page.isDisabled('#copy')&&await page.isHidden('#json'));
+    if(dir)await page.screenshot({path:dir+'/'+browser.browserType().name()+'-timeout.png',fullPage:true});
     async function load(key){
       await page.click('#clear');
       await page.selectOption('#example',key);
@@ -105,6 +156,7 @@ async function verify(browser,id) {
       return read();
     }
     const quotes=await load('quotes');
+    assert.equal(await page.inputValue('#timeout'),'');
     assert.deepEqual(quotes.map(r=>[r.index,r.id,r.result.折後金額,r.result.含稅金額]),[
       [0,'鍵盤','1080.00','1134.00'],[1,'滑鼠','427.50','448.88'],
       [2,'螢幕支架','1428.00','1499.40'],[3,'集線器','890.00','934.50']
@@ -130,7 +182,38 @@ async function verify(browser,id) {
     assert.match(await page.innerText('#resultNote'),/4 筆，最多呼叫 8 次/);
     assert(await page.isHidden('#viewBatch')&&await page.isHidden('#batchTable'));
     assert.equal(await page.locator('#fields .entry').count(),4);
+    const rate=page.getByRole('group',{name:/共用設定/}).getByRole('textbox',{name:'稅率（%）'});
+    assert.equal(await rate.inputValue(),'5');
+    await click('copy');
+    assert(JSON.parse(clip).plan[1].shared && !JSON.parse(clip).plan[0].shared);
+    const sourceInfo=page.locator('#steps li:last-child summary');
+    assert.match(await sourceInfo.textContent(),/共用設定/);
+    await sourceInfo.press('Enter');
+    await page.locator('#steps li:last-child pre[role=region]').waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement.getAttribute('role')),'region');
+    await rate.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'entry0-0');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'shared-0');
+    await rate.fill('8');
+    await rate.press('Control+Enter');
+    await wait();
+    assert.deepEqual((await read()).map(r=>r.result.含稅金額),['1166.40','461.70','1542.24','961.20']);
+    await click('copyRequest');
+    assert.equal(JSON.parse(clip).inputs.設定['稅率（%）'],'8');
+    await click('copyPlan');
+    assert(!Object.hasOwn(JSON.parse(clip),'inputs'));
+    assert.equal(JSON.parse(clip).batch.shared,'/設定');
+    await rate.fill('');
+    await click('check');
+    assert.match(await page.textContent('#status'),/共用設定.*shared_schema_mismatch/);
+    assert(!/NaN/.test(await page.textContent('#count')));
+    assert(await page.isDisabled('#copy')&&await page.isHidden('#batchTable'));
+    await rate.fill('5');
     await page.click('#addRow');
+    assert.equal(await rate.inputValue(),'5');
     assert.equal(await page.evaluate(()=>document.activeElement.id),'entry4-0');
     const fifth=page.getByRole('group',{name:'第 5 筆'});
     for(const [name,value] of [['品名','轉接頭'],['原價','100'],['調整率','0']]){
@@ -184,7 +267,10 @@ async function verify(browser,id) {
     await page.keyboard.press('Space');
     assert(await page.isChecked('#retryRows'));
     assert.equal(beforeScope,requests);
+    await page.fill('#timeout','30000');
+    assert(await page.isChecked('#retryRows'));
     await click('copyRequest');
+    assert.equal(JSON.parse(clip).timeout_ms,30000);
     assert.deepEqual(JSON.parse(clip).row_indices,[0]);
     assert.equal(JSON.parse(clip).inputs.商品.length,4);
     await click('copyPlan');
@@ -207,6 +293,10 @@ async function verify(browser,id) {
       if(dir)await page.screenshot({path:dir+'/'+browser.browserType().name()+'-retry-'+edge+'.png'});
     }
     await page.setViewportSize({width:1024,height:704});
+    await rate.fill('6');
+    assert(await page.isHidden('#retryScope')&&!await page.isChecked('#retryRows'));
+    assert.equal(await page.textContent('#run'),'執行流程');
+    await rate.fill('5');
     await page.fill('#entry1-1','100');
     assert(await page.isHidden('#retryScope')&&!await page.isChecked('#retryRows'));
     await click('run');
@@ -235,8 +325,10 @@ async function verify(browser,id) {
     await click('run');
     assert.equal(await page.locator('#batchTable img').count(),0);
     assert.equal(await page.locator('#batchTable th[scope=row]').nth(2).textContent(),prices.商品[2].品名);
-    for(const raw of ['{"商品":[{"品名":"A","品名":"B"}]}','{"商品":[{"品名":9007199254740993}]}',
-      '{"商品":[{"品名":{"值":"A"}}]}','{"商品":[{"品名":"A\\nB"}]}']){
+    for(const raw of ['{"商品":[{"品名":"A","品名":"B"}],"設定":{"稅率":"1"}}','{"商品":[{"品名":9007199254740993}],"設定":{"稅率":"1"}}',
+      '{"商品":[{"品名":{"值":"A"}}],"設定":{"稅率":"1"}}','{"商品":[{"品名":"A\\nB"}],"設定":{"稅率":"1"}}',
+      '{"商品":[{"品名":"A"}],"設定":{"稅率":"1","稅率":"2"}}','{"商品":[{"品名":"A"}],"設定":{"稅率":9007199254740993}}',
+      '{"商品":[{"品名":"A"}],"設定":{"稅率":"1"},"其他":"不可遺漏"}']){
       await page.fill('#source',raw);
       assert(await page.isDisabled('#values'));
       assert.equal(await page.inputValue('#source'),raw);
@@ -404,7 +496,7 @@ async function verify(browser,id) {
     assert.equal(await page.inputValue('#source'),'');
     assert.deepEqual(errors,[]);
     await page.close();
-    console.log(browser.browserType().name(),id,'範本與資料分離、條件執行、批次略過、重跑、鍵盤、錯誤、剪貼簿與版面通過');
+    console.log(browser.browserType().name(),id,'範本與資料分離、共用設定、條件執行、批次略過、重跑、鍵盤、錯誤、剪貼簿與版面通過');
     return;
   }
   await click('tsv');

@@ -1,5 +1,6 @@
 //! 先核對整批的欄位、識別碼與呼叫上限，再依輸入順序執行同一範本。
 use super::{Budget, Execution, MAX_BYTES, MAX_CHECKS, Row, valid_name, valid_pointer};
+use crate::json_tools::schema::Schema;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -24,10 +25,18 @@ fn recoverable(reason: &Value) -> bool {
     )
 }
 
+// 指標經過嚴格的跳脫檢查，只有未跳脫的斜線會分隔欄位。
+// 允許同一父物件下的兩個欄位，例如 /訂單/品項 和 /訂單/設定。
+fn contains_path(parent: &str, child: &str) -> bool {
+    child
+        .strip_prefix(parent)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+}
+
 pub(super) fn execute(
     params: &Value,
     input: Option<&Value>,
-    steps: usize,
+    budget: &mut Budget,
     planning: bool,
     keep_going: bool,
     run: Execution<'_>,
@@ -38,19 +47,32 @@ pub(super) fn execute(
     ensure!(
         config
             .keys()
-            .all(|k| matches!(k.as_str(), "pointer" | "id")),
-        "batch 只接受 pointer 和 id"
+            .all(|k| matches!(k.as_str(), "pointer" | "id" | "shared" | "shared_schema")),
+        "batch 只接受 pointer、id、shared 和 shared_schema"
     );
     let pointer = |v: &Value| {
         v.as_str()
             .is_some_and(|s| !s.is_empty() && valid_pointer(s))
     };
     ensure!(
-        pointer(&spec["pointer"]) && config.get("id").is_none_or(pointer),
-        "batch.pointer 和選填的 batch.id 須為非空白 JSON Pointer"
+        pointer(&spec["pointer"])
+            && config.get("id").is_none_or(pointer)
+            && config.get("shared").is_none_or(pointer),
+        "batch.pointer 和選填的 batch.id、batch.shared 須為非空白 JSON Pointer"
+    );
+    let rows_path = spec["pointer"].as_str().unwrap();
+    let shared_path = spec["shared"].as_str();
+    ensure!(
+        shared_path
+            .is_none_or(|path| !contains_path(rows_path, path) && !contains_path(path, rows_path)),
+        "batch.shared 與 batch.pointer 不可相同或互相包含"
+    );
+    ensure!(
+        shared_path.is_some() || !config.contains_key("shared_schema"),
+        "batch.shared_schema 需要 batch.shared"
     );
     let rows = input
-        .and_then(|v| v.pointer(spec["pointer"].as_str().unwrap()))
+        .and_then(|v| v.pointer(rows_path))
         .and_then(Value::as_array)
         .context("batch.pointer 須指向 inputs 內的陣列")?;
     ensure!(
@@ -80,11 +102,43 @@ pub(super) fn execute(
     let count = indices.len();
     let summary = |completed: usize| {
         let mut batch = json!({"rows":count,"completed":completed});
+        if shared_path.is_some() {
+            batch["shared"] = json!(true);
+        }
         if selection.is_some() {
             batch["total_rows"] = json!(rows.len());
             batch["row_indices"] = json!(indices);
         }
         batch
+    };
+    // 整批只核對一次。共用輸入借用原始值，不併入各列，也不讓任一列取得整份 inputs。
+    let shared = if let Some(path) = shared_path {
+        let invalid = |error: &str| {
+            let mut report =
+                json!({"ok":false,"dispatched":false,"error":error,"batch":summary(0)});
+            report["batch"]["phase"] = json!("preflight");
+            if planning {
+                report["plan_only"] = json!(true);
+            }
+            report
+        };
+        let Some(data) = input
+            .and_then(|v| v.pointer(path))
+            .filter(|v| v.is_object())
+        else {
+            return Ok(invalid("invalid_shared_input"));
+        };
+        if let Some(raw) = config.get("shared_schema") {
+            let schema = Schema::new(raw).context("batch.shared_schema 規格無效")?;
+            match schema.matches(data) {
+                Ok(true) => {}
+                Ok(false) => return Ok(invalid("shared_schema_mismatch")),
+                Err(_) => return Ok(invalid("shared_schema_limit")),
+            }
+        }
+        Some(data)
+    } else {
+        None
     };
     let stop = |mut reason: Value, index: usize, check: bool, completed: usize| {
         // 不回傳識別碼、輸入、前幾列的結果或計時。
@@ -122,7 +176,7 @@ pub(super) fn execute(
             }
         }
     }
-    let mut budget = Budget::new();
+    let steps = params["calls"].as_array().unwrap().len();
     let units = count * steps;
     let total = if planning { units } else { 2 * units };
     let progress = Execution {
@@ -164,8 +218,9 @@ pub(super) fn execute(
             let mut report = row(
                 Row {
                     external: Some(&rows[index]),
+                    shared,
                     count,
-                    budget: &mut budget,
+                    budget,
                 },
                 check,
                 exec,
@@ -222,6 +277,14 @@ pub(super) fn execute(
             let Some(bytes) = crate::tool_result::bounded_json_size(&item, room) else {
                 return Ok(stop(json!({"error":"batch_output_too_large"})));
             };
+            // 單筆可復原的錯誤仍須服從整批時限，最後一筆也不能例外。
+            if budget.expired() {
+                let mut timeout = json!({"error":"flow_timeout","failed_index":steps-1});
+                if params["failure_context"] == true {
+                    timeout["stopped"] = super::Stage::Select.context(steps - 1);
+                }
+                return Ok(stop(timeout));
+            }
             room -= bytes;
             if position + 1 < count {
                 if room == 0 {

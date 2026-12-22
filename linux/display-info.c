@@ -89,8 +89,9 @@ size_t display_info_line(char *out,size_t capacity,unsigned version) {
     if (info.last_submit_us != UINT64_MAX) snprintf(submit,sizeof submit,"%" PRIu64,info.last_submit_us);
     if (version >= 4) {
       const struct DisplayFrameWork *work = &info.last_work;
-      /* v4 的讀取端要求 Vulkan 工作一定回傳像素。 */
-      struct GraphicsTransfer transfer = (info.frame_flags != flags) ?
+      /* 舊版只允許 DRM/KMS 沒有共享輸出。和 v4 的掃描輸出一樣，省略無法表達的傳輸。 */
+      bool hide_direct = version < 8 && work->direct_panel_bytes && !work->vulkan.output_bytes;
+      struct GraphicsTransfer transfer = (info.frame_flags != flags || hide_direct) ?
         (struct GraphicsTransfer){0} : work->vulkan;
       char reused[96] = "";
       if (version >= 6)
@@ -106,6 +107,10 @@ size_t display_info_line(char *out,size_t capacity,unsigned version) {
     size_t end=strlen(suffix)-1;
     snprintf(suffix+end,sizeof suffix-end,"\t%u\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%u\n",
              t.count,t.median,t.p95,t.peak,t.over);
+  }
+  if (version >= 8) {
+    size_t end=strlen(suffix)-1;
+    snprintf(suffix+end,sizeof suffix-end,"\t%" PRIu64 "\n",info.last_work.direct_panel_bytes);
   }
   int used = snprintf(out,capacity,"v%u\t%u\t%u\t%u\t%u\t%u\t%u\t%d\t%s\t%s\t%s\t%s\t%s%s",
     version,
@@ -448,6 +453,12 @@ void display_info_draw(int w,int y,int viewport_top,int bottom,bool retry_focuse
   else if (info.frame_flags & DISPLAY_FRAME_DRM_KMS) {
     snprintf(value,sizeof value,"%" PRIu64 " / %" PRIu64,info.scanout.reused_frames,info.scanout.presented_frames);
     display_row(right,y+129,frame_width+22,T_display_scanout_reuse,value);
+  } else if (info.last_work.direct_panel_bytes) {
+    uint64_t bytes = info.last_work.direct_panel_bytes;
+    if (bytes < 1024) snprintf(value,sizeof value,"%" PRIu64 " B",bytes);
+    else if (bytes < 1048576) snprintf(value,sizeof value,"%.1f KiB",bytes/1024.0);
+    else snprintf(value,sizeof value,"%.2f MiB",bytes/1048576.0);
+    display_row(right,y+129,frame_width+22,T_display_direct_panel,value);
   }
   struct ControlRect choice = display_info_gpu_button(w,top);
   if (gpu_focused) control_focus_outline(choice);

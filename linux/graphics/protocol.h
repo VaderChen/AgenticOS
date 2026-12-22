@@ -24,6 +24,8 @@ enum {
   GFX_DMA_PANEL,
   GFX_SCANOUT_BATCH,
   GFX_SCANOUT_PATCHES,
+  GFX_UI_PANEL, /* 來源與 GFX_UI_TILE 相同，結果直接寫入已綁定的面板。 */
+  GFX_UI_PANEL_BATCH, /* 只傳入來源。各區的目的位置使用同一張面板的列距。 */
   GFX_MAX_EDGE = 4096,
   GFX_MAX_PIXELS = 4096 * 2160,
   GFX_MAX_VERTICES = 1536,
@@ -152,6 +154,8 @@ _Static_assert(sizeof(struct GraphicsScanout) == 24 && sizeof(struct GraphicsSca
                "Vulkan DRM scanout ABI");
 /* 裝置名稱以 NUL 結尾。功能標記放在名稱之後的保留空間。 */
 enum {
+  GFX_UI_PANEL_BATCH_BYTE = 208, GFX_EXTENSION_UI_PANEL_BATCH = 0x93,
+  GFX_UI_PANEL_BYTE = 210, GFX_EXTENSION_UI_PANEL = 0x8c,
   GFX_SCANOUT_SHARED_BYTE = 212, GFX_EXTENSION_SCANOUT_SHARED = 0x87,
   GFX_THEME_SHARE_BYTE = 214, GFX_EXTENSION_THEME_SHARE = 0x74,
   GFX_SCANOUT_PATCH_BYTE = 216, GFX_EXTENSION_SCANOUT_PATCH = 0x95,

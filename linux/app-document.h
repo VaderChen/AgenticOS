@@ -16,7 +16,7 @@ void app_document_local_request(unsigned id,const char *request,bool analysis);
 void app_document_storage_request(unsigned id);
 void app_document_log_request(unsigned id,const char *request);
 void app_document_regex_request(unsigned id,const char *request);
-enum DailyPage { DAILY_CALENDAR, DAILY_WEATHER, DAILY_CONTACTS, DAILY_TASKS, DAILY_INVENTORY, DAILY_LENDING, DAILY_HABITS, DAILY_DAYBOOK, DAILY_MATTER };
+enum DailyPage { DAILY_CALENDAR, DAILY_WEATHER, DAILY_CONTACTS, DAILY_TASKS, DAILY_INVENTORY, DAILY_LENDING, DAILY_HABITS, DAILY_DAYBOOK, DAILY_MATTER, DAILY_OCCASIONS, DAILY_PACKING, DAILY_SHOPPING, DAILY_NONE };
 void app_document_daily_request(unsigned id,const char *request,enum DailyPage page);
 void app_document_spatial_request(unsigned id,const char *request);
 void app_document_mail_request(unsigned id,const char *request);

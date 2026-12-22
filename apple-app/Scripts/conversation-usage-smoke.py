@@ -66,7 +66,8 @@ class Model(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        data = json.loads(raw)
         outputs = [x for x in data["input"] if x["type"] == "function_call_output"]
         if data["model"] in ("cancel", "failure"):
             if data["model"] == "cancel":
@@ -88,6 +89,15 @@ class Model(BaseHTTPRequestHandler):
         else:
             assert [x["call_id"] for x in outputs] == ["0", "1", "2", "3"]
             assert [json.loads(x["output"]) for x in outputs] == [{"error": "私密測試錯誤"}, 42, 42, 42]
+            # 模擬修改工具已成功，模型暫時忙碌。重試只能重送完全相同的結果。
+            if self.server.first_result is None:
+                self.server.first_result = raw
+                self.server.first_time = time.monotonic()
+                self.send_response(503)
+                self.send_header("Retry-After", "3")
+                self.end_headers()
+                return
+            assert raw == self.server.first_result and time.monotonic() - self.server.first_time >= 2.95
             items = [dict(type="message", content=[dict(type="output_text", text="完成")])]
         body = json.dumps(dict(output=items)).encode()
         self.send_response(200)
@@ -124,7 +134,13 @@ def check(executable, root, process, port):
     assert [v["name"] for v in items] == ["apple_conversation_usage", "apple_conversation_turns"]
     assert all(item["annotations"]["readOnlyHint"] for item in items)
     props = items[1]["inputSchema"]["properties"]
-    assert props["filter"]["enum"] == ["all", "tools", "failed", "reused", "incomplete"]
+    assert props["filter"]["enum"] == ["all", "tools", "failed", "reused", "incomplete", "retried"]
+    assert props["min_duration_ms"] == dict(type="integer", minimum=1, maximum=4294967295)
+    for number, value in enumerate((True, -1, 0, 1.5, "5", 4294967296), 80):
+        turns(number, min_duration_ms=value, error=True)
+    for value in ("0", "-1", "1.5", "4294967296"):
+        turn_cli("--min-duration-ms", value, error=True)
+    turn_cli("--min-duration-ms", "1", "--min-duration-ms", "2", error=True)
     assert props["limit"]["minimum"] == 1 and props["limit"]["maximum"] == 20
     assert turns(20) == turn_cli() == {"available": False}
     for n, args in enumerate((dict(limit=True), dict(limit="1"), dict(limit=0), dict(limit=21),
@@ -148,6 +164,7 @@ def check(executable, root, process, port):
                 time.sleep(0.1)
             snapshot = cli()
             assert snapshot == usage(process, 5), snapshot
+            assert "reply_timing" not in snapshot
             display = json.loads(subprocess.check_output([executable, "--display-status"], timeout=5))
             assert "framebuffer" in display and "latest" not in display and "total" not in display
             assert snapshot["tool_reviews"] == [] and snapshot["tool_reviews_saved"]
@@ -195,12 +212,25 @@ def check(executable, root, process, port):
             for snapshot in (live, partial):
                 assert all(secret not in str(snapshot) for secret in ("私密", "text_stats", "calculate", "desktop_open_background", "calculator"))
             (root / "finish").touch()
+            while not (root / "model-retry.png").exists():
+                assert app.poll() is None and time.monotonic() < deadline, "未出現重試等待提示"
+                time.sleep(0.025)
+            waiting = usage(process, 50)
+            assert waiting == cli() and waiting["model_retry"] == dict(attempt=1, http_status=503, delay_ms=3000)
+            assert waiting["tool_attempt"]["writes"] == 1 and not waiting["tool_attempt"]["unconfirmed"]
+            assert waiting["replies"] == 3 and waiting["total"] == snapshot["total"]
+            assert "reply_timing" not in waiting
+            assert turns(51, filter="retried")["items"] == []
             while not (root / "activity-done.png").exists():
                 assert app.poll() is None and time.monotonic() < deadline, "工具未正常完成"
                 time.sleep(0.1)
             done = usage(process, 9)
             assert done == cli() and "私密" not in json.dumps(done, ensure_ascii=False)
             assert "calculate" not in str(done) and "text_stats" not in str(done)
+            assert "model_retry" not in done and done["latest"]["rounds"] == 2
+            assert done["total"]["rounds"] == 5 and done["total"]["input_tokens"] == 450
+            for key in ("latest", "total"):
+                assert done[key]["retries"] == 1 and done[key]["retry_delay_ms"] == 3000
             activity = done["tool_activity"]
             assert activity["batch"] is None and not activity["running"] and done["tool_calls"] == 5
             latest = activity["latest"]
@@ -211,13 +241,27 @@ def check(executable, root, process, port):
             all_turns = turns(33)
             rows = all_turns["items"]
             assert all_turns == turn_cli() and all_turns["next_cursor"] is None and all_turns["replies"] == 4
-            assert rows[0] == dict(number=4, usage=done["latest"], tool_calls=4, tool_activity=latest)
+            timing = done["reply_timing"]["latest"]
+            assert timing["summary_ms"] == 0 and timing["first_preview_ms"] is None
+            assert timing["tool_wait_ms"] >= latest["longest_ms"] - 1
+            assert timing["retry_wait_ms"] >= 2950
+            assert timing["duration_ms"] >= timing["tool_wait_ms"] + timing["retry_wait_ms"]
+            assert done["reply_timing"]["total"] == dict(timed_replies=1, duration_ms=timing["duration_ms"],
+                longest_ms=timing["duration_ms"], average_ms=timing["duration_ms"], preview_replies=0,
+                average_first_preview_ms=None, summary_ms=0, tool_wait_ms=timing["tool_wait_ms"], retry_wait_ms=timing["retry_wait_ms"])
+            assert rows[0] == dict(number=4, usage=done["latest"], tool_calls=4, tool_activity=latest, timing=timing)
+            for number, threshold in enumerate((1, timing["duration_ms"], timing["duration_ms"] + 1), 90):
+                slow = turns(number, filter="retried", min_duration_ms=threshold)
+                assert slow == turn_cli("--filter", "retried", "--min-duration-ms", str(threshold))
+                assert slow == dict(all_turns, filter="retried", min_duration_ms=threshold,
+                                    items=rows[:1] if threshold <= timing["duration_ms"] else [])
             assert rows[1:3] == first["items"] and rows[-1]["usage"] is None
             older = turns(34, cursor=cursor)
             assert older == turn_cli("--cursor", cursor) == dict(all_turns, items=rows[-1:])
             assert older["items"][0]["number"] == 1
             for n, (key, selected) in enumerate((("tools", rows[:2]), ("failed", rows[:1]),
-                                                 ("reused", rows[:1]), ("incomplete", rows[::3])), 35):
+                                                 ("reused", rows[:1]), ("incomplete", rows[::3]),
+                                                 ("retried", rows[:1])), 60):
                 assert turns(n, filter=key) == turn_cli("--filter", key) == dict(all_turns, filter=key, items=selected)
             (root / "turns.json").write_text(json.dumps(all_turns, indent=2))
             for width in (360, 660):
@@ -342,6 +386,7 @@ def main():
                           stdout=subprocess.PIPE, text=True) as process:
         try:
             with HTTPServer(("127.0.0.1", 0), Model) as server:
+                server.first_result = None
                 threading.Thread(target=server.serve_forever, daemon=True).start()
                 try:
                     check(contents / "MacOS/AgenticOS", root, process, server.server_port)
@@ -351,7 +396,7 @@ def main():
             process.stdin.close()
             process.wait(timeout=5)
     verify_panels(root)
-    print("逐輪用量、寬窄版明細、五種篩選、進行中排除、跨新增續頁、重啟後拒絕舊游標、CLI 與 MCP 一致性通過。")
+    print("逐輪用量、寬窄版明細、六種篩選、耗時下限、工具批次等待、重試前後的用量與派送次數、進行中排除、跨新增續頁、重啟後拒絕舊游標、CLI 與 MCP 一致性通過。")
     print("最近回覆、累計、舊對話、執行中工具、排隊、部分完成、重用、耗時、取消、中斷、遲到回覆、強制結束後恢復、逐筆核對、只清除已核對、全部清除、歷史隔離、CLI、唯讀 MCP 與桌面結束後清除讀值通過。")
 
 

@@ -1,9 +1,13 @@
-//! 日曆、待辦事項、物品庫存、借還、習慣、聯絡人與天氣使用各自的資料檔，WebView 只能呼叫目前應用程式的操作。
+//! 日曆、待辦事項、採買、物品庫存、借還、紀念日、習慣、聯絡人與天氣使用各自的資料檔，WebView 只能呼叫目前應用程式的操作。
 mod daybook;
 mod agenda;
 mod contacts;
 mod tasks;
 mod habits;
+mod occasions;
+mod lists;
+mod shopping;
+mod packing;
 mod lending;
 mod inventory;
 mod availability;
@@ -360,6 +364,15 @@ pub(crate) fn operation(name: &str) -> Option<Operation<'_>> {
     use Access::*;
     let (command, access) = match name {
         "daybook_query" => ("--daybook", Query),
+        "shopping_query" => ("--shopping", Query),
+        "shopping_list_create" | "shopping_add" => ("--shopping", Append),
+        "shopping_list_update" | "shopping_list_delete" | "shopping_mark" | "shopping_update" | "shopping_delete" => ("--shopping", Modify),
+        "packing_query" => ("--packing", Query),
+        "packing_trip_create" | "packing_add" => ("--packing", Append),
+        "packing_trip_update" | "packing_trip_delete" | "packing_mark" | "packing_update" | "packing_delete" => ("--packing", Modify),
+        "occasion_query" => ("--occasions", Query),
+        "occasion_create" => ("--occasions", Append),
+        "occasion_update" | "occasion_delete" => ("--occasions", Modify),
         "habit_query" => ("--habits", Query),
         "habit_create" => ("--habits", Append),
         "habit_mark" | "habit_update" | "habit_delete" => ("--habits", Modify),
@@ -368,9 +381,9 @@ pub(crate) fn operation(name: &str) -> Option<Operation<'_>> {
         "lending_create" => ("--lending", Append),
         "lending_update" | "lending_return" | "lending_undo_return" | "lending_delete" => ("--lending", Modify),
         "inventory_query" => ("--inventory", Query),
-        "inventory_pick" => ("--inventory", VersionedRead),
+        "inventory_pick" | "inventory_count_preview" => ("--inventory", VersionedRead),
         "inventory_create" => ("--inventory", Append),
-        "inventory_update" | "inventory_withdraw" | "inventory_delete" => ("--inventory", Modify),
+        "inventory_update" | "inventory_count" | "inventory_withdraw" | "inventory_delete" => ("--inventory", Modify),
         "task_query" => ("--tasks", Query),
         "task_create" => ("--tasks", Append),
         "task_update" | "task_delete" => ("--tasks", Modify),
@@ -436,6 +449,9 @@ impl Operation<'_> {
         match command_name {
             "--contacts" => contacts::execute(&dir, &request),
             "--daybook" => daybook::execute(&dir, &request),
+            "--shopping" => shopping::execute(&dir, &request),
+            "--packing" => packing::execute(&dir, &request),
+            "--occasions" => occasions::execute(&dir, &request),
             "--habits" => habits::execute(&dir, &request),
             "--lending" => lending::execute(&dir, &request),
             "--inventory" => inventory::execute(&dir, &request),
@@ -448,6 +464,24 @@ impl Operation<'_> {
 
 pub fn run_daybook() -> Result<()> {
     let result = daybook::execute(&data_dir()?, &read_request()?)?;
+    serde_json::to_writer(io::stdout().lock(), &result)?;
+    Ok(())
+}
+
+pub fn run_shopping() -> Result<()> {
+    let result = shopping::execute(&data_dir()?, &read_request()?)?;
+    serde_json::to_writer(io::stdout().lock(), &result)?;
+    Ok(())
+}
+
+pub fn run_packing() -> Result<()> {
+    let result = packing::execute(&data_dir()?, &read_request()?)?;
+    serde_json::to_writer(io::stdout().lock(), &result)?;
+    Ok(())
+}
+
+pub fn run_occasions() -> Result<()> {
+    let result = occasions::execute(&data_dir()?, &read_request()?)?;
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
 }

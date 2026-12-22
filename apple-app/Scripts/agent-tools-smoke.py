@@ -87,6 +87,11 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     read = "workspace\tdesktop_workspaces\t{}"
                     before = call(read)
                     assert before.get("current") == 1 and len(before["desktops"]) == 1, before
+                    # 只有背景啟動權限的對話，即使擁有正確版本也不可改名。
+                    args = json.dumps(dict(target="1", name="測試", revision=before["revision"]))
+                    assert "error" in call("workspace\tdesktop_rename_workspace\t" + args)
+                    assert "error" in call("desktop_rename_workspace\t" + args)
+                    assert call(read) == before
                     result = call('workspace\tdesktop_open_background\t{"id":"calculator","target":"new"}')
                     assert result.get("current") == 1 and len(result["desktops"]) == 2, result
                     assert result["desktops"][1]["windows"] == [{"id":"calculator","minimized":False}], result
@@ -95,7 +100,7 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     assert group["current"] == 1 and group["desktops"][0] == before["desktops"][0]
                     assert {w["id"] for w in group["desktops"][1]["windows"]} == {"calculator","clock"}
                     assert call(read) == group
-                    print("Apple 客體工具權限、背景群組啟動與桌面回讀通過。", flush=True)
+                    print("Apple 客體工具權限、未授權改名拒絕、背景群組啟動與桌面回讀通過。", flush=True)
                     return
                 tools = []
                 page = call("list")
@@ -238,6 +243,8 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     "batch_plan": dict(capacity=10,items=[dict(name="甲",size=5)]),
                     "env_compare": dict(base="REGION=west\nMODE=dev", target="MODE=prod"),
                     "coverage_report": dict(current="SF:cart.ts\nDA:8,0\nend_of_record",baseline="SF:cart.ts\nDA:8,2\nend_of_record"),
+                    "test_stability": dict(runs=[f"<testsuite><testcase name='cart'>{status}</testcase></testsuite>"
+                                                 for status in ("","<failure/>","")]),
                     "junit_report": dict(current='<testsuite name="Store"><testcase name="checkout" time="0.21"><failure message="Expected 201"/></testcase><testcase name="search" time="0.28"/></testsuite>', baseline='<testsuite name="Store"><testcase name="checkout" time="0.15"/><testcase name="search" time="0.04"/></testsuite>'),
                     "schema_migration": dict(before=True, after=dict(type="integer"), samples_jsonl='1\n"2"'),
                     "output_check": dict(schema=dict(type="integer"),value=3),
@@ -276,6 +283,7 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                 assert results["env_compare"]["summary"]["changed"] == 1
                 assert results["coverage_report"]["summary"]["regressed"] == 1
                 assert results["coverage_report"]["summary"]["below"] is True
+                assert results["test_stability"]["summary"]["unstable"] == 1
                 assert results["junit_report"]["summary"]["regressed"] == results["junit_report"]["summary"]["slower"] == 1
                 assert results["schema_migration"]["summary"]["regressed"] == 1
                 assert results["schema_migration"]["items"][1]["after"] == dict(pointer="",keyword="type")

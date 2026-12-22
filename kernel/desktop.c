@@ -365,7 +365,7 @@ struct ChatReadState {
 };
 static struct {
     char id[24], title[129];
-    bool pinned;
+    bool pinned, auto_known, auto_context;
     struct ChatReadState read;
 } threads[ROWS];
 static int thread_count;
@@ -473,7 +473,7 @@ static bool parked_reply_search_available;
 static unsigned thread_edit_nonce;
 static struct {
     char id[sizeof active], title[sizeof threads[0].title], input[DRAFT];
-    bool pinned, renaming, archive, compact, quick;
+    bool pinned, renaming, archive, compact, auto_known, auto_context, quick;
     struct ChatReadState read;
     unsigned pending, notice, selection;
     uint64_t sent;
@@ -2956,6 +2956,7 @@ static char *editor(void) {
 #ifdef AGENTICOS_LINUX
     if (agent_focused()) return agent_input;
     if (window_focus()==WIN_MEMORY && memory_view_editor()) return memory_view_editor();
+    if (window_focus()==WIN_DESKTOP_NAME) return shell_desktop_name_editor();
     if (window_focus()==WIN_THREAD_OPTIONS && thread_options_editor()) return thread_options_editor();
     if (window_focus()==WIN_QUICK_LAUNCH) return quick_launch_editor();
     if (window_focus()==WIN_INPUT && linux_keyboard_editor()) return linux_keyboard_editor();
@@ -3681,6 +3682,8 @@ static bool open_thread_menu(int row,bool quick) {
     // 選單開啟時固定動作順序，避免背景回報能力後按到別的項目。
     thread_options.archive = archive_search_available;
     thread_options.compact = context_compaction_available;
+    thread_options.auto_known = threads[row].auto_known;
+    thread_options.auto_context = threads[row].auto_context;
     struct DockWorkspace area = desktop_chat_workspace(width,height);
     struct ControlRect box = thread_options_box(agent_sidebar_width(area.w),THREAD_LIST_Y+row*THREAD_PITCH);
     thread_options.quick = quick;
@@ -3700,7 +3703,7 @@ static struct ControlRect thread_title_clear(int w) { return (struct ControlRect
 static struct ControlRect thread_option_row(int w,unsigned option) {
     return (struct ControlRect){16,46+(int)option*38,w-32,32};
 }
-enum ThreadAction { THREAD_RENAME, THREAD_PIN, THREAD_READ, THREAD_ARCHIVE, THREAD_COMPACT, THREAD_RESET_CONTEXT, THREAD_DELETE,
+enum ThreadAction { THREAD_RENAME, THREAD_PIN, THREAD_READ, THREAD_ARCHIVE, THREAD_COMPACT, THREAD_RESET_CONTEXT, THREAD_AUTO_CONTEXT, THREAD_DELETE,
                     THREAD_ACTIONS };
 static unsigned thread_actions(enum ThreadAction actions[THREAD_ACTIONS]) {
     unsigned count = 0;
@@ -3715,6 +3718,7 @@ static unsigned thread_actions(enum ThreadAction actions[THREAD_ACTIONS]) {
     if (thread_options.compact) {
         actions[count++] = THREAD_COMPACT;
         actions[count++] = THREAD_RESET_CONTEXT;
+        if (thread_options.auto_known) actions[count++] = THREAD_AUTO_CONTEXT;
     }
     actions[count++] = THREAD_DELETE;
     return count;
@@ -3776,6 +3780,9 @@ static void thread_options_pick(unsigned option) {
     case THREAD_RESET_CONTEXT:
         thread_options_submit("reset-context","");
         break;
+    case THREAD_AUTO_CONTEXT:
+        thread_options_submit("auto-context",thread_options.auto_context ? "0" : "1");
+        break;
     case THREAD_DELETE:
         if (!online || busy) return;
         confirm_thread_delete(thread_options.id,thread_options.title);
@@ -3796,13 +3803,14 @@ static enum ThreadAction thread_menu_action(unsigned row) {
 unsigned thread_menu_caption(int row) {
     const unsigned captions[] = {T_thread_rename,thread_options.pinned ? T_thread_unpin : T_thread_pin,
         thread_options.read.unread ? T_chat_mark_read : T_chat_mark_unread,
-        T_thread_archive,T_context_compact,T_context_compact_clear,T_delete_action,T_thread_options};
+        T_thread_archive,T_context_compact,T_context_compact_clear,
+        thread_options.auto_context ? T_context_auto_disable : T_context_auto_enable,T_delete_action,T_thread_options};
     if (thread_options.quick && !row) return T_chat_quick_rename;
     return captions[thread_menu_action(row)];
 }
 unsigned thread_menu_icon(int row) {
     const enum Icon icons[] = {IC_NEW,IC_PIN,thread_options.read.unread ? IC_CHECK : IC_CHAT,
-                              IC_ARCHIVE,IC_LIST_VIEW,IC_RELOAD,IC_DELETE,IC_CHAT};
+                              IC_ARCHIVE,IC_LIST_VIEW,IC_RELOAD,thread_options.auto_context ? IC_CHECK : IC_CHAT,IC_DELETE,IC_CHAT};
     return icons[thread_menu_action(row)];
 }
 bool thread_menu_available(void) {
@@ -3950,11 +3958,23 @@ static void thread_options_frame(const char *text) {
     if (same(text,"reply-queue")) { reply_queue_supported = true; return; }
     if (!strncmp(text,"read-state\t",11)) { thread_read_frame(text+11,false); return; }
     if (!strncmp(text,"read-delivered\t",15)) { thread_read_frame(text+15,true); return; }
-    if (!strncmp(text,"pins\t",5)) {
-        for (const char *id=text+5; *id;) {
+    bool automatic = same(text,"auto-context") || !strncmp(text,"auto-context\t",13);
+    if (automatic || !strncmp(text,"pins\t",5)) {
+        if (automatic) {
+            for (int i=0;i<thread_count;++i) {
+                threads[i].auto_known = true;
+                threads[i].auto_context = false;
+            }
+        }
+        const char *list = strchr(text,'\t');
+        if (!list) return;
+        for (const char *id=list+1; *id;) {
             size_t len = strcspn(id,"\t");
             for (int i=0;i<thread_count;++i)
-                if (strlen(threads[i].id) == len && !strncmp(threads[i].id,id,len)) threads[i].pinned = true;
+                if (strlen(threads[i].id) == len && !strncmp(threads[i].id,id,len)) {
+                    if (automatic) threads[i].auto_context = true;
+                    else threads[i].pinned = true;
+                }
             id += len;
             if (*id) ++id;
         }
@@ -7235,6 +7255,7 @@ const char *desktop_chat_selection(void) {
 char *desktop_clipboard_editor(void) {
     enum WinId target = window_focus();
     if (target == WIN_MEMORY) return memory_view_editor();
+    if (target == WIN_DESKTOP_NAME) return shell_desktop_name_editor();
     if (target == WIN_THREAD_OPTIONS) return thread_options_editor();
     if (target == WIN_QUICK_LAUNCH) return quick_launch_editor();
     if (target == WIN_INPUT) return linux_keyboard_editor();
@@ -7275,7 +7296,7 @@ void desktop_clipboard_paste(const char *text) {
     if (window_focus()==WIN_FOLLOWUPS) { followup_insert(text); return; }
     editor_insert(out,text);
     if (window_focus() == WIN_QUICK_LAUNCH || window_focus() == WIN_INPUT || window_focus() == WIN_TOOL_LOG ||
-        window_focus() == WIN_CLIPBOARD_HISTORY || window_focus() == WIN_THREAD_OPTIONS ||
+        window_focus() == WIN_CLIPBOARD_HISTORY || window_focus() == WIN_THREAD_OPTIONS || window_focus() == WIN_DESKTOP_NAME ||
         window_focus() == WIN_CHARACTERS || window_focus() == WIN_HARDWARE || window_focus() == WIN_GIT_STATUS ||
         (window_focus() == WIN_APPS && app_search_editor()))
         for (char *p = out; *p; ++p) if (*p == '\n' || *p == '\t') *p = ' ';
@@ -8644,6 +8665,7 @@ void on_key(unsigned scan, bool down) {
     bool list_input = false;
 #ifdef AGENTICOS_LINUX
     list_input = shell_workbench_editing() || (window_focus() == WIN_FILES && files_editor()) ||
+                 window_focus() == WIN_DESKTOP_NAME ||
                  (window_focus() == WIN_THREAD_OPTIONS && thread_options_editor()) ||
                  window_focus() == WIN_QUICK_LAUNCH ||
                  (window_focus() == WIN_INPUT && linux_keyboard_editor()) ||
@@ -9223,7 +9245,7 @@ void on_frame(char type, const char *text) {
                 threads[i].id[j] = text[j];
             threads[i].id[p - text] = 0;
             copy(threads[i].title, sizeof threads[i].title, p + 1);
-            threads[i].pinned = false;
+            threads[i].pinned = threads[i].auto_known = threads[i].auto_context = false;
             threads[i].read = (struct ChatReadState){0};
         }
         break;

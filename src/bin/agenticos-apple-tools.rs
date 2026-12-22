@@ -21,7 +21,7 @@ fn main() -> anyhow::Result<()> {
         return agenticos::tool_profile::cli(&args.collect::<Vec<_>>());
     }
     // 讀取本機檔案只由明確的本機命令或資料夾選擇器啟動，MCP 維持純計算。
-    if matches!(mode.as_str(), "--storage-report" | "--env-compare" | "--junit-report" | "--har-report" | "--coverage-report" | "--team-plan") {
+    if matches!(mode.as_str(), "--storage-report" | "--env-compare" | "--junit-report" | "--test-stability" | "--table-stack" | "--trace-report" | "--har-report" | "--coverage-report" | "--team-plan") {
         return agenticos::reports::cli(&mode, &args.collect::<Vec<_>>());
     }
     agenticos::agent::local_tools::calculation_cli(&mode, &args.collect::<Vec<_>>())

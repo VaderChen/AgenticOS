@@ -58,6 +58,7 @@
 #include <string.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 static struct Window windows[WIN_COUNT];
@@ -91,6 +92,7 @@ static const struct { const char *key; bool pinnable; } window_specs[WIN_COUNT] 
   [WIN_VIDEO]={"video",true}, [WIN_FILE_PICKER]={"file-picker",false}, [WIN_APP_REVIEW]={"app-review",false},
   [WIN_TEXT_EDITOR]={"text-editor",true}, [WIN_MEDIA]={"media",true}, [WIN_QUICK_LAUNCH]={"quick-launch",false},
   [WIN_NOTIFICATIONS]={"notifications",false}, [WIN_CLIPBOARD_HISTORY]={"clipboard-history",false},
+  [WIN_DESKTOP_NAME]={"desktop-name",false},
   [WIN_THREAD_OPTIONS]={"thread-options",false}, [WIN_DOCK]={"dock-settings",false},
   [WIN_REPLY_QUESTION]={"reply-question",false}, [WIN_CHARACTERS]={"characters",true},
   [WIN_CALCULATOR]={"calculator",true}, [WIN_COLOR_METER]={"color-meter",true}, [WIN_GIT_STATUS]={"git-status",true},
@@ -157,6 +159,8 @@ struct LayoutHistory {
   unsigned cursor, count;
 };
 struct VirtualDesktop {
+  uint64_t identity;
+  char name[DESKTOP_NAME_BYTES];
   struct ChatLayer chat;
   int split_ratios[SPLIT_AXES];
   struct LayoutHistory history;
@@ -166,7 +170,8 @@ struct VirtualDesktop {
 static struct VirtualDesktop desktops[VIRTUAL_DESKTOP_LIMIT] = {
   {.split_ratios={SPLIT_SCALE/2,SPLIT_SCALE/2},.fullscreen=WIN_NONE},
 };
-static unsigned desktop_count = 1, current_desktop;
+static unsigned desktop_count = 1, current_desktop, desktop_revision;
+unsigned windows_desktop_revision(void) { return desktop_revision; }
 static uint8_t window_desktops[WIN_COUNT];
 static bool hidden_by_group[WIN_COUNT];
 static struct {
@@ -250,6 +255,7 @@ const char *window_title(enum WinId id) {
   case WIN_ANDROID: return "Android";
   case WIN_VNC_VIEWER: return tr(T_vnc_view_title);
   case WIN_QUICK_LAUNCH: return tr(quick_launch_title());
+  case WIN_DESKTOP_NAME: return tr(T_virtual_desktop_rename);
   case WIN_THREAD_OPTIONS: return tr(T_thread_options);
   case WIN_NOTIFICATIONS: return tr(T_notifications);
   case WIN_CLIPBOARD_HISTORY: return tr(T_clipboard_history);
@@ -1239,9 +1245,80 @@ static const char *desktop_window_keys(bool moving,const char *keys,size_t lengt
   return moving ? move_windows(ids,count,number,create) : open_background(ids,count,number,create);
 }
 
+// 識別碼僅表示本次桌面工作階段裡的物件。空桌面也能區分，關閉後不會重用編號。
+enum { ORDER_BYTES = VIRTUAL_DESKTOP_LIMIT * 17 };
+static void desktop_order(char out[ORDER_BYTES]) {
+  static uint64_t serial;
+  if (!serial) {
+    struct timespec now = {0};
+    clock_gettime(CLOCK_REALTIME,&now);
+    serial = (uint64_t)now.tv_sec*1000000000u + (uint64_t)now.tv_nsec;
+  }
+  for (unsigned i=0;i<desktop_count;++i) {
+    if (!desktops[i].identity) desktops[i].identity = ++serial;
+    if (i) out[17*i-1] = ',';
+    snprintf(out+17*i,17,"%016llx",(unsigned long long)desktops[i].identity);
+  }
+}
+
+const char *windows_desktop_name(unsigned number) {
+  return number && number<=desktop_count ? desktops[number-1].name : "";
+}
+
+void windows_desktop_label(unsigned number,char out[DESKTOP_LABEL_BYTES]) {
+  const char *name=windows_desktop_name(number);
+  if (*name) snprintf(out,DESKTOP_LABEL_BYTES,"%u · %s",number,name);
+  else snprintf(out,DESKTOP_LABEL_BYTES,"%s %u",tr(T_virtual_desktop),number);
+}
+
+// 改名只影響選單和工具清單，保持視窗層及對話焦點不變。
+bool windows_desktop_rename(unsigned number,const char *name,unsigned revision) {
+  if (!number || number>desktop_count || revision!=desktop_revision || !windows_desktop_switch_available() ||
+      !name || strlen(name)>=DESKTOP_NAME_BYTES || !desktop_valid_workspace_name(name,strlen(name))) return false;
+  char *stored=desktops[number-1].name;
+  if (strcmp(stored,name)) {
+    strcpy(stored,name);
+    ++desktop_revision;
+    desktop_invalidate();
+  }
+  return true;
+}
+
+enum { DESKTOP_STAMP_BYTES=25 };
+// 桌面順序和名稱在同一個事件內核對。首次建立身分後，重啟產生新的版本範圍。
+static void desktop_stamp(char out[DESKTOP_STAMP_BYTES]) {
+  snprintf(out,DESKTOP_STAMP_BYTES,"%016llx%08x",(unsigned long long)desktops[0].identity,desktop_revision);
+}
+
 static size_t desktop_request(const char *request,char *reply,size_t capacity) {
   const char *error = NULL;
-  if (!strcmp(request,"new") || !strcmp(request,"new-background")) {
+  // 舊版 d1 用戶端仍可讀取原有命令。排序核對與異動在同一次事件完成。
+  bool named = !strncmp(request,"v3\t",3);
+  bool ordered = named || !strncmp(request,"v2\t",3);
+  if (ordered) request+=3;
+  if (named && !strncmp(request,"rename\t",7)) {
+    char sequence[ORDER_BYTES], stamp[DESKTOP_STAMP_BYTES];
+    desktop_order(sequence);
+    desktop_stamp(stamp);
+    const char *p=request+7;
+    if (*p<'1' || *p>'0'+VIRTUAL_DESKTOP_LIMIT || p[1]!='\t') error="desktop-number";
+    else if (strncmp(p+2,stamp,DESKTOP_STAMP_BYTES-1) || p[DESKTOP_STAMP_BYTES+1]!='\t') error="desktop-changed";
+    else {
+      const char *name=p+DESKTOP_STAMP_BYTES+2;
+      unsigned number=(unsigned)(*p-'0');
+      if (number>desktop_count) error="desktop-number";
+      else if (!desktop_valid_workspace_name(name,strlen(name))) error="desktop-name";
+      else if (!windows_desktop_rename(number,name,desktop_revision)) error="unavailable";
+    }
+  } else if (ordered && !strncmp(request,"reorder\t",8)) {
+    char sequence[ORDER_BYTES];
+    desktop_order(sequence);
+    const char *p = request+8;
+    if (strlen(p)<5 || p[1]!='\t' || p[3]!='\t' || p[0]<'1' || p[0]>'0'+VIRTUAL_DESKTOP_LIMIT ||
+        p[2]<'1' || p[2]>'0'+VIRTUAL_DESKTOP_LIMIT) error = "desktop-number";
+    else if (strcmp(p+4,sequence)) error = "desktop-order";
+    else if (!windows_desktop_reorder((unsigned)(p[0]-'0'),(unsigned)(p[2]-'0'))) error = "unavailable";
+  } else if (!strcmp(request,"new") || !strcmp(request,"new-background")) {
     if (desktop_count >= VIRTUAL_DESKTOP_LIMIT) error = "desktop-limit";
     else if (!(request[3] ? windows_desktop_create_background() : windows_desktop_create())) error = "unavailable";
   } else if (!strncmp(request,"switch\t",7) || !strncmp(request,"close\t",6)) {
@@ -1262,11 +1339,24 @@ static size_t desktop_request(const char *request,char *reply,size_t capacity) {
     } else error = desktop_window_keys(*request == 'm',key,length,number,create);
   } else if (strcmp(request,"list")) error = "desktop-command";
 
+  char sequence[ORDER_BYTES];
+  char stamp[DESKTOP_STAMP_BYTES];
+  if (ordered && !error) desktop_order(sequence);
+  if (named && !error) desktop_stamp(stamp);
   int written = error ? snprintf(reply,capacity,"E\t%s\n",error) :
+    named ? snprintf(reply,capacity,"d3\t%u\t%u\t%s\t%s",current_desktop+1,desktop_count,sequence,stamp) :
+    ordered ? snprintf(reply,capacity,"d2\t%u\t%u\t%s\n",current_desktop+1,desktop_count,sequence) :
     snprintf(reply,capacity,"d1\t%u\t%u\n",current_desktop+1,desktop_count);
   if (written < 0 || (size_t)written >= capacity) return 0;
   size_t length = (size_t)written;
   if (error) return length;
+  if (named) {
+    for (unsigned i=0;i<desktop_count;++i) {
+      written=snprintf(reply+length,capacity-length,"\t%s%s",desktops[i].name,i+1==desktop_count ? "\n" : "");
+      if (written<0 || (size_t)written>=capacity-length) return 0;
+      length+=(size_t)written;
+    }
+  }
   for (int i=WIN_COUNT-1;i>=0;--i) {
     enum WinId id = order[i];
     unsigned desktop = window_desktop(id);
@@ -1572,8 +1662,34 @@ bool windows_desktop_switch(unsigned number) {
   return true;
 }
 
+static unsigned moved_index(unsigned index,unsigned from,unsigned to) {
+  if (index == from) return to;
+  if (from < index && index <= to) return index-1;
+  if (to <= index && index < from) return index+1;
+  return index;
+}
+
+bool windows_desktop_reorder(unsigned source,unsigned target) {
+  if (!source || source>desktop_count || !target || target>desktop_count ||
+      !windows_desktop_switch_available() || drag!=WIN_NONE || windows_adjusting() || windows_splitting()) return false;
+  if (source==target) return true;
+  // 只改編號，切換畫面或重排視窗會中斷輸入、動畫與復原紀錄。
+  unsigned from=source-1, to=target-1;
+  struct VirtualDesktop moving=desktops[from];
+  if (from<to) memmove(desktops+from,desktops+from+1,(to-from)*sizeof moving);
+  else memmove(desktops+to+1,desktops+to,(from-to)*sizeof moving);
+  desktops[to]=moving;
+  current_desktop=moved_index(current_desktop,from,to);
+  for (enum WinId id=0;id<WIN_COUNT;++id)
+    window_desktops[id]=(uint8_t)moved_index(window_desktops[id],from,to);
+  ++desktop_revision;
+  desktops_changed();
+  return true;
+}
+
 static bool append_desktop(void) {
   if (desktop_count >= VIRTUAL_DESKTOP_LIMIT || !windows_desktop_switch_available()) return false;
+  ++desktop_revision;
   desktops[desktop_count++] = (struct VirtualDesktop){
     .split_ratios={SPLIT_SCALE/2,SPLIT_SCALE/2},.fullscreen=WIN_NONE,
   };
@@ -1665,6 +1781,7 @@ bool windows_desktop_close(unsigned number) {
     }
     else if (window_desktops[id] > removed) --window_desktops[id];
   }
+  ++desktop_revision;
   --desktop_count;
   memmove(desktops+removed,desktops+removed+1,(desktop_count-removed)*sizeof desktops[0]);
   desktops[desktop_count]=(struct VirtualDesktop){0};
@@ -1814,7 +1931,7 @@ void window_close(enum WinId id) {
   if (id == WIN_WIFI && windows[id].open) linux_wifi_close();
   file_picker_window_closed(id);
   if (id == drag || id == adjust.window || windows_splitting()) windows_cancel_move();
-  if ((id == WIN_INPUT || id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_THREAD_OPTIONS ||
+  if ((id == WIN_INPUT || id == WIN_QUICK_LAUNCH || id == WIN_CLIPBOARD_HISTORY || id == WIN_THREAD_OPTIONS || id == WIN_DESKTOP_NAME ||
        id == WIN_CHARACTERS) && window_focus() == id)
     desktop_discard_input();
   if (id == WIN_INPUT && window_focus() == id && keyboard_visible()) keyboard_toggle();
@@ -1880,6 +1997,7 @@ void window_close(enum WinId id) {
   if (id == WIN_CHARACTERS) character_view_close();
   if (id == WIN_PDF_READER || id == WIN_IMAGE_VIEWER) files_reader_close(id);
   if (id == WIN_CALCULATOR) calculator_close();
+  if (id == WIN_DESKTOP_NAME) shell_desktop_name_close();
   if (id == WIN_THREAD_OPTIONS) thread_options_close();
   if (id == WIN_NOTIFICATIONS) notification_view_close();
   if (id == WIN_BLUETOOTH) bluetooth_close();
@@ -2480,6 +2598,32 @@ static void window_app_icon(enum WinId id,int x,int y,int size) {
   const char *app = shell_window_app_id(id);
   if (*app) theme_app_icon(x,y,size,app,window_title(id));
   else theme_symbol_icon(x,y,size,switcher_icon(id),0x426981);
+}
+
+// 僅繪製能容納的應用圖示與其餘數量，不建立桌面快照或保留額外圖層。
+void windows_desktop_icons(unsigned number,int x,int y,int width,int height,uint32_t ink) {
+  if (!number || number>desktop_count || width<24) return;
+  enum WinId first[3];
+  unsigned count=0;
+  for (int i=WIN_COUNT-1;i>=0;--i) {
+    enum WinId id=order[i];
+    if (window_desktop(id)!=number) continue;
+    if (count<3) first[count]=id;
+    ++count;
+  }
+  unsigned slots=(unsigned)width/24;
+  if (slots>3) slots=3;
+  unsigned shown=count<=slots ? count : (unsigned)(width-24)/24;
+  if (shown>3) shown=3;
+  for (unsigned i=0;i<shown;++i) {
+    window_app_icon(first[i],x,y+(height-20)/2,20);
+    x+=24;
+  }
+  if (count>shown) {
+    char more[12];
+    snprintf(more,sizeof more,"+%u",count-shown);
+    row_label(x,y,width-(int)shown*24,height,more,ink,1,false);
+  }
 }
 
 static struct LockerList locker_layout(void) {
@@ -3275,6 +3419,7 @@ static enum Icon switcher_icon(enum WinId id) {
   case WIN_CONTENT: case WIN_CONTENT_2: case WIN_CONTENT_3: case WIN_CONTENT_4: case WIN_ANDROID: case WIN_APP_REVIEW: case WIN_STARTUP_APPS: return IC_APPS;
   case WIN_BROWSER: return browser_service() == BROWSER_SPOTIFY ? IC_VOLUME : browser_streaming() ? IC_FILM : IC_BROWSER;
   case WIN_NOTIFICATIONS: return IC_BELL;
+  case WIN_DESKTOP_NAME: return IC_PATH_EDIT;
   case WIN_THREAD_OPTIONS: case WIN_REPLY_QUESTION: return IC_CHAT;
   case WIN_FOLLOWUPS: return IC_TIME;
   case WIN_WIDGET_GALLERY: return IC_SMALL_GRID;

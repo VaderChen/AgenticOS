@@ -6232,16 +6232,44 @@ static void verify_extension_selection(const char *home) {
   files_find();
   focus_search_field(SEARCH_CRITERIA,false);
   assert(can_select_filter());
-  struct ControlRect filter_button = select_filter_button();
+  struct ControlRect filter_button = select_filter_button(800,FILTER_REPLACE);
   strcpy(files->input,"ext:csv size:3B glob:data-00.*");
   render(NULL);
   files_tap(filter_button.x+4,filter_button.y+4,800,600);
   finish();
   assert(files->view==BROWSER && files->picked.count==1 && pick_index(&files->picked,"data-00.csv")==0);
+  // 滑鼠與快捷鍵均以原選取為基礎，背景工作成功前不能覆蓋勾選。
+  for (int pass=0; pass<2; ++pass) {
+    static const char *const queries[FILTER_COUNT] = {
+      "kind:file glob:data-00.csv", "kind:file ext:csv", "glob:data-01.*", "glob:data-00.*"
+    };
+    const int counts[FILTER_COUNT] = {1,PAGE+2,PAGE+1,1};
+    for (enum FilterSelection mode=FILTER_REPLACE; mode<FILTER_COUNT; ++mode) {
+      files_find();
+      focus_search_field(SEARCH_CRITERIA,false);
+      assert(can_select_filter());
+      strcpy(files->input,queries[mode]);
+      int count=files->picked.count;
+      if (pass) files_shortcut(KEY_LEFT_CTRL,KEY_1+mode);
+      else {
+        struct ControlRect box=select_filter_button(800,mode);
+        files_tap(box.x+box.w/2,box.y+box.h/2,800,600);
+      }
+      assert(files->request==SELECT_NAMES && files->child>0 && files->picked.count==count);
+      finish();
+      assert(files->view==BROWSER && !files->notice && files->picked.count==counts[mode]);
+      assert(pick_index(&files->picked,"data-00.csv")>=0);
+      assert((pick_index(&files->picked,"data-01.CSV")>=0)==(mode==FILTER_ADD));
+      assert(pick_index(&files->picked,".secret.csv")<0);
+    }
+  }
+  assert(!files_selection_request("unknown:ext:csv",reply,sizeof reply));
+  assert(!files_selection_request("keep:",reply,sizeof reply));
+  assert(!files_selection_request("remove:ext:csv\n",reply,sizeof reply));
   files_find();
   focus_search_field(SEARCH_CRITERIA,false);
   strcpy(files->input,"depth:2");
-  files_tap(filter_button.x+4,filter_button.y+4,800,600);
+  files_shortcut(KEY_LEFT_CTRL,KEY_3);
   finish();
   assert(files->view==SEARCH_FORM && files->notice==T_files_search_criteria_invalid && files->picked.count==1);
   files_key(KEY_ESCAPE,true);
@@ -6467,9 +6495,12 @@ static void verify_extension_selection(const char *home) {
     snprintf(name,sizeof name,"data-00.extra%d",i);
     group_fixture(directory,name,"a",&owner);
   }
-  assert(files_selection_request("filter:glob:*.extra*",reply,sizeof reply));
-  finish();
-  assert(files->notice==T_files_selection_limit && files->picked.count==1 && pick_index(&files->picked,"data-00.csv")==0);
+  const char *overflow[]={"filter:glob:*.extra*","add:glob:*.extra*"};
+  for (size_t i=0; i<sizeof overflow/sizeof *overflow; ++i) {
+    assert(files_selection_request(overflow[i],reply,sizeof reply));
+    finish();
+    assert(files->notice==T_files_selection_limit && files->picked.count==1 && pick_index(&files->picked,"data-00.csv")==0);
+  }
   files_transfer(FILE_SELECT_STEM);
   finish();
   assert(files->notice==T_files_selection_limit && files->picked.count==1 &&
@@ -6740,6 +6771,8 @@ static void verify_file_tabs(const char *home) {
     desktop_set_language(lang);
     assert(quick_launch_shortcuts_request("list",shortcuts,sizeof shortcuts)>3);
     assert(strstr(shortcuts,"file-tab-number\tfiles\t") && strstr(shortcuts,"terminal-tab-number\tterminal\t"));
+    assert(quick_launch_shortcuts_request("search\tfile-tab-pin",shortcuts,sizeof shortcuts)>3);
+    assert(strstr(shortcuts,tr(T_files_toggle_pin_tab)) && strstr(shortcuts,"Ctrl+Shift+P"));
     assert(quick_launch_shortcuts_request("search\tfile-tab-next",shortcuts,sizeof shortcuts)>3);
     assert(strstr(shortcuts,"Ctrl+Page Down"));
     assert(quick_launch_shortcuts_request("search\tfile-redo-rename",shortcuts,sizeof shortcuts)>3);
@@ -6861,6 +6894,96 @@ static void verify_file_tabs(const char *home) {
   assert(strstr(result,"\"window_open\":false") && strstr(result,"\"recently_closed\":0") &&
          strstr(result,"\"tabs\":[]"));
   puts("分頁依關閉順序復原，保留捲動、排序、隱藏檔與垃圾桶狀態。CLI 核對目前分頁、非 UTF-8 路徑與鎖定狀態通過。");
+}
+
+static void verify_pinned_tabs(const char *home) {
+  const char *program="/opt/agenticos/agenticos";
+  char second[PATH_MAX], result[4096];
+  assert(path_in(home,"另一個分頁",second,sizeof second));
+  assert(files_open_target(home,true));
+  finish_directory_update();
+  new_tab(home);
+  finish_directory_update();
+  new_tab(second);
+  finish_directory_update();
+  struct Files *a=tabs[0], *b=tabs[1], *c=tabs[2];
+  assert(tab_count==3 && files==c && !closed_count);
+  assert(linux_surface_key(KEY_LEFT_SHIFT,true));
+  files_shortcut(KEY_LEFT_CTRL,KEY_P);
+  assert(linux_surface_key(KEY_LEFT_SHIFT,false));
+  assert(tabs[0]==c && active_tab==0 && files==c && c->tab_pinned && !a->tab_pinned);
+  files_shortcut(KEY_LEFT_CTRL,KEY_W);
+  assert(tab_count==3 && !closed_count && files==c && files->notice==T_files_tab_protected);
+  const struct Window *window=window_get(WIN_FILES);
+  const int w=window->w-4;
+  struct TabStrip strip=tabs_layout(w);
+  assert(!strip.first && strip.shown==3);
+  struct ControlRect r=tab_rect(strip,0), other=tab_rect(strip,1);
+  int x=window->x+2+r.x+10, y=window->y+36+LINUX_STATUS_HEIGHT+16;
+  linux_pointer(x,y,true,false);
+  linux_pointer(x+other.x-r.x,y,true,false);
+  assert(tab_drag.moved && tab_drag.to<0 && files_drag_cursor()==POINTER_NO_DROP);
+  linux_pointer(x+other.x-r.x,y,false,false);
+  assert(tabs[0]==c && !files_reorder_tab(1,0));
+  assert(!files_apply_tab_action(FILE_TAB_CLOSE,0) && !files_apply_tab_action(FILE_TAB_CLOSE_LEFT,1));
+  char *pin[]={"agenticos","--file-tabs","pin-id",b->tab_id,"--json",NULL};
+  assert(launch_desktop_command(program,pin,false,NULL,0) && !b->tab_pinned);
+  assert(!launch_desktop_command(program,pin,true,result,sizeof result));
+  assert(strstr(result,"\"pinned\":true") && tabs[1]==b && tabs[2]==a && files==c);
+  assert(files_reorder_tab(1,0) && tabs[0]==b && files==c && active_tab==1);
+  assert(!launch_desktop_command(program,pin,true,result,sizeof result) && tabs[0]==b);
+  assert(files_apply_tab_action(FILE_TAB_DUPLICATE,0));
+  finish_directory_update();
+  assert(tab_count==4 && active_tab==2 && !files->tab_pinned && tabs[3]==a);
+  assert(files_apply_tab_action(FILE_TAB_CLOSE_OTHERS,3));
+  assert(tab_count==3 && files==a && active_tab==2 && tabs[0]==b && tabs[1]==c && closed_count==1);
+  assert(!files_apply_tab_action(FILE_TAB_CLOSE_OTHERS,2));
+  // 加入小圖示仍須保留 AOF4，錯誤旗標和斷開的釘選區都不得取代原分頁。
+  a->icon_view=FILE_SMALL_ICONS;
+  unsigned char layout[FILE_LAYOUT_LIMIT];
+  size_t len=files_layout_snapshot(layout,sizeof layout);
+  assert(len>6 && !memcmp(layout,"AOF4",4) && (layout[6]&128));
+  layout[3]='3';
+  assert(files_layout_restore(layout,len)==6);
+  layout[3]='4';
+  layout[6]&=127;
+  assert(files_layout_restore(layout,len)==6 && tabs[0]==b && files==a);
+  layout[6]|=128;
+  char *save[]={"agenticos","--file-layout","save",NULL};
+  char *show[]={"agenticos","--file-layout","show","--summary-json",NULL};
+  char *load[]={"agenticos","--file-layout","open",NULL};
+  assert(!launch_desktop_command(program,save,true,NULL,0));
+  assert(!launch_desktop_command(program,show,true,result,sizeof result));
+  assert(strstr(result,"\"pinned\":true") && strstr(result,"\"pinned\":false") && !strstr(result,"directory"));
+  // 出現重開按鈕後，分頁寬度會重新分配。
+  strip=tabs_layout(w);
+  assert(!strip.first && strip.shown==3);
+  r=tab_rect(strip,0);
+  files_window_tap(r.x+r.w-12,r.y+12,w,window->h-40);
+  assert(tabs[0]==c && tabs[1]==b && !b->tab_pinned && files==a);
+  assert(linux_context_menu(window->x+2+r.x+8,window->y+36+r.y+8,WIDTH,HEIGHT-LINUX_STATUS_HEIGHT));
+  assert(files_tab_context_pinned() && !files_tab_context_can(FILE_TAB_CLOSE));
+  menu_key(KEY_HOME);
+  // 方向鍵只會停在啟用的項目，關閉釘選分頁等無效動作會略過。
+  assert(files_tab_context_can(FILE_TAB_DUPLICATE) && files_tab_context_can(FILE_TAB_PIN));
+  for (int row=1;row<=FILE_TAB_PIN;++row)
+    if (files_tab_context_can((enum FileTabAction)row)) menu_key(KEY_DOWN);
+  menu_key(KEY_ENTER);
+  assert(!linux_context_menu_active() && !c->tab_pinned && files==a && c->notice!=T_files_tab_protected);
+  assert(!launch_desktop_command(program,load,true,NULL,0));
+  finish_directory_update();
+  assert(active_tab==2 && tab_count==3 && pinned_tab_count()==2 && files->icon_view==FILE_SMALL_ICONS);
+  assert(files_apply_tab_action(FILE_TAB_CLOSE_RIGHT,0) && tab_count==2 && pinned_tab_count()==2);
+  assert(!files_apply_tab_action(FILE_TAB_CLOSE_OTHERS,0) && !files_apply_tab_action(FILE_TAB_CLOSE_RIGHT,0));
+  assert(linux_surface_key(KEY_LEFT_SHIFT,true));
+  files_shortcut(KEY_LEFT_SUPER,KEY_P);
+  assert(linux_surface_key(KEY_LEFT_SHIFT,false));
+  assert(active_tab==1 && pinned_tab_count()==1 && !files->tab_pinned);
+  files_shortcut(KEY_LEFT_CTRL,KEY_W);
+  files_shortcut(KEY_LEFT_CTRL,KEY_W);
+  assert(tab_count==1 && files->tab_pinned && window_get(WIN_FILES)->open);
+  window_close(WIN_FILES);
+  puts("分頁釘選、跨區拖曳防護、焦點、相同路徑、批次關閉、鎖定與 AOF4 配置通過。");
 }
 
 static void verify_file_tab_actions(const char *home) {
@@ -7721,6 +7844,14 @@ static void verify_filtered_search(const char *home) {
     const int widths[]={window->min_w-4,808,SEARCH_DATES_WIDTH-1,SEARCH_DATES_WIDTH,SEARCH_PRESETS_WIDTH-1,SEARCH_PRESETS_WIDTH};
     for (size_t j=0;j<sizeof widths/sizeof widths[0];++j) {
       int width=widths[j];
+      int edge=10;
+      for (enum FilterSelection mode=FILTER_REPLACE; mode<FILTER_COUNT; ++mode) {
+        struct ControlRect box=select_filter_button(width,mode);
+        assert(box.x>=edge+8 && box.x+box.w<=width-18 && box.y>=tag.y+tag.h+6);
+        assert(box.y+box.h<=window->min_h-40-FILES_TAB_STRIP);
+        assert(text_width(tr(selection_filters[mode].title))+8<=box.w);
+        edge=box.x+box.w;
+      }
       for (int i=0;i<SEARCH_DATES;++i) {
         files->date_preset_index=i;
         struct ControlRect b=search_preset_button(width,i);
@@ -7860,8 +7991,16 @@ static void verify_filtered_search(const char *home) {
     files_tap(b.x+2,b.y+2,narrow,h);
     assert(!strcmp(files_editor(),"ext:sh 原文"));
   }
-  struct ControlRect suffix_none=search_preset_button(narrow,SEARCH_TYPES-2);
-  struct ControlRect suffix_present=search_preset_button(narrow,SEARCH_TYPES-1);
+  // 先切到各條件所在的頁面，避免把最後兩個選項當成固定的副檔名按鈕。
+  int owner_index=-1, suffix=-1;
+  for (int i=0;i<SEARCH_TYPES;++i) {
+    if (!strcmp(search_types[i].filter,"owner:me")) owner_index=i;
+    if (!strcmp(search_types[i].filter,"suffix:none")) suffix=i;
+  }
+  assert(owner_index>=0 && owner_index+3<SEARCH_TYPES && suffix>=0 && suffix+1<SEARCH_TYPES);
+  files->type_preset_index=suffix;
+  struct ControlRect suffix_none=search_preset_button(narrow,suffix);
+  struct ControlRect suffix_present=search_preset_button(narrow,suffix+1);
   snprintf(files_editor(),PATH_MAX,"perm:readonly SUFFIX:present dir:\"old data\" 原文 suffix:none");
   files_tap(suffix_none.x+2,suffix_none.y+2,narrow,h);
   assert(!strcmp(files_editor(),"perm:readonly suffix:none dir:\"old data\" 原文 suffix:none"));
@@ -7869,6 +8008,20 @@ static void verify_filtered_search(const char *home) {
   assert(!strcmp(files_editor(),"perm:readonly suffix:present dir:\"old data\" 原文 suffix:none"));
   files_tap(suffix_present.x+2,suffix_present.y+2,narrow,h);
   assert(!strcmp(files_editor(),"perm:readonly dir:\"old data\" 原文 suffix:none"));
+  files_tap(toggle.x+2,toggle.y+2,narrow,h);
+  assert(search_preset_start(narrow)==owner_index);
+  struct ControlRect mine=search_preset_button(narrow,owner_index),others=search_preset_button(narrow,owner_index+1);
+  struct ControlRect primary=search_preset_button(narrow,owner_index+2),groups=search_preset_button(narrow,owner_index+3);
+  strcpy(files_editor(),"dir:\"A B\" OWNER:42 GROUP:200 ext:txt 原文 owner:other");
+  files_tap(mine.x+2,mine.y+2,narrow,h);
+  files_tap(primary.x+2,primary.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"dir:\"A B\" owner:me group:primary ext:txt 原文 owner:other"));
+  files_tap(groups.x+2,groups.y+2,narrow,h);
+  files_tap(others.x+2,others.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"dir:\"A B\" owner:other group:other ext:txt 原文 owner:other"));
+  files_tap(others.x+2,others.y+2,narrow,h);
+  files_tap(groups.x+2,groups.y+2,narrow,h);
+  assert(!strcmp(files_editor(),"dir:\"A B\" ext:txt 原文 owner:other"));
   files_tap(toggle.x+2,toggle.y+2,narrow,h);
   assert(!search_preset_start(narrow));
   snprintf(files_editor(),PATH_MAX,"size:0B ext:pdf modified:today 原文 type:images");
@@ -9531,6 +9684,7 @@ int main(int argc, char **argv) {
     verify_file_tabs(home);
     verify_file_tab_actions(home);
     verify_file_layout(home);
+    verify_pinned_tabs(home);
     return 0;
   }
   if (getenv("AOS_FILE_LAYOUT_RESTART_SMOKE")) {

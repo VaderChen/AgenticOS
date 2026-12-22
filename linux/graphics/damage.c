@@ -175,6 +175,17 @@ bool graphics_scanout_share_sources(struct BatchLayout *layout, unsigned count) 
   return graphics_batch_share_sources(layout, count, SIZE_MAX);
 }
 
+bool graphics_panel_batch_layout(const struct FrameSpec *base,const struct Region *areas,unsigned count,
+                                 size_t input_limit,struct BatchLayout *out) {
+  if (count < 2 || base->format.red != 0x108 || base->format.green != 0x88 ||
+      base->format.blue != 8 || base->format.alpha || graphics_layer_start(base->layer_rgba) ||
+      (base->layer_rgba & GFX_THEME_EFFECT_MASK) ||
+      !graphics_scanout_batch_layout(base,areas,count,NULL,SIZE_MAX,out)) return false;
+  /* 重疊的取樣範圍只需上傳一次。先合併再檢查容量，目的區域仍不可重疊。 */
+  graphics_scanout_share_sources(out,count);
+  return out->input_bytes <= input_limit;
+}
+
 bool graphics_batch_shared_layout(const struct FrameSpec *base, const struct Region *areas,
                                   unsigned count, size_t limit, struct BatchLayout *out) {
   return batch_layout(base,areas,count,NULL,out) && graphics_batch_share_sources(out,count,limit);

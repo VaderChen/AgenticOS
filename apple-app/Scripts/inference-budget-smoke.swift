@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 @main
 struct InferenceBudgetSmoke {
@@ -31,7 +32,10 @@ struct InferenceBudgetSmoke {
         if CommandLine.arguments.contains("--display-only") { return }
         try await checkCPUDispatch()
         try await checkWorkspaceTools()
+        checkRetryDelay()
+        try await checkModelListCancellation()
         try checkConversationUsage()
+        try checkReplyTiming()
         try checkConversationTurns()
         try checkReviewHistory()
         try await checkToolRounds()
@@ -238,11 +242,122 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
     }
 }
 
+// 回傳一段尚未結束的清單，確認關閉選單會中止網路讀取。
+private final class PendingModelList: URLProtocol, @unchecked Sendable {
+    static let started = OSAllocatedUnfairLock(initialState: false)
+    static let stopped = OSAllocatedUnfairLock(initialState: false)
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        precondition(request.httpMethod == "GET" && request.url?.path == "/v1/models")
+        client!.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200,
+                            httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client!.urlProtocol(self, didLoad: Data(#"{"data":["#.utf8))
+        Self.started.withLock { $0 = true }
+    }
+    override func stopLoading() { Self.stopped.withLock { $0 = true } }
+}
+
+private func checkModelListCancellation() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [PendingModelList.self]
+    let settings = ProviderSettings(baseURL: "http://localhost/v1", model: "", apiKey: "")
+    let task = Task { try await ProviderModels.load(settings, configuration: configuration) }
+    func waitForSignal(_ signal: OSAllocatedUnfairLock<Bool>) async throws {
+        for _ in 0..<200 {
+            if signal.withLock({ $0 }) { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        preconditionFailure("未在期限內收到網路狀態變更")
+    }
+    try await waitForSignal(PendingModelList.started)
+    task.cancel()
+    do {
+        _ = try await task.value
+        preconditionFailure("取消清單讀取後不可回傳結果")
+    } catch is CancellationError {}
+    try await waitForSignal(PendingModelList.stopped)
+    print("未選模型前讀取清單及中途取消通過。")
+}
+
+private func checkRetryDelay() {
+    let now = Date(timeIntervalSince1970: 0.25)
+    func delay(_ value: String?) -> Int? { ModelRetry.delay(value, minimum: 350, now: now) }
+    precondition(delay(nil) == 350 && delay("0") == 350 && delay(" 5 ") == 5000)
+    precondition(delay("Thu, 01 Jan 1970 00:00:02 GMT") == 1750)
+    precondition(delay("Wed, 31 Dec 1969 23:59:59 GMT") == 350)
+    for invalid in ["", "-1", "6", "+1", "0.1", "2, 3", "18446744073709551616",
+                    "Thu, 01 Jan 1970 00:00:06 GMT", "Fri, 01 Jan 1970 00:00:01 GMT"] {
+        precondition(delay(invalid) == nil)
+    }
+    print("模型重試的秒數、日期、過期、過長、格式與溢位檢查通過。")
+}
+
+@MainActor
+private func checkReplyTiming() throws {
+    let start = ContinuousClock.now
+    func at(_ ms: Int) -> ContinuousClock.Instant { start.advanced(by: .milliseconds(ms)) }
+    let clock = ReplyClock(start: start)
+    clock.enter(.summary, at: at(10))
+    clock.enter(.retry, at: at(120))
+    clock.enter(.summary, at: at(470))
+    clock.enter(.response, at: at(510))
+    clock.preview("工具輪文字", at: at(530))
+    clock.enter(.tools, at: at(600))
+    clock.enter(.tools, at: at(620))
+    clock.enter(.response, at: at(770))
+    clock.enter(.response, at: at(800))
+    clock.enter(.tools, at: at(830))
+    clock.enter(.response, at: at(960))
+    clock.preview(" \n", at: at(970))
+    precondition(clock.finish(at: at(980)).firstPreviewMS == nil)
+    clock.preview("回退前", at: at(985))
+    clock.preview("", at: at(988))
+    clock.preview("回", at: at(990))
+    clock.preview("回覆", at: at(1100))
+    let timing = clock.finish(at: at(1250))
+    precondition(timing == ReplyTiming(durationMS: 1250, firstPreviewMS: 990, summaryMS: 150, toolWaitMS: 300, retryWaitMS: 350))
+    let direct = ReplyClock(start: start).finish(at: at(1000))
+    precondition(direct.fields["first_preview_ms"] is NSNull)
+    let old = TranscriptEntry(kind: .assistant, text: "舊資料")
+    let one = TranscriptEntry(kind: .assistant, text: "回覆", timing: timing)
+    let two = TranscriptEntry(kind: .assistant, text: "另一筆", timing: direct)
+    var history = [old, one, old, two]
+    var index = ConversationTurns(), usage = ConversationUsage()
+    index.append(history, updating: &usage)
+    let saved = try JSONEncoder().encode(usage)
+    let decoded = try JSONDecoder().decode(ConversationUsage.self, from: saved)
+    let totals = decoded.timingTotal!
+    precondition(decoded.latestTiming == direct && totals.replies == 2 && totals.previews == 1)
+    precondition(totals.duration == 2250 && totals.longest == 1250 && totals.summary == 150 && totals.toolWait == 300 && totals.retryWait == 350)
+    precondition(totals.fields["average_ms"] as? UInt64 == 1125 && totals.fields["average_first_preview_ms"] as? UInt64 == 990)
+    let first = index.page(in: history, filter: .incomplete, cursor: nil, limit: 1, minimumMS: 1000)!
+    precondition(first.items.map(\.id) == [4] && first.next != nil)
+    let plain = index.page(in: history, filter: nil, cursor: nil, limit: 2)!
+    precondition(index.page(in: history, filter: nil, cursor: plain.next, limit: 1, minimumMS: 1000) == nil)
+    precondition(index.page(in: history, filter: nil, cursor: first.next, limit: 1, minimumMS: 999) == nil)
+    index.append([two, old], updating: &usage)
+    history += [two, old]
+    let next = index.page(in: history, filter: nil, cursor: first.next, limit: 1)!
+    precondition(next.items.map(\.id) == [2] && next.minimumMS == 1000 && next.filter == .incomplete && next.next == nil)
+    precondition(usage.latestTiming == nil && usage.timingTotal?.replies == 3)
+    precondition(index.page(in: history, filter: nil, cursor: nil, limit: 2, minimumMS: 1251)!.items.isEmpty)
+    for bad: Any in [true, 0, -1, 4_294_967_296, 1.5, "3", NSNull()] as [Any] {
+        precondition(ConversationTurns.Query(arguments: ["min_duration_ms": bad]) == nil)
+    }
+    precondition(ConversationTurns.Query(arguments: ["min_duration_ms": UInt32.max])?.minimumMS == UInt32.max)
+    print("回覆計時、跨批次等待、首段預覽、缺值分母、篩選門檻、跨新增續頁和儲存還原通過。")
+}
+
 private func checkConversationTurns() throws {
     var index = ConversationTurns()
     var usage = ConversationUsage()
     var entries = [TranscriptEntry]()
     let full = ModelRound(input: 10, prefix: 2, output: 5)
+    var retried = full
+    retried.retries = 2
+    retried.retryDelayMS = 1350
     let inputOnly = ModelRound(usage: ["input_tokens": 20])
     let missing = ModelRound(usage: nil)
     for i in 1...513 {
@@ -252,7 +367,8 @@ private func checkConversationTurns() throws {
                                            run: .executed(milliseconds: UInt32(i), failed: i.isMultiple(of: 5))))
         }
         if i.isMultiple(of: 4) { entries.append(TranscriptEntry(kind: .tool, text: "", run: .reused)) }
-        let rounds = i == 1 ? nil : i.isMultiple(of: 7) ? [full, inputOnly, missing] : [full]
+        let first = i.isMultiple(of: 8) ? retried : full
+        let rounds = i == 1 ? nil : i.isMultiple(of: 7) ? [first, inputOnly, missing] : [first]
         entries.append(TranscriptEntry(kind: .assistant, text: "私密回覆", usage: rounds))
     }
     index.append(entries, updating: &usage)
@@ -281,6 +397,7 @@ private func checkConversationTurns() throws {
             case .failed: i.isMultiple(of: 15)
             case .reused: i.isMultiple(of: 4)
             case .incomplete: i == 1 || i.isMultiple(of: 7)
+            case .retried: i.isMultiple(of: 8)
             }
         }
         var found = [Int]()
@@ -306,7 +423,8 @@ private func checkConversationTurns() throws {
         precondition(ConversationTurns.Query(arguments: bad) == nil)
     }
     precondition(usage.replies == 514 && usage.tools == 299)
-    print("514 輪用量索引、五種篩選、續頁、交錯新增、過期游標、部分回報與隱私檢查通過。")
+    precondition(usage.total.retries == 128 && usage.total.retryDelayMS == 64 * 1350)
+    print("514 輪用量索引、六種篩選、續頁、交錯新增、過期游標、部分回報與隱私檢查通過。")
 }
 
 private func checkConversationUsage() throws {

@@ -1134,8 +1134,11 @@ fn exact_dialogue_start(
     while start > 0 {
         let end = start;
         let mut first = end - 1;
-        if messages[first].role == "assistant" && first > 0 && messages[first - 1].role == "user" {
-            first -= 1;
+        if messages[first].role == "assistant"
+            && let Some(user) = messages[..first].iter().rposition(dialogue)
+            && messages[user].role == "user"
+        {
+            first = user;
         }
         let Some(remaining) = remaining_dialogue_budget(&messages[first..end], budget)? else {
             break;
@@ -1158,14 +1161,14 @@ fn dialogue_start(
     }
     // 對齊固定的歷史位置，讓相近的請求可以重用已送過的對話前綴。
     const STRIDE: usize = 8;
-    let mut start = exact.div_ceil(STRIDE).saturating_mul(STRIDE);
-    if start < messages.len() && messages[start].role == "assistant" && messages[start - 1].role == "user" {
-        start += 1;
-    }
-    if start <= messages.len().saturating_sub(2)
-        && remaining_dialogue_budget(&messages[exact..start], bytes / 8)?.is_some()
+    let aligned = exact.div_ceil(STRIDE).saturating_mul(STRIDE);
+    // 舊存檔可能在提問和回答之間夾著工具資料。從可見提問開始，避免對齊切開問答或犧牲最近兩輪。
+    if let Some(tail) = messages.get(aligned..)
+        && let Some(offset) = tail.iter().position(|message| message.role == "user")
+        && tail[offset + 1..].iter().any(|message| message.role == "user")
+        && remaining_dialogue_budget(&messages[exact..aligned+offset], bytes / 8)?.is_some()
     {
-        return Ok(start);
+        return Ok(aligned + offset);
     }
     Ok(exact)
 }
@@ -1367,6 +1370,11 @@ impl DialogueSelection {
 pub(crate) struct ConversationContext {
     pub history_messages: usize,
     pub retained_history_messages: usize,
+    pub summarized_history_messages: usize,
+    pub omitted_history_messages: usize,
+    // 僅比較報表需要略過區間，沿用已選好的原文邊界，不為輸出再搜尋一次歷史。
+    #[serde(skip)]
+    pub omitted_range: Option<[usize; 2]>,
     pub recalled_history_messages: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recalled_read_cursors: Vec<String>,
@@ -1432,8 +1440,20 @@ pub(crate) fn conversation_context(
     let (recalled_read_cursors, recalled_bytes) = recalled
         .map(|reading| (reading.read_cursors, reading.extra_bytes))
         .unwrap_or_default();
+    let summarized_history_messages = messages[..start].iter().filter(|message| dialogue(message)).count();
+    let omitted = &messages[selection.prefix_end..selection.recent];
+    let mut omitted_range = None;
+    let mut omitted_history_messages = 0;
+    for (i, _) in omitted.iter().enumerate().filter(|(_, item)| dialogue(item)) {
+        let position = selection.prefix_end + i + 1;
+        omitted_range.get_or_insert([position, position])[1] = position;
+        omitted_history_messages += 1;
+    }
     Ok(ConversationContext {
-        history_messages: messages.iter().filter(|message| dialogue(message)).count(),
+        history_messages: retained_history_messages + summarized_history_messages + omitted_history_messages,
+        summarized_history_messages,
+        omitted_history_messages,
+        omitted_range,
         retained_history_messages,
         recalled_history_messages: recalled_read_cursors.len(),
         recalled_read_cursors,
@@ -1461,8 +1481,13 @@ fn dialogue_window(
 
 fn build_dialogue(messages: &[Message], question: &Message, prefix: impl IntoIterator<Item = Value>, selection: &DialogueSelection) -> Result<Vec<Value>> {
     let mut history = Vec::with_capacity(messages.len() - selection.recent + selection.prefix_end - selection.start + 3);
+    // 摘要不包含系統指示，仍須保留已摘要範圍內的固定指示。舊存檔中的工具紀錄不作為訊息重播。
+    let instruction = |message: &Message| matches!(message.role.as_str(), "system" | "developer");
+    for message in messages[..selection.start].iter().filter(|m| instruction(m)) {
+        history.push(serde_json::to_value(message)?);
+    }
     history.extend(prefix);
-    for message in selection.retained(messages).chain([question]) {
+    for message in selection.retained(messages).filter(|m| dialogue(m) || instruction(m)).chain([question]) {
         history.push(serde_json::to_value(message)?);
     }
     Ok(history)
@@ -2935,7 +2960,7 @@ impl<'a> Agent<'a> {
         let control = match call.name.as_str() {
             "media_set_volume" => Some(("media_volume","請用 desktop_media_volume 核對播放器音量，確認前不要重送。")),
             "android_open" => Some(("android","請先用 desktop_windows 核對 Android 視窗，未確認前勿重送。")),
-            "desktop_create_workspace" | "desktop_open_background" | "desktop_open_group" | "desktop_switch_workspace" | "desktop_close_workspace" =>
+            "desktop_create_workspace" | "desktop_open_background" | "desktop_open_group" | "desktop_switch_workspace" | "desktop_close_workspace" | "desktop_reorder_workspace" | "desktop_rename_workspace" =>
                 Some(("desktop_workspace", "請用 desktop_workspaces 核對桌面狀態，確認前不要重送。")),
             "desktop_move_window" | "desktop_move_group" => Some(("desktop_move", "請用 desktop_workspaces 核對視窗所在桌面，確認前不要重送。")),
             "desktop_window_action" if call.arguments.get("action").is_some_and(|action| matches!(action.as_str(), "undo-layout" | "redo-layout")) =>
@@ -2944,14 +2969,18 @@ impl<'a> Agent<'a> {
             "desktop_place_window" | "desktop_arrange_group" | "desktop_swap_windows" | "desktop_pair_windows" | "desktop_pair_ratio" | "desktop_split_windows" =>
                 Some(("desktop_window", "請用 desktop_window_geometry 核對位置，確認前不要重送。")),
             "desktop_mail_compose" => Some(("desktop_mail", "請先核對郵件視窗，不要自動重送。此操作不會寄信。")),
+            "matter_set_brightness" => Some(("matter_brightness", "請用 matter_devices 核對燈具的亮度與電源，不要自動重送或開燈。")),
             "matter_set_power" => Some(("matter_power", "請先用 matter_devices 核對裝置及端點狀態，確認前不要重送。")),
             "desktop_add_alarm" | "desktop_edit_alarm" | "desktop_control_alarm" => Some(("desktop_alarm", "請用 desktop_alarms 核對編號、排程及響鈴狀態，未確認前勿重送。")),
-            "file_focus_tab" | "file_place_tab" | "file_duplicate_tab" | "file_close_tab" | "file_reopen_tab" => Some(("file_tab","請用 file_manager_tabs 核對分頁 ID、位置與選中狀態，未確認前勿重送。")),
+            "file_focus_tab" | "file_place_tab" | "file_pin_tab" | "file_duplicate_tab" | "file_close_tab" | "file_reopen_tab" => Some(("file_tab","請用 file_manager_tabs 核對分頁 ID、位置、釘選與選中狀態，未確認前勿重送。")),
             "terminal_focus_tab" => Some(("terminal_tab", "請用 terminal_tabs 核對 active 與 active_pane，未確認前勿重送。")),
             "desktop_control_screen_saver" => Some(("screen_saver", "請用 screen_saver 核對螢幕保護、播放場景與桌布，未確認前勿重送。")),
+            "desktop_pause_clipboard_history" | "desktop_resume_clipboard_history" =>
+                Some(("desktop_clipboard_history", "請先查詢 desktop_clipboard_history_status，核對暫停與剩餘時間，勿自動重送。")),
             "desktop_control_focus_timer" => Some(("desktop_focus_timer", "請用 desktop_focus_timer 核對番茄鐘狀態，未確認前勿重送。")),
             "desktop_control_stopwatch" => Some(("desktop_stopwatch", "請用 desktop_stopwatch 核對狀態及分圈，未確認前勿重送。")),
-            "desktop_start_timer" | "desktop_rename_timer" | "desktop_timer_group" | "desktop_control_timer" => Some(("desktop_timer", "請用 desktop_timers 核對編號、名稱及狀態，未確認前勿重送。")),
+            "desktop_save_timer_preset" | "desktop_reset_timer_preset" => Some(("desktop_timer_preset", "請用 desktop_timer_presets 核對常用時間，未確認前勿重送。")),
+            "desktop_start_timer_preset" | "desktop_start_timer" | "desktop_rename_timer" | "desktop_timer_group" | "desktop_control_timer" => Some(("desktop_timer", "請用 desktop_timers 核對編號、名稱及狀態，未確認前勿重送。")),
             "desktop_set_widget" | "desktop_place_widget" => Some(("desktop_widget", "請用 desktop_widgets 核對該 Widget 的 enabled、pending 和 slot，未確認前勿重送。")),
             "desktop_set_input_method" => Some(("desktop_input_method", "請用 desktop_language_settings 核對 input_method.id，未確認前勿重送。")),
             "desktop_set_onscreen_keyboard" => Some(("desktop_keyboard", "請用 desktop_onscreen_keyboard 核對 shown，未確認前勿重送。")),
@@ -3322,12 +3351,13 @@ impl<'a> Agent<'a> {
             let tool = definition.filter(|tool| tool.accepts(args)).map(Tool::id);
             let desktop_change = tool.and_then(DesktopChange::for_tool);
             let desktop_request = matches!(tool, Some(("cli",
-                "matter_set_power" | "desktop_add_alarm" | "desktop_edit_alarm" | "desktop_control_alarm" |
-                "desktop_control_screen_saver" | "desktop_control_focus_timer" | "desktop_control_stopwatch" | "desktop_start_timer" | "desktop_rename_timer" | "desktop_timer_group" | "desktop_control_timer" |
+                "matter_set_power" | "matter_set_brightness" | "desktop_add_alarm" | "desktop_edit_alarm" | "desktop_control_alarm" |
+                "desktop_pause_clipboard_history" | "desktop_resume_clipboard_history" |
+                "desktop_control_screen_saver" | "desktop_control_focus_timer" | "desktop_control_stopwatch" | "desktop_save_timer_preset" | "desktop_reset_timer_preset" | "desktop_start_timer_preset" | "desktop_start_timer" | "desktop_rename_timer" | "desktop_timer_group" | "desktop_control_timer" |
                 "desktop_set_widget" | "desktop_place_widget" | "desktop_set_onscreen_keyboard" | "desktop_set_input_method" |
-                "desktop_create_workspace" | "desktop_open_background" | "desktop_open_group" | "desktop_switch_workspace" | "desktop_close_workspace" |
+                "desktop_create_workspace" | "desktop_open_background" | "desktop_open_group" | "desktop_switch_workspace" | "desktop_close_workspace" | "desktop_reorder_workspace" | "desktop_rename_workspace" |
                 "desktop_move_window" | "desktop_window_action" | "desktop_place_window" | "desktop_arrange_group" | "desktop_swap_windows" | "desktop_pair_windows" | "desktop_pair_ratio" | "desktop_split_windows" |
-                "desktop_mail_compose" | "android_open" | "host_file_present" | "host_file_open_at" | "terminal_place_tab" | "terminal_focus_tab" | "file_focus_tab" | "file_place_tab" | "file_duplicate_tab" | "file_close_tab" | "file_reopen_tab" |
+                "desktop_mail_compose" | "android_open" | "host_file_present" | "host_file_open_at" | "terminal_place_tab" | "terminal_focus_tab" | "file_focus_tab" | "file_place_tab" | "file_pin_tab" | "file_duplicate_tab" | "file_close_tab" | "file_reopen_tab" |
                 "media_set_modes" | "media_set_visual" | "media_set_speed" | "media_seek" | "media_seek_percent" | "media_set_playback" | "media_set_volume" | "media_set_fullscreen"
             )));
             if desktop_change.is_none() && (desktop_request || !matches!(tool, Some(("cli", _)))) {
@@ -4296,6 +4326,8 @@ mod tests {
     #[test]
     fn desktop_control_unknown_delivery_is_not_repeated() -> Result<()> {
         for (name,verify) in [("desktop_mail_compose","郵件視窗"),
+                              ("desktop_reorder_workspace","desktop_workspaces"),
+                              ("desktop_rename_workspace","desktop_workspaces"),
                               ("desktop_window_action","desktop_windows"),
                               ("desktop_window_action","desktop_window_geometry"),
                               ("desktop_window_action","desktop_layout_history"),
@@ -4303,7 +4335,12 @@ mod tests {
                               ("desktop_edit_alarm","desktop_alarms"),
                               ("desktop_control_alarm","desktop_alarms"),
                               ("desktop_start_timer","desktop_timers"),
+                              ("desktop_save_timer_preset","desktop_timer_presets"),
+                              ("desktop_reset_timer_preset","desktop_timer_presets"),
+                              ("desktop_start_timer_preset","desktop_timers"),
                               ("desktop_control_screen_saver","screen_saver"),
+                              ("desktop_pause_clipboard_history","desktop_clipboard_history_status"),
+                              ("desktop_resume_clipboard_history","desktop_clipboard_history_status"),
                               ("desktop_control_focus_timer","desktop_focus_timer"),
                               ("desktop_control_stopwatch","desktop_stopwatch"),
                               ("desktop_timer_group","desktop_timers"),
@@ -4313,6 +4350,7 @@ mod tests {
                               ("file_reopen_tab","file_manager_tabs"),
                               ("file_focus_tab","file_manager_tabs"),
                               ("file_place_tab","file_manager_tabs"),
+                              ("file_pin_tab","file_manager_tabs"),
                               ("desktop_set_input_method","desktop_language_settings"),
                               ("desktop_set_widget","desktop_widgets"),
                               ("desktop_place_widget","desktop_widgets"),
@@ -4333,6 +4371,14 @@ mod tests {
                 call.arguments=BTreeMap::from([("request".into(),r#"{"body":"草稿內容"}"#.into())]);
                 assert!(!call.signature()?.contains("草稿內容"));
             }
+            if name=="desktop_rename_workspace" {
+                call.arguments=BTreeMap::from([("name".into(),"開發".into()),("target".into(),"2".into()),
+                    ("revision".into(),"000000000000000100000001".into())]);
+            }
+            if name=="desktop_reorder_workspace" {
+                call.arguments=BTreeMap::from([("source".into(),"1".into()),("target".into(),"2".into()),
+                    ("order".into(),"0000000000000001,0000000000000002".into())]);
+            }
             if name=="desktop_window_action" {
                 let action=match verify { "desktop_window_geometry" => "undo-layout", "desktop_layout_history" => "redo-layout", _ => "focus" };
                 call.arguments=BTreeMap::from([("action".into(),action.into()),("id".into(),"app3".into())]);
@@ -4349,12 +4395,20 @@ mod tests {
             if name=="desktop_control_alarm" {
                 call.arguments=BTreeMap::from([("action".into(),"disable".into()),("id".into(),"1".into())]);
             }
+            if matches!(name,"desktop_start_timer_preset" | "desktop_reset_timer_preset" | "desktop_save_timer_preset") {
+                call.arguments=BTreeMap::from([("slot".into(),"2".into())]);
+                if name=="desktop_save_timer_preset" {
+                    call.arguments.insert("seconds".into(),"300".into());
+                    call.arguments.insert("title".into(),"泡茶".into());
+                }
+            }
             if name=="desktop_start_timer" {
                 call.arguments=BTreeMap::from([("seconds".into(),"300".into()),("title".into(),"會議".into())]);
             }
             if name=="desktop_control_screen_saver" {
                 call.arguments=BTreeMap::from([("action".into(),"preview".into()),("scene".into(),"marine".into()),("minutes".into(),"keep".into())]);
             }
+            if name=="desktop_pause_clipboard_history" { call.arguments=BTreeMap::from([("duration".into(),"15m".into())]); }
             if name=="desktop_control_focus_timer" { call.arguments=BTreeMap::from([("action".into(),"start".into())]); }
             if name=="desktop_control_stopwatch" {
                 call.arguments=BTreeMap::from([("action".into(),"lap".into())]);

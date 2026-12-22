@@ -1,7 +1,25 @@
 """用真正的 XLSX 與本機 MCP 驗證運算、平鋪、預覽、檔案保護和重新計算。"""
+import json
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from spreadsheet_cycle_mcp import command, mcp
+
+
+def deferred(name, **params):
+    wire = [
+        dict(method="initialize", id=1, params=dict(protocolVersion="2025-11-25")),
+        dict(method="notifications/initialized"),
+        dict(method="tools/call", id=2, params=dict(name="agenticos.call",
+             arguments=dict(name=name, arguments=params))),
+    ]
+    out = subprocess.check_output([sys.argv[1], "--mcp", "--allow", name, "--defer-tools"],
+        input="".join(json.dumps(dict(jsonrpc="2.0", **msg))+"\n" for msg in wire),
+        text=True, timeout=30)
+    reply = json.loads(out.splitlines()[-1])["result"]
+    assert not reply["isError"], reply
+    return reply["structuredContent"]
 
 
 def check(path):
@@ -12,6 +30,7 @@ def check(path):
         cell(1, 1, "120"), cell(1, 2, "60"), cell(2, 1, "=B1+20"), cell(2, 2, "40"),
         cell(3, 1, "=SUM(A1:B2)"), cell(4, 1, "'00123"), cell(4, 2, "FALSE"),
         cell(5, 1, "0.1"), cell(5, 2, "0.3"), cell(6, 1, '="not a number"'),
+        cell(7, 1, "1"), cell(7, 2, "=10/A7"),
     ])
     original = path.read_bytes()
     rev = command("read", path)["revision"]
@@ -39,6 +58,10 @@ def check(path):
     assert preview(row=5, bottom=5, tsv="0.2", operation="add")["cells"][4][0]["input"] == "0.3"
     assert preview(row=5, bottom=5, tsv="0.1", operation="divide")["cells"][4][1]["input"] == "3"
     assert preview(tsv="\t", skip_blanks=True)["pasted"]["changes"] == []
+    assert len(preview(row=10, bottom=1033, tsv="2")["pasted"]["changes"]) == 2048
+    assert preview(row=10, bottom=10, tsv="2", operation="subtract")["cells"][9][0]["input"] == "-2"
+    assert preview(row=10, bottom=10, tsv="0.0333333333333333", operation="add",
+                   values_only=True)["pasted"]["changes"][0]["after"] == "0.0333333333333333"
     # 重複的每個區塊依原來的公式座標位移。只換位置，不交換絕對欄列參照。
     origin = dict(sheet=0, row=1, column=1, text=[1])
     area = dict(sheet=0, row=8, column=3, bottom=11, right=4, tsv="=B1+$A$1\t00123",
@@ -51,6 +74,7 @@ def check(path):
     for kw in [dict(tsv="1\t2\n3\t0", operation="divide"), dict(tsv="1\t2\n3\tx"),
                dict(tsv="=3"), dict(tsv="00003"), dict(tsv="0", operation="divide"),
                dict(row=4, bottom=4), dict(row=6, bottom=6), dict(tsv="1\t2\t3"),
+               dict(row=7, bottom=7, operation="subtract", tsv="1"),
                dict(bottom=3, tsv="2\n3"), dict(right=None), dict(bottom=0),
                dict(bottom=1048576, right=16384), dict(right=16385), dict(operation="unknown"),
                dict(tsv="3", origin=dict(origin, text=[0])),
@@ -59,6 +83,15 @@ def check(path):
         assert path.read_bytes() == original
     request = dict(revision=rev, paste=base)
     result = mcp("spreadsheet_read", path, request)
+    formula = result["pasted"]["changes"][2]
+    assert formula["operand"] == "1.05" and formula["before_value"] == 80
+    assert abs(formula["after_value"] - 87.15) < 1e-9
+    params = dict(path=str(path), request=json.dumps(request))
+    second = deferred("spreadsheet_read", **params)
+    assert second["pasted"] == result["pasted"]
+    copy = path.with_name("副本.xlsx")
+    assert deferred("spreadsheet_save", output=str(copy), **params)["saved"]
+    assert command("read", copy)["cells"][2][0]["display"] == "318.15"
     assert path.read_bytes() == original
     assert mcp("spreadsheet_update", path, request)["saved"]
     after = command("read", path)
@@ -69,6 +102,11 @@ def check(path):
     updated = path.read_bytes()
     command("update", path, fail=True, **request)
     assert updated == path.read_bytes() and updated != original
+    for query in ("試算表選擇性貼上", "Excel paste special", "形式を選択して貼り付け", "선택하여 붙여넣기"):
+        result = subprocess.check_output([sys.argv[1], "--find-tools", query, "--json", "--limit", "3"],
+                                         text=True, timeout=15)
+        names = [row["tool"]["name"] for row in json.loads(result)["matches"]]
+        assert "spreadsheet_update" in names, (query, names)
     print("四則運算、十進位、轉置與平鋪、文字型別、公式位移與重算、整批退回、MCP 預覽及版本保護通過")
 
 

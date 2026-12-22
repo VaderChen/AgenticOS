@@ -78,6 +78,8 @@ pub mod terminal_tabs;
 #[cfg(any(target_os = "linux", test))]
 pub mod terminal_draft;
 #[cfg(any(target_os = "linux", test))]
+mod single_line;
+#[cfg(any(target_os = "linux", test))]
 pub mod timer_control;
 #[cfg(any(target_os = "linux", test))]
 pub mod stopwatch_control;

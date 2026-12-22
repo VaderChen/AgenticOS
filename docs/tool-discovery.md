@@ -118,11 +118,14 @@ CLI、內建 Agent 的 `find_tools` 和 `list_tools`、一般 MCP 的 `desktop.f
 
 | 查詢 | 優先工具 | 呼叫方式 |
 |---|---|---|
+| `依擁有者搜尋檔案` 或 `owner:other` | `host_filtered_search` | 在 `query` 指定 `owner:other`，可合用 `group:primary` |
+| `grep owner:me` | `host_filtered_text_search` | 將 `owner:me` 放在 `filter`，以 `query` 指定要找的文字 |
+| `加選 ext:csv`、`取消勾選 ext:txt` 或 `只保留勾選的檔案 kind:file` | `desktop_file_refine_selection` | `mode` 分別為 `add`、`remove`、`keep`，條件放在 `query`。只調整目前資料夾的勾選 |
 | `搜尋硬連結` 或 `storage:linked` | `host_filtered_search` | 將條件放在 `query` |
 | `在硬連結中搜尋文字` | `host_filtered_text_search` | 將 `storage:linked` 放在 `filter`，要找的文字放在 `query` |
 | `grep perm:readonly` | `host_filtered_text_search` | 將 `perm:readonly` 放在 `filter`，要找的文字放在 `query` |
 
-兩個工具都要指定絕對目錄 `path`。如需同時查看兩種工具，可執行下列命令。
+兩種搜尋工具都要指定絕對目錄 `path`。調整勾選會使用檔案管理員的目前資料夾，無須指定路徑。可用下列命令同時查詢兩種搜尋工具。
 
 ```sh
 agenticos --find-tools 'multi:storage:linked | 在硬連結中搜尋文字' --limit 2 --json

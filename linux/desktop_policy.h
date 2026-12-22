@@ -26,3 +26,4 @@ struct ControlRect desktop_widget_snap(struct ControlRect area,struct ControlRec
 struct DesktopNetworkReads desktop_network_reads(struct DesktopNetworkSchedule *state,uint64_t now,
     bool route,bool status,bool signal,bool watched,bool details,bool joining);
 int desktop_signal_bars(int db);
+bool desktop_valid_workspace_name(const char *data,size_t len);

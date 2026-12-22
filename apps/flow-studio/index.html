@@ -40,12 +40,20 @@ textarea:user-invalid,textarea[aria-invalid=true]{border-color:var(--error)}
 #fields{display:flex;flex-direction:column;gap:10px;flex:auto}
 #fields label{display:flex;flex-direction:column;font-weight:600;gap:4px;flex:auto;color:inherit;font-size:.97rem}
 #fields textarea{height:15vh;min-height:5rem;font-weight:400}
-.entry{padding:5px 10px 10px;margin:0;border:1px solid var(--line);border-radius:9px}
-.entry legend{font-size:.86rem;color:var(--accent);font-weight:650;padding:0 5px}
+:is(.entry,.shared){padding:5px 10px 10px;margin:0;border:1px solid var(--line);border-radius:9px}
+:is(.entry,.shared) legend{font-size:.86rem;color:var(--accent);font-weight:650;padding:0 5px}
 .cells{display:flex;flex-wrap:wrap;align-items:end;gap:7px}
-#fields .entry label{font-size:.84rem;flex:1 1 4.7rem;overflow-wrap:anywhere;color:var(--muted)}
-.entry input{font:inherit;font-size:.96rem;font-weight:400;color:inherit;min-height:36px;width:100%;border-radius:6px;padding:4px 7px;background:var(--canvas);border:1px solid var(--line)}
+#fields :is(.entry,.shared) label{font-size:.84rem;flex:1 1 4.7rem;overflow-wrap:anywhere;color:var(--muted)}
+:is(.entry,.shared) input{font:inherit;font-size:max(1rem,16px);font-weight:400;color:inherit;min-height:36px;width:100%;border-radius:6px;padding:4px 7px;background:var(--canvas);border:1px solid var(--line)}
+.shared{background:var(--tint)}
+.shared input{background:var(--paper)}
 .entry button{font-size:.85rem;padding-inline:7px}
+#limit{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#limit label{color:inherit;font-weight:600}
+#timeout{width:7rem;min-height:36px;font:inherit;font-size:max(1rem,16px);color:inherit;background:var(--canvas);border:1px solid var(--aos-control-boundary,var(--line));border-radius:var(--aos-radius,8px);padding:4px 8px}
+#timeout:is(:user-invalid,[aria-invalid=true]){border-color:var(--error)}
+#timeoutError{color:var(--error)}
+@media(pointer:coarse){#timeout,.cells input,.cells button{min-height:48px}}
 #rowPolicy label{display:flex;align-items:center;gap:7px;cursor:pointer;min-height:32px;color:inherit}
 #retryScope{padding:6px 10px;margin-block:6px;background:var(--tint);border-radius:8px;overflow-wrap:anywhere}
 #retryScope label{min-block-size:44px;font-weight:600}
@@ -129,6 +137,12 @@ footer{padding-top:7px}
 <textarea id="source" name="source" aria-describedby="hint" aria-invalid="false" autocorrect="off" autocapitalize="none" spellcheck="false" disabled></textarea>
 </div>
 <p id="problem" hidden></p>
+<div id="limit">
+<label for="timeout">流程時限（毫秒）</label>
+<input id="timeout" name="timeout_ms" type="number" inputmode="numeric" min="1" max="600000" step="1" aria-invalid="false" aria-describedby="timeoutHint">
+<small id="timeoutHint">留空不限時，整批共用。</small>
+<small id="timeoutError" hidden>請填入 1 至 600000 的整數，或留空。</small>
+</div>
 <div id="rowPolicy" hidden>
 <label><input type="checkbox" id="continueRows" aria-describedby="rowHint">單筆出錯時繼續，保留成功結果</label>
 <small id="rowHint"></small>

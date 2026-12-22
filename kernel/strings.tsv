@@ -11,6 +11,11 @@ chat_color_unconfirmed	No clear color change detected. Specify the area and try 
 chat_quick_rename	Rename	重新命名	名前を変更	이름 변경
 thread_rename	Rename conversation	重新命名對話	会話名を変更	대화 이름 변경
 thread_archive	Archive conversation	封存對話	会話をアーカイブ	대화 보관
+context_auto_enable	Auto-summarize (uses tokens)	開啟自動摘要（額外用量）	自動要約を有効化（追加使用量）	자동 요약 켜기 (추가 사용량)
+context_auto_disable	Disable auto-summary	關閉自動摘要	自動要約を無効化	자동 요약 끄기
+context_auto_active	Auto-summary on	自動摘要開啟	自動要約オン	자동 요약 켜짐
+context_summarized	In summary	摘要帶入	要約に含む	요약에 포함
+context_not_included	Summary excluded	未帶入摘要	要約なし	요약 제외됨
 context_compact	Compact context	壓縮上下文	コンテキストを圧縮	컨텍스트 압축
 context_compact_clear	Clear context summary	清除上下文摘要	コンテキストの要約を消去	컨텍스트 요약 지우기
 context_compacting	Summarizing earlier messages…	正在摘要較早的訊息…	以前のメッセージを要約中…	이전 메시지를 요약하는 중…
@@ -1023,6 +1028,7 @@ display_gpu_fallback	Using a fallback GPU	已使用備用顯示卡	代替 GPU �
 display_gpu_save_failed	Could not save the graphics device.	無法儲存繪圖顯示卡設定。	描画デバイスの設定を保存できませんでした。	그래픽 장치 설정을 저장하지 못했습니다.
 display_previous_frame	Last composition	上次畫面合成	前回の合成	최근 합성
 display_scanout_reuse	Reused frames	GPU 重用幀數	再利用フレーム	재사용 프레임
+display_direct_panel	Direct writes	面板直寫量	パネル直接書込	패널 직접 쓰기
 display_frame_cpu_color	CPU color adjustment	CPU 調整色彩	CPU で色を調整	CPU 색상 조정
 display_frame_cpu_magnifier	CPU magnifier	CPU 繪製放大鏡	CPU で拡大表示	CPU 확대기 렌더링
 display_frame_cpu_both	CPU color adjustment and magnifier	CPU 調色與放大鏡	CPU で色調整と拡大表示	CPU 색상 조정 및 확대
@@ -1157,6 +1163,7 @@ virtual_desktop	Desktop	桌面	デスクトップ	데스크톱
 virtual_desktop_background	New Background Desktop	新增背景桌面	バックグラウンドにデスクトップを追加	백그라운드 데스크톱 추가
 virtual_desktop_move_new	Move Window to New Desktop	移動視窗至新桌面	ウインドウを新しいデスクトップに移動	새 데스크톱으로 창 이동
 virtual_desktop_new	New Desktop	新增桌面	デスクトップを追加	데스크톱 추가
+virtual_desktop_reorder	Reorder Desktops	調整虛擬桌面順序	デスクトップの順番を変更	데스크톱 순서 변경
 virtual_desktop_switch	Switch Desktops	切換虛擬桌面	仮想デスクトップを切り替え	가상 데스크톱 전환
 virtual_desktop_close	Close Current Desktop	關閉目前桌面	現在のデスクトップを閉じる	현재 데스크톱 닫기
 virtual_desktop_move	Move to Desktop	移至虛擬桌面	別のデスクトップに移動	데스크톱으로 이동
@@ -1374,6 +1381,10 @@ files_tab_menu	File tab menu	檔案分頁選單	ファイルのタブメニュ�
 shortcuts_tab_number	Select tab by number	按編號切換分頁	番号でタブを選択	번호로 탭 선택
 shortcuts_tab_previous	Previous tab	上一個分頁	前のタブ	이전 탭
 shortcuts_tab_next	Next tab	下一個分頁	次のタブ	다음 탭
+files_pin_tab	Pin tab	釘選分頁	タブを固定	탭 고정
+files_unpin_tab	Unpin tab	取消釘選分頁	タブの固定を解除	탭 고정 해제
+files_toggle_pin_tab	Pin or unpin tab	釘選或取消釘選分頁	タブの固定を切り替える	탭 고정 전환
+files_tab_protected	Unpin the tab before closing it.	請先取消釘選，再關閉分頁。	閉じるにはタブの固定を解除してください。	탭을 닫으려면 고정을 해제하세요.
 files_duplicate_tab	Duplicate tab	複製分頁	タブを複製	탭 복제
 files_close_other_tabs	Close other tabs	關閉其他分頁	ほかのタブを閉じる	다른 탭 닫기
 files_close_left_tabs	Close tabs to the left	關閉左側分頁	左側のタブを閉じる	왼쪽 탭 닫기
@@ -1909,7 +1920,13 @@ files_select_this_month	Select files modified this month	選取本月修改的�
 files_select_last_month	Select files modified last month	選取上月修改的檔案	先月更新したファイルを選択	지난달 수정한 파일 선택
 files_select_empty_only	Select empty files	選取空檔案	空ファイルを選択	빈 파일 선택
 files_select_matches	Select	勾選	選択	선택
-files_select_criteria	Select matches in this folder	勾選目前資料夾中符合條件的項目	このフォルダの一致項目を選択	현재 폴더에서 조건에 맞는 항목 선택
+files_select_criteria	Replace selection with matches in this folder (Ctrl+1)	只勾選目前資料夾的符合項目（Ctrl+1）	一致項目で選択を置き換える（Ctrl+1）	일치 항목으로 선택 바꾸기 (Ctrl+1)
+files_select_add	Add	加選	追加	추가
+files_select_remove	Deselect	取消勾選	選択解除	선택 해제
+files_select_keep	Keep only	只保留	絞り込み	남기기
+files_select_add_hint	Add matches to the selection (Ctrl+2)	將符合項目加入原有勾選（Ctrl+2）	一致項目を選択に追加（Ctrl+2）	일치 항목을 선택에 추가 (Ctrl+2)
+files_select_remove_hint	Deselect matches without deleting files (Ctrl+3)	取消符合項目的勾選，檔案不會刪除（Ctrl+3）	一致項目の選択を解除。ファイルは残ります（Ctrl+3）	일치 항목을 삭제하지 않고 선택 해제 (Ctrl+3)
+files_select_keep_hint	Keep only matches in the selection (Ctrl+4)	原勾選中只保留符合項目（Ctrl+4）	選択中の一致項目だけを残す（Ctrl+4）	선택한 항목 중 일치하는 항목만 남기기 (Ctrl+4)
 files_select_hidden_only	Select hidden items	選取隱藏項目	隠し項目を選択	숨김 항목 선택
 files_select_noext_only	Select files without extensions	選取無副檔名檔案	拡張子のないファイルを選択	확장자 없는 파일 선택
 files_select_links_only	Select symbolic links	選取符號連結	シンボリックリンクを選択	심볼릭 링크 선택
@@ -3916,3 +3933,38 @@ clipboard_separator_tab	Tab	Tab	タブ	탭
 clipboard_separator_space	Space	空格	空白	공백
 clipboard_separator_comma	Comma	逗號	カンマ	쉼표
 clipboard_separator_none	None	相接	なし	없음
+timer_save_preset	Save to a frequent time	儲存至常用時間	よく使う時間に保存	자주 쓰는 시간에 저장
+timer_restore_preset	Restore a default time	還原一格常用時間	初期設定に戻す	기본 시간 복원
+timer_choose_save	Choose a slot to replace	選擇要寫入的常用時間	保存先を選択	저장할 칸 선택
+timer_choose_restore	Choose a slot to restore	選擇要還原的常用時間	戻す項目を選択	복원할 칸 선택
+virtual_desktop_rename	Rename Desktop	重新命名桌面	デスクトップの名前を変更	데스크톱 이름 변경
+virtual_desktop_name_hint	Leave empty for the default name. Up to 96 UTF-8 bytes.	留空恢復預設名稱。上限為 96 個 UTF-8 位元組。	空欄で既定の名前に戻ります。UTF-8 で最大 96 バイト。	비우면 기본 이름으로 돌아갑니다. UTF-8 최대 96바이트.
+virtual_desktop_name_invalid	Use one line with no outer spaces, up to 96 UTF-8 bytes.	請用單行，頭尾不留空白，最多 96 個 UTF-8 位元組。	前後に空白のない 1 行で、UTF-8 最大 96 バイト。	앞뒤 공백 없이 한 줄로 입력하세요. UTF-8 최대 96바이트.
+virtual_desktop_changed	Desktops changed. Cancel and select again.	桌面清單已變更，請取消後重新選取。	一覧が変わりました。キャンセルして選び直してください。	목록이 변경되었습니다. 취소한 후 다시 선택하세요.
+clipboard_pause_start	Pause history (F5)	暫停記錄（F5）	履歴を一時停止（F5）	기록 일시 중지 (F5)
+clipboard_pause_resume	Resume history (F5)	繼續記錄（F5）	履歴を再開（F5）	기록 재개 (F5)
+clipboard_pause_label	Paused	已暫停	一時停止中	일시 중지됨
+clipboard_pause_manual	Manual	手動	手動	수동
+clipboard_pause_5	5 min	5 分	5 分	5분
+clipboard_pause_15	15 min	15 分	15 分	15분
+clipboard_pause_60	60 min	60 分	60 分	60분
+clipboard_pause_hint	Pause duration (Shift+F5). Manual waits for you to resume.	暫停時長（Shift+F5）。選「手動」會等你恢復記錄。	停止時間（Shift+F5）。手動では再開するまで待ちます。	중지 시간 (Shift+F5). 수동은 직접 재개할 때까지 기다립니다.
+clipboard_pause_help	Copy and paste still work. New text stays out of history.	仍可複製貼上，新文字不會加入記錄。	コピーと貼り付けは使えます。新しいテキストは履歴に残りません。	복사와 붙여넣기는 가능하며 새 텍스트는 기록에 남지 않습니다.
+files_owner_me	Owned by me	我擁有的	自分が所有	내 소유
+files_owner_other	Other owners	其他擁有者	他の所有者	다른 소유자
+files_group_primary	Primary group	主要群組	主グループ	기본 그룹
+files_group_other	Other groups	其他群組	他グループ	다른 그룹
+files_short_owner_me	Mine	我的	自分	내 것
+files_short_owner_other	Others	他人	他人	남의 것
+files_short_group_primary	Main	主群組	主組	기본
+files_short_group_other	Other	他群組	他組	기타
+widget_focus_cycle	4 rounds	四輪	4セット	4회
+widget_focus_single	Once	單次	単発	한 번
+widget_focus_cycle_hint	4 focus rounds with 5, 5, 5 and 15 min breaks	改為四輪專注，依序休息 5、5、5、15 分鐘	集中4セットと5、5、5、15分の休憩	집중 4회와 5, 5, 5, 15분 휴식
+widget_focus_single_hint	Switch to one focus session	改為單次專注	集中を1回に変更	한 번만 집중
+widget_focus_work	Focus	專注	集中	집중
+widget_focus_break	Break	休息	休憩	휴식
+widget_focus_long	Long break	長休息	長い休憩	긴 휴식
+widget_focus_skip	Skip break	跳過休息	休憩をスキップ	휴식 건너뛰기
+widget_focus_complete	4 rounds	四輪專注	集中4セット	집중 4회
+widget_focus_four	×4	四輪	4回	4회

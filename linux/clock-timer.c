@@ -25,8 +25,9 @@
 #define CLOCK_TIMER_DIR "/etc/agenticos"
 #endif
 #define TIMER_FILE CLOCK_TIMER_DIR "/timers.state"
+#define PRESET_FILE CLOCK_TIMER_DIR "/timer-presets.state"
 enum {
-  MAX_TIMERS = 8, MAX_SECONDS = 86400, TITLE_BYTES = 80, ROW_HEIGHT = 51,
+  PRESET_COUNT = 5, MAX_TIMERS = 8, MAX_SECONDS = 86400, TITLE_BYTES = 80, ROW_HEIGHT = 51,
   TAB_Y = 9, TAB_HEIGHT = 31, MAX_LAPS = 64, LAP_Y = 263, LAP_HEIGHT = 34,
   STOPWATCH_REFRESH_MS = 50
 };
@@ -35,7 +36,18 @@ enum TimerError { TIMER_OK, TIMER_INVALID, TIMER_FULL, TIMER_STATE, TIMER_IO, TI
 enum StopwatchState { STOPWATCH_IDLE, STOPWATCH_RUNNING, STOPWATCH_PAUSED };
 enum StopwatchAction { STOPWATCH_STATUS, STOPWATCH_START, STOPWATCH_PAUSE,
                        STOPWATCH_RESUME, STOPWATCH_LAP, STOPWATCH_RESET, STOPWATCH_UNDO };
-enum { TITLE_FIELD = 6, START_BUTTON, RESET_DURATION, PRESET_TOGGLE, FIRST_PRESET, TIMER_LIST=FIRST_PRESET+5, TIMER_FOCUS_COUNT };
+enum { TITLE_FIELD = 6, START_BUTTON, RESET_DURATION, PRESET_TOGGLE, FIRST_PRESET,
+       SAVE_PRESET=FIRST_PRESET+PRESET_COUNT, RESTORE_PRESET, TIMER_LIST, TIMER_FOCUS_COUNT };
+struct TimerPreset {
+  unsigned seconds; // 零表示沿用內建時長
+  char title[TITLE_BYTES+1];
+};
+static const unsigned preset_minutes[PRESET_COUNT]={1,3,5,10,15};
+static struct TimerPreset presets[PRESET_COUNT];
+static int preset_action, picked_preset=-1;
+static unsigned preset_seconds(unsigned i) {
+  return presets[i].seconds ? presets[i].seconds : preset_minutes[i]*60;
+}
 struct Timer {
   uint64_t id, ends, wall_end, paused;
   unsigned duration;
@@ -191,21 +203,42 @@ static bool saved_timer(char *line, bool same_boot, uint64_t now, uint64_t wall,
   }
   return true;
 }
+static bool load_state(const char *path,char *data,size_t capacity) {
+  int fd = open(path,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+  if (fd < 0) return false;
+  struct stat stat;
+  if (fstat(fd,&stat) || !S_ISREG(stat.st_mode) || stat.st_size<=0 ||
+      (uint64_t)stat.st_size>=capacity) { close(fd); return false; }
+  FILE *input = fdopen(fd,"r");
+  if (!input) { close(fd); return false; }
+  size_t size = fread(data,1,capacity,input);
+  fclose(input);
+  if (size != (size_t)stat.st_size || data[size-1] != '\n' || memchr(data,0,size)) return false;
+  data[size] = 0;
+  return true;
+}
+static void load_presets(void) {
+  char data[512], *rows=data;
+  if (!load_state(PRESET_FILE,data,sizeof data) || strcmp(strsep(&rows,"\n"),"v1")) return;
+  struct TimerPreset loaded[PRESET_COUNT]={0};
+  while (*rows) {
+    char *line=strsep(&rows,"\n");
+    uint64_t slot,seconds;
+    if (!number(strsep(&line,"\t"),&slot) || !slot || slot>PRESET_COUNT ||
+        loaded[slot-1].seconds || !number(strsep(&line,"\t"),&seconds) ||
+        !seconds || seconds>MAX_SECONDS || !valid_title(line)) return;
+    loaded[slot-1].seconds=(unsigned)seconds;
+    strcpy(loaded[slot-1].title,line);
+  }
+  memcpy(presets,loaded,sizeof loaded);
+}
 void clock_timer_init(void) {
   clock_zone_init();
   clock_alarm_init();
   load_boot_id();
-  int fd = open(TIMER_FILE,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
-  if (fd < 0) return;
-  struct stat stat;
-  if (fstat(fd,&stat) || !S_ISREG(stat.st_mode) || stat.st_size >= 1800) { close(fd); return; }
-  FILE *input = fdopen(fd,"r");
-  if (!input) { close(fd); return; }
+  load_presets();
   char data[1800];
-  size_t size = fread(data,1,sizeof data,input);
-  fclose(input);
-  if (!size || size != (size_t)stat.st_size || data[size-1] != '\n' || memchr(data,0,size)) return;
-  data[size] = 0;
+  if (!load_state(TIMER_FILE,data,sizeof data)) return;
   char *row = data, *header = strsep(&row,"\n");
   if (strcmp(strsep(&header,"\t"),"v1")) return;
   const char *saved_boot = strsep(&header,"\t");
@@ -219,27 +252,52 @@ void clock_timer_init(void) {
     state.timers[state.count++] = timer;
   }
 }
-static bool save(void) {
+static bool write_timers(int fd) {
+  if (dprintf(fd,"v1\t%s\t%" PRIu64 "\n",boot_id,state.last_id)<=0) return false;
+  for (size_t i=0;i<state.count;++i) {
+    const struct Timer *t=&state.timers[i];
+    if (dprintf(fd,"%" PRIu64 "\t%u\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%s\n",
+                t->id,t->duration,t->ends,t->wall_end,t->paused,t->title)<=0) return false;
+  }
+  return true;
+}
+static bool write_presets(int fd) {
+  if (dprintf(fd,"v1\n")<=0) return false;
+  for (unsigned i=0;i<PRESET_COUNT;++i) {
+    if (presets[i].seconds && dprintf(fd,"%u\t%u\t%s\n",i+1,presets[i].seconds,presets[i].title)<=0)
+      return false;
+  }
+  return true;
+}
+static bool save_state(const char *path,bool (*write_data)(int)) {
   int dir = open(CLOCK_TIMER_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
   if (dir < 0) return false;
   char staging[] = CLOCK_TIMER_DIR "/.timers.XXXXXX";
   int fd = mkstemp(staging);
   bool renamed = false;
   if (fd >= 0) {
-    bool written = dprintf(fd,"v1\t%s\t%" PRIu64 "\n",boot_id,state.last_id) > 0;
-    for (size_t i = 0; written && i < state.count; ++i) {
-      const struct Timer *t = &state.timers[i];
-      written = dprintf(fd,"%" PRIu64 "\t%u\t%" PRIu64 "\t%" PRIu64 "\t%" PRIu64 "\t%s\n",
-                        t->id,t->duration,t->ends,t->wall_end,t->paused,t->title) > 0;
-    }
-    bool synced = written && !fsync(fd);
-    renamed = !close(fd) && synced && !rename(staging,TIMER_FILE);
+    bool synced = write_data(fd) && !fsync(fd);
+    renamed = !close(fd) && synced && !rename(staging,path);
     if (!renamed) unlink(staging);
   }
   // rename 已成功時應保留新狀態，避免再把舊內容當成目前狀態。
   if (renamed && fsync(dir)) perror("timers state directory");
   close(dir);
   return renamed;
+}
+static bool save(void) { return save_state(TIMER_FILE,write_timers); }
+static enum TimerError update_preset(unsigned index,unsigned seconds,const char *title) {
+  if (index>=PRESET_COUNT || seconds>MAX_SECONDS || !valid_title(title) ||
+      (!seconds && *title)) return TIMER_INVALID;
+  struct TimerPreset before=presets[index];
+  presets[index].seconds=seconds;
+  strcpy(presets[index].title,title);
+  if (!save_state(PRESET_FILE,write_presets)) {
+    presets[index]=before;
+    return TIMER_IO;
+  }
+  if (page==COUNTDOWN_PAGE) desktop_invalidate();
+  return TIMER_OK;
 }
 static bool can_adjust_minute(const struct Timer *t, uint64_t now, enum TimerAction action) {
   if (action == TIMER_SUBTRACT_MINUTE) return t->duration > 60 && remaining(t,now) > 60000;
@@ -413,9 +471,24 @@ unsigned clock_timer_wait(unsigned wait_ms, bool can_draw) {
 static const char *state_name(const struct Timer *t, uint64_t now) {
   return t->paused ? "paused" : remaining(t,now) ? "running" : "finished";
 }
+// 清單回傳所有格子，修改只回傳目標格。啟動在同一個桌面事件內讀取設定和建立倒數。
+static size_t preset_reply(char *out,size_t capacity,unsigned slot,uint64_t started) {
+  int n=snprintf(out,capacity,"presets-v1\n");
+  if (n<0 || (size_t)n>=capacity) return 0;
+  size_t length=(size_t)n;
+  for (unsigned i=0;i<PRESET_COUNT;++i) {
+    if (slot && i+1!=slot) continue;
+    n=snprintf(out+length,capacity-length,"%u\t%u\t%u\t%" PRIu64 "\t%s\n",
+               i+1,preset_seconds(i),presets[i].seconds ? 1u : 0u,started,presets[i].title);
+    if (n<0 || (size_t)n>=capacity-length) return 0;
+    length+=(size_t)n;
+  }
+  return length;
+}
 size_t clock_timer_request(const char *request, char *out, size_t capacity) {
   const char *const errors[] = {NULL,"invalid","full","state","io"};
   enum TimerError result = TIMER_OK;
+  if (!strcmp(request,"presets")) return preset_reply(out,capacity,0,0);
   if (!strcmp(request,"pause-all")) result=change_group(TIMER_PAUSE);
   else if (!strcmp(request,"resume-all")) result=change_group(TIMER_RESUME);
   else if (!strcmp(request,"reset-paused")) result=change_group(TIMER_RESET);
@@ -429,7 +502,22 @@ size_t clock_timer_request(const char *request, char *out, size_t capacity) {
     const char *verb = strsep(&values,"\t");
     uint64_t value;
     if (!number(strsep(&values,"\t"),&value)) return 0;
-    if (!strcmp(verb,"start")) result = change(TIMER_START,value,values);
+    if (!strcmp(verb,"save-preset") || !strcmp(verb,"reset-preset") || !strcmp(verb,"start-preset")) {
+      bool start=!strcmp(verb,"start-preset");
+      if (!value || value>PRESET_COUNT) result=TIMER_INVALID;
+      else {
+        unsigned index=(unsigned)value-1;
+        if (!strcmp(verb,"save-preset")) {
+          uint64_t seconds;
+          if (!number(strsep(&values,"\t"),&seconds) || !seconds || seconds>MAX_SECONDS)
+            result=TIMER_INVALID;
+          else result=update_preset(index,(unsigned)seconds,values);
+        } else if (values) return 0;
+        else if (start) result=change(TIMER_START,preset_seconds(index),presets[index].title);
+        else result=update_preset(index,0,"");
+        if (!result) return preset_reply(out,capacity,index+1,start ? state.last_id : 0);
+      }
+    } else if (!strcmp(verb,"start")) result = change(TIMER_START,value,values);
     else if (!strcmp(verb,"rename")) result = change(TIMER_RENAME,value,values);
     else if (values) return 0;
     else if (!strcmp(verb,"pause")) result = change(TIMER_PAUSE,value,"");
@@ -464,7 +552,6 @@ static int clock_spacing(int h) {
 }
 /* 卡片、操作列和清單共用同一組座標，縮小視窗時先讓出標題空間。 */
 static bool show_presets=true;
-static const unsigned preset_minutes[]={1,3,5,10,15};
 struct TimerLayout {
   int dial_height, play_y, panel_y, presets_y, rows_y, step;
   bool heading;
@@ -524,11 +611,22 @@ static struct ControlRect timer_side(int w,int h,bool presets) {
   return (struct ControlRect){presets ? w/2+32 : w/2-32-width,timer_layout(h).play_y+(h<330 ? 3 : 6),width,30};
 }
 static struct ControlRect preset_box(int i,int w,int h) {
-  int col=(w-44)/5;
-  if (col>88) col=88;
-  return (struct ControlRect){24+i*col,timer_layout(h).presets_y,col-4,27};
+  int col=(w-44-64)/PRESET_COUNT;
+  if (col>112) col=112;
+  int y=timer_layout(h).presets_y;
+  if (i>=PRESET_COUNT)
+    return (struct ControlRect){24+PRESET_COUNT*col+(i-PRESET_COUNT)*32,y,28,27};
+  return (struct ControlRect){24+i*col,y,col-4,27};
 }
-static bool presets_visible(void) { return show_presets && !error; }
+static bool presets_visible(void) { return show_presets && !error && !rename_id; }
+static int current_preset(void) {
+  if (preset_action) return -1;
+  // 啟動成功會清空名稱欄，同一時長仍以使用者剛選的格號為準。
+  if (picked_preset>=0 && preset_seconds(picked_preset)==duration) return picked_preset;
+  for (int i=0;i<PRESET_COUNT;++i)
+    if (!presets[i].seconds && preset_seconds(i)==duration) return i;
+  return -1;
+}
 static struct ListView list(int w, int h) {
   struct TimerLayout layout=timer_layout(h);
   struct ListView result=list_view((struct ControlRect){18,layout.rows_y,w-44,h-layout.rows_y-12},layout.step);
@@ -609,6 +707,7 @@ static struct ControlRect timer_title_box(int w) {
   return (struct ControlRect){w/2,46,w-w/2-16,30};
 }
 static void timer_focus(int next) {
+  if (next<FIRST_PRESET || next==TIMER_LIST) preset_action=0;
   if (focus == TITLE_FIELD && next != TITLE_FIELD) {
     desktop_commit_input();
     desktop_discard_input();
@@ -633,6 +732,7 @@ static void save_rename(void) {
 }
 static void switch_tab(enum ClockPage next) {
   if (page == next) return;
+  preset_action=0;
   if (page == COUNTDOWN_PAGE && focus == TITLE_FIELD) timer_focus(START_BUTTON);
   if (page == ZONE_PAGE) clock_zone_reset();
   if (page == ALARM_PAGE) clock_alarm_leave();
@@ -656,6 +756,7 @@ char *clock_timer_editor(void) {
   return page == ALARM_PAGE ? clock_alarm_editor() : NULL;
 }
 void clock_timer_close(void) {
+  preset_action=0;
   if (page == COUNTDOWN_PAGE && focus == TITLE_FIELD) desktop_discard_input();
   rename_id=0;
   if (focus == TITLE_FIELD) focus=START_BUTTON;
@@ -932,7 +1033,10 @@ void clock_timer_draw(int w, int h) {
     if (text_width_pixels(text,13)>end-16) snprintf(text,sizeof text,"%s",stamp);
     int pixels=13;
     while (pixels>10 && text_width_pixels(text,pixels)>end-16) --pixels;
-    control_ellipsis((struct ControlRect){16,78,end-16,18},text,DIM,pixels);
+    if (page==COUNTDOWN_PAGE && preset_action)
+      control_fit_caption((struct ControlRect){16,78,end-16,18},
+          tr(preset_action==SAVE_PRESET ? T_timer_choose_save : T_timer_choose_restore),ACCENT,13,false);
+    else control_ellipsis((struct ControlRect){16,78,end-16,18},text,DIM,pixels);
   }
   if (page == ZONE_PAGE) { clock_zone_draw(w,h); return; }
   if (page == STOPWATCH_PAGE) { stopwatch_draw(w,h); return; }
@@ -983,17 +1087,49 @@ void clock_timer_draw(int w, int h) {
     control_draw_icon(box,group_buttons[i].icon,false,group_enabled(i,linux_retention_ms()));
     control_hint(box,group_buttons[i].hint);
   }
-  if (presets_visible()) for (int i=0;i<5;++i) {
+  int active_slot=current_preset();
+  if (presets_visible()) for (int i=0;i<TIMER_LIST-FIRST_PRESET;++i) {
     struct ControlRect box=preset_box(i,w,h);
+    if (i>=PRESET_COUNT) {
+      bool pin=FIRST_PRESET+i==SAVE_PRESET;
+      frame_for(box,focus==FIRST_PRESET+i);
+      control_icon_action(box,pin ? IC_PIN : IC_RELOAD,pin ? T_timer_save_preset : T_timer_restore_preset,
+                          preset_action==FIRST_PRESET+i);
+      continue;
+    }
+    unsigned seconds=preset_seconds(i);
     char title[48];
-    snprintf(title,sizeof title,"%u %s",preset_minutes[i],tr(T_timer_minutes));
-    if (text_width_pixels(title,12)>box.w-8)
-      snprintf(title,sizeof title,"%u min",preset_minutes[i]);
-    bool active=duration==preset_minutes[i]*60;
+    if (seconds%60 || seconds>=3600) {
+      format_time(title,seconds);
+      if (seconds<3600) memmove(title,title+3,6);
+    } else {
+      snprintf(title,sizeof title,"%u %s",seconds/60,tr(T_timer_minutes));
+      if (text_width_pixels(title,12)>box.w-8) snprintf(title,sizeof title,"%u min",seconds/60);
+    }
+    bool active=i==active_slot;
     if (focus==FIRST_PRESET+i) rounded(box.x-2,box.y-2,box.w+4,box.h+4,15,ACCENT);
     rounded(box.x,box.y,box.w,box.h,13,active ? ACCENT : LINE);
     rounded(box.x+1,box.y+1,box.w-2,box.h-2,12,active ? TINT : PAPER);
-    row_label_pixels(box.x,box.y,box.w,box.h,title,active ? ACCENT : INK,12,true);
+    if (presets[i].seconds) {
+      if (box.w<70) rounded(box.x+box.w/2-4,box.y+22,8,2,1,ACCENT);
+      else {
+        rounded(box.x+6,box.y+11,5,5,2,ACCENT);
+        box.x+=13;
+        box.w-=17;
+      }
+    }
+    if (*presets[i].title) {
+      int time_width=text_width_pixels(title,11)+4;
+      if (box.w-time_width>=36) {
+        row_label_pixels(box.x+box.w-time_width,box.y,time_width,box.h,title,DIM,11,true);
+        box.w-=time_width;
+      }
+      control_ellipsis(box,presets[i].title,active ? ACCENT : INK,12);
+    } else {
+      int px=12;
+      while (px>8 && text_width_pixels(title,px)>box.w-2) --px;
+      row_label_pixels(box.x,box.y,box.w,box.h,title,active ? ACCENT : INK,px,true);
+    }
   }
   struct ListView rows = list(w,h);
   uint64_t sample = linux_retention_ms();
@@ -1060,11 +1196,32 @@ static void use_control(int index,int h) {
   } else if (index==PRESET_TOGGLE) {
     show_presets=error || !show_presets;
     error=TIMER_OK;
-  }
-  else if (index==RESET_DURATION || (index>=FIRST_PRESET && index<TIMER_LIST)) {
-    duration=index==RESET_DURATION ? 0 : preset_minutes[index-FIRST_PRESET]*60;
-    focus=START_BUTTON;
+  } else if (index==SAVE_PRESET || index==RESTORE_PRESET) {
+    preset_action=preset_action==index ? 0 : index;
+    if (preset_action==SAVE_PRESET && (!duration || !valid_title(draft_title))) {
+      preset_action=0;
+      error=duration ? TIMER_TITLE_INVALID : TIMER_INVALID;
+      focus=START_BUTTON;
+    } else if (preset_action) focus=FIRST_PRESET;
+  } else if (index==RESET_DURATION || (index>=FIRST_PRESET && index<SAVE_PRESET)) {
     error=TIMER_OK;
+    if (index==RESET_DURATION) {
+      duration=0;
+      picked_preset=-1;
+    } else {
+      unsigned slot=(unsigned)(index-FIRST_PRESET);
+      if (preset_action==SAVE_PRESET) error=update_preset(slot,duration,draft_title);
+      else if (preset_action==RESTORE_PRESET) error=update_preset(slot,0,"");
+      else {
+        if (presets[slot].seconds) strcpy(draft_title,presets[slot].title);
+        else if (picked_preset>=0 && presets[picked_preset].seconds &&
+                 !strcmp(draft_title,presets[picked_preset].title)) draft_title[0]=0;
+        duration=preset_seconds(slot);
+      }
+      if (!error) picked_preset=preset_action==RESTORE_PRESET ? -1 : (int)slot;
+    }
+    preset_action=0;
+    focus=START_BUTTON;
   } else {
     static const int steps[] = {3600,60,1};
     int next = (int)duration + (index%2 ? steps[index/2] : -steps[index/2]);
@@ -1227,7 +1384,10 @@ bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
     return true;
   }
   if (key == KEY_ESCAPE) {
-    if (down) window_close(WIN_TIME);
+    if (down && preset_action) {
+      preset_action=0;
+      desktop_invalidate();
+    } else if (down) window_close(WIN_TIME);
     return true;
   }
   if (page >= ALARM_PAGE || page == ZONE_PAGE) return false;
@@ -1255,7 +1415,7 @@ bool clock_timer_key(unsigned key, bool down, bool reverse, int h) {
       else if (key==KEY_END) selected=state.count-1;
       else if (focus==TIMER_LIST)
         selected=scroll_step(selected,state.count-1,key==KEY_UP || key==KEY_PAGEUP ? -step : step);
-      focus = TIMER_LIST;
+      timer_focus(TIMER_LIST);
     }
     break;
   case KEY_ENTER: case KEY_KP_ENTER: case KEY_SPACE:

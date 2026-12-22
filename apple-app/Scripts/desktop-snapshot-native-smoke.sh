@@ -101,6 +101,20 @@ static void check(id<MTLDevice> device, unsigned width, unsigned padding, unsign
         }
         if (result) latest = slot;
     }
+    // 連續原位更新包含混合值 0x00、0x33，四位取樣雖然相同仍須更新。
+    // 最後讓 FIFO 使取樣失效，檢查原位重讀和跨槽恢復兩種路徑。
+    const uint32_t colors[] = { 1, 2, 3, 0, 17, 0, 17, 17 };
+    for (unsigned i = 0; i < sizeof colors / sizeof *colors; ++i) {
+        for (unsigned j = 0; j < width * height; ++j) pixels[j] = colors[i];
+        const bool fifo = i == 0 || i == 6;
+        assert(aos_snapshot_copy(ctx, latest, latest, fifo) == (i != 7));
+        uint32_t *dst = slots[latest].contents;
+        for (unsigned y = 0; y < height; ++y) {
+            assert(!memcmp(dst + y * stride, pixels + y * width, width * 4));
+            for (unsigned x = width; x < stride; ++x) assert(dst[y * stride + x] == 0xa5a5a5a5);
+        }
+    }
+    assert(aos_snapshot_copy(ctx, latest, (latest + 1) % count, false) == 0);
     // 讓每個區段輪流成為唯一的變動來源，涵蓋 CPU 向量讀回的邊界及尾端。
     // 兩次原位重讀都應判定重複，即使取樣位元恰好包含 0x08。
     for (unsigned y = 0; y < height; y++) {
@@ -147,6 +161,8 @@ int main(void) {
         assert(device);
         for (unsigned count = 2; count <= 3; count++) {
             for (unsigned padding = 0; padding <= 9; padding += 9) {
+                // 單一完整區段、奇數區段數及帶填充的窄列。
+                check(device, 128, padding, count);
                 for (unsigned w = 255; w <= 257; w++) check(device, w, padding, count);
                 check(device, 1366, padding, count);
                 check(device, 3840, padding, count);

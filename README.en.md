@@ -10,6 +10,12 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 **[Download the installation ISOs](#choose-installation-media)** · [Quick installation](#quick-installation) · [Online updates](#online-updates) · [Desktop and apps](https://vaderchen.github.io/AgenticOS/en/desktop.html) · [Apple app](#apple-app) · [Technical manual (繁體中文)](TECHNICAL.md)
 
+## OTA 0.26.1222 build 0800 · Shopping, packing and countdowns
+
+Paste missing ingredients from a scaled recipe into a shopping list and record what you paid. Before a trip, check items off your packing list and see how many days remain.
+
+Combine monthly tables by matching column names. Two new developer tools compare JUnit results across runs and show how much time each Chrome Trace event took.
+
 ## OTA 0.26.1220 build 0808 · Taiwanese Mahjong and Contacts
 
 Open Mahjong in Apps to choose your opponents and difficulty or play through eight story challenges. The game uses Taiwanese 16-tile rules, with flower replacements and tai scoring. Turn on hints to see which tile to discard and why.

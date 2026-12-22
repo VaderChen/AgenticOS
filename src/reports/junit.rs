@@ -1,4 +1,5 @@
 //! 以案例為單位檢查 JUnit XML。桌面與 Agent 只接收文字，檔案路徑由 CLI 處理。
+pub(crate) mod stability;
 use super::trace_cli::{self, Kind};
 use anyhow::{Context, Result, bail, ensure};
 use roxmltree::{Document, Node, ParsingOptions};

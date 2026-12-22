@@ -13,9 +13,16 @@ const FILE: usize = 8 * 1024 * 1024;
 pub(super) fn request<T: DeserializeOwned>(raw: &str) -> Result<T> {
     ensure!(
         raw.len() <= INPUT,
-        "請求上限為 64 KiB，較大的報告請用 --current"
+        "請求上限為 64 KiB，較大的報告請用檔案模式"
     );
-    serde_json::from_str(raw).context("請核對測試報告參數")
+    // 反序列化錯誤可能含有輸入原文，僅提供位置供使用者核對。
+    serde_json::from_str(raw).map_err(|e| {
+        anyhow::anyhow!(
+            "請核對測試報告參數（第 {} 行，第 {} 欄）",
+            e.line(),
+            e.column()
+        )
+    })
 }
 
 fn read(path: &str, max: usize) -> Result<String> {
@@ -36,6 +43,7 @@ pub(super) enum Kind {
     Text,
     Flag,
     Report,
+    Series,
 }
 
 pub(super) fn run<T: DeserializeOwned>(
@@ -52,6 +60,9 @@ pub(super) fn run<T: DeserializeOwned>(
     let (mut inline, mut mode) = (None, None);
     let mut parts = serde_json::Map::new();
     let mut stdin = false;
+    let mut series = Vec::new();
+    let mut total_bytes = 0;
+    let multiple = extra.iter().any(|(_, kind)| matches!(kind, Series));
     while let Some(arg) = args.next() {
         match arg {
             "--help" | "-h" => {
@@ -73,10 +84,18 @@ pub(super) fn run<T: DeserializeOwned>(
                 };
                 let value = match kind {
                     Flag => json!(true),
-                    Report => {
+                    Report | Series => {
                         let path = args.next().context(usage)?;
                         ensure!(!stdin || path != "-", "標準輸入只能指定一次");
                         stdin |= path == "-";
+                        if matches!(kind, Series) {
+                            ensure!(series.len() < 16, "最多 16 輪測試");
+                            let xml = read(path, FILE.min(2 * FILE - total_bytes))?;
+                            total_bytes += xml.len();
+                            series.push(Value::String(xml));
+                            continue;
+                        }
+                        ensure!(!multiple, "{usage}");
                         Value::String(read(path, FILE)?)
                     }
                     Text => json!(args.next().context(usage)?),
@@ -85,7 +104,7 @@ pub(super) fn run<T: DeserializeOwned>(
                 parts.insert(key, value);
             }
             arg if (arg == "-" || !arg.starts_with('-'))
-                && parts.is_empty()
+                && series.is_empty() && parts.is_empty()
                 && inline.is_none() =>
             {
                 inline = Some(arg)
@@ -93,13 +112,16 @@ pub(super) fn run<T: DeserializeOwned>(
             _ => bail!("{usage}"),
         }
     }
+    if !series.is_empty() {
+        parts.insert("runs".into(), Value::Array(series));
+    }
     let input = if parts.is_empty() {
         match inline.unwrap_or("-") {
             "-" => request(&read("-", INPUT)?)?,
             raw => request(raw)?,
         }
     } else {
-        ensure!(parts.contains_key("current"), "{usage}");
+        ensure!(parts.contains_key(if multiple { "runs" } else { "current" }), "{usage}");
         serde_json::from_value(Value::Object(parts))?
     };
     let output = report(input)?;

@@ -66,6 +66,7 @@ static struct {
   struct ControlRect start, preview, area;
   bool moved, remove, slider;
   int slider_value;
+  uint64_t clipboard_revision;
 } widget_press = {.source=-1};
 static uint64_t clicked_at;
 static unsigned seen_folder;
@@ -695,6 +696,9 @@ void desktop_design_tap(int x,int y,int width,int height,bool mouse) {
   if (widget>=0) {
     selection=-1; clicked_at=0;
     widget_press.source=widget;
+    // 倒數可能在手指放開前結束，僅允許複製按下時已顯示的項目。
+    widget_press.clipboard_revision=widget==THEME_WIDGET_CLIPBOARD &&
+        clipboard_history_pause_state().mode==CLIP_RUNNING ? widget_data.clipboard_preview : 0;
     widget_press.x=x; widget_press.y=y;
     widget_press.area=s.workspace;
     widget_press.start=widget_press.preview=s.widgets[widget];

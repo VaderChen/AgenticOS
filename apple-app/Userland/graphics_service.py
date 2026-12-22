@@ -17,12 +17,14 @@ from native_memory import RegisterBatch
 MAX_TRANSFER = 3 * 4096 * 2160 * 4
 FRAME_REQUEST = struct.Struct("<26I")
 UI_BATCH_CAPABILITY = 1
-BATCH_SHARED_BYTE, BATCH_SHARED_EXTENSION = 248, 0x71
+BATCH_SHARED_BYTE, LEGACY_BATCH_SHARED = 248, 0x71
 LARGE_BATCH_BYTE, LARGE_BATCH_EXTENSION = 242, 0xB9
 WALLPAPER_UPLOAD_BYTE, WALLPAPER_UPLOAD_EXTENSION = 224, 0x75
 THEME_SHARE_BYTE, THEME_SHARE_EXTENSION = 214, 0x74
 WALLPAPER_SHARE_BYTE, WALLPAPER_SHARE_EXTENSION = 222, 0x53
 DMA_PANEL, DMA_PANEL_BYTE, DMA_PANEL_EXTENSION = 20, 220, 0x94
+UI_PANEL, UI_PANEL_BYTE = 23, 210
+UI_PANEL_BATCH, UI_PANEL_BATCH_BYTE = 24, 208
 
 
 class GraphicsTransfer:
@@ -65,7 +67,7 @@ class GraphicsTransfer:
 
 class GraphicsSocket:
     def __init__(self, transfer, render, nonblocking=False, *, theme_glass=False, wallpaper_upload=False,
-                 wallpaper_share=False, framebuffer=None):
+                 wallpaper_share=False, framebuffer=None, extensions=None):
         self.transfer = transfer
         self.render = render
         self.nonblocking = nonblocking
@@ -73,8 +75,10 @@ class GraphicsSocket:
         self.wallpaper_upload = wallpaper_upload
         self.wallpaper_share = wallpaper_share
         self.framebuffer = framebuffer
+        self.extensions = extensions if extensions is not None else {BATCH_SHARED_BYTE: LEGACY_BATCH_SHARED}
         self.replies = deque()
         self.pending = None
+        self.panel_batch = False
         self.pid = 0
         self.closed = False
 
@@ -97,10 +101,21 @@ class GraphicsSocket:
         device[240] = 0x9d  # 主題磨砂與陰影
         device[254] = 0xac  # 色溫
         device[255] = 2 | (2 << 2) | 64 | 128  # 整合 GPU、色彩濾鏡、光帶
-        if self.transfer.allocate is not None and os.getenv("AGENTICOS_METAL_SINGLE_TILE") != "1":
+        batch = self.transfer.allocate is not None and os.getenv("AGENTICOS_METAL_SINGLE_TILE") != "1"
+        if batch:
             device[255] |= UI_BATCH_CAPABILITY
-            device[BATCH_SHARED_BYTE] = BATCH_SHARED_EXTENSION
             device[LARGE_BATCH_BYTE] = LARGE_BATCH_EXTENSION
+        self.panel_batch = (batch and self.framebuffer is not None and UI_PANEL_BYTE in self.extensions
+                            and UI_PANEL_BATCH_BYTE in self.extensions
+                            and os.getenv("AGENTICOS_METAL_PANEL_BATCH") != "0")
+        for offset, value in self.extensions.items():
+            if offset == UI_PANEL_BATCH_BYTE and not self.panel_batch:
+                continue
+            if offset == BATCH_SHARED_BYTE and not batch:
+                continue
+            if offset == UI_PANEL_BYTE and self.framebuffer is None:
+                continue
+            device[offset] = value
         self.replies.append(struct.pack("<II", 7, 0) + device)
 
     def send(self, request):
@@ -114,8 +129,12 @@ class GraphicsSocket:
         else:
             transfer = self.transfer
             storage = transfer.address if transfer.buffer is None else transfer.buffer
-            if op == DMA_PANEL:
-                status = 3 if self.framebuffer is None else self.render(
+            if op == UI_PANEL_BATCH:
+                status = self.render(request, storage, transfer.size, transfer.capacity,
+                                     self.framebuffer.active.present) if self.panel_batch else 2  # GFX_RETRY_TILES
+            elif op in (DMA_PANEL, UI_PANEL):
+                supported = self.framebuffer is not None and (op == DMA_PANEL or UI_PANEL_BYTE in self.extensions)
+                status = 3 if not supported else self.render(
                     request, storage, transfer.size, transfer.capacity, self.framebuffer.active.present)
             else:
                 status = self.render(request, storage, transfer.size, transfer.capacity)

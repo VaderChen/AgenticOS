@@ -29,7 +29,7 @@ struct FolderMenu {
 struct ControlRect;
 enum { FILES_TAB_STRIP = 38, FILE_TABS = 8 };
 enum FileTabAction { FILE_TAB_DUPLICATE, FILE_TAB_CLOSE, FILE_TAB_CLOSE_OTHERS, FILE_TAB_CLOSE_LEFT,
-                     FILE_TAB_CLOSE_RIGHT, FILE_TAB_REOPEN, FILE_TAB_MOVE_LEFT, FILE_TAB_MOVE_RIGHT,
+                     FILE_TAB_CLOSE_RIGHT, FILE_TAB_REOPEN, FILE_TAB_PIN, FILE_TAB_MOVE_LEFT, FILE_TAB_MOVE_RIGHT,
                      FILE_TAB_MOVE_FIRST, FILE_TAB_MOVE_LAST, FILE_TAB_ACTIONS };
 enum { FILE_LAYOUT_LIMIT = 6 + FILE_TABS * (7 + 4095) };
 void files_open(void);
@@ -83,6 +83,7 @@ const char *files_tab_history_label(int row);
 size_t files_closed_tabs_status(char *reply,size_t capacity);
 bool files_tab_context_hit(int x, int y, int width);
 bool files_tab_context_anchor(int width, struct ControlRect *anchor);
+bool files_tab_context_pinned(void);
 bool files_tab_context_can(enum FileTabAction action);
 void files_tab_context_run(enum FileTabAction action);
 bool files_set_sidebar_width(int width);

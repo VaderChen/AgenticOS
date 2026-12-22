@@ -79,7 +79,7 @@ private extension GuestWebView {
                 precondition(start + payload.count - 4 <= previous.count)
                 previous.replaceSubrange(start..<(start + payload.count - 4), with: payload.dropFirst(4))
             }
-            precondition(previous == service.previousFrame)
+            precondition(previous == service.previousFrame.raw)
             print("WebKit 封包還原通過", packet.type, width, height, payload.count)
         }
 
@@ -102,7 +102,7 @@ private extension GuestWebView {
             _ = try await web.evaluateJavaScript(script)
             try await Task.sleep(for: .milliseconds(70))
             // 未收到 ACK 前不得更新基準。
-            precondition(service.awaitingAck && previous == service.previousFrame)
+            precondition(service.awaitingAck && previous == service.previousFrame.raw)
             issue(WEB_ACK)
         }
         try await change("document.querySelector('#dot').style.background='#e51b23'")
@@ -171,7 +171,7 @@ private extension GuestWebView {
         try await frame(WEB_FRAME, w - 2, h - 2)
         issue(WEB_ACK)
         func waitUntil(_ condition: () -> Bool) async throws {
-            for _ in 0..<150 {
+            for _ in 0..<300 {
                 if condition() { return }
                 try await Task.sleep(for: .milliseconds(20))
             }
@@ -186,9 +186,9 @@ private extension GuestWebView {
             issue(WEB_RESIZE, x, y)
             try await frame(WEB_FRAME, x, y)
             issue(WEB_ACK)
-            // 讓閒置頁面至少探測兩次，不能只看到第一次交還暫存時的短暫低點。
+            // 先核對縮小後的原始基準，再等待壓縮及後續探測。避免在兩種穩定狀態的交界取樣。
             try await waitUntil {
-                !service.awaitingAck && service.unchangedDuration >= WebSnapshotUsage.idleThreshold + 0.65 &&
+                !service.awaitingAck && service.unchangedDuration >= WebSnapshotUsage.idleThreshold &&
                     !service.snapshotActive
             }
             let sample = usage.current
@@ -197,7 +197,17 @@ private extension GuestWebView {
             let metal = x * y >= WebSnapshotUsage.minimumMetalPixels
             let bytes = 2 * (metal ? capacity + capacity / 32 : capacity)
             precondition(sample.buffers == 2 && sample.bytes == bytes && sample.metalBytes == (metal ? bytes : 0))
-            precondition(previous == service.previousFrame && sample.frames == sent)
+            precondition(previous == service.previousFrame.raw && sample.frames == sent)
+            try await waitUntil { service.previousFrame.packed != nil && !service.snapshotActive }
+            let start = usage.current
+            let packedAt = service.lastSnapshot
+            try await waitUntil { service.lastSnapshot >= packedAt + 0.45 && !service.snapshotActive }
+            let packed = usage.current
+            precondition(packed.buffers == 2 && packed.bytes == start.bytes && packed.bytes < sample.bytes * 3 / 4)
+            precondition(packed.metalBytes == (metal ? packed.bytes : 0) && packed.metalFailures == 0)
+            precondition(metal ? packed.metalFrames > start.metalFrames : packed.metalFrames == start.metalFrames)
+            precondition(packed.frames == sent && service.previousFrame.count == previous.count)
+            print("縮減後尺寸", x, y, packed.buffers, packed.bytes, packed.metalBytes, packed.frames)
             _ = try await web.evaluateJavaScript("document.getElementById('dot').style.height='60px'")
             try await frame(WEB_FRAME | WEB_RAW_DELTA_FLAG, x, y)
             try await change("document.getElementById('dot').style.height='59px'")

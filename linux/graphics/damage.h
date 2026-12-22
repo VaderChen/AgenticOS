@@ -61,6 +61,9 @@ bool graphics_batch_edge_layout(const struct FrameSpec *, const struct Region *,
                                 const uint32_t *edge_counts, size_t limit, struct BatchLayout *);
 bool graphics_batch_shared_layout(const struct FrameSpec *, const struct Region *, unsigned count,
                                   size_t limit, struct BatchLayout *);
+/* 面板直寫只計算來源用量，客體與工作程序必須用同一個演算法合併取樣範圍。 */
+bool graphics_panel_batch_layout(const struct FrameSpec *, const struct Region *, unsigned count,
+                                 size_t input_limit, struct BatchLayout *);
 bool graphics_scanout_batch_layout(const struct FrameSpec *, const struct Region *, unsigned count,
                                    const uint32_t *edge_counts, size_t input_limit, struct BatchLayout *);
 /* 直接掃描只在共享頁存放輸入。輸出使用獨立的 GPU 緩衝區。 */
