@@ -819,6 +819,51 @@ static void verify_snap(void) {
   window_close(WIN_FILES);
 }
 
+static void verify_drag_workspace_change(void) {
+  enum DockPosition saved=dock_position;
+  dock_position=DOCK_BOTTOM;
+  windows_size(1440,960);
+  window_open(WIN_TERMINAL);
+  struct Window *p=&windows[WIN_TERMINAL];
+  assert(window_place(WIN_TERMINAL,WINDOW_FLOATING));
+  p->w=640; p->h=420; p->x=220; p->y=160;
+  int x=p->x+180, y=p->y+18;
+  assert(windows_press(x,y,NULL));
+  assert(windows_move(x+40,y+20,true) && windows_translating());
+  dock_position=DOCK_RIGHT;
+  windows_receive_message(DESKTOP_THEME_CHANGED,0);
+  assert(workspace.w<1440 && workspace.h==960);
+  assert(windows_translating() && p->x==260 && p->y==180);
+  assert(windows_move(x+120,y+35,true) && p->x==340 && p->y==195);
+  assert(windows_move(x+120,y+35,false) && !windows_translating());
+  char reply[WINDOWS_REPLY_LIMIT];
+  assert(windows_can_undo_layout(WIN_TERMINAL));
+  assert(windows_request("undo-layout\tterminal",reply,sizeof reply));
+  assert(p->x==260 && p->y==180);
+  assert(windows_can_redo_layout(WIN_TERMINAL));
+  assert(windows_request("redo-layout\tterminal",reply,sizeof reply));
+  assert(p->x==340 && p->y==195);
+
+  /* 工作區縮小時仍可拖回來，真實尺寸變動則須放開先前的抓取。 */
+  x=p->x+180; y=p->y+18;
+  assert(windows_press(x,y,NULL) && windows_move(80,y,true));
+  dock_position=DOCK_LEFT;
+  windows_size(1440,960);
+  assert(windows_translating() && p->x==workspace.x && p->x>0);
+  assert(windows_move(x,y,true) && p->x==340 && p->y==195);
+  windows_size(1280,800);
+  assert(!windows_translating() && !windows_move(x,y,true));
+
+  assert(windows_press(p->x+p->w-2,p->y+p->h-2,NULL));
+  assert(window_resizing(WIN_TERMINAL));
+  dock_position=DOCK_BOTTOM;
+  windows_size(1280,800);
+  assert(!window_resizing(WIN_TERMINAL));
+  window_close(WIN_TERMINAL);
+  dock_position=saved;
+  windows_size(WIDTH,BODY);
+}
+
 static void verify_workspace_fit(void) {
   enum DockPosition saved = dock_position;
   dock_position = DOCK_BOTTOM;
@@ -3036,6 +3081,11 @@ int main(int argc,char **argv) {
   draw(HEIGHT,NULL);
   window_close(WIN_WIFI);
   assert(!windows_switcher_available());
+  if (getenv("AOS_DRAG_WORKSPACE_SMOKE")) {
+    verify_drag_workspace_change();
+    puts("工作區變動時的拖曳、邊界、復原與取消均通過。");
+    return 0;
+  }
   if (getenv("AOS_RAM_CACHE_SMOKE")) {
     draw(800,NULL);
     assert(shell_settings_open_page("ram-cache") && cache_page);
@@ -3728,6 +3778,7 @@ int main(int argc,char **argv) {
   verify_snap();
   verify_restore_after_reopen();
   verify_workspace_fit();
+  verify_drag_workspace_change();
   verify_corner_tiles();
   verify_tile_dividers();
   verify_keyboard_adjustment();

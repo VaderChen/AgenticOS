@@ -1007,7 +1007,12 @@ void windows_size(int w, int h) {
   if (w == sw && h == sh && area.x == workspace.x && area.y == workspace.y &&
       area.w == workspace.w && area.h == workspace.h) return;
   if (switcher.pair_anchor != WIN_NONE) windows_switcher_cancel();
-  windows_cancel_move();
+  /* Dock 換邊或調整大小只影響可用範圍，不改變指標的座標系。
+     解析度改變、調整邊框與分隔線等操作仍依原規則取消。 */
+  bool translating = w==sw && h==sh && windows_translating() &&
+                     windows[drag].open && !windows[drag].minimized &&
+                     windows[drag].placement==WINDOW_FLOATING;
+  if (!translating) windows_cancel_move();
   sw = w;
   sh = h;
   workspace = area;
@@ -1016,6 +1021,14 @@ void windows_size(int w, int h) {
     for (unsigned n=0;n<desktop_count;++n) desktops[n].chat=(struct ChatLayer){0};
   }
   for (unsigned desktop=0;desktop<desktop_count;++desktop) fit_desktop_windows(desktop);
+  if (translating) {
+    /* 保留抓取點，讓下次移動繼續跟隨指標。貼齊還原與復原紀錄從新工作區開始。 */
+    const struct Window *p=&windows[drag];
+    drag_origin=layout_slot(p);
+    drag_restore=window_bounds(p);
+    snap_preview=WINDOW_FLOATING;
+    desktop_invalidate();
+  }
 }
 const struct Window *window_get(enum WinId id) { return &windows[id]; }
 static void window_changed(enum WinId id) {
