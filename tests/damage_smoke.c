@@ -1,4 +1,5 @@
 #include "../linux/graphics/damage.h"
+#include "../linux/graphics/overlay.h"
 #include "../linux/graphics/pixels.h"
 #ifdef NDEBUG
 #undef NDEBUG
@@ -1545,7 +1546,54 @@ static void check_retained_damage(void) {
     assert(graphics_regions_cover(&regions,&patch));
 }
 
+static void check_desktop_overlay(void) {
+    enum { W=3840, H=2160, STRIDE=W+7 };
+    struct DamageRegions parts={0};
+    graphics_overlay_add(&parts,W,H,0,0,0,8);
+    graphics_overlay_add(&parts,W,H,W+40,5,80,80);
+    graphics_overlay_add(&parts,W,H,0,-90,60,40);
+    assert(!parts.count && !graphics_overlay_pixels(&parts));
+    /* 跨越邊界的捷徑、相交卡片、焦點框和分散的陰影。 */
+    const struct Region boxes[]={{0,0,210,1030},{W-320,24,290,330},{W-284,303,160,130},
+                                 {W-212,H-268,214,270},{38,1450,160,105},{2730,250,240,70}};
+    for (unsigned i=0;i<sizeof boxes/sizeof *boxes;++i) {
+        struct Region b=boxes[i];
+        graphics_overlay_add(&parts,W,H,b.x,b.y,b.w,b.h);
+    }
+    check_regions(parts,(struct Region){0,0,W,H});
+    size_t count=graphics_overlay_pixels(&parts);
+    assert(count>0 && count<3*1024*1024);
+    uint32_t *canvas=malloc((size_t)STRIDE*H*sizeof *canvas);
+    uint32_t *cache=malloc((count+1)*sizeof *cache);
+    assert(canvas && cache);
+    for (unsigned i=0;i<STRIDE*H;++i) canvas[i]=GFX_LAYER_TAG+i;
+    cache[count]=1234;
+    graphics_overlay_copy(&parts,canvas,STRIDE,cache,false);
+    assert(cache[count]==1234);
+    /* 重畫桌布後，暫存區外與列尾必須保持新值。 */
+    memset(canvas,0,(size_t)STRIDE*H*sizeof *canvas);
+    graphics_overlay_copy(&parts,canvas,STRIDE,cache,true);
+    size_t copied=0;
+    for (unsigned y=0;y<H;++y) for (unsigned x=0;x<STRIDE;++x) {
+        unsigned at=y*STRIDE+x;
+        bool covered=false;
+        for (unsigned i=0;i<parts.count;++i) covered|=contains(parts.areas[i],x,y);
+        assert(canvas[at]==(covered ? GFX_LAYER_TAG+at : 0));
+        copied+=covered;
+    }
+    assert(copied==count);
+    for (unsigned i=0;i<sizeof boxes/sizeof *boxes;++i) {
+        struct Region b=boxes[i];
+        for (int y=(int)b.y-8;y<(int)(b.y+b.h)+8;++y)
+            for (int x=(int)b.x-8;x<(int)(b.x+b.w)+8;++x)
+                if (x>=0 && y>=0 && x<W && y<H) assert(canvas[y*STRIDE+x]);
+    }
+    free(cache);
+    free(canvas);
+}
+
 int main(void){
+    check_desktop_overlay();
     check_retained_damage();
     check_interleaved_columns();
     check_strided_bounds();

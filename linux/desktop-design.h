@@ -9,6 +9,8 @@ enum CursorShape desktop_design_drag_cursor(void);
 void desktop_design_receive_message(uint32_t topic,uint64_t changed);
 void desktop_design_tick(uint64_t now);
 void desktop_design_draw(int width,int height);
+/* 走訪上一幀桌面物件的外框，座標不含狀態列。 */
+void desktop_design_regions(void (*include)(int x,int y,int w,int h));
 bool desktop_design_pointer(int x,int y,bool pressed,int width,int height);
 void desktop_design_cancel_press(void);
 void desktop_design_tap(int x,int y,int width,int height,bool mouse);

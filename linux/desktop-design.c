@@ -285,7 +285,7 @@ static void shortcut_info(int index,bool more,int total,const char **caption,
 /* 佈局只安排元件。色彩與材質跟隨繪圖主題，資料與行為由小工具提供。 */
 struct Scene {
   struct ControlRect widgets[THEME_WIDGET_COUNT];
-  struct ControlRect shortcuts, prompt, send, workspace;
+  struct ControlRect shortcuts, prompt, send, workspace, notice;
   int rows, columns, count;
   int icon_size, caption_pad, caption_height, column_width, row_pitch;
   bool list, more;
@@ -632,10 +632,29 @@ void desktop_design_draw(int width,int height) {
   if (s.count && (desktop_folder_waiting() || desktop_folder_failed())) {
     const char *caption = tr(desktop_folder_waiting() ? T_monitor_loading : T_files_io);
     int w = text_width(caption)+20, y = s.shortcuts.y+s.shortcuts.h-32;
+    pointer_scene.notice=(struct ControlRect){s.shortcuts.x,y,w,30};
     control_card(s.shortcuts.x,y,w,30);
     row_label(s.shortcuts.x+4,y,w-8,30,caption,INK,1,true);
   }
 }
+void desktop_design_regions(void (*include)(int,int,int,int)) {
+  const struct Scene *s=&pointer_scene;
+  /* 完整的捷徑列可合為一塊，末列只保留有項目的範圍。 */
+  for (int first=0;first<s->count;) {
+    int end=s->count/s->columns*s->columns;
+    if (first==end) end=s->count;
+    struct ControlRect a=shortcut_box(s,first), b=shortcut_box(s,end-1);
+    include(a.x,a.y,b.x+b.w-a.x,b.y+b.h-a.y);
+    first=end;
+  }
+  for (int i=0;i<THEME_WIDGET_COUNT;++i) {
+    struct ControlRect box=widget_face(s->widgets[i]);
+    if (box.w) include(box.x,box.y,box.w,box.h);
+  }
+  struct ControlRect n=s->notice;
+  if (n.w) include(n.x,n.y,n.w,n.h);
+}
+
 static void open_shortcut(const struct Scene *s,int index) {
   clicked_at = 0;
   if (index >= BUILTIN_COUNT) {

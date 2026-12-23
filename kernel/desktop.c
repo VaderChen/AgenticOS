@@ -76,6 +76,7 @@
 #include "../linux/media/protocol.h"
 #include "../linux/graphics/client.h"
 #include "../linux/graphics/damage.h"
+#include "../linux/graphics/overlay.h"
 #define GRAPHICS_IMAGE_SCALE_LINKAGE __attribute__((noinline))
 #include "../linux/graphics/image-scale.h"
 #define GRAPHICS_VIDEO_BLEND_LINKAGE __attribute__((noinline))
@@ -4914,7 +4915,7 @@ static struct {
     int w, h;
     unsigned layer_pixels, words, outputs, count, glass;
     struct GraphicsVideoEffect items[GFX_VIDEO_EFFECT_MAX];
-    struct DamageRegions areas;
+    struct DamageRegions areas, overlay;
     uint64_t created;
     bool valid;
 } drag_background;
@@ -4926,17 +4927,21 @@ static void discard_drag_background(void) {
     drag_background.valid = false;
 }
 
+static void include_drag_region(int x,int y,int w,int h) {
+    graphics_overlay_add(&drag_background.overlay,width,height,x,y,w,h);
+}
+
 static void draw_desktop_contents(bool moving) {
-    const size_t size = (size_t)width*height;
-    const size_t limit = 3*1024*1024; /* 暫存上限 12 MiB，較大畫布沿用直接繪製。 */
-    bool eligible = moving && size <= limit && average_coverage && !edge_count &&
+    const size_t limit = 3*1024*1024; /* 桌面物件與特效輸入合計最多 12 MiB。 */
+    bool eligible = moving && average_coverage && !edge_count &&
                     video_layer_effects() && !dma_needs_pixels && !video_effects.count &&
                     !control_hint_count && !video_effects.previews;
     uint64_t now = eligible ? hal.millis() : 0;
     if (eligible && drag_background.valid && drag_background.w == width && drag_background.h == height &&
         drag_background.layer_pixels == layer_count && now-drag_background.created < 250 &&
         drag_background.words <= video_effects.capacity && drag_background.hints <= control_hint_capacity) {
-        memcpy(canvas,drag_background.pixels,size*sizeof *canvas);
+        const size_t size = graphics_overlay_pixels(&drag_background.overlay);
+        graphics_overlay_copy(&drag_background.overlay,canvas,width,drag_background.pixels,true);
         video_effects.count = drag_background.count;
         video_effects.glass = drag_background.glass;
         video_effects.words = drag_background.words;
@@ -4952,8 +4957,15 @@ static void draw_desktop_contents(bool moving) {
     drag_background.valid = false;
     shell_draw_desktop(width,height);
     if (!eligible || !video_layer_effects() || dma_needs_pixels || video_effects.previews ||
-        video_effects.words > limit-size || edge_count || layer_blended) {
+        video_effects.words > limit || edge_count || layer_blended) {
         if (drag_background.pixels) discard_drag_background();
+        return;
+    }
+    drag_background.overlay.count = 0;
+    desktop_design_regions(include_drag_region);
+    const size_t size = graphics_overlay_pixels(&drag_background.overlay);
+    if (!size || size > limit-video_effects.words) {
+        discard_drag_background();
         return;
     }
     if (size+video_effects.words > drag_background.capacity) {
@@ -4962,7 +4974,7 @@ static void draw_desktop_contents(bool moving) {
         drag_background.pixels = next;
         drag_background.capacity = size+video_effects.words;
     }
-    memcpy(drag_background.pixels,canvas,size*sizeof *canvas);
+    graphics_overlay_copy(&drag_background.overlay,canvas,width,drag_background.pixels,false);
     if (video_effects.words)
         memcpy(drag_background.pixels+size,video_effects.input,video_effects.words*sizeof *video_effects.input);
     memcpy(drag_background.items,video_effects.items,video_effects.count*sizeof *video_effects.items);
