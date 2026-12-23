@@ -349,7 +349,13 @@ assert "private" not in json.dumps(summary)
 payload = dict(request=json.dumps(dict(stream=stream)))
 assert json.loads(cli("tool_profile",value=payload)) == summary
 assert mcp([], [("tool_profile",payload)])[3]["structuredContent"] == summary
-print("Mac App 的工具效能串流、CLI 和本機 MCP 一致")
+comparison = json.dumps(dict(baseline=stream,stream=stream.replace('"durationMs": 12', '"durationMs": 19')))
+report = json.loads(run("--tool-profile","-",data=comparison))
+assert report["delta"]["p95_ms"] == 7 and "private" not in json.dumps(report)
+payload = dict(request=comparison)
+assert json.loads(cli("tool_profile",value=payload)) == report
+assert mcp([], [("tool_profile",payload)])[3]["structuredContent"] == report
+print("Mac App 的工具效能串流與前後比較在 CLI 和本機 MCP 一致")
 # 依用量排序後，第二頁的超額索引仍須對應第 0 筆，不能把歷史總量算進去。
 records = [
     {"model":"small","type":"event_msg","payload":{"type":"token_count","info":{

@@ -1,10 +1,10 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const labels = {
- zh:'工具效能|載入範例|清除|複製表格|工具紀錄 · JSON|僅在本機分析，最多 512 筆、64 KiB|累計耗時|P95 耗時|失敗次數|工具耗時排行|使用範例或貼上工具紀錄，查看耗時分布。|工具|次數|已計時|失敗|中位數|P95|累計耗時|依累計耗時顯示前 12 種工具。長條表示占全部計時的比例。|資料格式或工具狀態無效|只統計目前這一頁|已複製表格|無法複製表格|項工具|累計時間包含並行呼叫，可能高於實際等待時間。|耗時以毫秒計，空白表示沒有讀值。|範例資料|資料超過上限|未具名|一般回傳|已驗證|失敗|結果未確認|未送出|執行中|僅提出要求',
- en:'Tool Performance|Example|Clear|Copy table|Tool records · JSON|Local only · Up to 512 calls, 64 KiB|Total time|P95 latency|Failures|Time by tool|Paste tool records or try the example to see timing data.|Tool|Calls|Timed|Failed|Median|P95|Total time|Top 12 by total time. Bars show the share of all recorded time.|Invalid record or tool status|This page only|Table copied|Copy failed|tools|Parallel calls overlap. Total time can exceed elapsed time.|Times in milliseconds. Blank cells indicate missing data.|Example data|Input exceeds limit|Unnamed|Returned|Verified|Failed|Unknown outcome|Not dispatched|Running|Requested only',
- ja:'ツールの性能|例を表示|クリア|表をコピー|ツールの記録 · JSON|端末内で処理 · 最大 512 件、64 KiB|合計時間|P95 時間|失敗回数|ツール別の処理時間|記録を貼り付けるか、例を表示してください。|ツール|回数|計測済み|失敗|中央値|P95|合計時間|合計時間の上位 12 件。棒は全計測時間の割合です。|記録または状態が無効です|現在のページのみ|コピーしました|コピーできません|ツール|並列実行を含むため、合計時間が実時間を超える場合があります。|単位はミリ秒。空欄は未計測です。|サンプル|上限を超えました|名前なし|応答あり|検証済み|失敗|結果未確認|未送信|実行中|要求のみ',
- ko:'도구 성능|예시|지우기|표 복사|도구 기록 · JSON|로컬 분석 · 최대 512건, 64 KiB|누적 시간|P95 지연|실패 횟수|도구별 누적 시간|도구 기록을 붙여넣거나 예시를 확인하세요.|도구|횟수|측정|실패|중앙값|P95|누적 시간|누적 시간 상위 12개입니다. 막대는 전체 시간에서 차지하는 비율입니다.|기록 또는 상태가 잘못되었습니다|현재 페이지만 집계|복사했습니다|복사 실패|개 도구|병렬 실행을 포함하므로 누적 시간이 실제 시간보다 길 수 있습니다.|단위는 밀리초입니다. 빈칸은 측정값이 없습니다.|예시 데이터|입력 한도 초과|이름 없음|반환|확인됨|실패|결과 미확인|미전송|실행 중|요청만 있음'
+ zh:'工具效能|載入範例|清除|複製表格|工具紀錄 · JSON|僅在本機分析，每組最多 512 筆，共 64 KiB|累計耗時|P95 耗時|失敗次數|工具耗時排行|使用範例或貼上工具紀錄，查看耗時分布。|工具|次數|已計時|失敗|中位數|P95|累計耗時|依累計耗時顯示前 12 種工具。長條表示占全部計時的比例。|資料格式或工具狀態無效|只統計目前這一頁|已複製表格|無法複製表格|項工具|累計時間包含並行呼叫，可能高於實際等待時間。|耗時以毫秒計，空白表示沒有讀值。|範例資料|資料超過上限|未具名|一般回傳|已驗證|失敗|結果未確認|未送出|執行中|僅提出要求',
+ en:'Tool Performance|Example|Clear|Copy table|Tool records · JSON|Local only · 512 calls per set, 64 KiB total|Total time|P95 latency|Failures|Time by tool|Paste tool records or try the example to see timing data.|Tool|Calls|Timed|Failed|Median|P95|Total time|Top 12 by total time. Bars show the share of all recorded time.|Invalid record or tool status|This page only|Table copied|Copy failed|tools|Parallel calls overlap. Total time can exceed elapsed time.|Times in milliseconds. Blank cells indicate missing data.|Example data|Input exceeds limit|Unnamed|Returned|Verified|Failed|Unknown outcome|Not dispatched|Running|Requested only',
+ ja:'ツールの性能|例を表示|クリア|表をコピー|ツールの記録 · JSON|端末内で処理 · 各組 512 件、合計 64 KiB|合計時間|P95 時間|失敗回数|ツール別の処理時間|記録を貼り付けるか、例を表示してください。|ツール|回数|計測済み|失敗|中央値|P95|合計時間|合計時間の上位 12 件。棒は全計測時間の割合です。|記録または状態が無効です|現在のページのみ|コピーしました|コピーできません|ツール|並列実行を含むため、合計時間が実時間を超える場合があります。|単位はミリ秒。空欄は未計測です。|サンプル|上限を超えました|名前なし|応答あり|検証済み|失敗|結果未確認|未送信|実行中|要求のみ',
+ ko:'도구 성능|예시|지우기|표 복사|도구 기록 · JSON|로컬 분석 · 그룹당 512건, 총 64 KiB|누적 시간|P95 지연|실패 횟수|도구별 누적 시간|도구 기록을 붙여넣거나 예시를 확인하세요.|도구|횟수|측정|실패|중앙값|P95|누적 시간|누적 시간 상위 12개입니다. 막대는 전체 시간에서 차지하는 비율입니다.|기록 또는 상태가 잘못되었습니다|현재 페이지만 집계|복사했습니다|복사 실패|개 도구|병렬 실행을 포함하므로 누적 시간이 실제 시간보다 길 수 있습니다.|단위는 밀리초입니다. 빈칸은 측정값이 없습니다.|예시 데이터|입력 한도 초과|이름 없음|반환|확인됨|실패|결과 미확인|미전송|실행 중|요청만 있음'
 };
 const lang = navigator.language.split('-')[0];
 const t = (labels[lang] || labels.en).split('|');
@@ -296,15 +296,136 @@ function summarize(data) {
 function statusList(m,keys) {
   return keys.filter(k=>m.status_counts[k]).map(k=>t[29+states.indexOf(k)]+' '+fmt(m.status_counts[k])).join(' · ');
 }
+const texts={
+ zh:['比較兩組','結束比較','基準','本次','增減','兩組皆有','僅本次','僅基準','比較範例','對調','前一頁','下一頁','依增減排序','請貼上兩組原始工具紀錄。已彙整的排行無法還原完整明細。','缺少計時的項目不計耗時差。','基準資料格式有誤','出現範圍','基準計時','本次計時'],
+ en:['Compare','End comparison','Baseline','Current','Change','Both','Current only','Baseline only','Compare example','Swap','Previous','Next','Rank by change','Paste two original tool logs. Ranked reports may omit tools.','Time changes require measurements on both sides.','Invalid baseline','Presence','Baseline timed','Current timed'],
+ ja:['比較する','比較を終了','基準','今回','差分','両方','今回のみ','基準のみ','比較例','入れ替え','前へ','次へ','差分順','元のツール記録を2組貼り付けてください。集計済みの順位表は使えません。','両方に計測値がある場合のみ時間差を表示します。','基準データが無効です','対象','基準の計測数','今回の計測数'],
+ ko:['비교','비교 종료','기준','현재','변화','양쪽','현재만','기준만','비교 예시','바꾸기','이전','다음','변화순','원본 도구 기록 두 개를 붙여넣으세요. 집계된 순위표는 사용할 수 없습니다.','양쪽에 측정값이 있을 때만 시간 차이를 표시합니다.','기준 데이터 오류','대상','기준 측정 수','현재 측정 수']
+};
+const c=texts[lang]||texts.en;
+const base=$('baseline'), input=$('data'), toggle=$('compare');
+const measures=['duration_sum_ms','failed','total','p95_ms'];
+const fields=['total','timed','failed','p50_ms','p95_ms','duration_sum_ms'];
+const identifierOrder=(a,b)=>compare(a.namespace||'',b.namespace||'')||compare(a.server||'',b.server||'')||compare(a.name,b.name);
+const delta=(a,b,k)=>k.endsWith('_ms')&&(a?.[k]==null||b?.[k]==null)?null:(b?.[k]??0)-(a?.[k]??0);
+const signed=n=>n>0?'+'+fmt(n):fmt(n);
+function stats(m){
+  return {total:m.total,timed:m.timed,failed:m.status_counts.failed||0,p50_ms:m.p50_ms,
+    p95_ms:m.p95_ms,duration_sum_ms:m.timed?m.duration_sum_ms:null};
+}
+function difference(a,b){
+  const map=new Map();
+  for(const [side,group] of [['baseline',a],['current',b]])for(const row of group.tools){
+    const {namespace,server,name}=row, key=JSON.stringify([namespace,server,name]);
+    if(!map.has(key))map.set(key,{namespace,server,name});
+    map.get(key)[side]=stats(row);
+  }
+  return {comparison:true,baseline:stats(a),current:stats(b),partial:a.partial||b.partial,
+    requested:[a,b].some(m=>m.total>0&&m.total===m.status_counts.requested),
+    tools:Array.from(map.values()),offset:0};
+}
+function changeView(r){
+  const key=measures[modes.indexOf(order.value)], label=cols[columns[modes.indexOf(order.value)]];
+  const labels=[cols[0],c[16],c[2],c[3],c[4],c[17],c[18]];
+  const diff=row=>delta(row.baseline,row.current,key);
+  r.tools.sort((a,b)=>compare(diff(b)??-Infinity,diff(a)??-Infinity)||identifierOrder(a,b));
+  $('heading').textContent=c[12];
+  $('caption').textContent=c[12]+' · '+label;
+  $('count').textContent=[r.partial?t[20]:'',fmt(r.tools.length)+' '+t[23]].filter(Boolean).join(' · ');
+  $('note').textContent=[label+' · '+c[3]+' − '+c[2],c[14],r.requested?requestedOnly:''].filter(Boolean).join(' ');
+  $('note').hidden=false;
+  $('headers').replaceChildren(...labels.map((title,i)=>{
+    const th=element('th',title);th.scope='col';
+    if(i===4)th.setAttribute('aria-sort','descending');
+    return th;
+  }));
+  const suffix=key.endsWith('_ms')?' ms':'';
+  const format=(n,diff=false)=>n==null?'—':(diff?signed(n):fmt(n))+suffix;
+  for(const [metric,id,detail] of [['duration_sum_ms','duration','coverage'],['p95_ms','p95','p50'],['failed','failed','pending']]){
+    const a=r.baseline[metric],b=r.current[metric],v=delta(r.baseline,r.current,metric);
+    const show=x=>metric==='failed'?fmt(x):ms(x);
+    $(id).textContent=show(b);
+    $(detail).textContent=c[2]+' '+show(a)+' · '+c[4]+' '+signed(v)+(metric!=='failed'&&v!=null?' ms':'');
+  }
+  $('failed').toggleAttribute('data-alert',r.current.failed>r.baseline.failed);
+  const fragment=document.createDocumentFragment();
+  const lines=[[cols[0],c[16],...fields.flatMap((k,i)=>[c[2],c[3],c[4]].map(s=>s+' '+cols[i+1]+(k.endsWith('_ms')?' (ms)':'')))]];
+  for(const row of r.tools.slice(r.offset,r.offset+12)){
+    const {baseline:a,current:b}=row, presence=a&&b?c[5]:b?c[6]:c[7];
+    const tr=element('tr'),name=row.name||t[28];
+    const scope=row.server?'mcp / '+row.server:row.namespace;
+    const th=element('th',name);th.scope='row';
+    if(scope)th.append(element('small',scope));
+    tr.append(th);
+    const v=diff(row);
+    [presence,format(a?.[key]),format(b?.[key]),format(v,true),fmt(a?.timed),fmt(b?.timed)].forEach((value,i)=>{
+      const td=element('td',value);
+      td.dataset.label=labels[i+1];
+      if(i===3){td.dataset.ranked='';if(v>0&&key!=='total')td.className='warn'}
+      tr.append(td);
+    });
+    fragment.append(tr);
+    const id=scope?scope+' / '+name:name;
+    lines.push([id.startsWith('-')?"'"+id:id,presence,...fields.flatMap(k=>[a?.[k],b?.[k],delta(a,b,k)])]);
+  }
+  $('rows').replaceChildren(fragment);
+  $('pager').hidden=r.tools.length<=12;
+  $('previous').disabled=r.offset===0;
+  $('next').disabled=r.offset+12>=r.tools.length;
+  $('page').textContent=(r.offset+1)+'–'+Math.min(r.offset+12,r.tools.length)+' / '+r.tools.length;
+  $('copy').disabled=!r.tools.length;
+  tsv=lines.map(line=>line.join('\t')).join('\n');
+  scrollArea.scrollTop=0;
+}
+function showBaseline(enabled){
+  $('inputs').classList.toggle('paired',enabled);
+  $('baseBox').hidden=$('pairActions').hidden=!enabled;
+  $('inputLabel').classList.toggle('visually-hidden',!enabled);
+  $('inputLabel').textContent=enabled?c[3]:t[4];
+  toggle.textContent=enabled?c[1]:c[0];
+  toggle.setAttribute('aria-expanded',String(enabled));
+}
+showBaseline(false);
+$('baseLabel').textContent=c[2];
+base.placeholder='JSON · Codex JSONL · LocalAI SSE';
+for(const [id,i] of [['compareDemo',8],['swap',9],['previous',10],['next',11]])$(id).textContent=c[i];
+toggle.onclick=()=>{
+  const enable=$('baseBox').hidden;
+  showBaseline(enable);
+  $('editor').open=true;
+  update();
+  (enable?base:input).focus();
+};
+$('compareDemo').onclick=()=>{
+  const records=values=>JSON.stringify(values.flatMap(([name,...times])=>times.map(duration_ms=>({
+    namespace:'cli',name,duration_ms,status:duration_ms===480?'failed':'returned'
+  }))),null,2);
+  base.value=records([['table_query',60,90],['text_stats',12],['list_apps',215],['json_tools',18]]);
+  input.value=records([['table_query',78,480],['text_stats',12],['list_apps',122],['calculate',4]]);
+  update(true);
+};
+$('swap').onclick=()=>{[base.value,input.value]=[input.value,base.value];update()};
+base.addEventListener('input',()=>update());
+for(const [id,step] of [['previous',-12],['next',12]])$(id).onclick=()=>{
+  currentReport.offset=Math.max(0,currentReport.offset+step);
+  render(currentReport,sourceMessage);
+};
+
 const scrollArea=document.querySelector('.scroll');
 let revision=0,tsv='',currentReport=null,sourceMessage='';
-order.onchange=()=>render(currentReport,sourceMessage);
+order.onchange=()=>{
+  if(currentReport?.comparison)currentReport.offset=0;
+  render(currentReport,sourceMessage);
+};
 function render(r,message,error=false) {
   currentReport=r;
   sourceMessage=message;
   ++revision;
   tsv='';
-  const visible=!!r?.total;
+  const visible=r?.comparison?!!r.tools.length:!!r?.total;
+  $('heading').textContent=heading;
+  $('pager').hidden=true;
+  Array.from($('headers').children).forEach((th,i)=>th.textContent=cols[i]);
   order.disabled=!visible||!!r.locked;
   const column=columns[modes.indexOf(order.value)];
   Array.from($('headers').children).forEach((th,i)=>{
@@ -314,10 +435,13 @@ function render(r,message,error=false) {
   $('copy').disabled=!visible;
   $('empty').hidden=visible;
   scrollArea.hidden=!visible;
-  $('data').setAttribute('aria-invalid',String(error));
+  const baseError=error&&message===c[15]&&!$('baseBox').hidden;
+  input.setAttribute('aria-invalid',String(error&&!baseError));
   $('data').setAttribute('aria-describedby',error?'hint privacy status':'hint privacy');
   $('status').toggleAttribute('data-alert',error);
   $('status').textContent=message;
+  base.setAttribute('aria-invalid',String(baseError));
+  if(r?.comparison)return changeView(r);
   $('duration').textContent=ms(r?.timed?r.duration_sum_ms:null);
   $('coverage').textContent=visible?t[13]+' '+fmt(r.timed)+' / '+fmt(r.total):'';
   $('p95').textContent=ms(r?.p95_ms);
@@ -372,14 +496,31 @@ function render(r,message,error=false) {
   scrollArea.scrollTop=0;
 }
 function update(example=false) {
-  const input=$('data').value;
+  const raw=input.value, paired=!$('baseBox').hidden, reference=paired?base.value:'';
   try {
-    if(!input.trim()) return render(null,t[25]);
-    check(input.length<=65536 && new TextEncoder().encode(input).length<=65536,t[27]);
-    const report=summarize(parseInput(input.replace(/^\uFEFF/,'')));
-    render(report,example?t[26]:t[25]);
+    if(!raw.trim()||(paired&&!reference.trim()))return render(null,paired?c[13]:t[25]);
+    const encoder=new TextEncoder();
+    check(raw.length+reference.length<=65536&&encoder.encode(raw).length+encoder.encode(reference).length<=65536,t[27]);
+    const data=parseInput(raw.replace(/^\uFEFF/,''));
+    const embedded=Object.hasOwn(data,'baseline');
+    if(!paired&&!embedded){
+      check(!Object.hasOwn(data,'comparison_offset'));
+      return render(summarize(data),example?t[26]:t[25]);
+    }
+    if(embedded)check(Object.hasOwn(data,'entries')||Object.hasOwn(data,'stream'),c[13]);
+    check(!data.format&&!(paired&&embedded),c[13]);
+    let before;
+    try {
+      const text=paired?reference:data.baseline;
+      const ref=typeof text==='string'?parseInput(text.replace(/^\uFEFF/,'')):text;
+      check(!Object.hasOwn(ref,'baseline')&&!Object.hasOwn(ref,'format'));
+      before=summarize(ref);
+    } catch(e) {throw new Error(c[15])}
+    const result=difference(before,summarize(data));
+    if(Object.hasOwn(data,'comparison_offset'))result.offset=integer(data.comparison_offset,Math.max(0,result.tools.length-1));
+    render(result,example?t[26]:t[25]);
   } catch(e) {
-    render(null,[t[27],badStream].includes(e.message)?e.message:t[19],true);
+    render(null,[t[27],badStream,c[13],c[15]].includes(e.message)?e.message:t[19],true);
   }
 }
 $('data').addEventListener('input',()=>update());
@@ -406,18 +547,20 @@ $('demo').onclick=()=>{
     ['desktop','open_app',[340,450,288,512,270]],['cli','table_query',[96,128,58,110]],
     ['cli','json_tools',[42,37,58]],['desktop','list_apps',[23,45,null]]
   ]) for(const duration_ms of values) entries.push({name,namespace,status:duration_ms===128?'failed':'returned',duration_ms});
-  $('editor').open=false;
+  $('editor').open=!$('baseBox').hidden;
   $('data').value=JSON.stringify({entries},null,2);
   update(true);
 };
 $('current').onclick=()=>{
   if(!snapshot) return;
+  showBaseline(false);
   $('editor').open=false;
   $('data').value=snapshot;
   update();
   if(!$('copy').disabled)$('status').textContent=snapshotHint;
 };
 $('reset').onclick=()=>{
+  base.value='';showBaseline(false);
   $('editor').open=true;
   order.value='duration';
   $('data').value='';

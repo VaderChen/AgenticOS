@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as home:
     assert report["tools"][0]["p50_ms"] == 0 and report["tools"][0]["status_counts"]["failed"] == 1
     assert report["tools"][1]["server"] == "reports" and report["tools"][2]["timed"] == 0
     assert report["status_counts"]["requested"] == 1
-    for query in ["app:development.tool-profile","工具效能","tool latency","Codex JSONL","LocalAI SSE"]:
+    for query in ["app:development.tool-profile","工具效能","tool latency","工具效能比較","tool latency regression","Codex JSONL","LocalAI SSE"]:
         result = json.loads(call(["--find-tools",query,"--limit","1","--json"]))
         assert result["matches"][0]["tool"]["name"] == tool, query
     assert json.loads(call(["--local-tool",tool],json.dumps(dict(request=text)))) == report
@@ -72,6 +72,27 @@ with tempfile.TemporaryDirectory() as home:
         text = json.dumps(dict(stream=stream,rank_by="calls"))
         report = dict(direct,rank_by="calls")
         assert json.loads(call(["--tool-profile","-"],text)) == report
+        assert json.loads(call(["--local-tool",tool],json.dumps(dict(request=text)))) == report
+        cases.append((text,report))
+    # 同名但來自不同伺服器的工具不能合併，也不能把沒計時的要求當成零。
+    before = event("completed","1",4)
+    for baseline, current, rank in [
+        (before, codex, "p95"), (local, local, "calls"),
+        (json.loads(before), done.replace('"files"', '"storage"'), "duration")
+    ]:
+        text = json.dumps(dict(baseline=baseline,stream=current,rank_by=rank))
+        raw = call(["--tool-profile","-"],text)
+        assert "private" not in raw and "secret" not in raw
+        report = json.loads(raw)
+        assert report["format"] == "agenticos.tool-comparison.v1"
+        if rank == "p95":
+            assert report["both"] == 1 and report["partial"] and not report["baseline_partial"]
+            assert report["delta"]["p95_ms"] == 12 and report["tools"][0]["delta"]["total"] == 1
+        elif rank == "calls":
+            assert report["delta"]["p95_ms"] is None and report["current"]["timed"] == 0
+            assert report["current_stream"]["source"] == "localai_sse"
+        else:
+            assert report["both"] == 0 and report["current_only"] == report["baseline_only"] == 1
         assert json.loads(call(["--local-tool",tool],json.dumps(dict(request=text)))) == report
         cases.append((text,report))
     for text,report in cases:

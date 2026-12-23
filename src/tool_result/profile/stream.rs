@@ -1,5 +1,5 @@
 // 僅用執行識別碼配對通知。每次處理一筆，丟棄參數、輸出和對話原文。
-use super::{LIMIT, Profile, Rank, identifier, millis};
+use super::{LIMIT, Profile, identifier, millis};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -18,7 +18,10 @@ pub(super) fn is_sse(text: &str) -> bool {
         .any(|p| text.trim_start().starts_with(p))
 }
 
-pub(super) fn calculate(input: &str, rank: Rank) -> Result<Value> {
+pub(super) fn read<T>(
+    input: &str,
+    emit: impl FnOnce(Profile<'_>, bool, Option<Value>) -> Result<T>,
+) -> Result<T> {
     let (source, calls, events, partial) = if is_sse(input) {
         let (calls, events, partial) = local_ai(input)?;
         ("localai_sse", calls, events, partial)
@@ -37,10 +40,11 @@ pub(super) fn calculate(input: &str, rank: Rank) -> Result<Value> {
         };
         profile.record((Some(kind), c.server.as_deref(), &c.name), c.state, c.ms);
     }
-    let mut report = profile.ranked(rank, false);
-    report["stream"] = json!({"source":source,"events":events});
-    report["partial"] = json!(partial);
-    Ok(report)
+    emit(
+        profile,
+        partial,
+        Some(json!({"source":source,"events":events})),
+    )
 }
 
 fn token(v: &Value) -> Result<String> {

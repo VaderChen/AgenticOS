@@ -149,6 +149,52 @@ assert.equal(profile.status_counts.failed,2);
    await page.fill('#data',JSON.stringify([{name:'-SUM',status:'returned'}]));
    await page.click('#copy');
    assert((await page.evaluate(()=>window.tsv)).split('\n')[1].startsWith("'-SUM\t"));
+   await page.click('#reset');
+   await page.click('#compare');
+   await page.click('#compareDemo');
+   assert.equal(await page.locator('#rows tr').count(),5);
+   assert.equal(await page.locator('#rows tr:first-child td[data-ranked]').textContent(),'+408 ms');
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   if(process.argv[3])await page.screenshot({path:process.argv[3]+'/'+engine.name()+'-narrow.png',fullPage:true});
+   await page.setViewportSize({width:1024,height:768});
+   if(process.argv[3])await page.screenshot({path:process.argv[3]+'/'+engine.name()+'-compare.png',fullPage:true});
+   await page.click('#swap');
+   assert.equal(await page.locator('#rows tr:first-child td[data-ranked]').textContent(),'+93 ms');
+   const baseEntries=Array.from({length:15},(_,i)=>({name:'read'+i,status:'returned',duration_ms:i<14?30:0,file_path:'private'}))
+   const current=baseEntries.map((e,i)=>i===14?{...e,duration_ms:3,status:'failed'}:e)
+   await page.fill('#baseline',JSON.stringify(baseEntries))
+   await page.fill('#data',JSON.stringify(current))
+   for(const mode of ['duration','failures','p95','calls']){
+     await page.selectOption('#rank',mode)
+     const result=run(['--tool-profile','-'],JSON.stringify({baseline:baseEntries,entries:current,rank_by:mode}))
+     assert.deepEqual(await page.locator('#rows th').allTextContents(),result.tools.map(r=>r.name))
+     await page.click('#next')
+     assert.equal(await page.locator('#rows tr').count(),3)
+     await page.click('#previous')
+     await page.click('#copy')
+     const change=await page.evaluate(()=>window.tsv)
+     assert(!change.includes('private'))
+     assert.equal(change.split('\n').length,13)
+   }
+   await page.fill('#baseline','{')
+   assert.equal(await page.getAttribute('#baseline','aria-invalid'),'true')
+   assert.equal(await page.getAttribute('#data','aria-invalid'),'false')
+   assert(await page.isDisabled('#copy'))
+   assert.equal(await page.locator('#rows tr').count(),0)
+   await page.click('#reset')
+   assert(await page.isHidden('#baseline'))
+   await page.fill('#data',JSON.stringify({entries:current,baseline:baseEntries}))
+   assert.equal(await page.locator('#rows tr:first-child td[data-ranked]').textContent(),'+3 ms')
+   await page.fill('#data',JSON.stringify({entries:current,baseline:baseEntries,comparison_offset:5}))
+   assert.equal(await page.locator('#rows tr').count(),10)
+   await page.click('#previous')
+   assert.equal(await page.locator('#rows tr').count(),12)
+   assert(await page.isDisabled('#previous'))
+   await page.fill('#data',JSON.stringify({entries:current,baseline:baseEntries,comparison_offset:15}))
+   assert(await page.isDisabled('#copy'))
+   await page.fill('#data',JSON.stringify({entries:[{name:'read',status:'returned',duration_ms:0}],baseline:[{name:'read',status:'returned'}]}))
+   assert.equal(await page.locator('#duration').textContent(),'0 ms')
+   assert.equal(await page.locator('#rows tr:first-child td[data-ranked]').textContent(),'—')
    for(const locale of ['en','ja','ko']){
      const other=await browser.newPage({locale,viewport:{width:345,height:620}});
      other.on('pageerror',e=>errors.push(e.message));
@@ -163,6 +209,10 @@ assert.equal(profile.status_counts.failed,2);
        assert.equal(await other.locator('#rows th').first().evaluate(th=>th.firstChild.textContent),reports[mode].tools[0].name);
        assert(await other.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
      }
+     await other.click('#compare');
+     await other.click('#compareDemo');
+     assert.equal(await other.locator('#rows tr').count(),5);
+     assert(await other.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
      await other.close();
    }
    assert.deepEqual(errors,[]);

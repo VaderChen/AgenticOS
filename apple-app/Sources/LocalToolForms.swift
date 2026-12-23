@@ -14,6 +14,7 @@ struct LocalRequestSpec {
             case text, decimal, integer, integerOrAuto, toggle, paragraph, jsonValue, selector, lines, numbers, integers, object, tool
         }
         let id: String
+        let requestKey: String
         let label: String
         let kind: Kind
         let initial: String
@@ -24,13 +25,14 @@ struct LocalRequestSpec {
         let visible: ([String: String]) -> Bool
 
         init(_ id: String, _ label: String, _ kind: Kind = .text,
-             _ initial: String = "", minWidth: CGFloat = 0, choices: [String] = [], titles: [String: String] = [:],
+             _ initial: String = "", requestKey: String? = nil, minWidth: CGFloat = 0, choices: [String] = [], titles: [String: String] = [:],
              available: @escaping ([String: String]) -> [String]? = { _ in nil },
              visible: @escaping ([String: String]) -> Bool = { _ in true }) {
             self.available = available
             self.visible = visible
             self.titles = titles
             self.id = id
+            self.requestKey = requestKey ?? id
             self.label = label
             self.kind = kind
             self.initial = initial
@@ -460,13 +462,15 @@ struct LocalRequestSpec {
         "tool_profile": .init([
             .init("rank_by", "工具排行", choices: ["", "duration", "failures", "calls", "p95"],
                   titles: ["":"預設（累計耗時）", "duration":"累計耗時", "failures":"失敗次數", "calls":"呼叫次數", "p95":"P95 耗時"]),
-            .init("stream", "貼上 Codex JSONL 或 LocalAI SSE，留空則使用項目明細", .paragraph)
+            .init("stream", "本次 Codex JSONL 或 LocalAI SSE，留空則使用項目明細", .paragraph),
+            .init("baseline", "比較基準（選填，貼上原始 JSON、Codex JSONL 或 LocalAI SSE）", .paragraph),
+            .init("offset", "差異排行起點", .integer, "0", requestKey: "comparison_offset", visible: { $0["baseline"]?.isEmpty == false })
         ], .init("entries", [
             .init("namespace", "類別", .text, "cli", choices: ["cli","desktop","system"]),
             .init("name", "工具名稱"), .init("status", "狀態", .text, "returned",
                 choices: ["returned","state_verified","failed","outcome_unknown","not_dispatched","running"]),
             .init("duration_ms", "耗時（ms）", .integer)
-        ], max: 512, alternative: "stream"), example: #"{"entries":[{"namespace":"cli","name":"calculate","status":"returned","duration_ms":12},{"namespace":"cli","name":"calculate","status":"failed","duration_ms":6}]}"#),
+        ], max: 512, alternative: "stream"), defaultPageSize: 12, example: #"{"entries":[{"namespace":"cli","name":"calculate","status":"returned","duration_ms":12},{"namespace":"cli","name":"calculate","status":"failed","duration_ms":6}]}"#),
         "meeting_windows": .init([
             .init("at", "搜尋起點（含 UTC 時差）"),
             .init("days", "搜尋天數", .integer, "7"), .init("minutes", "會議分鐘", .integer, "45"),
@@ -652,13 +656,13 @@ struct LocalRequestDraft {
                 }
                 encoded = attributes
             }
-            let path = field.id.split(separator: ".", maxSplits: 1).map(String.init)
+            let path = field.requestKey.split(separator: ".", maxSplits: 1).map(String.init)
             if path.count == 2 {
                 var nested = result[path[0]] as? [String: Any] ?? [:]
                 nested[path[1]] = encoded
                 result[path[0]] = nested
             } else {
-                result[field.id] = encoded
+                result[field.requestKey] = encoded
             }
         }
         return result
@@ -723,7 +727,7 @@ struct LocalRequestDraft {
                   (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed)) != nil else {
                 throw LocalToolFailure(field.id + " · " + String(localized: "請確認 JSON 格式與大小"))
             }
-            entries[field.id] = text
+            entries[field.requestKey] = text
         }
         let pairs = try entries.keys.sorted().map { try Self.json($0) + ":" + entries[$0]! }
         return "{" + pairs.joined(separator: ",") + "}"
@@ -777,7 +781,7 @@ struct LocalRequestDraft {
     private static func decode(_ fields: [Field], _ raw: [String: Any]) throws -> Values {
         var result = Values()
         for field in fields {
-            let value = field.id.split(separator: ".").reduce(raw as Any?) { parent, key in
+            let value = field.requestKey.split(separator: ".").reduce(raw as Any?) { parent, key in
                 (parent as? [String: Any])?[String(key)]
             }
             guard let value else { continue }
@@ -822,13 +826,13 @@ struct LocalRequestDraft {
         }
         if spec.fields.contains(where: { $0.kind == .jsonValue }) {
             let parts = try Self.fragments(request)
-            for field in spec.fields where field.kind == .jsonValue { values[field.id] = parts[field.id] }
+            for field in spec.fields where field.kind == .jsonValue { values[field.id] = parts[field.requestKey] }
             for field in spec.fields where field.kind == .selector {
                 let selected = field.choices.filter { parts[$0] != nil }
                 guard selected.count == 1 else { throw Self.unsupported }
                 values[field.id] = selected[0]
             }
-            var keys = Set(activeFields.filter { $0.kind != .selector }.map(\.id))
+            var keys = Set(activeFields.filter { $0.kind != .selector }.map(\.requestKey))
             if let grid = activeGrid { keys.insert(grid.key) }
             guard Set(parts.keys).isSubset(of: keys) else { throw Self.unsupported }
             let restored = try JSONSerialization.jsonObject(with: Data(self.request().utf8))

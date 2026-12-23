@@ -9,10 +9,11 @@ use std::{
     io::{self, Read},
 };
 
+mod comparison;
 mod stream;
 
 pub(crate) const ID: &str = "development.tool-profile";
-pub(crate) const HELP: &str = "分析工具效能。request 為 JSON 字串，接受 --tool-log --json 或 list_tool_results 的 entries、Codex item/completed MCP 事件、LocalAI 非串流工具要求或其陣列。整段串流可用 {\"stream\":\"...\"} 匯入 Codex App Server JSONL 或一份 LocalAI SSE。依呼叫合併，串流要求不代表執行。最多 64 KiB、512 筆。使用 entries 或 stream 時可指定 rank_by 為 duration（預設累計耗時）、failures（失敗次數）、calls（呼叫次數）或 p95（P95 耗時），排列全部工具後取前 12 種，含 P50、P95、計時覆蓋與各狀態筆數。只分析提供的資料。查目前對話可用 list_tool_results 的 turn:profile。";
+pub(crate) const HELP: &str = "分析工具效能。request 為 JSON 字串，接受 --tool-log --json 或 list_tool_results 的 entries、Codex item/completed MCP 事件、LocalAI 非串流工具要求或其陣列。整段串流可用 {\"stream\":\"...\"} 匯入 Codex App Server JSONL 或一份 LocalAI SSE。依呼叫合併，串流要求不代表執行。整份請求最多 64 KiB，每組最多 512 筆。使用 entries 或 stream 時可指定 rank_by 為 duration（預設累計耗時）、failures（失敗次數）、calls（呼叫次數）或 p95（P95 耗時），排列全部工具後取前 12 種，含 P50、P95、計時覆蓋與各狀態筆數。只分析提供的資料。加 baseline 可比較兩組原始紀錄（陣列、entries 物件或 JSON、JSONL、SSE 字串）。依本次減基準的差值降冪排列，每頁 12 種，將 next_offset 傳入 comparison_offset 續頁。只在兩邊都有計時時比較耗時。查目前對話可用 list_tool_results 的 turn:profile。";
 const BYTES: usize = 64 * 1024;
 const LIMIT: usize = 512;
 const RANKS: usize = 12;
@@ -41,12 +42,19 @@ struct Metrics {
 }
 
 impl Metrics {
+    // 樣本已排序，或已把所求的百分位放在正確的位置。
+    fn percentile(&self, pct: usize) -> Option<u32> {
+        (self.times.len() * pct)
+            .div_ceil(100)
+            .checked_sub(1)
+            .map(|i| self.times[i])
+    }
+
     fn report(mut self) -> Value {
         self.times.sort_unstable();
         let mut row = json!(self.counts);
         for (key, pct) in [("p50_ms", 50), ("p95_ms", 95)] {
-            let rank = (self.times.len() * pct).div_ceil(100);
-            row[key] = json!(rank.checked_sub(1).map(|i| self.times[i]));
+            row[key] = json!(self.percentile(pct));
         }
         row
     }
@@ -110,10 +118,7 @@ impl<'a> Profile<'a> {
                     Rank::Failures => c.status_counts.get("failed").copied().unwrap_or(0) as u64,
                     Rank::Calls => c.total as u64,
                     // 有計時的零毫秒排在缺值之前。
-                    Rank::P95 => (c.timed * 95)
-                        .div_ceil(100)
-                        .checked_sub(1)
-                        .map_or(0, |i| u64::from(m.times[i]) + 1),
+                    Rank::P95 => m.percentile(95).map_or(0, |n| u64::from(n) + 1),
                 };
                 (
                     Reverse((primary, c.duration_sum_ms, c.timed, c.total)),
@@ -253,41 +258,34 @@ fn millis(value: &Value) -> Result<Option<u32>> {
     Ok(Some(n as u32))
 }
 
-pub(crate) fn calculate(text: &str) -> Result<Value> {
-    ensure!(text.len() <= BYTES, "工具紀錄超過 64 KiB");
+fn parse_input(text: &str) -> Result<Value> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if stream::is_sse(text) {
-        return stream::calculate(text, Rank::Duration);
+        return Ok(json!({"stream":text}));
     }
-    let data: Value = match serde_json::from_str(text) {
-        Ok(data) => data,
-        Err(_) if text.trim().contains('\n') => return stream::calculate(text, Rank::Duration),
+    match serde_json::from_str::<Value>(text) {
+        Ok(data) if data["method"] == "item/started" => Ok(json!({"stream":data.to_string()})),
+        Ok(data) => Ok(data),
+        Err(_) if text.trim().contains('\n') => Ok(json!({"stream":text})),
         Err(e) => bail!("JSON 格式錯誤，第 {} 行第 {} 欄", e.line(), e.column()),
-    };
-    let stream = data.get("stream").filter(|_| data.get("choices").is_none());
-    let rank = if let Some(value) = data.get("rank_by") {
-        ensure!(
-            data.get("entries").is_some() || stream.is_some(),
-            "rank_by 須搭配 entries 或 stream"
-        );
-        Rank::parse(value.as_str().context("rank_by 須為字串")?)?
-    } else {
-        Rank::Duration
-    };
-    if let Some(value) = stream {
+    }
+}
+
+// 串流的工具名稱由解析器持有。在此範圍內彙整，單組分析不需為比較複製名稱。
+fn read<T>(
+    data: &Value,
+    emit: impl FnOnce(Profile<'_>, bool, Option<Value>) -> Result<T>,
+) -> Result<T> {
+    if let Some(value) = data.get("stream").filter(|_| data.get("choices").is_none()) {
         ensure!(
             data.get("entries").is_none(),
             "stream 與 entries 只能選一種"
         );
         let payload = value.as_str().context("stream 須為字串")?;
-        return stream::calculate(payload.strip_prefix('\u{feff}').unwrap_or(payload), rank);
+        return stream::read(payload.strip_prefix('\u{feff}').unwrap_or(payload), emit);
     }
     if data["method"] == "item/started" {
-        return if text.trim().contains('\n') {
-            stream::calculate(&data.to_string(), rank)
-        } else {
-            stream::calculate(text, rank)
-        };
+        return stream::read(&data.to_string(), emit);
     }
     let mut profile = Profile::default();
     let (rows, partial) = if let Some(page) = data.get("entries") {
@@ -301,7 +299,7 @@ pub(crate) fn calculate(text: &str) -> Result<Value> {
     } else {
         (
             data.as_array()
-                .map_or(std::slice::from_ref(&data), Vec::as_slice),
+                .map_or(std::slice::from_ref(data), Vec::as_slice),
             false,
         )
     };
@@ -311,9 +309,36 @@ pub(crate) fn calculate(text: &str) -> Result<Value> {
             .import(row)
             .with_context(|| format!("第 {} 筆工具紀錄無效", i + 1))?;
     }
-    let mut result = profile.ranked(rank, false);
-    result["partial"] = json!(partial);
-    Ok(result)
+    emit(profile, partial, None)
+}
+
+pub(crate) fn calculate(text: &str) -> Result<Value> {
+    ensure!(text.len() <= BYTES, "工具紀錄超過 64 KiB");
+    let data = parse_input(text)?;
+    let input = data.get("entries").is_some()
+        || (data.get("stream").is_some() && data.get("choices").is_none());
+    let rank = if let Some(value) = data.get("rank_by") {
+        ensure!(input, "rank_by 須搭配 entries 或 stream");
+        Rank::parse(value.as_str().context("rank_by 須為字串")?)?
+    } else {
+        Rank::Duration
+    };
+    if let Some(baseline) = data.get("baseline") {
+        ensure!(input, "比較時請提供本次 entries 或 stream");
+        return comparison::report(&data, baseline, rank);
+    }
+    ensure!(
+        data.get("comparison_offset").is_none(),
+        "比較分頁須搭配 baseline"
+    );
+    read(&data, |profile, partial, stream| {
+        let mut result = profile.ranked(rank, false);
+        if let Some(info) = stream {
+            result["stream"] = info;
+        }
+        result["partial"] = json!(partial);
+        Ok(result)
+    })
 }
 
 pub fn cli(args: &[String]) -> Result<()> {

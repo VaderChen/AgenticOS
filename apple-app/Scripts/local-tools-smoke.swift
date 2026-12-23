@@ -694,7 +694,23 @@ import SwiftUI
         precondition(model.form?.activeGrid != nil && model.form?.rows.count == 2)
         await model.evaluate()
         precondition(model.output?.report?.rows.first?.first == "cli / calculate")
-        print("原生工具效能表單的串流合併、結果複製與明細切換通過")
+        model.form?.edit("baseline", value: #"[{"namespace":"cli","name":"calculate","status":"returned","duration_ms":7}]"#)
+        model.form?.edit("rank_by", value: "p95")
+        await model.evaluate()
+        precondition(model.output?.report?.rows.first == ["cli / calculate","兩組皆有","7","12","+5","1","2"])
+        let bulk = (0..<15).map { #"{"name":"job\#($0)","status":"failed"}"# }.joined(separator: ",")
+        model.form?.edit("baseline", value: "[" + bulk + "]")
+        await model.evaluate()
+        precondition(model.page?.next == 12 && model.output?.report?.rows.count == 12)
+        await model.movePage(to: 12)
+        precondition(model.output?.report?.rows.count == 4 && model.page?.previous == 0)
+        let pageRequest = try model.form!.request()
+        let pageDraft = try LocalRequestDraft(LocalRequestSpec.all["tool_profile"]!, request: pageRequest)
+        precondition(pageDraft.values["offset"] == "12")
+        model.form?.edit("baseline", value: "")
+        await model.evaluate()
+        precondition(model.output?.report?.rows.count == 1 && model.page == nil)
+        print("原生工具效能表單的串流合併、差異排行、翻頁、結果複製與明細切換通過")
         model.select(model.catalog.first { $0.id == "usage_report" })
         model.useExample()
         model.form?.values["limit"] = "1"
@@ -1344,7 +1360,7 @@ import SwiftUI
             await disk.task?.value
             precondition(disk.report?.summary.files == 4 && disk.report?.excluded?.files == 37)
         }
-        let toolID = id == "pivot" ? "table_query" : id == "package-info" || isDisk || isComparison || isDuplicates ? "table_tools" : ["flow-collect", "flow-shared", "flow-table", "flow-prices", "flow-failures"].contains(id) ? "desktop.calculate_flow" : id == "storage-category" ? "storage_report" : id
+        let toolID = id == "tool-comparison" ? "tool_profile" : id == "pivot" ? "table_query" : id == "package-info" || isDisk || isComparison || isDuplicates ? "table_tools" : ["flow-collect", "flow-shared", "flow-table", "flow-prices", "flow-failures"].contains(id) ? "desktop.calculate_flow" : id == "storage-category" ? "storage_report" : id
         model.select(model.catalog.first { $0.id == toolID })
         if id == "pivot" { model.pivot.enabled = true }
         model.useExample(id == "flow-shared" ? .quotes : toolID == "desktop.calculate_flow" ? .batch : .single)
@@ -1356,7 +1372,9 @@ import SwiftUI
             model.form?.edit("continue_on_error", value: "true")
             model.form?.edit("failures_only", value: "true")
         }
-        if toolID == "tool_profile" {
+        if id == "tool-comparison" {
+            model.form?.edit("baseline", value: #"[{"namespace":"cli","name":"calculate","status":"returned","duration_ms":7}]"#)
+        } else if toolID == "tool_profile" {
             model.form?.edit("stream", value: """
             {"method":"item/started","params":{"threadId":"demo","turnId":"1","item":{"type":"mcpToolCall","server":"files","tool":"search","id":"a","status":"inProgress"}}}
             {"method":"item/completed","params":{"threadId":"demo","turnId":"1","item":{"type":"mcpToolCall","server":"files","tool":"search","id":"a","status":"completed","durationMs":120}}}

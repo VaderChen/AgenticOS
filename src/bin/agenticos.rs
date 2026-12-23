@@ -845,7 +845,7 @@ fn launch() -> Result<()> {
                 println!("  --mail-merge      以 CSV 或 TSV 欄位批次產生文字草稿");
                 println!("  --table-compare   依識別欄比對兩份 CSV 或 TSV");
                 println!("  --inference-report   統計推論延遲與文字生成速度");
-                println!("  --tool-profile       統計工具耗時、P95 與失敗次數，支援 JSON、Codex JSONL 與 LocalAI SSE");
+                println!("  --tool-profile       統計或比較工具耗時、P95 與失敗次數，支援 JSON、Codex JSONL 與 LocalAI SSE");
                 println!("  --usage-report       統計模型用量與費用，--events 可從標準輸入讀取 JSONL 或 SSE");
                 println!("  --log-tail    讀取日誌檔末尾 1 至 100 筆完整紀錄");
                 println!("  --log-query   篩選文字與 JSON Lines 日誌，支援 Unix 時間戳、時段統計與前後文");

@@ -49,7 +49,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         crate::table_compare::ID => web_app!(id, 2, Productivity, "table-compare"),
         crate::inference_report::ID => web_app!(id, 2, Development, "inference-report"),
         WORKFLOWS_APP => web_app!(id, 12, Development, "agent-workflows"),
-        crate::tool_profile::ID => web_app!(id, 2, Development, "tool-profile"),
+        crate::tool_profile::ID => web_app!(id, 3, Development, "tool-profile"),
         crate::usage_report::ID => web_app!(id, 2, Development, "usage-report"),
         crate::log_viewer::ID => web_app!(id, 2, Development, "log-viewer"),
         crate::version_compare::ID => web_app!(id, 3, Development, "version-compare"),

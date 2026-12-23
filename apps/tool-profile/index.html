@@ -31,7 +31,13 @@ details,section,dl,footer{margin-top:.85rem}
 details,section,.card{padding:.85rem 1rem}
 .line,dt,p,small,footer,#coverage{font-size:.9rem;color:var(--muted)}
 summary,h2{font-weight:650;color:var(--ink)}
-#data[aria-invalid=true]{border-color:var(--warn)}
+#inputs.paired{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.85rem;margin-top:.65rem}
+#inputs label{font-size:.9rem;font-weight:650}
+#pairActions,#pager{margin-top:.6rem}
+#pager{justify-content:flex-end}
+#page{margin-inline-end:auto}
+@container (width < 41rem){#inputs.paired{grid-template-columns:1fr}}
+textarea[aria-invalid=true]{border-color:var(--warn)}
 .streamExamples{margin-top:.6rem}
 .streamExamples button{color:var(--accent);padding:.32rem .63rem}
 #privacy{margin-inline-start:auto}
@@ -86,12 +92,17 @@ td[data-ranked]{font-weight:650}
 </head>
 <body>
 <main>
-<header><h1 id="title"></h1><div class="buttons"><button id="current" hidden></button><button id="demo"></button><button id="reset"></button><button id="copy" class="aos-primary" disabled></button></div></header>
+<header><h1 id="title"></h1><div class="buttons"><button id="current" hidden></button><button id="demo"></button><button id="compare" aria-controls="baseBox"></button><button id="reset"></button><button id="copy" class="aos-primary" disabled></button></div></header>
 <template id="snapshot"><!--profile--></template>
 <details open id="editor">
 <summary><span id="source"></span><span id="hint"></span></summary>
-<label class="visually-hidden" for="data" id="inputLabel"></label>
+<div id="inputs">
+<div id="baseBox" hidden><label for="baseline" id="baseLabel"></label>
+<textarea id="baseline" aria-describedby="privacy status" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea></div>
+<div><label class="visually-hidden" for="data" id="inputLabel"></label>
 <textarea id="data" aria-describedby="hint privacy" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+</div></div>
+<div id="pairActions" class="line" hidden><button id="compareDemo"></button><button id="swap"></button></div>
 <div class="line streamExamples"><span id="examples"></span>
 <button id="codexDemo">Codex JSONL</button><button id="localDemo">LocalAI SSE</button>
 <small id="privacy"></small></div>
@@ -107,6 +118,7 @@ td[data-ranked]{font-weight:650}
 <div class="scroll" role="region" tabindex="0" aria-labelledby="heading" hidden>
 <table><caption class="visually-hidden" id="caption"></caption><thead><tr id="headers"></tr></thead><tbody id="rows"></tbody></table>
 </div>
+<div class="line" id="pager" hidden><span id="page" role="status"></span><button id="previous"></button><button id="next"></button></div>
 <p id="empty"></p>
 </section>
 <footer><p id="status" role="status"></p></footer>

@@ -31,12 +31,40 @@ JSON
 agenticos --local-tool tool_profile '{"request":"[{\"name\":\"table_query\",\"status\":\"returned\",\"duration_ms\":42}]"}'
 ```
 
-本機 MCP 的 `tool_profile` 接受 JSON 字串參數 `request`，與 `--tool-profile` 共用分析程式。每次最多 64 KiB、512 筆。只處理提供的資料。結果可直接貼回桌面查看。範例中前兩次有計時，累計 147 毫秒，中位數 42 毫秒，P95 為 105 毫秒。
+本機 MCP 的 `tool_profile` 接受 JSON 字串參數 `request`，與 `--tool-profile` 共用分析程式。整份請求最多 64 KiB，每組最多 512 筆。只處理提供的資料。單組分析的結果可直接貼回桌面查看。範例中前兩次有計時，累計 147 毫秒，中位數 42 毫秒，P95 為 105 毫秒。
 
 也可以把下列來源放在同一組陣列。請先篩選事件，保留必要欄位即可。同一次呼叫請勿重複匯入。
 
 - [Codex App Server 的工具項目](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/ThreadItem.ts) 支援 `item/completed` 中的 `mcpToolCall`。依伺服器與工具名稱分組，讀取 `durationMs`。失敗狀態、非空錯誤或結果明確標示錯誤會計為失敗。
 - [LocalAI 的 Chat Completions 回覆](https://github.com/mudler/LocalAI/blob/master/core/http/endpoints/openai/chat.go) 支援非串流的 `choices[].message.tool_calls[]`。每個函式要求計為一筆 `requested`，沒有執行狀態和耗時。串流回應請用下方的整段匯入方式。
+
+## 比較兩組紀錄
+
+在桌面按「比較兩組」，把修改前的紀錄貼入「基準」，修改後的紀錄貼入「本次」。按「比較範例」可試看，按「對調」可反轉比較方向。在 Mac App 的「工具效能」表單，填寫本次項目明細或串流，再將舊紀錄貼到「比較基準」。清空基準就會回到單組分析。
+
+兩組都要用原始紀錄。對話快照和已彙整的排行可能省略部分工具，不能用來還原完整差異。比較兩段時間時，建議使用相同工作量，並檢查兩邊的計時筆數。如果任一來源有分頁或串流未完成，報表會標示部分紀錄，增減只反映已匯入的樣本。
+
+```sh
+agenticos --tool-profile - <<'JSON'
+{
+  "rank_by": "duration",
+  "baseline": [
+    {"namespace":"cli","name":"table_query","status":"returned","duration_ms":60},
+    {"namespace":"cli","name":"table_query","status":"returned","duration_ms":90}
+  ],
+  "entries": [
+    {"namespace":"cli","name":"table_query","status":"returned","duration_ms":78},
+    {"namespace":"cli","name":"table_query","status":"failed","duration_ms":480}
+  ]
+}
+JSON
+```
+
+範例的累計耗時由 150 增至 558 毫秒，增幅為 408 毫秒，P95 增加 390 毫秒，失敗多 1 次。本機 MCP 可把同一份 JSON 序列化成字串，傳入 `tool_profile` 的 `request`。本次可用 `entries` 或 `stream`，基準 `baseline` 可用陣列、含 `entries` 或 `stream` 的物件，也可以直接放入 JSON、Codex JSONL 或 LocalAI SSE 字串。
+
+- 報表格式為 `agenticos.tool-comparison.v1`。每種工具依命名空間、MCP 伺服器與工具名配對，依所選指標的「本次減基準」由大到小排序。可切換下方四種排行。
+- 僅在單邊出現的工具會標示「僅本次」或「僅基準」。缺少的一邊以零次計算次數差。耗時差需要兩邊都有計時，否則顯示「—」，JSON 為 `null`。LocalAI 只提出工具要求時，無法據此得知執行耗時。
+- 先比較所有工具，再每頁列出 12 項。若 `next_offset` 有數字，將它放入原請求的 `comparison_offset` 即可取下一頁。來源清單本身的 `offset` 只用於判斷資料是否完整。「複製表格」只複製目前頁面，彙總數字則涵蓋全部已匯入的紀錄。
 
 ## 匯入串流
 

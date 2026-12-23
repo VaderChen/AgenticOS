@@ -254,6 +254,11 @@ struct LocalToolReport {
         fullSummary = accounting && object["summary"] != nil && id != "cashflow_report"
         var layout = id == "xml_inspect" && object["path"] != nil
             ? Layout("root elements attributes depth path namespace", "properties", "name value namespace") : base
+        if id == "tool_profile", object["format"] as? String == "agenticos.tool-comparison.v1" {
+            let column = ["duration":"duration_sum_ms", "p95":"p95_ms", "calls":"total", "failures":"failed"][object["rank_by"] as? String ?? ""] ?? "duration_sum_ms"
+            layout = Layout("both current_only baseline_only baseline.total current.total delta.failed delta.p95_ms partial",
+                            "tools", "name presence baseline.\(column) current.\(column) delta.\(column) baseline.timed current.timed")
+        }
         if id == "table_profile", let view = object["view"] as? String {
             let fields = base.summary.joined(separator: " ")
             switch view {
@@ -498,7 +503,13 @@ struct LocalToolReport {
                         "preflight.estimated":"預檢", "preflight.actual":"實際"][key] ?? Self.labels[key] ?? key
             }
             if id == "tool_profile" {
-                return ["stream.source":"串流來源", "stream.events":"事件數", "total":"呼叫次數", "timed":"已計時",
+                let parts = key.split(separator: ".").map(String.init)
+                if parts.count == 2, let period = ["baseline":"基準", "current":"本次", "delta":"增減"][parts[0]],
+                   let metric = ["total":"呼叫數", "timed":"計時筆數", "failed":"失敗數", "p95_ms":"P95 (ms)", "duration_sum_ms":"累計 (ms)"][parts[1]] {
+                    return period + " · " + metric
+                }
+                return ["presence":"出現範圍", "both":"兩組皆有", "current_only":"僅本次", "baseline_only":"僅基準",
+                        "stream.source":"串流來源", "stream.events":"事件數", "total":"呼叫次數", "timed":"已計時",
                         "status_counts.failed":"失敗", "status_counts.running":"未完成", "status_counts.requested":"僅要求",
                         "partial":"部分紀錄", "name":"工具", "duration_sum_ms":"累計耗時 (ms)", "p95_ms":"P95 (ms)",
                         "p50_ms":"中位數 (ms)"][key] ?? key
@@ -544,6 +555,8 @@ struct LocalToolReport {
                 }
             }
             if id == "tool_profile" {
+                if key == "presence" { return ["both":"兩組皆有", "current_only":"僅本次", "baseline_only":"僅基準"][value as? String ?? ""] }
+                if key.hasPrefix("delta."), let n = value as? Int, n > 0 { return "+\(n)" }
                 if key == "stream.source" { return ["codex_jsonl":"Codex JSONL", "localai_sse":"LocalAI SSE"][value as? String ?? ""] }
                 if key.hasPrefix("status_counts.") && value == nil { return "0" }
                 if key == "name" {
