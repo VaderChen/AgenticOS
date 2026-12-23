@@ -69,6 +69,47 @@ run("--table-profile",data=dict(raw,offset=17),fail=True)
 run("--table-profile",data=dict(raw,view="other"),fail=True)
 assert query("--table-profile",data=dict(sheet,view="columns")) == quality
 assert query("--table-profile",data=dict(sheet,view="issues",rules=[]))["issue_count"] == 0
+# 用含換行欄位核對資料列號。隱去欄名與儲存格後仍須保留總數、分頁與未設定規則狀態。
+protected = dict(data='\ufeff'+private+',B\r\n"首列\n續文",0\r\n錯,1\r\n3,2\n4,2\n5,3\n6,假',
+                 rules=[dict(column=1, kind="integer"), dict(column=2, unique=True, kind="integer")])
+ranges = dict(protected, view="ranges", limit=2)
+page = query("--table-profile", data=ranges)
+assert page["items"] == [dict(first_row=1,last_row=2,rows=2),dict(first_row=4,last_row=4,rows=1)]
+assert page["summary"]["invalid_rows"] == 4 and page["issue_count"] == 4 and page["range_count"] == 3
+assert page["next_offset"] == 2 and page["offset"] == 0
+last = query("--table-profile", data=dict(ranges,offset=2))
+assert last["items"] == [dict(first_row=6,last_row=6,rows=1)] and last["next_offset"] is None
+assert query("--table-profile", data=dict(ranges,offset=3))["items"] == []
+run("--table-profile",data=dict(ranges,offset=4),fail=True)
+minimal = dict(sheet,view="summary")
+totals = query("--table-profile",data=minimal)
+assert totals == dict(summary=quality["summary"], valid=False, issue_count=4, view="summary")
+assert query("--table-profile",data=dict(ranges,rules=[]))["valid"] is None
+assert query("--table-profile",data=dict(minimal,rules=[]))["valid"] is None
+run("--table-profile",data=dict(minimal,offset=1),fail=True)
+for req, exp in [(minimal,totals), (ranges,page)]:
+    job = call("table_profile",req)
+    assert query("--local-tool", "table_profile", data=job["arguments"]) == exp
+    assert rpc("tools/call", job)["structuredContent"] == exp
+    assert query("--local-tool","--run-prompt","table-quality","-",*policy,data=job["arguments"])["results"][0]["result"] == exp
+with tempfile.TemporaryDirectory() as temp:
+    rules_path = Path(temp)/"欄位規則.json"
+    args = ("--table-profile","--policy",str(rules_path))
+    for req, exp in [(minimal,totals), (ranges,page), (sheet,quality)]:
+        rules_path.write_text(json.dumps({k:v for k,v in req.items() if k!="data"}))
+        assert query(*args,data=req["data"]) == exp
+    rules_path.write_text(json.dumps(dict(rules=[dict(column=1,unique=True)],view="ranges")))
+    big = private+"\n"+("10001234\n"*24000)
+    result = query(*args, data=big)
+    assert result["summary"]["rows"] == 24000 and result["items"] == [dict(first_row=2,last_row=24000,rows=23999)]
+    run(*args,data="A\n"+"A"*(256*1024),fail=True)
+    for invalid in ['{"data":null}', '{"data":"不要匯入"}','{"rule":1}','{"view":"summary","view":"issues"}',' '*65537]:
+        rules_path.write_text(invalid)
+        run(*args, data="欄名\n1", fail=True)
+    run("--table-profile","--policy",data="1",fail=True)
+    run("--table-profile",data=dict(view="summary",data=None),fail=True)
+    assert rpc("tools/call",call("table_profile",dict(policy=str(rules_path),data="x\n2")))["isError"]
+print("欄名保護、問題列範圍、統計、24,000 列規則檔、工具與 Agent 範本通過")
 for cmd, request, expected, name, prompt, app in [
         ("--table-profile", detail_request, details, "table_profile", "table-quality", "office.table-profile"),
         ("--table-profile", sheet, quality, "table_profile", "table-quality", "office.table-profile"),

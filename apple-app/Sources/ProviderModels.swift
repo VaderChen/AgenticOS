@@ -56,13 +56,38 @@ struct ProviderModels: Sendable {
         ids = unique.sorted()
     }
 
+    private struct CatalogBody: ProviderBody {
+        var data = Data()
+        let maximum = 2 << 20
+
+        mutating func begin(_ response: HTTPURLResponse) throws {
+            switch response.statusCode {
+            case 200: break
+            case 401, 403: throw Failure.auth
+            case 404, 405: throw Failure.unsupported
+            default: throw Failure.http(response.statusCode)
+            }
+            let length = response.expectedContentLength
+            guard length <= maximum else { throw Failure.oversized }
+            if length > 0 { data.reserveCapacity(Int(length)) }
+        }
+
+        mutating func consume(_ chunk: Data, preview: (String) -> Void) throws -> ProviderModels? {
+            guard chunk.count <= maximum - data.count else { throw Failure.oversized }
+            data.append(chunk)
+            return nil
+        }
+
+        func finish() throws -> ProviderModels { try ProviderModels(data) }
+    }
+
     static func load(_ settings: ProviderSettings, configuration config: URLSessionConfiguration = .ephemeral) async throws -> Self {
         guard let base = try? settings.serviceURL() else { throw Failure.settings }
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.timeoutIntervalForResource = 15
-        let session = URLSession(configuration: config, delegate: RejectRedirect(), delegateQueue: nil)
+        let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: base.appending(path: "models"), timeoutInterval: 10)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -70,27 +95,7 @@ struct ProviderModels: Sendable {
             request.setValue("Bearer \(settings.apiKey)", forHTTPHeaderField: "Authorization")
         }
         do {
-            try Task.checkCancellation()
-            let (bytes, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse else { throw Failure.invalid }
-            switch http.statusCode {
-            case 200: break
-            case 401, 403: throw Failure.auth
-            case 404, 405: throw Failure.unsupported
-            default: throw Failure.http(http.statusCode)
-            }
-            let maximum = 2 << 20
-            guard response.expectedContentLength <= maximum else { throw Failure.oversized }
-            let task = bytes.task
-            return try await withTaskCancellationHandler {
-                var data = Data()
-                for try await byte in bytes {
-                    guard data.count < maximum else { throw Failure.oversized }
-                    data.append(byte)
-                }
-                try Task.checkCancellation()
-                return try Self(data)
-            } onCancel: { task.cancel() }
+            return try await CatalogBody().read(request, in: session)
         } catch let error as Failure {
             throw error
         } catch {

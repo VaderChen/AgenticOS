@@ -103,15 +103,12 @@ JSONL 驗證與匯入會略過空白行。from-jsonl 合併為陣列，to-jsonl 
 驗證、縮排、壓縮 UTF-8 JSON、取出指定值或列出鍵名與索引。省略路徑時從標準輸入讀取。輸入上限 1 MiB，輸出上限 4 MiB。";
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
-    crate::apps::parse(
-        &json!({
-            "format":1,"revision":30,"id":ID,"category":"development",
-            "name":{"en":"JSON Tools","zh-TW":"JSON 工具","ja":"JSON ツール","ko":"JSON 도구"},
-            "fields":[],"actions":[],
-            "view":{"type":"web","html":include_str!("../apps/json-tools/index.html"),
-                    "script":include_str!("../apps/json-tools/tools.js")}
-        })
-        .to_string(),
+    crate::apps::bundled_web(
+        ID,
+        30,
+        crate::apps::Category::Development,
+        include_str!("../apps/json-tools/index.html").to_owned(),
+        include_str!("../apps/json-tools/tools.js").to_owned(),
     )
 }
 

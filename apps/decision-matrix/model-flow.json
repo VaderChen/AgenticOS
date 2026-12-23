@@ -1,0 +1,39 @@
+{
+  "inputs": {
+    "指標": "品質\t50\t60\t100\t80\n延遲 ms\t30\t1200\t200\t900\n記憶體 MiB\t20\t4096\t1024\t3072",
+    "測試資料": "模型甲,92,400,2048\n模型乙,98,950,1024\n模型丙,86,250,1536"
+  },
+  "calls": [
+    {
+      "name": "table_tools",
+      "arguments": {
+        "action": "trim",
+        "from": "csv",
+        "to": "tsv",
+        "text": {"from": "inputs", "pointer": "/測試資料"}
+      }
+    },
+    {
+      "name": "decision_matrix",
+      "arguments": {
+        "request": {
+          "json": {"criteria": null, "rows": null, "limit": 20},
+          "bindings": {
+            "/criteria": {"from": "inputs", "pointer": "/指標"},
+            "/rows": {"from": 0, "pointer": "/text"}
+          }
+        }
+      },
+      "collect": {
+        "pointer": "/items",
+        "each": {"模型": "/name", "名次": "/rank", "得分": "/score", "未達標": "/blocked"},
+        "metadata": {"首選": "/winner", "合格數": "/eligible", "第一名人數": "/leaders"},
+        "max_pages": 15
+      }
+    }
+  ],
+  "outputs": {
+    "摘要": {"from": 1, "pointer": "/metadata"},
+    "評比": {"from": 1, "pointer": "/items"}
+  }
+}

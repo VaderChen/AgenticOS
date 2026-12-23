@@ -54,6 +54,8 @@ class Service(BaseHTTPRequestHandler):
             return self.reply(b'{"data":[')
         if mode == "partial":
             return self.reply(dict(data=[dict(id="one")], has_more=True))
+        if mode in ("exact", "exact-unknown"):
+            return self.reply(b'{"data":[]}'.ljust(2 << 20), length=mode == "exact")
         if mode in ("big", "unknown-length"):
             return self.reply(b" " * (2 << 20) + b'{"data":[]}', length=mode == "big")
         if mode == "protected" and self.headers.get("Authorization") != "Bearer " + KEY:
@@ -95,6 +97,8 @@ def check(binary, server, codex):
     assert cli("--query", "no_match", key="", path="/v1")["matched"] == 0
     assert server.requests[-1] == ("/v1/models", None)
     assert cli(path="/empty")["total"] == 0
+    for mode in ("exact", "exact-unknown"):
+        assert cli(path="/" + mode)["total"] == 0
     page = cli("--query", "QwEn", "--limit", "1")
     assert page["matched"] == 2 and page["data"] == [dict(id="qwen3:14b")]
     marker = page["next_cursor"]

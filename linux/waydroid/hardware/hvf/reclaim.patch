@@ -1,0 +1,68 @@
+--- a/hw/virtio/virtio-balloon.c
++++ b/hw/virtio/virtio-balloon.c
+@@ -24,4 +24,5 @@
+ #include "hw/core/boards.h"
+ #include "system/balloon.h"
++#include "system/hvf.h"
+ #include "system/ramblock.h"
+ #include "hw/virtio/virtio-balloon.h"
+@@ -77,4 +78,27 @@
+ }
+ 
++#if defined(__APPLE__) && defined(MADV_FREE_REUSABLE)
++static bool balloon_reusable(RAMBlock *rb)
++{
++    return hvf_enabled() && rb->fd < 0 && rb->guest_memfd < 0 &&
++           !(rb->flags & (RAM_PREALLOC | RAM_SHARED | RAM_PMEM |
++                          RAM_PROTECTED | RAM_READONLY | RAM_GUEST_MEMFD));
++}
++#endif
++
++static void balloon_discard(RAMBlock *rb, ram_addr_t offset, size_t length)
++{
++#if defined(__APPLE__) && defined(MADV_FREE_REUSABLE)
++    /* 只處理客體已完整交回、與主機頁面對齊的私有匿名記憶體。 */
++    if (balloon_reusable(rb) && length && offset <= rb->used_length &&
++        length <= rb->used_length - offset &&
++        QEMU_IS_ALIGNED(offset | length, qemu_real_host_page_size()) &&
++        madvise(rb->host + offset, length, MADV_FREE_REUSABLE) == 0) {
++        return;
++    }
++#endif
++    ram_block_discard_range(rb, offset, length);
++}
++
+ static void balloon_inflate_page(VirtIOBalloon *balloon,
+                                  MemoryRegion *mr, hwaddr mr_offset,
+@@ -95,5 +119,5 @@
+         /* Easy case */
+ 
+-        ram_block_discard_range(rb, rb_offset, rb_page_size);
++        balloon_discard(rb, rb_offset, rb_page_size);
+         /* We ignore errors from ram_block_discard_range(), because it
+          * has already reported them, and failing to discard a balloon
+@@ -134,5 +158,5 @@
+          * it now */
+ 
+-        ram_block_discard_range(rb, rb_aligned_offset, rb_page_size);
++        balloon_discard(rb, rb_aligned_offset, rb_page_size);
+         /* We ignore errors from ram_block_discard_range(), because it
+          * has already reported them, and failing to discard a balloon
+@@ -161,4 +185,10 @@
+     /* When a page is deflated, we hint the whole host page it lives
+      * on, since we can't do anything smaller */
++#if defined(__APPLE__) && defined(MADV_FREE_REUSABLE) && defined(MADV_FREE_REUSE)
++    if (balloon_reusable(rb) &&
++        madvise(host_addr, rb_page_size, MADV_FREE_REUSE) == 0) {
++        return;
++    }
++#endif
+     ret = qemu_madvise(host_addr, rb_page_size, QEMU_MADV_WILLNEED);
+     if (ret != 0) {
+@@ -390,5 +420,5 @@
+             }
+ 
+-            ram_block_discard_range(rb, ram_offset, size);
++            balloon_discard(rb, ram_offset, size);
+         }
+ 

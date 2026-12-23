@@ -280,7 +280,7 @@ fn session(
     control: &mut UnixStream,
     output: &mut BufWriter<UnixStream>,
     socket: &mut (impl Read + Write + AsRawFd),
-    mut app: Option<(&mut std::process::Child, &super::android::Diagnostics)>,
+    #[cfg(feature = "android-reference")] mut app: Option<(&mut std::process::Child, &super::android::Diagnostics)>,
 ) -> Result<()> {
     let [w1, w2, h1, h2] = read(socket)?;
     let _format = read::<16>(socket)?;
@@ -315,6 +315,9 @@ fn session(
     ];
     loop {
         // poll 只在這個有獨立身分的工作程序等待。
+        #[cfg(not(feature = "android-reference"))]
+        let timeout = -1;
+        #[cfg(feature = "android-reference")]
         let timeout = if let Some((child, errors)) = app.as_mut() {
             if let Some(event) = errors.poll(child)? {
                 packet(output, event)?;
@@ -382,9 +385,10 @@ pub fn run() -> Result<()> {
         output.flush()?;
         return Ok(());
     }
-    session(&mut control, &mut output, &mut socket, None)
+    session(&mut control, &mut output, &mut socket, #[cfg(feature = "android-reference")] None)
 }
 
+#[cfg(feature = "android-reference")]
 pub(super) fn local_display(
     mut control: UnixStream,
     mut socket: UnixStream,

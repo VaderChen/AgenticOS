@@ -24,6 +24,40 @@ for y in 0..<48 {
     for x in 0..<64 { colors.append(UInt32(4*x + 256*5*y + 0x330000)) }
 }
 source.replace(region: MTLRegionMake2D(0, 0, 64, 48), mipmapLevel: 0, withBytes: colors, bytesPerRow: 256)
+let compute = try device.makeComputePipelineState(function: library.makeFunction(name: "desktop_present")!)
+func checkCompute(_ w: Int, _ h: Int, _ sampler: MTLSamplerState, _ filtered: Bool, _ nearest: Bool, _ reference: [UInt8]) {
+    let target = texture(w, h, .shaderWrite)
+    let command = queue.makeCommandBuffer()!
+    let encoder = command.makeComputeCommandEncoder()!
+    var mode: UInt32 = filtered ? 1 : 0
+    encoder.setComputePipelineState(compute)
+    encoder.setTexture(source, index: 0)
+    encoder.setTexture(target, index: 1)
+    encoder.setSamplerState(sampler, index: 0)
+    encoder.setBytes(&mode, length: MemoryLayout<UInt32>.size, index: 0)
+    encoder.dispatchThreadgroups(MTLSize(width: (w+15)/16, height: (h+7)/8, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+    encoder.endEncoding()
+    command.commit()
+    command.waitUntilCompleted()
+    precondition(command.status == .completed)
+    var output = [UInt8](repeating: 0, count: w*h*4)
+    target.getBytes(&output, bytesPerRow: w*4, from: MTLRegionMake2D(0,0,w,h), mipmapLevel: 0)
+    for i in 0..<(w*h) {
+        precondition(output[4*i+3] == 255)
+        if nearest {
+            // 最近取樣在邊界上可能選到相鄰的另一個有效像素。
+            let u = (Double(i%w)+0.5)*64/Double(w)-0.5
+            let v = (Double(i/w)+0.5)*48/Double(h)-0.5
+            precondition(output[i*4] % 4 == 0 && output[i*4+1] % 5 == 0 && output[i*4+2] == 51)
+            precondition(abs(Double(output[4*i]/4)-u) <= 0.5001)
+            precondition(abs(Double(output[4*i+1]/5)-v) <= 0.5001)
+        } else {
+            for c in 0..<3 { precondition(abs(Int(output[4*i+c])-Int(reference[4*i+c])) <= 1) }
+        }
+    }
+}
+
 for filter in [MTLSamplerMinMagFilter.nearest, .linear] {
     let config = MTLSamplerDescriptor()
     config.minFilter = filter
@@ -47,6 +81,7 @@ for filter in [MTLSamplerMinMagFilter.nearest, .linear] {
         precondition(command.status == .completed)
         var pixels = [UInt8](repeating: 0, count: w*h*4)
         target.getBytes(&pixels, bytesPerRow: w*4, from: MTLRegionMake2D(0,0,w,h), mipmapLevel: 0)
+        checkCompute(w, h, sampler, false, filter == .nearest, pixels)
         for y in 0..<h {
             for x in 0..<w {
                 let i = (y*w+x)*4
@@ -65,7 +100,7 @@ for filter in [MTLSamplerMinMagFilter.nearest, .linear] {
         }
     }
 }
-print("Metal 桌面像素與平滑縮放逐像素比對通過")
+print("Metal 桌面運算與繪圖管線的最近取樣及平滑縮放逐像素比對通過")
 
 // 縮到四分之一時，每個輸出像素涵蓋 16 個來源像素。依次平移單像素線，
 // 核對四種相位的亮度相同，並檢查不透明度、方向及邊界。
@@ -102,6 +137,7 @@ for phase in 0..<4 {
     precondition(command.status == .completed)
     var output = [UInt8](repeating: 0, count: 16*12*4)
     small.getBytes(&output, bytesPerRow: 64, from: MTLRegionMake2D(0,0,16,12), mipmapLevel: 0)
+    checkCompute(16, 12, smooth, true, false, output)
     for i in 0..<192 {
         precondition(abs(Int(output[i*4])-64) <= 1 && abs(Int(output[i*4+1])-64) <= 1)
         precondition(Int(output[i*4+2]) == i && output[i*4+3] == 255)

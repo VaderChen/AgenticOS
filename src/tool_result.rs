@@ -242,7 +242,7 @@ pub(crate) fn validate_pointer(pointer: &str) -> Result<()> {
 struct SizeLimit(usize);
 
 /// 計算緊湊 JSON 位元組數，超限即停止，避免建立整份字串副本。
-pub(crate) fn bounded_json_size(value: &Value, limit: usize) -> Option<usize> {
+pub(crate) fn bounded_json_size<T: Serialize + ?Sized>(value: &T, limit: usize) -> Option<usize> {
     let mut remaining = SizeLimit(limit);
     serde_json::to_writer(&mut remaining, value).ok()?;
     Some(limit - remaining.0)

@@ -14,8 +14,9 @@ mod paint_file;
 #[cfg(target_os = "linux")]
 #[path = "agenticos/open.rs"]
 mod open;
-#[cfg(target_os = "linux")]
-#[path = "agenticos/android.rs"]
+#[cfg(any(target_os="linux", target_os="macos"))]
+#[cfg_attr(feature="android-reference", path = "agenticos/android.rs")]
+#[cfg_attr(not(feature="android-reference"), path = "agenticos/android_waydroid.rs")]
 mod android;
 #[cfg(target_os = "linux")]
 #[path = "agenticos/desktop_controls.rs"]
@@ -114,6 +115,14 @@ fn local_bridge() -> agenticos::agent::local_tools::Bridge {
 }
 
 fn launch() -> Result<()> {
+    #[cfg(any(target_os="linux", target_os="macos"))]
+    match env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
+        #[cfg(not(feature="android-reference"))]
+        Some("--android-icon") => return android::icon::preview(std::path::Path::new(&env::args_os().nth(2).context("缺少 APK")?)),
+        Some("--android-worker") => return android::worker(env::args_os().nth(2).context("缺少 APK")?),
+        Some("--android") => return android::run(env::args_os().skip(2).collect()),
+        _ => (),
+    }
     #[cfg(target_os = "linux")]
     match env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("--apple-app-library") => {
@@ -268,8 +277,6 @@ fn launch() -> Result<()> {
         }
         Some(service @ ("--netflix" | "--spotify")) => return open::streaming(service, &env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--mail") => return open::mail(&env::args_os().skip(2).collect::<Vec<_>>()),
-        Some("--android-worker") => return android::worker(env::args_os().nth(2).context("缺少 APK")?),
-        Some("--android") => return android::run(env::args_os().skip(2).collect()),
         Some("--open") => open::run(env::args_os().skip(2).collect()),
         Some("--reveal") => return open::reveal(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--open-with") => open::run_with(&env::args_os().skip(2).collect::<Vec<_>>()),
@@ -378,7 +385,7 @@ fn launch() -> Result<()> {
                 if args == ["--desktop"] { return open::frame_report(); }
                 return agenticos::frame_report::cli(&args);
             }
-            "--reconcile-report" | "--budget-report" | "--aging-report" | "--env-compare" | "--junit-report" | "--test-stability" | "--table-stack" | "--trace-report" | "--har-report" | "--coverage-report" | "--schema-migration" | "--output-check" | "--output-eval" | "--table-profile" | "--cashflow" | "--expense-claim" | "--sales-quote" | "--team-plan" | "--shift-plan" | "--purchase-plan" | "--subscriptions" | "--storage-report" => return agenticos::reports::cli(&arg, &args.collect::<Vec<_>>()),
+            "--reconcile-report" | "--budget-report" | "--aging-report" | "--env-compare" | "--junit-report" | "--test-stability" | "--table-stack" | "--trace-report" | "--har-report" | "--coverage-report" | "--schema-migration" | "--output-check" | "--output-eval" | "--table-profile" | "--cashflow" | "--expense-claim" | "--sales-quote" | "--team-plan" | "--decision-matrix" | "--shift-plan" | "--purchase-plan" | "--subscriptions" | "--storage-report" => return agenticos::reports::cli(&arg, &args.collect::<Vec<_>>()),
             "--mail-merge" => return agenticos::mail_merge::cli(&args.collect::<Vec<_>>()),
             "--table-compare" => return agenticos::table_compare::cli(&args.collect::<Vec<_>>()),
             "--inference-report" => return agenticos::inference_report::cli(&args.collect::<Vec<_>>()),
@@ -703,24 +710,10 @@ fn launch() -> Result<()> {
             "--notifications" => return agenticos::session::notifications_cli(args),
             "--bundled-apps-json" => {
                 ensure!(args.next().is_none(), "多餘的內建應用程式參數");
-                let entries = agenticos::apps::bundled_apps(std::path::Path::new("."))?
-                    .into_iter()
-                    .map(|(manifest, source)| {
-                        let mut package = serde_json::to_string_pretty(&manifest)?;
-                        package.push('\n');
-                        agenticos::apps::parse(&package)?;
-                        Ok(serde_json::json!({
-                            "id": manifest.id,
-                            "name": manifest.name,
-                            "revision": manifest.revision,
-                            "category": manifest.category(),
-                            "package": package,
-                            "source": source,
-                        }))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                serde_json::to_writer(std::io::stdout().lock(), &entries)?;
-                return Ok(());
+                return agenticos::apps::catalog::export_bundled(
+                    std::path::Path::new("."),
+                    std::io::stdout().lock(),
+                );
             }
             #[cfg(target_os = "linux")]
             "--plan-report-save" => {
@@ -843,16 +836,17 @@ fn launch() -> Result<()> {
                 println!("  --expense-claim     核對代墊款、憑證及預支款餘額");
                 println!("  --sales-quote     試算報價明細、折扣、稅額與總價");
                 println!("  --team-plan       依組數或人數上限分組，平均分散同類成員");
+                println!("  --decision-matrix 依權重與必要條件比較多個方案");
                 println!("  --shift-plan      檢查班表缺口、重疊班與人力時數");
                 println!("  --purchase-plan   依供應商試算採購件數和金額");
                 println!("  --subscriptions   查詢訂閱扣款日、每月及年度合計");
                 println!("  --cashflow        按分類或月份彙總收支");
-                println!("  --storage-report  依檔案類別、副檔名、路徑或資料夾層級統計容量，支援 --directory、--inventory 和 --compare");
+                println!("  --storage-report  統計容量，支援 --directory、--inventory、--compare 與 --compare-folders 內容比對");
                 println!("  --mail-merge      以 CSV 或 TSV 欄位批次產生文字草稿");
                 println!("  --table-compare   依識別欄比對兩份 CSV 或 TSV");
                 println!("  --inference-report   統計推論延遲與文字生成速度");
                 println!("  --tool-profile       統計工具耗時、P95 與失敗次數，支援 JSON、Codex JSONL 與 LocalAI SSE");
-                println!("  --usage-report       統計模型輸入、輸出及快取用量，試算費用與預算");
+                println!("  --usage-report       統計模型用量與費用，--events 可從標準輸入讀取 JSONL 或 SSE");
                 println!("  --log-tail    讀取日誌檔末尾 1 至 100 筆完整紀錄");
                 println!("  --log-query   篩選文字與 JSON Lines 日誌，支援 Unix 時間戳、時段統計與前後文");
                 println!("  --compare-versions   比較語意化版本並列出可更新版本");
@@ -919,7 +913,7 @@ fn launch() -> Result<()> {
                     println!("  --office --help   讀取或另存 Word 文件與 PowerPoint 簡報");
                     println!("  --spotify          開啟 Spotify 音樂 App");
                     println!("  --netflix          開啟 Netflix 影音 App");
-                    println!("  --android --help   檢查或開啟 Android APK");
+                    println!("  --android --help   檢查或開啟 Android APK／XAPK");
                     println!("  --open-with --help 選擇這次開啟檔案的桌面應用程式");
                     println!("  --open-result --help 用 JSON 回報桌面是否接受檔案開啟要求");
                     println!("  --editor-position  查閱文字編輯器目前的行號與欄號");

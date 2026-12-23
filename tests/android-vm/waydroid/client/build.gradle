@@ -1,0 +1,21 @@
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies { classpath 'com.android.tools.build:gradle:8.13.2' }
+}
+
+apply plugin: 'com.android.application'
+repositories { google(); mavenCentral() }
+if (project.hasProperty('output')) layout.buildDirectory.set(file(project.property('output')))
+
+android {
+    namespace 'org.example.client'
+    compileSdk 36
+    defaultConfig {
+        minSdk 28
+        targetSdk 33
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-location:21.3.0'
+}

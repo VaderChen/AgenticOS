@@ -85,6 +85,9 @@ void screen_idle_activity(uint64_t now) {
   idle.last_activity = now;
   idle.armed = true;
 }
+bool screen_idle_quiet(uint64_t now) {
+  return idle.armed && !idle.inhibited && now >= idle.last_activity && now-idle.last_activity >= 2000;
+}
 void screen_idle_start(uint64_t now) {
   desktop_open_awake_clear();
   memset(&idle,0,sizeof idle);

@@ -37,3 +37,38 @@ JSON
 - `issue_count` 是全表違規格數，`summary.invalid_rows` 是全表問題列數。分頁時兩者都不需要加總。
 - `items` 依欄號 `column`、資料列號 `row` 排序。空白必填格的 `required_missing` 為 true。沒有違反唯一規則時 `duplicate_of` 為 null，沒有格式錯誤時 `expected_kind` 為 null。
 - 沿用原資料和規則，將 `next_offset` 填入下一次請求的 `offset`，直到 `next_offset` 為 null。桌面複製的 JSON 和表格只包含目前頁面。明細含欄名，不含儲存格原文。
+
+## 只傳問題列號或統計
+
+桌面上的「報表內容」可選「問題列範圍」或「僅統計」。收到資料後，先以統計確認能否匯入。需要重查的資料集中在幾段時，可只匯出問題列範圍。兩者都會完整檢查整張表，結果不含欄名和原始儲存格。計算請求仍包含原始資料，分享時請選擇複製結果。
+
+| `view` | 回傳內容 |
+| --- | --- |
+| `columns`（預設） | 每欄缺值、重複、格式檢查與前五個問題列號 |
+| `issues` | 逐格問題明細，含欄名 |
+| `ranges` | `items` 按起始列排序，合併相鄰問題列，含 `first_row`、`last_row`、`rows`。以區間翻頁，`range_count` 統計全部區間 |
+| `summary` | 只回傳 `view`、`summary`、`valid` 與 `issue_count`。不分頁，請省略 `offset` 或設為 0 |
+
+例如下列資料的第 2、3、5 列格式不符。前兩列相鄰，合併為一段。分頁單位是區間，所以第一頁有兩列，傳回的下一頁起點是 1。列號不含標題，含引號換行的資料仍算一列。
+
+```sh
+agenticos --table-profile - <<'JSON'
+{"data":"數量\n1\na\nb\n4\nc","rules":[{"column":1,"kind":"integer"}],"view":"ranges","limit":1}
+JSON
+```
+
+本機 MCP 使用 `table_profile` 的 `request` 字串傳同一份 JSON。Agent 可用 `/valid` 判斷檢查是否通過，未指定規則時為 null。多個欄位同時違規時，`/summary/invalid_rows` 對該列只計一次，`/issue_count` 仍會逐格計算。
+
+## 在本機重用規則檔
+
+Mac 表單的「複製規則」可另存為 UTF-8 JSON，也可以直接建立檔案。例如將以下內容存為 `規則.json`。
+
+```json
+{"format":"csv","header":true,"view":"summary","rules":[{"column":1,"required":true,"unique":true},{"column":2,"kind":"integer"}]}
+```
+
+```sh
+agenticos --table-profile --policy 規則.json < 訂單.csv
+```
+
+這個 CLI 用法會分開讀取規則與表格。規則檔最多 64 KiB，必須省略 `data`。標準輸入直接接受最多 256 KiB、連標題最多 32,768 格的原始資料。一般 JSON 請求與 MCP 仍有 64 KiB 上限，不能藉由工具指定檔案路徑。工具不會改寫來源。

@@ -4,11 +4,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from embedded_macho import sign_copy
 
 bundle = Path(sys.argv[1])
 helper = bundle / "Helpers" / "ffmpeg"
 frameworks = bundle / "Frameworks"
-identity = os.getenv("EXPANDED_CODE_SIGN_IDENTITY") or "-"
 sources = {}
 candidates = [os.getenv("AGENTICOS_FFMPEG"), "/opt/homebrew/bin/ffmpeg",
               "/usr/local/bin/ffmpeg", "/opt/local/bin/ffmpeg", shutil.which("ffmpeg")]
@@ -48,7 +48,7 @@ def embed(source, target):
         edits.extend(["-change", name, "@loader_path/" + os.path.relpath(library, target.parent)])
     if edits:
         subprocess.run(["install_name_tool", *edits, str(target)], check=True)
-    subprocess.run(["codesign", "--force", "--sign", identity, str(target)], check=True)
+    sign_copy(target)
 
 
 embed(binary, helper)

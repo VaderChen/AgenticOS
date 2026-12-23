@@ -5,6 +5,14 @@ mod device_zone;
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
+    if mode == "--app-info" {
+        let (Some(path), None) = (args.next(), args.next()) else {
+            anyhow::bail!("用法為 --app-info 套件.aosapp");
+        };
+        let package = agenticos::apps::inspection::inspect(std::path::Path::new(&path))?;
+        println!("{}", serde_json::to_string_pretty(&package.summary)?);
+        return Ok(());
+    }
     if mode == "--time-zone" {
         let query = args.collect::<Vec<_>>();
         anyhow::ensure!(query != ["refresh"], "僅 Linux 校時服務可更新時區暫存");
@@ -17,11 +25,30 @@ fn main() -> anyhow::Result<()> {
     if mode == "--matter" {
         return agenticos::matter::cli(&args.collect::<Vec<_>>());
     }
+    if mode == "--usage-report" {
+        return agenticos::usage_report::cli(&args.collect::<Vec<_>>());
+    }
+    if mode == "--table" {
+        return agenticos::table_tools::cli(&args.collect::<Vec<_>>());
+    }
     if mode == "--tool-profile" {
         return agenticos::tool_profile::cli(&args.collect::<Vec<_>>());
     }
     // 讀取本機檔案只由明確的本機命令或資料夾選擇器啟動，MCP 維持純計算。
-    if matches!(mode.as_str(), "--storage-report" | "--env-compare" | "--junit-report" | "--test-stability" | "--table-stack" | "--trace-report" | "--har-report" | "--coverage-report" | "--team-plan") {
+    if matches!(
+        mode.as_str(),
+        "--storage-report"
+            | "--env-compare"
+            | "--junit-report"
+            | "--test-stability"
+            | "--table-stack"
+            | "--table-profile"
+            | "--trace-report"
+            | "--har-report"
+            | "--coverage-report"
+            | "--decision-matrix"
+            | "--team-plan"
+    ) {
         return agenticos::reports::cli(&mode, &args.collect::<Vec<_>>());
     }
     agenticos::agent::local_tools::calculation_cli(&mode, &args.collect::<Vec<_>>())

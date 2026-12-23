@@ -1,6 +1,12 @@
 // 由 web-snapshot-smoke.sh 與正式的 GuestWebView 同檔編譯，透過本機 socketpair 核對收發內容。
+#sourceLocation(file: "web-delivery-smoke.swift", line: 3)
 private extension GuestWebView {
     static func checkDelivery() async throws {
+        // 測試視窗全程在螢幕外，僅在量測時避免背景節流影響取樣，仍允許系統休眠。
+        let process = ProcessInfo.processInfo
+        let activity = process.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                             reason: "驗證 WebKit 快照的傳輸與回收")
+        defer { process.endActivity(activity) }
         var pair = [Int32](repeating: -1, count: 2)
         precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
         for fd in pair { precondition(fcntl(fd, F_SETFL, O_NONBLOCK) == 0) }
@@ -170,12 +176,16 @@ private extension GuestWebView {
         issue(WEB_ACK)
         try await frame(WEB_FRAME, w - 2, h - 2)
         issue(WEB_ACK)
-        func waitUntil(_ condition: () -> Bool) async throws {
+        func waitUntil(line: Int = #line, _ condition: () -> Bool) async throws {
             for _ in 0..<300 {
                 if condition() { return }
                 try await Task.sleep(for: .milliseconds(20))
             }
-            preconditionFailure("等候快照狀態逾時")
+            print("快照狀態逾時，web-delivery-smoke.swift 第 \(line) 行",
+                  service.width, service.height, "靜止秒數", service.unchangedDuration,
+                  "等待確認", service.awaitingAck, "擷取中", service.snapshotActive,
+                  "已排程", service.timer != nil, usage.current)
+            throw LocalToolFailure("等候快照狀態逾時")
         }
         try await waitUntil { !service.awaitingAck && service.unchangedSince != nil }
         let large = usage.current
@@ -204,10 +214,14 @@ private extension GuestWebView {
             try await waitUntil { service.lastSnapshot >= packedAt + 0.45 && !service.snapshotActive }
             let packed = usage.current
             precondition(packed.buffers == 2 && packed.bytes == start.bytes && packed.bytes < sample.bytes * 3 / 4)
+            precondition(packed.packedCount == 1 && packed.originalBytes == x*y*4)
+            precondition(packed.packedBytes == packed.bytes - bytes/2 && packed.reusedBytes > 0)
+            precondition(packed.packedBytes == start.packedBytes && packed.reusedBytes == start.reusedBytes)
             precondition(packed.metalBytes == (metal ? packed.bytes : 0) && packed.metalFailures == 0)
             precondition(metal ? packed.metalFrames > start.metalFrames : packed.metalFrames == start.metalFrames)
             precondition(packed.frames == sent && service.previousFrame.count == previous.count)
             print("縮減後尺寸", x, y, packed.buffers, packed.bytes, packed.metalBytes, packed.frames)
+            print("原圖、縮減後資料、重用原色位元組", packed.originalBytes, packed.packedBytes, packed.reusedBytes)
             _ = try await web.evaluateJavaScript("document.getElementById('dot').style.height='60px'")
             try await frame(WEB_FRAME | WEB_RAW_DELTA_FLAG, x, y)
             try await change("document.getElementById('dot').style.height='59px'")
@@ -257,6 +271,8 @@ private extension GuestWebView {
         try await waitUntil { usage.current.buffers == 0 }
         let hidden = usage.current
         precondition(hidden.bytes == 0 && hidden.metalBytes == 0 && service.previousFrame.isEmpty)
+        precondition(hidden.packedCount == 0 && hidden.originalBytes == 0 &&
+                     hidden.packedBytes == 0 && hidden.reusedBytes == 0)
         print("隱藏後快照", hidden)
         service.configureDisplay(period: 1/60, visible: true)
         try await Task.sleep(for: .milliseconds(100))
@@ -307,3 +323,4 @@ Task { @MainActor in
     catch { print(error); exit(1) }
 }
 NSApp.run()
+#sourceLocation()

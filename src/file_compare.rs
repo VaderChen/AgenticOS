@@ -55,6 +55,31 @@ fn read_block(file: &mut File, buffer: &mut [u8], done: u64, size: u64) -> io::R
     Ok(read)
 }
 
+// 目錄比對只需知道內容是否相同。整次掃描共用兩塊緩衝區，略過行號計算。
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Default)]
+pub(crate) struct ContentBuffers(Vec<u8>);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ContentBuffers {
+    pub fn equal(&mut self, a: &mut File, b: &mut File, size: u64) -> io::Result<bool> {
+        self.0.resize(2 * BLOCK, 0);
+        let (left, right) = self.0.split_at_mut(BLOCK);
+        let mut read = 0;
+        loop {
+            let n = read_block(a, left, read, size)?;
+            let m = read_block(b, right, read, size)?;
+            if n != m || left[..n] != right[..m] {
+                return Ok(false);
+            }
+            read += n as u64;
+            if n < BLOCK {
+                return Ok(true);
+            }
+        }
+    }
+}
+
 pub fn compare(
     left: &Path,
     right: &Path,

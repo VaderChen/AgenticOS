@@ -25,13 +25,12 @@ async function sourceArchive(directory, app, files, projectFiles, projectRoot) {
         if (!(await fs.lstat(input)).isFile() || await fs.realpath(input) !== input)
             throw Error('原始碼封裝只收錄專案內的普通檔案 '+file);
     }
-    const archive = path.join(directory,`${app.id}-r${app.revision}-source.tar`);
-    execFileSync('tar',['--no-xattrs','-cf',archive,'--null','-T','-'],{
+    // 直接把 tar 串流送入 gzip，固定標頭並省去未壓縮的中間檔。
+    const archive = path.join(directory,`${app.id}-r${app.revision}-source.tar.gz`);
+    execFileSync('tar',['--no-xattrs','--use-compress-program','gzip -n','-cf',archive,'--null','-T','-'],{
         cwd:projectRoot, input:files.join('\0')+'\0', env:{...process.env,COPYFILE_DISABLE:'1'},
     });
-    // 固定 gzip 標頭，讓相同的來源封存保有相同的 SHA-256。
-    execFileSync('gzip',['-n',archive]);
-    return archive + '.gz';
+    return archive;
 }
 
 function applicationAssets(applications) {
@@ -58,6 +57,13 @@ function releaseAssets(release) {
 
 async function packageAppDownloads(stage,version,id,add) {
     const work = await fs.mkdtemp(path.join(stage,'.apps-'));
+    // 僅移除本次產生的暫存檔。外部提供的發行資產仍由原呼叫端管理。
+    async function publishGenerated(file,dir) {
+        if (path.dirname(file) !== work) throw Error('暫存檔位置不符');
+        const asset = await add(file,dir);
+        await fs.rm(file,{force:true});
+        return asset;
+    }
     try {
         const available = bundledApps();
         const downloads = JSON.parse(await fs.readFile(path.join(root,'apps/downloads.json'),'utf8'));
@@ -78,11 +84,11 @@ async function packageAppDownloads(stage,version,id,add) {
             const files = new Set(settings?.source_files ?? []);
             if (app.source !== null) files.add(app.source);
             const sourceDir = 'apps/source/'+id;
-            const source = await add(await sourceArchive(
+            const source = await publishGenerated(await sourceArchive(
                 work,app,[...files].sort(),projectFiles,projectRoot),sourceDir);
             const appPath = path.join(work,id+'.aosapp');
             await fs.writeFile(appPath,manifest,{flag:'wx'});
-            const packages = [{format:'aosapp',arch:'any',...await add(appPath,'apps/files')}];
+            const packages = [{format:'aosapp',arch:'any',...await publishGenerated(appPath,'apps/files')}];
             const extra_sources = [];
             if (settings?.files?.length && !settings.sources?.length)
                 throw Error('缺少執行檔對應的原始碼資產 '+id);
@@ -102,12 +108,12 @@ async function packageAppDownloads(stage,version,id,add) {
         const data = {schema_version:1,id,version,apps};
         const saved = path.join(work,'app-downloads.json');
         await fs.writeFile(saved,JSON.stringify(data,null,2)+'\n',{flag:'wx'});
-        const catalog = await add(saved,'apps');
+        const catalog = await publishGenerated(saved,'apps');
         const pages = [];
         for (const locale of languages) {
             const input = path.join(work,locale.page);
             await fs.writeFile(input,page(data,locale),{flag:'wx'});
-            pages.push({language:locale.code,...await add(input,'apps')});
+            pages.push({language:locale.code,...await publishGenerated(input,'apps')});
         }
         const [index] = pages;
         return {index,catalog,pages,apps};
@@ -155,7 +161,7 @@ if (require.main === module) {
                 const name = path.basename(source), folder = path.join(stage,dir);
                 await fs.mkdir(folder,{recursive:true});
                 const file = path.join(folder,name);
-                await fs.copyFile(source,file,1);
+                await fs.copyFile(source,file,fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
                 const hash = createHash('sha256');
                 for await (const chunk of createReadStream(file)) hash.update(chunk);
                 return {path:`releases/${id}/${dir}/${name}`,url:path.posix.relative('apps',dir+'/'+name),

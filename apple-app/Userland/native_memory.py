@@ -8,11 +8,13 @@ import os
 import struct
 import sys
 import time
-from contextlib import contextmanager
+import tempfile
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 from pathlib import Path
 from weakref import finalize
 
+from desktop_profiles import lookup
 from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, UcError
 from unicorn.arm64_const import (UC_ARM64_REG_FP, UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
                                 UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5,
@@ -105,6 +107,93 @@ def map_unlinked_shared_file(fd, size):
             release.atexit = False
             return region
     return mmap.mmap(fd, size, flags=mmap.MAP_SHARED, prot=protection)
+
+
+_clone = getattr(ctypes.CDLL(None), "fclonefileat", None) if sys.platform in ("darwin", "ios") else None
+if _clone:
+    _clone.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
+
+
+def snapshot_file(profile, fd, info, end):
+    """同卷宗的私有快照，確認已解除連結後才可補零，絕不截短客體原檔。"""
+    if _clone is None:
+        return None
+    try:
+        with tempfile.TemporaryDirectory(dir=profile) as directory, ExitStack() as files:
+            parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            files.callback(os.close, parent)
+            if _clone(fd, parent, b"image", 2):  # CLONE_NOOWNERCOPY
+                return None
+            flags = os.O_RDWR if end > info.st_size else os.O_RDONLY
+            copy = os.open("image", flags | os.O_NOFOLLOW, dir_fd=parent)
+            try:
+                os.unlink("image", dir_fd=parent)
+                snapshot = os.fstat(copy)
+                current = os.fstat(fd)
+                if (snapshot.st_nlink or snapshot.st_size != info.st_size or current.st_size != info.st_size
+                        or current.st_mtime_ns != info.st_mtime_ns or current.st_ctime_ns != info.st_ctime_ns):
+                    return None
+                if end > snapshot.st_size:
+                    os.ftruncate(copy, end)
+                stream = os.fdopen(copy, "rb", buffering=0)
+                copy = None
+                return stream
+            finally:
+                if copy is not None:
+                    os.close(copy)
+    except (OSError, ValueError, NotImplementedError):
+        return None
+
+
+def private_segment(profile, fd, info, length, displacement, offset, size, *, frozen=False):
+    """程式區段只對齊及清空邊界，保留原有的匿名記憶體備援。"""
+    start = offset - displacement
+    tail = length - displacement - size
+    if (start < 0 or start % 4096 or not 0 <= tail < 4096
+            or start + length > info.st_size):
+        return None
+    skip = start % mmap.ALLOCATIONGRANULARITY
+    # 已在同一個快照上完成程式驗證時，所有區段沿用該快照。
+    with ExitStack() as stack:
+        if not frozen:
+            stream = snapshot_file(profile, fd, info, start + length)
+            if stream is None:
+                return None
+            fd = stack.enter_context(stream).fileno()
+        try:
+            mapping = mmap.mmap(fd, length + skip, flags=mmap.MAP_PRIVATE,
+                                prot=mmap.PROT_READ | mmap.PROT_WRITE, offset=start - skip)
+        except (OSError, MemoryError, ValueError, NotImplementedError):
+            return None
+    # LOAD 以外的頁首與頁尾須與匿名記憶體相同。只有這兩個邊界可能觸發寫入時複製。
+    image = memoryview(mapping)[skip:]
+    if displacement:
+        image[:displacement] = bytes(displacement)
+    if tail:
+        image[-tail:] = bytes(tail)
+    return image
+
+
+class FileSnapshot:
+    """每個客體映射使用獨立的私有寫入頁，未修改部分由宿主檔案快取管理。"""
+
+    def __init__(self, file, length, offset):
+        self.file = file
+        self.length = length
+        self.offset = offset
+
+    def __len__(self):
+        return self.length
+
+    def mapping(self):
+        try:
+            return mmap.mmap(self.file.fileno(), self.length, flags=mmap.MAP_PRIVATE,
+                             prot=mmap.PROT_READ | mmap.PROT_WRITE, offset=self.offset)
+        except (OSError, MemoryError, ValueError, NotImplementedError):
+            return None
+
+    def close(self):
+        self.file.close()
 
 
 def clone_private_mapping(source):
@@ -267,16 +356,18 @@ def _acceleration_index(path, _revision):
     former = metadata.pop("previous", {})
     profiles = [metadata, *former.values()]
     sizes = [profile.get("desktopBytes") for profile in profiles if "desktopSHA256" in profile]
+    archived = metadata.pop("archivedSizes", {})
+    sizes.extend(archived.values())
     lengths = frozenset(size for size in sizes if isinstance(size, int) and size > 0)
-    return metadata, frozenset(former), lengths, None in sizes
+    return metadata, frozenset(former) | archived.keys(), lengths, None in sizes
 
 
 @lru_cache(maxsize=8)
 def _previous_acceleration(path, _revision, digest):
-    return json.loads(path.read_text()).get("previous", {}).get(digest, {})
+    return lookup(path, json.loads(path.read_text()), digest)
 
 
-def accelerated_executable(stream, *, desktop=False):
+def accelerated_executable(stream, *, desktop=False, frozen=False):
     """完整索引優先。僅主桌面可在更新後，對同一份待載入映像逐項核對原生指令。"""
     path = Path(__file__).with_name("OrbBlitter.json")
     executable = None
@@ -289,17 +380,30 @@ def accelerated_executable(stream, *, desktop=False):
         reference = current.get("desktopReference") if desktop and size <= 128 * 1024 * 1024 else None
         if not reference and size not in lengths and not (legacy and size <= 128 * 1024 * 1024):
             return None, {}
+        def identify(image):
+            digest = hashlib.sha256(image).hexdigest()
+            if digest == current.get("desktopSHA256"):
+                return current
+            if digest in previous:
+                metadata = _previous_acceleration(path, revision, digest)
+                if digest == metadata.get("desktopSHA256") and metadata.get("desktopBytes", size) == size:
+                    return metadata
+            if reference:
+                from desktop_acceleration import match_desktop
+                return match_desktop(image, reference)
+            return {}
+
+        if frozen and size:
+            # 快照已解除連結。完整摘要與逐項比對都直接讀取同一份映射，不再複製整份 ELF。
+            try:
+                mapping = mmap.mmap(stream.fileno(), size, access=mmap.ACCESS_READ)
+            except (OSError, MemoryError, ValueError, NotImplementedError):
+                pass
+            else:
+                with mapping:
+                    return None, identify(mapping)
         executable = stream.read(size)
-        digest = hashlib.sha256(executable).hexdigest()
-        if digest == current.get("desktopSHA256"):
-            return executable, current
-        if digest in previous:
-            metadata = _previous_acceleration(path, revision, digest)
-            if digest == metadata.get("desktopSHA256"):
-                return executable, metadata
-        if reference:
-            from desktop_acceleration import match_desktop
-            return executable, match_desktop(executable, reference)
+        return executable, identify(executable)
     except (OSError, ValueError, KeyError, TypeError, struct.error):
         pass
     return executable, {}
@@ -396,7 +500,12 @@ class NativeMemory:
         source = self.operations["font_bitmap"][1].sources
         slot = tuple(self.approved_fonts).index(path)
         if hashlib.sha256(data).hexdigest() == approved["sha256"]:
-            source[slot] = FontSource(address, data, len(data))
+            if isinstance(data, memoryview):
+                # ctypes 的指標持有快照，直到該字型被換掉或原生操作解除註冊。
+                data_ptr = ctypes.cast((ctypes.c_char * len(data)).from_buffer(data), ctypes.c_char_p)
+                source[slot] = FontSource(address, data_ptr, len(data))
+            else:
+                source[slot] = FontSource(address, data, len(data))
 
     def install_font_bitmap(self, uc, metadata):
         fonts = metadata.get("fonts", {})

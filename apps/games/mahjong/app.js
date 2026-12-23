@@ -8,7 +8,7 @@ const cast=[
  ['星星',21,'直覺派・靈活變招',.49,'今天幸運色是綠色！','叮！組合成功！','哇，真的中了耶！'],
  ['俊傑',32,'精算派・重視防守',.24,'讓我算一下。','這筆划算。','剛好達成目標！']
 ]
-const root=document.getElementById('mj'),winds='東南西北',levels=['入門','標準','高手','大師']
+const root=document.getElementById('mj'),winds='東南西北',levels=['入門','標準','高手','大師','巔峰']
 let picks=[0,3,4],level=1,b,points,selected=-1,timer,talk,modal='',speed=700,help=false,notice=''
 let chapter=null,cleared=0,standard=null
 let storyFrame=null,introSeen=false,faceIndex=0,callIndex=0
@@ -18,19 +18,22 @@ let turns=0,layoutKey='',pageAway=false,resizeFrame=null,moveFrame=null
 let paused=false,pauses=0,lastPause=''
 const viewport=window.visualViewport
 // 有些檢視器會先給極小的非零尺寸。連一個觸控目標都放不下時保留原牌桌。
-function pauseReason(){
- if(pageAway||document.hidden)return '頁面隱藏'
- if(windowAway)return '檢視器失焦'
+function sizeProblem(){
  if(!innerWidth||!innerHeight)return '視窗尺寸歸零'
  if(viewport&&(!viewport.width||!viewport.height))return '可視區域歸零'
  if(Math.min(innerWidth,innerHeight)<44)return '視窗過小'
  if(viewport&&Math.min(viewport.width,viewport.height)<44)return '可視區域過小'
  return ''
 }
+function pauseReason(){
+ if(pageAway||document.hidden)return '頁面隱藏'
+ if(windowAway)return '檢視器失焦'
+ return sizeProblem()
+}
 const visibleTable=()=>!pauseReason()
 const layoutId=()=>innerWidth+'x'+innerHeight+'@'+turns
 function fit(){
- if(!visibleTable())return
+ if(sizeProblem())return
  const w=turns%2?innerHeight:innerWidth,h=turns%2?innerWidth:innerHeight
  const key=layoutId()
  if(key===layoutKey)return
@@ -48,7 +51,11 @@ function fit(){
 }
 // 對局中只在連續兩幀讀到相同的新尺寸後縮放，略過轉向或切回前景的過渡尺寸。
 function requestFit(){
- if(!visibleTable())return suspendGame()
+ if(!visibleTable()){
+  // 檢視器可能先在背景擷取預覽。只補上首次有效尺寸，既有牌桌仍保持原狀。
+  if(!layoutKey&&!pageAway)fit()
+  return suspendGame()
+ }
  if(resizeFrame!==null)return
  let pending=''
  function settle(){
@@ -68,7 +75,6 @@ function requestFit(){
 }
 window.addEventListener('resize',requestFit)
 viewport?.addEventListener('resize',requestFit)
-fit()
 const btn=(id,title,c='',disabled=false)=>'<button data-do="'+id+'" class="'+c+'" '+(disabled?'disabled':'')+'>'+title+'</button>'
 const art=(i,c='')=>'<div class="art '+c+'" style="--x:'+i%4*100/3+'%;--y:'+(i>=4?100:0)+'%"></div>'
 const at=(x,y,s,c='')=>'<div class="at '+c+'" style="left:'+x+'px;top:'+y+'px">'+s+'</div>'
@@ -110,13 +116,13 @@ function lobby(){
    art(i)+'<footer><small>'+a+' 歲</small><strong>'+n+'</strong><label>'+d+'</label></footer>'+
    (chosen?'<span class="tick">✓</span>':'')+'</button>'
  }).join('')
- const hints=['偶爾隨興出牌，適合熟悉牌型','看搭子和對子決定要留什麼牌','計算聽牌餘張，留意牌河風險','推算下一摸的進張，衡量攻守與吃碰']
+ const hints=['偶爾隨興出牌，適合熟悉牌型','看搭子和對子決定要留什麼牌','計算聽牌餘張，留意牌河風險','推算下一摸的進張，衡量攻守與吃碰','推算兩巡與臺數，無教學和代打']
  const story=chapter!==null
  const startLabel=!story?'開局':introPending()?'開始':chapter<cleared?'再次挑戰':'開始挑戰'
  const modes='<div class="row modes" role="group" aria-label="遊戲模式">'+['標準模式','故事模式'].map((label,i)=>
   '<button data-do="mode'+i+'" aria-pressed="'+(story===!!i)+'">'+label+'</button>').join('')+'</div>'
  const settings=story?'<div class="choose duel"><strong>對決　'+cast[chapters[chapter].rival][0]+'　·　各 '+challenge(chapter).hall.points+' 點</strong>'+
-  '<small>對手歸零就過關，你歸零可重試。<br>兩位陪局者的點數不影響過關。</small></div>':
+  '<small>對手歸零就過關，你歸零可重試。<br>阿貓、阿狗以防守為主。</small></div>':
   '<div class="choose"><strong>難易度</strong><div class="row">'+levels.map((l,i)=>btn('level'+i,l,i===level?'chosen':'')).join('')+
   '</div><small>'+hints[level]+'<br>底 30 點　每臺 10 點</small></div>'
  return '<div class="lobby"><button class="rotate" data-do="rotate" title="順時針旋轉 90°" aria-label="順時針旋轉 90°">'+
@@ -147,7 +153,7 @@ function openAtlas(){
  dialog.className='atlas'
  dialog.setAttribute('aria-labelledby','atlasTitle')
  const rows=[[9,9],[18,9],[0,9],[27,7],[34,8]]
- const first=b?.h[0][selected]??18
+ const first=18
  dialog.innerHTML='<header><h1 id="atlasTitle">全牌圖鑑</h1><span>42 種　共 144 張</span>'+
   '<form method="dialog"><button autofocus>關閉</button></form></header>'+
   '<div class="atlasBody"><div class="atlasSheet" role="radiogroup" aria-label="選一張牌放大">'+
@@ -191,11 +197,14 @@ const replying=()=>b.phase==='claim'&&b.actor===0
 const signed=n=>(n>0?'+':'')+n
 const roundName=()=>winds[b.round]+'風'+('一二三四'[b.dealer])+'局'
 const seatName=p=>winds[b.seat(p)]+(b.dealer===p?' 莊':'')
-let order=0,ranking=false
-let teaching=false,coach=null,pastRounds=0
+let order=0,ranking=false,nextPaused=false
+// 代打與教學共用同一次決策。重開檔案只恢復教學，避免尚未看清牌桌就出牌。
+let teaching=false,autoPlay=false,coach=null,pastRounds=0
 let tips=true,sound=true,audio,history=[],suggestions=[],waitInfo=[],remaining=[],log=[]
 let waitKey=''
-const speedSteps=[700,340,1150]
+// 存局仍使用原本的速度代號。讀取代打建議的時間與對手摸打、結算倒數分開。
+const autoDelays=new Map([[700,1200],[340,600],[1150,3000]])
+const speedSteps=[...autoDelays.keys()]
 // 保留舊存局的速度值。分開安排摸牌、電腦回應與出牌，人的吃碰選擇不設時限。
 function moveDelay(phase){
  if(speed===1150)return phase==='draw'?speed*.46:speed
@@ -255,7 +264,7 @@ function resumeGame(){
    const x=JSON.parse(text)
    if(!Number.isSafeInteger(x.at)||Math.abs(Date.now()-x.at)>24*60*60*1000||
       !Array.isArray(x.picks)||x.picks.length!==3||
-      ![x.level,x.turns,x.dealer,x.round].every(n=>number(n,3))||!number(x.order,2)||!number(x.streak,10000)||
+      !number(x.level,levels.length-1)||![x.turns,x.dealer,x.round].every(n=>number(n,3))||!number(x.order,2)||!number(x.streak,10000)||
       !speedSteps.includes(x.speed)||!number(x.pastRounds??0,1e8)||!scores(x.points)||!Array.isArray(x.history)||x.history.length>128||
       !x.history.every(h=>plain(h.title)&&scores(h.delta))||!Array.isArray(x.log)||!x.log.every(plain)||
       (x.talk!==null&&(!Array.isArray(x.talk)||!number(x.talk[0],3)||!plain(x.talk[1]))))continue
@@ -266,7 +275,7 @@ function resumeGame(){
     if(!number(stage,chapters.length-1))continue
     if(!restoreSeats(x,stage)||x.ranking||x.points[0]<=0||x.points[2]<=0)continue
     const prev=x.standard
-    if(!prev||!number(prev.level,3)||!Array.isArray(prev.picks)||prev.picks.length>3||
+    if(!prev||!number(prev.level,levels.length-1)||!Array.isArray(prev.picks)||prev.picks.length>3||
        new Set(prev.picks).size!==prev.picks.length||!prev.picks.every(n=>number(n,7)))continue
    }
    const game=replayTable(seatStyles(x.picks),x.level,x.dealer,x.round,x.streak,x.wall,x.moves)
@@ -275,13 +284,13 @@ function resumeGame(){
    if(stage!==null&&game.result&&duelOutcome(x.points,game.result.delta)==='won')storyFrame=stage+1
    if(stage!==null&&stage>cleared)lightThrough(stage)
    b=game;picks=x.picks;level=x.level;turns=x.turns;points=x.points;order=x.order;speed=x.speed
-   pastRounds=x.pastRounds??0;tips=x.tips===true;teaching=tips&&x.teaching===true;sound=x.sound===true;ranking=!!game.result&&x.ranking===true
+   pastRounds=x.pastRounds??0;tips=x.tips===true;teaching=level!==peakLevel&&tips&&x.teaching===true;sound=x.sound===true;ranking=!!game.result&&x.ranking===true
    history=x.history;log=x.log;talk=x.talk;selected=-1
    // 舊版存的是文字，更新動作後的單字牌名，不改角色原本的句子。
    const fullName=s=>face(31+'中發白'.indexOf(s))
    log=log.map(s=>s.replace(/ (打出|碰|槓|加槓) ([中發白])$/,(_,verb,t)=>' '+verb+' '+fullName(t)))
    if(talk)talk[1]=talk[1].replaceAll('銃','槍').replace(/^[中發白](?=！)/,fullName)
-   fit();updateTips()
+   updateTips()
    // 只有從存局成功復原才記錄。切回前景、旋轉與重繪都不算重載。
    resumes=(number(x.resumes,1e8)?x.resumes:0)+1
    lastResume=Date.now()
@@ -353,7 +362,7 @@ function updateTips(){
 }
 function updateCoach(){
  coach=null
- if(!teaching||(!playing()&&!replying()))return
+ if(b.level===peakLevel||!teaching||(!playing()&&!replying()))return
  // 只在局面或模式改變時試算。點選另一張手牌時直接比較既有結果。
  const choices=[]
  const move=b.expert(0,choices)
@@ -435,7 +444,7 @@ function openExplanation(){
  }
  const summary=x=>progress(x.gap)+'・'+x.types+' 種，最多 '+x.outs+' 張'
  const list=improving.map(i=>'<li><span aria-hidden="true">'+tile(i)+'</span>'+face(i)+' × '+remaining[i]+'</li>').join('')
- dialog.innerHTML='<header><h1 id="analysisTitle">大師詳解</h1><form method="dialog"><button autofocus>回牌桌</button></form></header>'+
+ dialog.innerHTML='<header><h1 id="analysisTitle">大師詳解</h1>'+(autoPlay?'<span>代打已暫停</span>':'')+'<form method="dialog"><button autofocus>回牌桌</button></form></header>'+
   '<div class="analysisBody"><h2>建議'+moveName(move)+'</h2><p>'+why+'</p>'+
   '<div class="compare"><strong>'+moveName(move)+'</strong>'+summary(move)+'</div>'+
   (other?'<div class="compare"><strong>'+(pick?'你選的':'另一手')+'・打'+face(other.discard)+'</strong>'+summary(other)+'</div>':'')+
@@ -476,6 +485,7 @@ function melds(p,size,reveal=false){
  }).join('')
 }
 function controls(){
+ if(autoPlay&&!b.result)return '<small>'+(coach?'代打將'+moveName(coach.move):name(me())+' 思考中')+'</small>'+btn('takeOver','接手','gold')
  const choose=playing()||replying()
  let options=''
  if(choose)options=b.options.map(([k,...g],i)=>{
@@ -568,7 +578,8 @@ function paintTable(locked){
   return fill(part,html)
  }
  const play=playing(),h=b.h[0]
- put(at(55,44,btn('leave',chapter===null?'‹ 選角':'‹ 關卡')+' '+btn('rules','算臺表')+' '+btn('records','牌局紀錄')+' '+btn('atlas','全牌圖鑑'))+
+ const menuLeft=88
+ put(at(menuLeft,44,btn('leave',chapter===null?'‹ 選角':'‹ 關卡')+' '+btn('rules','算臺表')+' '+btn('records','牌局紀錄'))+
  at(1450,44,btn('audio',sound?'音效開':'音效關')+' '+btn('speed',['正常','快速','慢速'][speedSteps.indexOf(speed)]+'出牌')))
  for(const p of [1,2,3]){
   const box=put(person(p))
@@ -612,18 +623,29 @@ function paintTable(locked){
  panel.classList.toggle('lesson',!!coach)
  fill(panel,hints())
  fill(put(at(470,782,'','row actions')),controls())
- put(at(70,782,btn('tip',teaching?'教學':tips?'提示開':'提示關',teaching?'gold':tips?'tipOn':'')+btn('sort','理牌・'+'萬筒索'[order]),'row handTools'))
+ const mode=autoPlay?'代打':teaching?'教學':tips?'提示開':'提示關'
+ const nextMode=autoPlay?'提示關':teaching?'代打':!tips?'提示開':b.level===peakLevel?'提示關':'教學'
+ const tools=put(at(70,782,'<button type="button" data-do="tip"></button>'+btn('sort','理牌・'+'萬筒索'[order]),'row handTools'))
+ const tip=tools.firstElementChild
+ setLabel(tip,mode)
+ const appearance=autoPlay?'autoPlay':teaching?'gold':tips?'tipOn':''
+ if(tip.className!==appearance){
+  tip.className=appearance
+ }
+ const description=mode+'，點按切換為'+nextMode
+ if(tip.getAttribute('aria-label')!==description)tip.setAttribute('aria-label',description)
  const hand=put('<div class="hand at" style="font-size:92px"><div class="myMelds"></div></div>')
  fill(hand.firstElementChild,melds(0,62))
  const signature=play?null:h.join(',')
  if(play||rendered.get(hand)!==signature){
   const ready=new Set(suggestions.filter(o=>o.outs).map(o=>o.t))
-  syncTiles(hand,h,play,(t,i)=>[play&&b.drawn!=null&&i===h.length-1?'drawn':'',
+  syncTiles(hand,h,play&&!autoPlay,(t,i)=>[play&&b.drawn!=null&&i===h.length-1?'drawn':'',
    coach&&!coach.action&&i===h.lastIndexOf(coach.move.discard)?'coached':tips&&play&&ready.has(t)?'ready':''].join(' '))
   rendered.set(hand,signature)
  }
- const keys=put(at(0,1027,'<small></small>','keys')+'<div class="actionNote"></div>')
- setLabel(keys.firstElementChild,levels[level]+'　・　'+(replying()?'空白鍵過牌':'方向鍵選牌　Enter 出牌　Esc 取消'))
+ // 與「選角／關卡」首字對齊，略過按鈕邊框、內距和前方的「‹ 」。
+ const keys=put(at(0,1027,'<small></small>','keys')+at(menuLeft+48,112,'','actionNote'))
+ setLabel(keys.firstElementChild,levels[level]+'　・　'+(autoPlay?'代打中　按「接手」回到教學':replying()?'空白鍵過牌':'方向鍵選牌　Enter 出牌　Esc 取消'))
  setLabel(keys.nextElementSibling,log[log.length-1]||'')
  put(resumes?at(1450,120,'已重載續玩 '+resumes+' 次・'+new Date(lastResume).toTimeString().slice(0,8),'resumeNote'):'')
  put(chapter===null?'':at(110,1020,'第 '+(chapter+1)+' 關　'+challenge(chapter).hall.name+'　｜　你 '+points[0]+'　對　'+name(2)+' '+points[2],'duelScore'))
@@ -682,13 +704,19 @@ function result(){
  }).join('')
  return winner+details+'<div class="showHand header"><span>牌友</span><span>副露與手牌</span><span>花牌</span><span>本局</span><span>總點數</span></div>'+rows
 }
+const nextSeconds=3
+function nextButtons(label,rank=false){
+ if(!autoPlay)return rank?btn('rank','本圈排名','gold'):btn('next',label,'gold')
+ const count=nextPaused?'':'　倒數 <span class="countdown">'+nextSeconds+'</span> 秒'
+ return (rank?btn('rank','本圈排名')+' ':'')+btn('pauseNext',nextPaused?'恢復倒數':'暫停續局')+' '+btn('next',label+count,'gold')
+}
 function standings(){
  const scores=points.map((value,p)=>({p,value:value+b.result.delta[p]})).sort((x,y)=>y.value-x.value)
  return '<h2>'+winds[b.round]+'風圈結束</h2><small>共 '+(pastRounds+history.length+1)+' 局　・　累計點數</small><div class="standings">'+
  scores.map(({p,value})=>'<div class="rank"><span>第 '+(scores.findIndex(x=>x.value===value)+1)+' 名</span>'+
  (p?art(picks[p-1],'portrait'):'<div class="row portrait">你</div>')+
  '<strong>'+name(p)+'</strong><span>'+signed(value-1000)+'</span><strong>'+value+' 點</strong></div>').join('')+
- '</div>'+btn('exit','回選角')+' '+btn('next','進入'+winds[(b.round+1)%4]+'風圈','gold')
+ '</div>'+btn('exit','回選角')+' '+nextButtons('進入'+winds[(b.round+1)%4]+'風圈')
 }
 function records(){
  const restored=resumes?'此桌重載續玩 '+resumes+' 次・最近 '+new Date(lastResume).toTimeString().slice(0,8):'此桌尚未重載'
@@ -698,15 +726,15 @@ function records(){
   '<div class="recordList">'+(summary||'尚未結算')+'</div><h3>本局最近動作</h3><div class="moves">'+log.slice(-12).reverse().map(s=>'<span>'+s+'</span>').join('')+'</div>'+btn('close','回牌桌','gold')
 }
 function rules(){
- const duel=chapter===null?'':'<p>故事模式每館兩關。四人照常結算，你與對面指定對手先降到零點或以下的一方落敗。兩人同局歸零則重賽。陪局者負分不判勝負，打完一圈繼續計分。</p>'
- return '<h2>台灣十六張　・　本桌算臺</h2>'+duel+'<p>每家起手 16 張，五組順子或刻子加一對將。只能吃上家的牌，胡優先於碰槓，其次才是吃。同時可胡採近家優先，過胡要等下次摸牌。花牌自動補，保留海底 16 張。金框是正花。提示開 → 教學 → 提示關。教學會標「打」並比較你點的牌。點「詳解」看每種牌的餘張。進張是讓牌形更接近聽牌的牌。0 向聽就是聽牌。聽牌餘張已扣除手牌和明牌，實際可摸張數可能更少。</p><p>底 30 點，每臺 10 點。自摸三家付，放槍一家付。莊家輸贏加 1 臺，每連莊再加 2 臺。流局續莊。四家輪莊後顯示排名，可繼續下一風圈。理牌可切換萬、筒、索的排列順序。</p><p>1 臺　門清、自摸、圈風、門風、每組紅中、青發或白板、獨聽、半求人、搶槓、槓上開花、海底撈月、河底撈魚。東南西北依序對春夏秋冬和梅蘭菊竹，正花每張 1 臺。</p><p>2 臺　平胡、全求人、三暗刻、花槓（同組四花，取代正花）。<br>3 臺　門清一摸三。　4 臺　混一色、碰碰胡、小三元。　5 臺　四暗刻。</p><p>8 臺　清一色、五暗刻、大三元、小四喜、嚦咕嚦咕（七對一刻）、七搶一、八仙過海、人胡。<br>16 臺　字一色、大四喜、地胡。　24 臺　天胡。</p><p>人胡限莊家首張放槍，地胡限無鳴牌的閒家首摸。三元、四喜不重計相關字牌，五暗刻不另計碰碰胡。特殊花胡直接結算。</p>'+btn('close','知道了','gold')
+ const duel=chapter===null?'':'<p>故事模式每館兩關。四人照常結算，你與對面指定對手先降到零點或以下的一方落敗。兩人同局歸零則重賽。阿貓、阿狗只在風險低且能改善牌形時吃碰，為防放槍也會退聽。陪局者負分不判勝負，打完一圈繼續計分。</p>'
+ return '<h2>台灣十六張　・　本桌算臺</h2>'+duel+'<p>每家起手 16 張，五組順子或刻子加一對將。只能吃上家的牌，胡優先於碰槓，其次才是吃。同時可胡採近家優先，過胡要等下次摸牌。花牌自動補，保留海底 16 張。金框是正花。巔峰僅可開關提示，對手推算兩巡進張與聽牌臺數。其餘難度依序切換提示開 → 教學 → 代打 → 提示關。教學會標「打」並比較你點的牌。代打會先解說再照建議行動。點「詳解」暫停代打，關閉詳解才會繼續。按「接手」回到教學。代打結算三秒後自動續局，可按「暫停續局」看牌。進張是讓牌形更接近聽牌的牌。0 向聽就是聽牌。聽牌餘張已扣除手牌和明牌，實際可摸張數可能更少。</p><p>底 30 點，每臺 10 點。自摸三家付，放槍一家付。莊家輸贏加 1 臺，每連莊再加 2 臺。流局續莊。四家輪莊後顯示排名，可繼續下一風圈。理牌可切換萬、筒、索的排列順序。</p><p>1 臺　門清、自摸、圈風、門風、每組紅中、青發或白板、獨聽、半求人、搶槓、槓上開花、海底撈月、河底撈魚。東南西北依序對春夏秋冬和梅蘭菊竹，正花每張 1 臺。</p><p>2 臺　平胡、全求人、三暗刻、花槓（同組四花，取代正花）。<br>3 臺　門清一摸三。　4 臺　混一色、碰碰胡、小三元。　5 臺　四暗刻。</p><p>8 臺　清一色、五暗刻、大三元、小四喜、嚦咕嚦咕（七對一刻）、七搶一、八仙過海、人胡。<br>16 臺　字一色、大四喜、地胡。　24 臺　天胡。</p><p>人胡限莊家首張放槍，地胡限無鳴牌的閒家首摸。三元、四喜不重計相關字牌，五暗刻不另計碰碰胡。特殊花胡直接結算。</p>'+btn('close','知道了','gold')
 }
 function resultDialog(){
  const back=btn('exit',chapter===null?'回選角':'回關卡')
  const status=outcome()
  if(status==='playing'){
   const rank=chapter===null&&b.dealer===3&&b.result.p>=0&&b.result.p!==3
-  return result()+'<br>'+back+' '+(rank?btn('rank','本圈排名','gold'):btn('next','下一局','gold'))
+  return result()+'<br>'+back+' '+nextButtons('下一局',rank)
  }
  const win=status==='won',final=win&&chapter===chapters.length-1
  const heading=final?'八盞燈・長明再開':win?'第 '+(chapter+1)+' 關通關':status==='tie'?'雙方歸零，平手':'挑戰未過關'
@@ -736,19 +764,55 @@ function render(){
  if(b)paintTable(!!dialog)
  else root.innerHTML=dialog?'<div inert>'+lobby()+'</div>':lobby()
  if(dialog)root.insertAdjacentHTML('beforeend','<div class="overlay"><article role="dialog" aria-modal="true">'+dialog+'</article></div>')
- if(b&&!dialog)queueMove()
+ if(b&&(!dialog||b.result))queueMove()
 }
 function stopMove(){
  clearTimeout(timer);timer=null
  if(moveFrame!==null){cancelAnimationFrame(moveFrame);moveFrame=null}
 }
 function canMove(){
- return b&&!b.result&&!playing()&&!replying()&&!modal&&!help&&visibleTable()&&resizeFrame===null&&!root.querySelector('.atlas')
+ return b&&!b.result&&storyFrame===null&&!modal&&!help&&visibleTable()&&resizeFrame===null&&
+  !finger?.hold&&(!playing()&&!replying()||autoPlay&&coach)&&!root.querySelector('.atlas')
+}
+// 使用畫面上已顯示的決策，避免再跑一次分析或按對手難度另選一手。
+function playLesson(){
+ const {option,discard}=coach.move
+ if(option){
+  b.act(option)
+  return finishStep(0,option[0])
+ }
+ const index=b.h[0].lastIndexOf(discard)
+ if(index<0){autoPlay=false;updateTips();return render()}
+ b.discard(index)
+ finishStep(0,face(b.last))
+}
+// 倒數和出牌共用同一個計時器。只在有下一局的結算畫面排程，手動操作或離開前景就取消。
+function queueNext(game){
+ const count=root.querySelector('.overlay [data-do=next] .countdown')
+ if(!count)return
+ const due=performance.now()+nextSeconds*1000
+ function tick(){
+  if(!autoPlay||nextPaused||finger?.hold||game!==b||!count.isConnected||!visibleTable()||resizeFrame!==null)return
+  const ms=due-performance.now()
+  if(ms<=0)return choose('next')
+  const left=Math.ceil(ms/1000)
+  setLabel(count,String(left))
+  const pending=setTimeout(()=>{
+   if(timer!==pending)return
+   timer=null
+   tick()
+  },Math.ceil(ms-(left-1)*1000))
+  timer=pending
+ }
+ tick()
 }
 function queueMove(retrying=false){
- if(timer!=null||moveFrame!==null||!canMove())return
+ if(timer!=null||moveFrame!==null||!b)return
  const game=b
- const delay=moveDelay(b.phase)
+ if(game.result)return autoPlay&&queueNext(game)
+ if(!canMove())return
+ const automatic=playing()||replying()
+ const delay=automatic?autoDelays.get(speed):moveDelay(b.phase)
  const due=performance.now()+delay
  const pending=setTimeout(()=>{
   if(timer!==pending)return
@@ -764,7 +828,8 @@ function queueMove(retrying=false){
     notePause('繪圖延遲')
     return queueMove(true)
    }
-   const p=me(),action=b.ai()
+   if(automatic)return playLesson()
+   const p=me(),action=b.ai(isGuest(p))
    finishStep(p,action)
   })
   moveFrame=frame
@@ -803,10 +868,12 @@ function finishStep(p,action){
  render()
 }
 function start(next){
- ranking=false
+ ranking=false;nextPaused=false
  const repeat=next&&(b.result.p===b.dealer||b.result.p<0)
  const d=next?(b.dealer+(repeat?0:1))%4:0
  if(!next){
+  autoPlay=false
+  if(chapter===null&&level===peakLevel)teaching=false
   let initial=1000
   if(chapter!==null){
    introSeen=true
@@ -842,6 +909,7 @@ function choose(id){
   else return
   return render()
  }
+ if(autoPlay&&(id.startsWith('hand')||id.startsWith('act')||['discard','deselect','pass'].includes(id)))return
  if(id.startsWith('hand')&&(!b||!playing()||!Number.isInteger(i)||i>=b.h[0].length))return
  if(id==='pass'&&(!b||!replying()))return
  if(id.startsWith('act')&&(!b||(!playing()&&!replying())||!b.options[i]))return
@@ -860,7 +928,7 @@ function choose(id){
   if(picks.includes(i))remove(picks,i)
   else if(picks.length<3)picks.push(i)
   else notice='先點一位已選牌友取消'
- }else if(id.startsWith('level'))level=i
+ }else if(id.startsWith('level')&&!b&&chapter===null&&levels[i])level=i
  else if(id==='random'){picks=[];const a=range(8);while(picks.length<3)picks.push(...a.splice(Math.floor(Math.random()*a.length),1))}
  else if(id==='start'&&introPending())storyFrame=0
  else if(id==='start'||id==='next')start(id==='next')
@@ -883,6 +951,7 @@ function choose(id){
  else if(id==='close'){help=false;modal=''}
  else if(id==='leave'||id==='records')modal=id
  else if(id==='rank')ranking=true
+ else if(id==='pauseNext'&&autoPlay&&b?.result)nextPaused=!nextPaused
  else if(id==='retry'){
   if(!['lost','tie'].includes(outcome()))return
   start(false)
@@ -893,12 +962,15 @@ function choose(id){
    chapter++
   }
   if(standard){picks=standard.picks;level=standard.level;standard=null}
-  clearCheckpoint();selection=null;coach=null;b=null;selected=-1;modal='';ranking=false
+  clearCheckpoint();selection=null;coach=null;autoPlay=false;b=null;selected=-1;modal='';ranking=false
  }
  else if(id==='speed')speed=speedSteps[(speedSteps.indexOf(speed)+1)%speedSteps.length]
  else if(id==='audio'){sound=!sound;if(sound){prepareSound();chime('pick')}}
+ else if(id==='takeOver'){autoPlay=false}
  else if(id==='tip'){
-  if(teaching){teaching=false;tips=false;updateTips()}
+  if(b.level===peakLevel){tips=!tips;updateTips()}
+  else if(autoPlay){autoPlay=false;teaching=false;tips=false;updateTips()}
+  else if(teaching){autoPlay=true;selected=-1}
   else if(tips){teaching=true;updateCoach()}
   else{tips=true;updateTips()}
  }
@@ -921,8 +993,10 @@ document.addEventListener('selectstart',e=>e.preventDefault())
 // 同一根手指可能同時收到 pointer、touch 和合成 click。只處理最早送達的按下與放開。
 let finger=null,handledPress=false
 function clearPress(){
+ const held=finger?.hold
  if(finger&&!finger.down)finger.el.removeAttribute('data-pressed')
  finger=null
+ if(held)queueMove()
 }
 function commandNode(target){
  const el=target?.closest?.('[data-do]')
@@ -959,6 +1033,11 @@ function beginPress(e){
  if(touch&&e.cancelable)e.preventDefault()
  const down=selected>=0&&b&&playing()&&el.dataset.do==='hand'+selected
  finger={el,cmd:el.dataset.do,x:point.clientX,y:point.clientY,type:touch?'touch':e.pointerType,[source]:id,down}
+ // 慢按接手或詳解時，從指腹碰到按鈕就先停住，放開才觸發操作。
+ if(autoPlay&&(b?.result||['takeOver','tip','explain'].includes(finger.cmd))){
+  finger.hold=true
+  stopMove()
+ }
  if(down)activate(el)
  else if(finger.type==='touch')el.setAttribute('data-pressed','')
 }
@@ -1050,7 +1129,15 @@ document.addEventListener('keydown',e=>{
  }
  if(e.target.closest?.('[data-do=explain]')&&(e.key==='Enter'||e.key===' '))return
  if(help||modal){if(e.key==='Escape')choose('close');return}
- if(!b||b.result)return
+ if(!b)return
+ if(b.result){
+  if(autoPlay&&!e.repeat&&e.key==='Escape'&&outcome()==='playing')choose('pauseNext')
+  return
+ }
+ if(autoPlay){
+  if(e.key==='Escape'&&!e.repeat){e.preventDefault();choose('takeOver')}
+  return
+ }
  let cmd
  if(replying()&&(e.key===' '||e.key==='Escape'))cmd='pass'
  else if(playing()){
@@ -1065,5 +1152,7 @@ document.addEventListener('keydown',e=>{
  if(cmd){e.preventDefault();if(!e.repeat)choose(cmd)}
 })
 if(location.hash!=='#tiles')resumeGame()
+// 先還原方向再排版。預覽的縮放不會解除背景暫停或啟用輸入。
+fit()
 render()
 if(location.hash==='#tiles')openAtlas()

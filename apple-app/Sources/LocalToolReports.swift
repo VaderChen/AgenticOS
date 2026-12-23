@@ -17,6 +17,8 @@ struct LocalToolReport {
     static let layouts: [String: Layout] = [
         "env_compare": .init("summary.total summary.review summary.missing summary.extra summary.changed summary.duplicates summary.empty matched",
                              "items", "name status base_lines target_lines"),
+        "table_profile": .init("valid summary.rows summary.columns summary.blank summary.duplicate summary.invalid_rows issue_count range_count",
+                               "items", "column name distinct blank duplicate invalid wrong_type first_rows"),
         "table_stack": .init("summary.sources summary.total summary.kept summary.columns summary.duplicates summary.filled", "items"),
         "trace_report": .init("summary.total summary.threads summary.span_us summary.busy_us summary.thread_us summary.slow summary.regressed summary.missing summary.ambiguous_threads summary.unpaired summary.ignored matched",
                               "items", "name category group track index depth start_us duration_us self_us parent"),
@@ -57,6 +59,7 @@ struct LocalToolReport {
         "expense_claim": .init("claimant project currency total company personal pending eligible advance due refund missing", "items", "date name amount payer receipt status"),
         "sales_quote": .init("customer reference currency subtotal discount net tax total", "items", "name quantity unit_price discount_rate discount amount"),
         "team_plan": .init("included excluded teams smallest largest seed", "items", "team row name tag"),
+        "decision_matrix": .init("winner best_score leaders total eligible rejected", "items", "rank name score blocked points"),
         "shift_plan": .init("staffed_person_minutes short_minutes missing_person_minutes conflict_minutes", "items", "start end present missing rows conflicts"),
         "purchase_plan": .init("orders boxes order_units subtotal", "items", "supplier sku shortfall boxes order_units projected_units unit_price amount"),
         "restock": .init("shortfall boxes order_units", "items"),
@@ -139,6 +142,8 @@ struct LocalToolReport {
     let unit: String
     let showPayload: Bool
     let planned: Bool
+    let failuresOnly: Bool
+    let allRowsPassed: Bool
     let pageSize: Int?
     let nextOffset: Int?
     let nextScheduleTime: String?
@@ -213,6 +218,8 @@ struct LocalToolReport {
             logHours = bins.enumerated().map { LogHour(id: $0.offset, count: $0.element["count"] ?? 0) }
         } else { logHours = [] }
         planned = id == "desktop.calculate_flow" && source["plan"] is [[String: Any]]
+        failuresOnly = id == "desktop.calculate_flow" && (source["batch"] as? [String: Any])?["failures_only"] as? Bool == true
+        allRowsPassed = failuresOnly && source["plan"] == nil && source["ok"] as? Bool == true
         if id == "storage_report", let summary = source["summary"] as? [String: Any],
            let total = Double(summary["bytes"] as? String ?? "") {
             storage = Storage(byCategory: source["group"] as? String == "category",
@@ -247,6 +254,15 @@ struct LocalToolReport {
         fullSummary = accounting && object["summary"] != nil && id != "cashflow_report"
         var layout = id == "xml_inspect" && object["path"] != nil
             ? Layout("root elements attributes depth path namespace", "properties", "name value namespace") : base
+        if id == "table_profile", let view = object["view"] as? String {
+            let fields = base.summary.joined(separator: " ")
+            switch view {
+            case "issues": layout = Layout(fields, "items", "row column name required_missing duplicate_of expected_kind")
+            case "ranges": layout = Layout(fields, "items", "first_row last_row rows")
+            case "summary": layout = Layout(fields)
+            default: break
+            }
+        }
         if id == "usage_report", source["preflight"] != nil {
             let fields = "preflight.checked preflight.underestimated preflight.overestimated preflight.delta preflight.max_absolute_delta "
             let summary = fields + base.summary.joined(separator: " ")
@@ -266,9 +282,10 @@ struct LocalToolReport {
                   let results = source["result"] as? [[String: Any]] {
             failedRows = results.compactMap { $0["error"] == nil ? nil : $0["index"] as? Int }
             // 首筆可能失敗，不應因此隱藏其餘成功資料的識別碼。
-            var columns = ["index"]
+            var columns = [failuresOnly ? "row_number" : "index"]
             if results.contains(where: { $0["id"] != nil }) { columns.append("id") }
-            columns += ["result", "error", "failed_index"]
+            if !failuresOnly { columns.append("result") }
+            columns += ["error", failuresOnly ? "step_number" : "failed_index"]
             if results.contains(where: { $0["stopped"] != nil }) { columns.append("stopped.stage") }
             layout = Layout("batch.rows batch.completed batch.failed", "result", columns.joined(separator: " "))
         } else if id == "desktop.calculate_flow", object["ok"] as? Bool == false {
@@ -276,7 +293,8 @@ struct LocalToolReport {
         } else if id == "desktop.calculate_flow", object["batch"] != nil,
                   let results = source["result"] as? [[String: Any]] {
             let hasID = results.first?["id"] != nil
-            layout = Layout("batch.completed completed", "result", hasID ? "index id result" : "index result")
+            layout = failuresOnly ? Layout("batch.rows batch.completed batch.failed") :
+                Layout("batch.completed completed", "result", hasID ? "index id result" : "index result")
         } else if id == "desktop.calculate_flow", let stats = source["profile"] as? [[String: Any]],
                   let bytes = source["result_bytes"] as? [Int], stats.count == bytes.count {
             object["timings"] = stats.enumerated().map { index, stat in
@@ -309,11 +327,18 @@ struct LocalToolReport {
             layout = Layout(fields + layout.summary.joined(separator: " "), layout.rows,
                             layout.columns.joined(separator: " ") + extra)
         }
+        if id == "usage_report", source["stream"] != nil {
+            let keys = ["cost.unpriced":"cost.unpriced_count", "cost.unknown_cache":"cost.unknown_cache_count",
+                        "context.exceeded":"context.exceeded_count"]
+            let fields = layout.summary.map { keys[$0] ?? $0 } + ["stream.events", "stream.skipped", "stream.duplicates", "stream.failed_turns", "context.exceeded_count"]
+            layout = Layout(fields.joined(separator: " "), layout.rows,
+                            layout.columns.map { keys[$0] ?? $0 }.joined(separator: " "))
+        }
         func label(_ key: String) -> String {
             if id == "desktop.calculate_flow" {
                 return ["planned":"檢查步數", "max_calls":"呼叫上限", "timeout_ms":"流程時限（毫秒）", "index":"索引", "tool":"工具名稱",
                         "batch.rows":"資料筆數", "batch.completed":"已完成筆數", "batch.failed":"失敗筆數", "failed_row":"失敗資料索引",
-                        "id":"識別碼", "result":"結果",
+                        "id":"識別碼", "result":"結果", "row_number":"資料筆次", "step_number":"失敗步驟",
                         "depends_on":"依賴步驟", "deferred":"待驗參數", "shared":"共用設定", "failed_index":"失敗索引",
                         "error":"錯誤代碼", "stopped.stage":"失敗階段", "diagnostic.argument_issues.missing":"缺少參數",
                         "calls":"呼叫次數", "elapsed_us":"耗時（微秒）", "bytes":"結果位元組"][key] ?? Self.labels[key] ?? key
@@ -332,6 +357,13 @@ struct LocalToolReport {
                         "summary.extra":"多出", "summary.changed":"值不同", "summary.duplicates":"重複定義",
                         "summary.empty":"目標空值", "matched":"符合篩選", "name":"變數", "status":"狀態",
                         "base_lines":"基準行號", "target_lines":"目標行號"][key] ?? key
+            }
+            if id == "table_profile" {
+                return ["valid":"通過檢查","summary.rows":"資料列","summary.columns":"欄數","summary.blank":"空白格",
+                        "summary.duplicate":"重複格","summary.invalid_rows":"問題列","issue_count":"違規格","range_count":"區間數",
+                        "column":"欄號","name":"欄名","distinct":"相異值","blank":"空白格","duplicate":"重複格","invalid":"違規格",
+                        "wrong_type":"格式錯誤","first_rows":"問題列號","row":"資料列","required_missing":"必填未填",
+                        "duplicate_of":"首次出現列","expected_kind":"應有格式","first_row":"起始列","last_row":"結束列","rows":"列數"][key] ?? key
             }
             if id == "table_stack" {
                 return ["summary.sources":"來源表格","summary.total":"原始筆數","summary.kept":"保留筆數",
@@ -403,6 +435,11 @@ struct LocalToolReport {
                 return ["included":"出席","excluded":"缺席","teams":"組數","smallest":"最少組員","largest":"最多組員",
                         "seed":"洗牌編號","team":"組別","row":"原行號","name":"姓名","tag":"類別"][key] ?? key
             }
+            if id == "decision_matrix" {
+                return ["winner":"首選方案", "best_score":"最高合格分數", "leaders":"並列第一人數",
+                        "total":"方案數", "eligible":"合格數", "rejected":"未達標數", "rank":"名次",
+                        "name":"方案", "score":"總分", "blocked":"未達標指標", "points":"各指標加權得分"][key] ?? key
+            }
             if id == "shift_plan" {
                 return ["staffed_person_minutes":"值班人分", "short_minutes":"缺人分鐘", "missing_person_minutes":"尚缺人分",
                         "conflict_minutes":"重疊分鐘", "start":"開始", "end":"結束", "present":"人數", "missing":"缺額",
@@ -450,7 +487,9 @@ struct LocalToolReport {
                         "yes":"可出席", "maybe":"待定", "no":"不可出席", "pending":"未回覆", "status":"狀態"][key] ?? key
             }
             if id == "usage_report" {
-                return ["cost.minimum":"費用下限", "cost.maximum":"費用上限", "cost.priced":"計價筆數",
+                return ["stream.events":"事件數", "stream.skipped":"略過事件", "stream.duplicates":"重複快照", "stream.failed_turns":"略過的失敗回合",
+                        "cost.unpriced_count":"缺費率筆數", "cost.unknown_cache_count":"快取待確認筆數",
+                        "context.exceeded_count":"超額筆數", "cost.minimum":"費用下限", "cost.maximum":"費用上限", "cost.priced":"計價筆數",
                         "cost.budget":"總預算", "cost.status":"預算判定", "cost.unpriced":"缺費率筆數",
                         "cost.unknown_cache":"快取待確認筆數", "preflight.checked":"核對筆數", "preflight.underestimated":"低估筆數",
                         "preflight.overestimated":"高估筆數", "preflight.delta":"實際減預檢",
@@ -486,6 +525,10 @@ struct LocalToolReport {
         }
         func formatted(_ key: String, in object: [String: Any]) -> String? {
             let value = field(key, in: object)
+            if id == "table_profile", object["valid"] is NSNull {
+                if key == "valid" { return String(localized: "未檢查") }
+                if key == "summary.invalid_rows" || key == "issue_count" { return nil }
+            }
             if id == "usage_report" {
                 if key == "cost.maximum", value is NSNull { return String(localized: "費率不全") }
                 if key == "cost.unpriced" || key == "cost.unknown_cache", let indices = value as? [Int] {
@@ -541,6 +584,22 @@ struct LocalToolReport {
         case "threads": traceColumns = ["track","pid","tid","total","busy_us","p95_us","slow","ambiguous"]
         default: traceColumns = nil
         }
+        // 表格流程只展開結構一致的純量。結果欄名可以包含句點、空白或與索引同名。
+        var tableFields = [String: String]()
+        if id == "desktop.calculate_flow", !planned, object["ok"] as? Bool == true,
+           let format = field("batch.format", in: object) as? String, ["csv", "tsv"].contains(format),
+           let records = object["result"] as? [[String: Any]],
+           let first = records.first?["result"] as? [String: Any], (1...16).contains(first.count),
+           records.allSatisfy({ record in
+               guard let values = record["result"] as? [String: Any], values.keys == first.keys else { return false }
+               return values.values.allSatisfy { $0 is String || $0 is NSNumber }
+           }) {
+            let keys = first.keys.sorted()
+            let names = keys.indices.map { "field-\($0)" }
+            tableFields = Dictionary(uniqueKeysWithValues: zip(names, keys))
+            layout = Layout("batch.completed completed", "result",
+                            (records.first?["id"] == nil ? "index " : "index id ") + names.joined(separator: " "))
+        }
         let columns = traceColumns ?? (endpoints ? ["endpoint","method","kind","total","failed","p95_ms","baseline_total","baseline_p95_ms","delta_ms","target"] :
             coverageLines ? ["path", "line", "before_hits", "hits", "change"] :
             compareOnly ? ["metric", "previous", "actual", "change"] : layout.columns.isEmpty ? object["columns"] as? [String] ?? [] :
@@ -549,15 +608,16 @@ struct LocalToolReport {
                 (id != "storage_report" || $0 != "kind" || object["group"] as? String == "tree")
             })
         let untrusted = (accounting || id == "storage_report") ? ["reference", "name", "invoice"] : ["model", "slot", "id", "pointer", "local", "before.pointer", "after.pointer"]
-        textColumns = Set(columns.indices.filter { id == "table_stack" || untrusted.contains(columns[$0]) ||
+        textColumns = Set(columns.indices.filter { id == "table_stack" || tableFields[columns[$0]] != nil || untrusted.contains(columns[$0]) ||
             (id == "trace_report" && ["name", "category"].contains(columns[$0])) ||
             (id == "har_report" && columns[$0] == "target") ||
             (id == "coverage_report" && columns[$0] == "path") ||
-            (id == "tool_profile" && columns[$0] == "name") ||
+            (["tool_profile", "table_profile"].contains(id) && columns[$0] == "name") ||
             (id == "expense_claim" && ["name", "receipt"].contains(columns[$0])) ||
             (id == "desktop.calculate_flow" && columns[$0] == "result") })
         let translated: [String]
-        if id == "storage_report" { translated = ["kind"] }
+        if id == "table_profile" { translated = ["expected_kind", "required_missing"] }
+        else if id == "storage_report" { translated = ["kind"] }
         else if id == "expense_claim" { translated = ["payer", "status"] }
         else if id == "coverage_report" { translated = ["change"] }
         else if id == "junit_report" { translated = ["before","status","change"] }
@@ -568,7 +628,7 @@ struct LocalToolReport {
         else { translated = [] }
         localizedColumns = Set(columns.indices.filter { translated.contains(columns[$0]) })
         let recommended = Set(object["recommended"] as? [Int] ?? [])
-        header = id == "table_stack" ? columns : columns.map(label)
+        header = id == "table_stack" ? columns : columns.map { tableFields[$0] ?? label($0) }
         let items: [Any]
         if compareOnly {
             let metrics = ["first_text_ms.p50", "first_text_ms.p95", "elapsed_ms.p50", "elapsed_ms.p95",
@@ -588,17 +648,42 @@ struct LocalToolReport {
         } else {
             items = object[layout.rows] as? [Any] ?? []
         }
-        let maxRows = id == "table_stack" ? 100 : id == "usage_report" ? 128 : (accounting || id == "storage_report") ? 50 : (schedule != nil || id == "output_eval" || id == "output_check" ? 32 : 24)
+        let maxRows = id == "table_profile" ? 50 : id == "table_stack" ? 100 : id == "usage_report" ? 128 : (accounting || id == "storage_report") ? 50 : (schedule != nil || id == "output_eval" || id == "output_check" ? 32 : 24)
         let table = items.prefix(maxRows).compactMap { item -> [String]? in
             let row: [String]
             if let record = item as? [String: Any] {
                 row = columns.map { key in
+                    if let name = tableFields[key], let values = record["result"] as? [String: Any] {
+                        return display(values[name]) ?? "—"
+                    }
+                    if id == "table_profile" {
+                        if key == "expected_kind", let kind = record[key] as? String {
+                            return ["integer":"整數", "decimal":"十進位數", "date":"日期", "boolean":"布林值"][kind] ?? kind
+                        }
+                        if key == "required_missing" { return record[key] as? Bool == true ? "✓" : "—" }
+                        if key == "first_rows", let first = record[key] as? [Int] {
+                            guard !first.isEmpty else { return "—" }
+                            let more = (record["invalid"] as? Int ?? 0) > first.count
+                            return first.map(String.init).joined(separator: " · ") + (more ? "…" : "")
+                        }
+                        if object["valid"] is NSNull && (key == "invalid" || key == "wrong_type") { return "—" }
+                    }
+                    if id == "decision_matrix", key == "points", let terms = object["criteria"] as? [String],
+                       let scores = record[key] as? [String] {
+                        return zip(terms, scores).map { $0 + " " + $1 }.joined(separator: " · ")
+                    }
                     if id == "expense_claim" {
                         if key == "payer" { return record[key] as? String == "company" ? "公司已付" : "個人代墊" }
                         if key == "status" {
                             if (record["receipt"] as? String)?.isEmpty == true { return "待補憑證" }
                             return record[key] as? String == "eligible" ? "可核銷" : "已付清"
                         }
+                    }
+                    // 失敗清單以筆次和步驟數對照原始表格。JSON 和重跑沿用原始零起算索引。
+                    if id == "desktop.calculate_flow", key == "row_number" || key == "step_number" {
+                        guard let index = record[key == "row_number" ? "index" : "failed_index"] as? Int,
+                              (0..<16).contains(index) else { return "—" }
+                        return String(index + 1)
                     }
                     if id == "desktop.calculate_flow", key == "depends_on",
                        let steps = record[key] as? [Int], steps.isEmpty { return "—" }
@@ -708,7 +793,7 @@ struct LocalToolReport {
         rows = table
         truncated = schemaTruncated || table.count != items.count ||
             (nextOffset != nil && LocalRequestSpec.all[id]?.defaultPageSize == nil)
-        showPayload = id == "table_mask" || (id == "desktop.calculate_flow" && !planned) || truncated || (summary.isEmpty && table.isEmpty)
+        showPayload = id == "table_mask" || (id == "desktop.calculate_flow" && !planned && !failuresOnly) || truncated || (summary.isEmpty && table.isEmpty)
             || (id == "xml_inspect" && object["path"] != nil)
         if id == "raid_capacity", let total = Double(object["raw"] as? String ?? ""), total > 0,
            let reserved = Double(object["reserved"] as? String ?? "") {
@@ -1018,18 +1103,20 @@ struct LocalResultGrid: View {
     let rows: [[String]]
     let localized: Bool
     var localizedColumns: Set<Int> = []
+    var footer = false
     var body: some View {
         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
             ForEach(rows.indices, id: \.self) { row in
+                let highlighted = row == 0 || (footer && row == rows.count - 1)
                 GridRow {
                     ForEach(rows[row].indices, id: \.self) { column in
                         (localized && (row == 0 || localizedColumns.contains(column)) ? Text(LocalizedStringKey(rows[row][column])) : Text(verbatim: rows[row][column]))
-                            .fontWeight(row == 0 ? .semibold : .regular).monospacedDigit()
+                            .fontWeight(highlighted ? .semibold : .regular).monospacedDigit()
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12).padding(.vertical, 8)
                     }
                 }
-                .background(row == 0 ? Color.accentColor.opacity(0.11) :
+                .background(highlighted ? Color.accentColor.opacity(0.11) :
                     Color.secondary.opacity(row.isMultiple(of: 2) ? 0.06 : 0))
             }
         }

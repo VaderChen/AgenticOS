@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """驗證已簽署桌面可以使用的原生 CPU 加速路徑。"""
 
+import binascii
 import hashlib
 import json
 import os
@@ -11,13 +12,17 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Userland"))
+from desktop_profiles import write_index
 from desktop_acceleration import (instruction_blocks, match_bulk, match_image_index_row,
                                   match_layer_color_rows, match_mixed_layer_row, match_panel_rows,
                                   match_pixel_rows, match_resize_loops, match_source_rows,
-                                  segments, verify_call_tree)
+                                  segments, verify_call_tree, match_rectangle, match_backdrop_samples,
+                                  match_edge_slot, match_edge_clear, match_vector_rows, referenced_address,
+                                  match_drawing, match_damage_template)
 
 
 # 此發行版的無圖層路徑已與原生比對逐位元驗證。共用 Linux 合成器更新時仍保留加速。
@@ -42,16 +47,6 @@ LEGACY_CLOCK = tuple(int(word, 16) for word in """
     f90289b6 d361fd8c f9061d4b
 """.split())
 
-# 矩形填色的向量與尾端迴圈，包含入口處的暫存器配置和原始函式返回路徑。
-RECTANGLE_FILL = tuple(int(word, 16) for word in """
-    93407d08 9000000a 4e040ea0 f940014a 93407e6b d37ef70c 9b187d09 9000000e
-    8b090949 93407e8a 9100412d 14000006 91000508 8b0c0129 8b0c01ad eb0a011f
-    540003c0 b94001cf 6b0f02df 1a8fb2cf 710002df 1a8fb3ef 6b1301ff 54fffeaa
-    93407df2 cb120170 aa1203ef f100221f 540001a3 d37ef640 927df211 8b12022f
-    aa1103e1 8b000132 8b0001a0 f1002021 3c820640 3c820400 54ffffa1 eb11021f
-    54fffc80 b82f7935 910005ef eb0f017f 54ffffa1 17ffffdf a9444ff4 f9400bf9
-    a94357f6 a9425ff8 a8c57bfd d65f03c0
-""".split())
 STATUS_FILL = tuple(int(word, 16) for word in """
     9000000c 9000000b 12005daf f940018c b940016e 1a8f11ad 14000005 91000529
     91001108 f100713f 54000180 710005df 54ffff6b b940114e aa1f03f0 9b0e310f
@@ -64,13 +59,6 @@ GLOW_FILL = tuple(int(word, 16) for word in """
     1100058c 54fff8ea 37ffffb3 0b4a7d4e 13017dcf 4b1301ee 0b0f016f 93407dce
     1b0a7d8a 110005ef 8b2ac1ca 910005ce b82a790d b94002aa 0b4a7d50 0b900670
     6b1001ff 54fffeeb 17ffffed
-""".split())
-
-# 編譯器產生的跨列填色迴圈，從首次跳到列首到最後一個回跳。退出位置隨連結改變。
-VECTOR_ROWS = tuple(int(word, 16) for word in """
-    14000006 eb0a01df 910005ce 8b0c01ef 8b0c016b 5400000a 37ffff73 7100211f
-    aa0f03f1 aa0d03f2 5400006a aa1f03f2 14000006 f1002252 ad3f8220 91008231
-    54ffffa1 aa0d03f2 8b120971 cb120212 f1000652 b8004629 54ffffc1 17ffffea
 """.split())
 
 # 混色算術區段。裁切、圖層取色、建立邊緣索引及配置記憶體皆由發行版執行。
@@ -147,84 +135,6 @@ BOLD_GLYPH_ROW = tuple(int(word, 16) for word in """
     0a0c016b 2a10016b 12005d70 1a90117e 35fff5dc 2a1e03eb 17ffffbd a9454ff4
     a94457f6 a9435ff8 a94267fa a9416ffc f84607fe d65f03c0
 """.split())
-
-# 已裁切的矩形會依列清除反鋸齒圖磚。兩處 BL 必須指向已驗證的 memset。
-EDGE_CLEAR = tuple(int(word, 16) for word in """
-    d10243ff a9037bfd a9046ffc a90567fa a9065ff8 a90757f6 a9084ff4 9100c3fd
-    6b01007f b81f43a2 f81f83a0 54000e2d b85f43a8 f85f83a9 6b09011f 54000dad
-    90000008 b9400108 34000d48 90000008 90000009 f85f83aa 39400108 b9400129
-    7100011f 11001d48 1a8913e9 7100015f 1a8ab108 b85f43aa 0b010138 0b03012c
-    31001d49 1100394a 1a89b149 6b0c031f 54000b0a 13037d0a 13037d28 b90017ec
-    2901abe8 f85f83a8 93407d1c 14000005 b94017ec 0b180298 6b0c031f 540009aa
-    11001f08 7100031f 9000000a 9100014a 1a98b109 5280010b 13037d28 121d7129
-    4b18018c 4b090309 8b28c94a 4b09016b 6b0c017f 7940014d 1a8cb174 b94013eb
-    7940054a 6b0d017f 1a8dc17a b9400feb 6b0a017f 1a8ab179 6b19035f 54fffcaa
-    9000000a 531d7129 b940014a 93407d33 1b087d48 9000000a f940014a 8b284555
-    937b7e88 f9000fe8 14000008 f9400fe2 aa1603e0 2a1f03e1 94000000 9100075a
-    eb19035f 54fffa60 787a7aa8 b4ffff88 d37df349 b85f43aa 9000000b f940016b
-    f85f83ac 51000508 4b09014a eb1c013f 0aaa7d4a 4b09018c 8b082168 1a9fb189
-    5280010b 7100215f 1a8bb14a 8b13090b 4b090148 8b29c976 7100211f 54fffc80
-    7100069f 54fffccb 937e7d17 aa1403fb aa1603e0 2a1f03e1 aa1703e2 94000000
-    f100077b 910082d6 54ffff41 17ffffdc a9484ff4 a94757f6 a9465ff8 a94567fa
-    a9446ffc a9437bfd 910243ff d65f03c0
-""".split())
-
-
-# 反鋸齒索引的共用查找與重用函式。保留原有的配置器呼叫。
-EDGE_SLOT = tuple(int(word, 16) for word in """
-    a9ba7bfd a9016ffc a90267fa a9035ff8 a90457f6 a9054ff4 910003fd 90000008
-    f9400113 b4000873 90000008 53037c38 53037c15 b9400108 1b185514 78745a68
-    34000148 90000008 78745a69 1200080a f9400108 331d082a 8b092108 8b2a4908
-    d1040100 14000034 36000642 90000019 9000001a 9000001b b9400328 b9400349
-    2a0003f6 f9400360 2a0103f7 6b09011f 540001e1 531f7909 9000000a 7100011f
-    52800208 b940014a 1a890108 6b0a011f 1a8a311c d3787f81 94000000 b40003c0
-    b9400328 f9000360 b900035c 2a0803e8 2a1f03e1 52802002 8b082000 94000000
-    b9400329 90000008 91000108 8b384908 1100052a 78345a6a 79400509 b900032a
-    34000089 7940010a 6b0a02bf 54000042 79000115 6b0902bf 2a1703e1 2a1603e0
-    54fff923 110006a9 79000509 17ffffc6 aa1f03e0 a9454ff4 a94457f6 a9435ff8
-    a94267fa a9416ffc a8c67bfd d65f03c0
-""".split())
-
-
-def match_edge_slot(binary, memset):
-    if not memset:
-        return {}
-    masks = {index: 0x9f00001f for index, word in enumerate(EDGE_SLOT) if word & 0x9f000000 == 0x90000000}
-    masks.update(dict.fromkeys((8, 13, 20, 30, 31, 33, 41, 48, 49, 50, 56, 58, 63), 0xffc003ff))
-    masks.update(dict.fromkeys((46, 55), 0xfc000000))
-    references = {"index": (7, 8, 8), "columns": (10, 13, 4), "slots": (38, 41, 4), "tiles": (17, 20, 8)}
-    allocation = {"count": (27, 30, 4), "capacity": (28, 31, 4), "spans": (57, 58, 1)}
-    candidates = []
-    for entry, words, code in instruction_blocks(binary, EDGE_SLOT, 76, masks):
-        branch = words[55]
-        if entry + 220 + ((branch & 0x1ffffff) - (branch & 0x2000000)) * 4 != memset["entry"]:
-            continue
-        addresses = {key: referenced_address(entry, words, *ref) for key, ref in references.items()}
-        # 這些位置供測試原有配置路徑，原生查找不寫入它們。
-        addresses.update({key: referenced_address(entry, words, *ref) for key, ref in allocation.items()})
-        candidates.append({"entry": entry, "code": [{"entry": entry, "code": code}], "addresses": addresses})
-    return {"edgeSlot": candidates[0]} if len(candidates) == 1 else {}
-
-
-def match_edge_clear(binary, memset):
-    if not memset:
-        return {}
-    masks = {i: 0x9f00001f for i, word in enumerate(EDGE_CLEAR) if word & 0x9f000000 == 0x90000000}
-    masks.update(dict.fromkeys((17, 22, 23, 51, 74, 78, 95), 0xffc003ff))
-    calls = (86, 119)
-    masks.update(dict.fromkeys(calls, 0xfc000000))
-    matches = []
-    for start, words, code in instruction_blocks(binary, EDGE_CLEAR, 0, masks):
-        if any(start + i * 4 + ((words[i] & 0x1ffffff) - (words[i] & 0x2000000)) * 4 != memset["entry"]
-               for i in calls):
-            continue
-        matches.append({"start": start, "entry": start + 0xac, "resume": start + 0x1f0,
-                        "spans": referenced_address(start, words, 50, 51, 1),
-                        "columns": referenced_address(start, words, 72, 74, 4),
-                        "index": referenced_address(start, words, 77, 78, 8),
-                        "tiles": referenced_address(start, words, 94, 95, 8),
-                        "code": code, "memset": memset})
-    return {"edgeClear": matches[0]} if len(matches) == 1 else {}
 
 
 # 已裁切主像素寫入後，從邊緣索引查找到函式返回的指令配置。
@@ -482,7 +392,7 @@ def elf_section(binary, name):
     return b""
 
 
-def match_literal_function(binary, obj, function, width=None):
+def literal_template(obj, function, width=None):
     # 除了連結後的位址，同時比對原始指令與讀取的向量常數。
     address, body, dump = symbol(obj, function)
     relocations = re.findall(r"^\s*([\da-f]+):\s+(R_AARCH64_\w+)\s+(\S+)", dump, re.M)
@@ -525,39 +435,11 @@ def match_literal_function(binary, obj, function, width=None):
                 pattern[load] & 0xffc00000 != load_opcode or
                 pattern[page] & 31 != (pattern[load] >> 5) & 31):
             return {}
-        pairs.append((page, load, value))
+        pairs.append((page, load, value.hex()))
         masks[page], masks[load] = 0x9f00001f, 0xffc003ff
     for idx, mask in masks.items():
         pattern[idx] &= mask
-    read_only = tuple(segments(binary, require=4))
-    matches = []
-    for entry, words, code in instruction_blocks(binary, tuple(pattern), 0, masks):
-        constants = []
-        for page, load, value in pairs:
-            location = referenced_address(entry, words, page, load, scale)
-            if not any(location >= start and data[location-start:location-start+width] == value
-                       for start, data in read_only):
-                break
-            constants.append({"entry": location, "code": value.hex()})
-        else:
-            matches.append({"entry": entry, "code": [{"entry": entry, "code": code}, *constants]})
-    return matches[0] if len(matches) == 1 else {}
-
-
-def match_glyph_span(binary, font):
-    record = match_literal_function(binary, font, "linux_blend_glyph_span", 8)
-    return {"glyphSpan": record} if record else {}
-
-
-def match_alpha_mask(binary, font):
-    _, body, dump = symbol(font, "linux_blend_bitmap_pixels")
-    # 只接受已通過逐像素驗證的獨立函式，重新編譯後若指令有變就走客體路徑。
-    if "R_AARCH64_" in dump or hashlib.sha256(body).hexdigest() != "71c2128d21d6f4428a01b50ab34350a03d69af551537cf88f6a26042138638d9":
-        return {}
-    words = struct.unpack(f"<{len(body) // 4}I", body)
-    matches = [{"entry": entry, "code": [{"entry": entry, "code": code}]}
-               for entry, _, code in instruction_blocks(binary, words, 0, {})]
-    return {"alphaMask": matches[0]} if len(matches) == 1 else {}
+    return tuple(pattern), masks, pairs, scale
 
 
 def match_legacy_clock(binary):
@@ -575,41 +457,6 @@ def match_legacy_clock(binary):
                                        "code": code[start:start + size].hex()})
             start = code.find(prefix, start + 1)
     return {"legacyClock": candidates[0]} if len(candidates) == 1 else {}
-
-
-def match_rectangle(binary):
-    # 向量填色與末端逐像素寫入必須取自同一個未被迴圈修改的保留暫存器。
-    masks = {1: 0x9f00001f, 2: 0xfffffc1f, 3: 0xffc003ff, 7: 0x9f00001f,
-             17: 0xffc003ff, 41: 0xffffffe0}
-    pattern = tuple(word & masks.get(i, 0xffffffff) for i, word in enumerate(RECTANGLE_FILL))
-    candidates = []
-    for start, words, code in instruction_blocks(binary, pattern, 18, masks):
-        color = words[41] & 31
-        if not 19 <= color <= 28 or (words[2] >> 5 & 31) != color:
-            continue
-        block = {"start": start, "entry": start + 11 * 4, "resume": start + 46 * 4,
-                 "widthOffset": (words[17] >> 10 & 4095) * 4, "code": code}
-        if color != 21:
-            block["colorRegister"] = color
-        candidates.append(block)
-    return {"rectangleFill": candidates[0]} if len(candidates) == 1 else {}
-
-
-
-def match_backdrop_samples(binary):
-    # 水平取樣迴圈使用八像素格點，整段分支均為相對位移，沒有外部呼叫或重定位。
-    prefix = struct.pack("<4I", 0x1400002c, 0x0ab07e04, 0x11002c42, 0x92401c42)
-    expected = "caf39f2efee1ec6d6bbb7752b9da199350f833800c3bedb4fac7da3bae45f9b9"
-    candidates = []
-    for base, section in segments(binary):
-        pos = section.find(prefix)
-        while pos >= 0:
-            start = base + pos
-            code = section[pos:pos + 53 * 4]
-            if not start % 4 and hashlib.sha256(code).hexdigest() == expected:
-                candidates.append({"start": start, "entry": start, "resume": start + 44 * 4, "code": code.hex()})
-            pos = section.find(prefix, pos + 1)
-    return {"backdropSamples": candidates[0]} if len(candidates) == 1 else {}
 
 
 def match_backdrop_row(binary):
@@ -661,19 +508,6 @@ def match_glow_fill(binary):
         candidates.append({"start": start, "entry": start + 22 * 4, "resume": start,
                            "widthOffset": offset * 4, "code": code})
     return {"glowFill": candidates[0]} if len(candidates) == 1 else {}
-
-
-def match_vector_rows(binary):
-    loops = [{"start": start, "entry": start, "resume": start + 6 * 4, "widthOffset": 0, "code": code}
-             for start, _, code in instruction_blocks(binary, VECTOR_ROWS, 6, {5: 0xff00001f})]
-    return {"vectorRows": loops} if loops else {}
-
-
-def referenced_address(address, words, page, load, scale):
-    adrp = words[page]
-    offset = ((adrp >> 5) & 0x7ffff) * 4 + ((adrp >> 29) & 3)
-    signed = (offset & 0xfffff) - (offset & 0x100000)
-    return ((address + page * 4) & -4096) + signed * 4096 + ((words[load] >> 10) & 4095) * scale
 
 
 def match_coverage(binary):
@@ -788,27 +622,51 @@ def desktop_reference(memory, image_routines):
                       for name, (body, calls, jumps) in scale.items()}}
 
 
-def match_damage(binary, obj, memory):
-    entry = "graphics_damage_with_layer_update"
-    # 由物件檔列舉候選函式，只比對入口能呼叫到的部分，涵蓋編譯器拆出的共用函式。
+def tree_template(entry, objects, memory, external):
+    compiled = compile_call_tree(entry, objects, memory, external)
+    return {name: (body.hex(), calls, sorted(jumps)) for name, (body, calls, jumps) in compiled.items()}
+
+
+def damage_template(obj, memory):
     symbols = subprocess.check_output(["xcrun", "llvm-nm", "--defined-only", "--format=posix", obj], text=True)
     names = re.findall(r"^(\w+) [tT] ", symbols, re.M)
-    # 底圖重繪時會重建列索引，同時核對 layer_row 的機器碼、呼叫目的地與向量常數。
-    row = match_literal_function(binary, obj, "layer_row", 16)
-    table = match_literal_function(binary, obj, "middle_gap") if "middle_gap" in names else None
-    verified = {name: item for name, item in (("layer_row", row), ("middle_gap", table)) if item}
-    record = match_call_tree(binary, entry, dict.fromkeys(names, obj), memory,
-                             ("memcmp", "malloc", "free", "layer_row", *verified), verified)
-    if record:
-        # 只有與現行物件碼相符的入口才使用現行 LayerUpdate 的間接傳參 ABI。
-        record["layerUpdate"] = True
-        if row:
-            record["layerRedraw"] = True
-            record["layerRowEntry"] = row["code"][0]["entry"]
-        for item in verified.values():
-            record["code"].append(item["code"][0])
-            record.setdefault("constants", []).extend(item["code"][1:])
-    return {"damage": record} if record else {}
+    literals = {"layer_row": literal_template(obj, "layer_row", 16)}
+    if "middle_gap" in names:
+        table = literal_template(obj, "middle_gap")
+        if table:
+            literals["middle_gap"] = table
+    tree = tree_template("graphics_damage_with_layer_update", dict.fromkeys(names, obj), memory,
+                         ("memcmp", "malloc", "free", *literals))
+    return tree, literals
+
+
+def match_damage(binary, obj, memory):
+    return match_damage_template(binary, damage_template(obj, memory), memory)
+
+
+def drawing_templates(damage, font, icons, images, memory, fonts):
+    # 只保留由建置物件檔取得的機器碼與重定位規則，客體不提供任何範本。
+    routines = {}
+    def routine(key, name, objects, external=()):
+        routines[key] = (name, tree_template(name, objects, {}, external), external)
+
+    routine("videoBlendRow", "graphics_video_blend_row", {"graphics_video_blend_row": images})
+    routine("videoBlendBitmap", "graphics_video_blend_bitmap", {"graphics_video_blend_bitmap": images})
+    routine("iconStroke", "stroke", {"stroke": icons}, ("floorf", "ceilf", "fminf", "fmaxf", "sqrtf"))
+    raster, bitmap = "stbtt_Rasterize", "stbtt_MakeGlyphBitmapSubpixel"
+    objects = dict.fromkeys((raster, bitmap, "stbtt__tesselate_curve", "stbtt__tesselate_cubic",
+                             "stbtt__sort_edges_quicksort"), font)
+    external = ("malloc", "free", "longjmp", "memset", "fabs", "sqrt")
+    routine("fontRaster", raster, objects, external)
+    if fonts:
+        routine("fontBitmap", bitmap, objects, (*external, "stbtt_GetGlyphShape", "stbtt_GetGlyphBox", "floor"))
+    literals = {"prepareVideoGlass": literal_template(images, "graphics_prepare_video_glass", 16),
+                "glyphSpan": literal_template(font, "linux_blend_glyph_span", 8)}
+    _, body, dump = symbol(font, "linux_blend_bitmap_pixels")
+    # 只接受已通過逐像素驗證的獨立函式。
+    if "R_AARCH64_" not in dump and hashlib.sha256(body).hexdigest() == "71c2128d21d6f4428a01b50ab34350a03d69af551537cf88f6a26042138638d9":
+        literals["alphaMask"] = (struct.unpack(f"<{len(body) // 4}I", body), {}, [], 1)
+    return {"damage": damage_template(damage, memory), "literals": literals, "routines": routines, "fonts": fonts}
 
 
 def verified_damage(binary, digest):
@@ -834,63 +692,75 @@ def match_orb_mask(binary, orb, damage, memory):
     return {"orbMask": record} if record else {}
 
 
-def match_font_acceleration(binary, font, fonts):
-    raster = "stbtt_Rasterize"
-    bitmap = "stbtt_MakeGlyphBitmapSubpixel"
-    helpers = ("stbtt__tesselate_curve", "stbtt__tesselate_cubic", "stbtt__sort_edges_quicksort")
-    objects = dict.fromkeys((raster, bitmap, *helpers), font)
-    external = ("malloc", "free", "longjmp", "memset", "fabs", "sqrt")
-    result = {}
-    raster_record = match_call_tree(binary, raster, objects, {}, external)
-    if raster_record:
-        result["fontRaster"] = raster_record
-    if fonts:
-        bitmap_record = match_call_tree(binary, bitmap, objects, {},
-                                        (*external, "stbtt_GetGlyphShape", "stbtt_GetGlyphBox", "floor"))
-        if bitmap_record:
-            bitmap_record["fonts"] = fonts
-            result["fontBitmap"] = bitmap_record
-    return result
+DESKTOP = "opt/agenticos/agenticos-desktop"
+FONT_DIR = "usr/share/fonts/agenticos"
 
 
-def approved_fonts(archive):
-    # 此處讀到的字型來自 App 打包前已通過簽章檢查的 Linux 套件。
-    prefix = "./usr/share/fonts/agenticos/"
+def profile_inputs(source):
+    """從已驗章的目錄或既有 rootfs 封存檔讀取相同的桌面與字型。"""
     fonts = {}
-    for member in archive.getmembers():
-        if (not member.name.startswith(prefix) or "/" in member.name[len(prefix):] or
-                not member.name.endswith(".ttf") or not member.isfile() or not 1024 <= member.size <= 32 * 1024 * 1024):
-            continue
-        data = archive.extractfile(member).read()
-        if data[:4] == b"\x00\x01\x00\x00":
-            fonts[member.name[1:]] = {"length": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-    return fonts
+
+    def add_font(name, size, stream):
+        magic = stream.read(4)
+        if magic != b"\x00\x01\x00\x00":
+            return
+        digest = hashlib.sha256(magic)
+        length = len(magic)
+        for block in iter(lambda: stream.read(256 * 1024), b""):
+            digest.update(block)
+            length += len(block)
+        if length != size:
+            raise ValueError(f"字型大小變更 {name}")
+        fonts["/" + name] = {"length": length, "sha256": digest.hexdigest()}
+
+    if source.is_dir():
+        # Mac 建置已有獨立的解包目錄。避免跟隨套件連結讀到目錄外的檔案。
+        root = source.resolve()
+        desktop = root / DESKTOP
+        if desktop.resolve() != desktop or not desktop.is_file():
+            raise ValueError("桌面執行檔必須是解包目錄內的一般檔案")
+        directory = root / FONT_DIR
+        if directory.resolve() == directory and directory.is_dir():
+            for file in directory.iterdir():
+                if not file.name.endswith(".ttf") or file.is_symlink() or not file.is_file():
+                    continue
+                size = file.stat().st_size
+                if 1024 <= size <= 32 * 1024 * 1024:
+                    with file.open("rb") as stream:
+                        add_font(FONT_DIR + "/" + file.name, size, stream)
+        return desktop.read_bytes(), fonts
+
+    # iPad 需要保留 rootfs。依封存順序讀取，避免為了提取檔案反覆倒帶解壓。
+    program = None
+    with tarfile.open(source, "r:gz") as archive:
+        for member in archive:
+            name = member.name.removeprefix("./")
+            if name == DESKTOP:
+                if not member.isfile():
+                    raise ValueError("封存的桌面執行檔必須是一般檔案")
+                with archive.extractfile(member) as stream:
+                    program = stream.read()
+            elif (member.isfile() and name.rpartition("/")[0] == FONT_DIR
+                  and name.endswith(".ttf") and 1024 <= member.size <= 32 * 1024 * 1024):
+                with archive.extractfile(member) as stream:
+                    add_font(name, member.size, stream)
+    if program is None:
+        raise ValueError("封存檔缺少桌面執行檔")
+    return program, fonts
 
 
-def match_icon_stroke(binary, icons):
-    record = match_call_tree(binary, "stroke", {"stroke": icons}, {},
-                             ("floorf", "ceilf", "fminf", "fmaxf", "sqrtf"))
-    return {"iconStroke": record} if record else {}
-
-
-def desktop_profile(program, orb, damage, font, icons, image_routines, memory, fonts):
+def desktop_profile(program, orb, damage, image_routines, memory, templates):
     digest = hashlib.sha256(program).hexdigest()
     metadata = match(program, symbol(orb, "graphics_orb_blit"), symbol(orb, "stretch"), memory["memcpy"])
     metadata.update(match_bulk(program, memory))
     metadata.update(match_panel_rows(program, metadata.get("bulkMemory", {}).get("memcpy")))
     metadata.update(match_source_rows(program, metadata.get("bulkMemory", {}).get("memcpy")))
-    metadata.update(match_damage(program, damage, memory) or verified_damage(program, digest))
+    metadata.update(match_drawing(program, templates, memory))
+    if "damage" not in metadata:
+        metadata.update(verified_damage(program, digest))
     metadata.update(match_orb_mask(program, orb, damage, memory))
     metadata.update(match_legacy_clock(program))
     metadata.update(match_pixel_rows(program))
-    routines = {"videoBlendRow": "graphics_video_blend_row", "videoBlendBitmap": "graphics_video_blend_bitmap"}
-    for key, entry in routines.items():
-        record = match_call_tree(program, entry, {entry: image_routines}, {}, ())
-        if record:
-            metadata[key] = record
-    glass = match_literal_function(program, image_routines, "graphics_prepare_video_glass", 16)
-    if glass:
-        metadata["prepareVideoGlass"] = glass
     scale_memory = {"memcpy": memory["memcpy"]}
     scale = match_call_tree(program, "graphics_try_scale_bitmap",
                             {name: image_routines for name in ("graphics_try_scale_bitmap", "graphics_scale_bitmap")},
@@ -914,10 +784,6 @@ def desktop_profile(program, orb, damage, font, icons, image_routines, memory, f
     metadata.update(match_vector_rows(program))
     metadata.update(match_coverage(program))
     metadata.update(match_glyph_row(program))
-    metadata.update(match_glyph_span(program, font))
-    metadata.update(match_alpha_mask(program, font))
-    metadata.update(match_font_acceleration(program, font, fonts))
-    metadata.update(match_icon_stroke(program, icons))
     memset = metadata.get("bulkMemory", {}).get("memset")
     metadata.update(match_edge_clear(program, memset))
     metadata.update(match_edge_slot(program, memset))
@@ -934,13 +800,11 @@ def desktop_profile(program, orb, damage, font, icons, image_routines, memory, f
 
 def main():
     if len(sys.argv) not in (3, 4):
-        sys.exit("用法：prepare-orb-blitter.py ROOTFS OUTPUT [PREVIOUS_DESKTOPS]")
+        sys.exit("用法  prepare-orb-blitter.py ROOTFS_OR_DIRECTORY OUTPUT [PREVIOUS_DESKTOPS]")
     archive, output = map(Path, sys.argv[1:3])
     root = Path(__file__).resolve().parents[2]
     zig = os.getenv("AGENTICOS_ZIG") or shutil.which("zig") or "/opt/homebrew/bin/zig"
-    with tarfile.open(archive, "r:gz") as files:
-        program = files.extractfile("./opt/agenticos/agenticos-desktop").read()
-        fonts = approved_fonts(files)
+    program, fonts = profile_inputs(archive)
     with tempfile.TemporaryDirectory() as directory:
         orb, runtime, damage, font, icons = (
             str(Path(directory, name)) for name in ("orb.o", "runtime.o", "damage.o", "font.o", "icons.o"))
@@ -960,21 +824,29 @@ def main():
         subprocess.run([*command, "-std=c11", "-DAGENTICOS_LINUX", root / "linux/icons.c", "-o", icons], check=True)
         subprocess.run([*command, "-std=c11", "-iquote", root / "linux/graphics", reference, "-o", image_routines], check=True)
         memory = {name: symbol(runtime, name) for name in ("memcpy", "memset")}
-        metadata = desktop_profile(program, orb, damage, font, icons, image_routines, memory, fonts)
-        metadata["desktopReference"] = desktop_reference(memory, image_routines)
-        if len(sys.argv) > 3:
-            previous = {}
+        templates = drawing_templates(damage, font, icons, image_routines, memory, fonts)
+        metadata = desktop_profile(program, orb, damage, image_routines, memory, templates)
+        del program  # 歷代桌面各自讀取，不保留現行版本的完整 ELF。
+        reference = desktop_reference(memory, image_routines)
+        # 壓縮一次供未收錄的桌面使用，歷代索引無須重複攜帶。
+        drawing = json.dumps(templates, separators=(",", ":")).encode()
+        reference["drawing"] = binascii.b2a_base64(zlib.compress(drawing, 9), newline=False).decode("ascii")
+        metadata["desktopReference"] = reference
+
+        def previous():
+            if len(sys.argv) <= 3:
+                return
             for elf in sorted(Path(sys.argv[3]).glob("*.elf")):
                 code = elf.read_bytes()
                 digest = hashlib.sha256(code).hexdigest()
                 if digest != elf.stem or digest == metadata.get("desktopSHA256"):
                     continue
-                profile = desktop_profile(code, orb, damage, font, icons, image_routines, memory, fonts)
+                profile = desktop_profile(code, orb, damage, image_routines, memory, templates)
+                del code
                 if profile:
-                    previous[digest] = profile
-            if previous:
-                metadata["previous"] = previous
-    output.write_text(json.dumps(metadata) + "\n")
+                    yield profile
+
+        write_index(output, metadata, previous())
 
 
 if __name__ == "__main__":

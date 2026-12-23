@@ -51,6 +51,7 @@
 #include "vnc-share.h"
 #include "vnc-viewer.h"
 #include "remote-viewer.h"
+#include "android-icon.h"
 #include "screen-share.h"
 #include "yourdesk.h"
 #include "file-picker.h"
@@ -649,13 +650,16 @@ static void idle(void) {
   if (desktop_active) poll_display_refresh(current);
   graphics_idle(current);
   /* 熄屏時只等會被處理的事件，保留輸入裝置重新偵測與臨時對話到期的時限。 */
+  /* 事件描述符會立即喚醒桌面。只有需要回收子程序或沒有描述符的工作維持短輪詢。
+     計時器、按鍵重複及畫面更新仍由下方各自的期限提前喚醒。 */
   unsigned wait_ms = screen_awake ? 80 : 30000;
+  if (clock_visible && screen_idle_quiet(current)) wait_ms = 1000;
   bool files_need_poll = !desktop_active && files_background_pending();
   if (wait_ms > 80 && (screenshot_saving() || terminal_reap_pending() || process_view_action_pending() ||
                        process_view_resources_pending() || video_view_reap_pending() || media_view_reap_pending() ||
                        file_picker_reap_pending() || text_editor_pending() || monitor_service_action_pending() ||
                        monitor_health_reap_pending() || svn_reaping() || git_view_reaping() || print_view_reaping() ||
-                       remote_viewer_reaping(android) || remote_viewer_reaping(vnc) || remote_viewer_reaping(yourdesk) ||
+                       android_icon_pending() || remote_viewer_reaping(android) || remote_viewer_reaping(vnc) || remote_viewer_reaping(yourdesk) ||
                        yourdesk_host_reaping() || files_layout_pending() || files_thumbnail_pending() || desktop_chat_preview_pending() || clock_world_pending() ||
                        linux_battery_estimate_pending() || power_profile_pending() || files_need_poll ||
                        wallpaper_reap_pending() || audio_devices_reap_pending())) wait_ms = 80;
@@ -698,6 +702,7 @@ static void idle(void) {
     input_ready |= (waiters[first_input+i].revents & POLLIN) != 0;
   if (input_ready) screen_saver_input(awakened);
   wallpaper_video_poll(ready > 0 ? waiters[WALLPAPER_VIDEO].revents : 0,awakened,input_ready);
+  android_icon_poll();
   desktop_folder_poll(ready > 0 ? waiters+DESKTOP_FOLDER : NULL,awakened);
   theme_poll(ready > 0 ? waiters[THEME].revents : 0,awakened);
   short graphics_events = ready > 0 ? waiters[GRAPHICS].revents : 0;
@@ -1628,6 +1633,12 @@ static bool worker_adjusts_colors(uint32_t flags) {
 }
 
 enum CursorOutput linux_surface_cursor(const struct DesktopCursor *cursor,bool defer) {
+  /* AppKit 已在面板外顯示原生箭頭。純移動不必再合成一份游標和完整桌面。
+     其他形狀、放大鏡及需將游標錄入的串流仍交由桌面繪製。 */
+  if (!kms && host_fullscreen && cursor && cursor->shape == POINTER_ARROW &&
+      !angle && magnifier_zoom() <= 1 && !screenshot_recording_capturing() &&
+      !vnc_share_capturing() && !yourdesk_host_capturing())
+    return CURSOR_HARDWARE;
   if (!kms) return CURSOR_SOFTWARE;
   uint32_t colors = display_output_colors();
   bool native = screen_awake && !power_waiting() && !resizable_panel && !angle &&
@@ -2991,7 +3002,7 @@ int main(int argc, char **argv) {
       var.red.length <= 8 && var.green.length <= 8 && var.blue.length <= 8 && var.transp.length <= 8 &&
       !var.red.msb_right && !var.green.msb_right && !var.blue.msb_right && !var.transp.msb_right)
     graphics_start(screen.width, screen.height, var.xres, var.yres, now());
-  fprintf(stderr, "系統 TrueType 字型 %d 套\n",
+  fprintf(stderr, "系統字型 %d 套\n",
           linux_font_load("/usr/share/fonts/agenticos"));
   update_inputs();
   if (fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK) < 0 ||

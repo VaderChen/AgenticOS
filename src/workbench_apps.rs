@@ -1,7 +1,6 @@
 //! 具有桌面檔案或帳號權限的內建應用程式。
-use crate::apps::{self, Manifest, Package};
+use crate::apps::{self, Category, Manifest, Package};
 use anyhow::Result;
-use serde_json::json;
 
 pub(crate) const PAINT: &str = "studio.paint";
 pub(crate) const DAYBOOK: &str = "office.daybook";
@@ -24,122 +23,100 @@ pub(crate) const PRESENTATIONS: &str = "office.presentations";
 pub(crate) const OFFICE_SUITE: &str = "office.suite";
 
 pub(crate) fn manifest(id: &str) -> Result<Manifest> {
-    let (revision, category, names, html, script) = match id {
+    let (revision, category, html, script) = match id {
         PAINT => (
             7,
-            "media",
-            json!({"en":"Paint","zh-TW":"小畫家","ja":"ペイント","ko":"그림판"}),
+            Category::Media,
             include_str!("../apps/paint/index.html"),
             include_str!("../apps/paint/paint.js"),
         ),
         DAYBOOK => (
-            3, "productivity",
-            json!({"en":"Day Overview","zh-TW":"今日總覽","ja":"今日の予定","ko":"오늘의 일정"}),
+            3, Category::Productivity,
             include_str!("../apps/daybook/index.html"),
             include_str!("../apps/daybook/app.js"),
         ),
         MATTER => (
-            2, "utilities",
-            json!({"en":"Matter Home","zh-TW":"智慧家庭","ja":"スマートホーム","ko":"스마트 홈"}),
+            2, Category::Utilities,
             include_str!("../apps/matter/index.html"),
             include_str!("../apps/matter/app.js"),
         ),
         SHOPPING => (
-            1, "productivity",
-            json!({"en":"Shopping List","zh-TW":"採買清單","ja":"買い物リスト","ko":"장보기 목록"}),
+            1, Category::Productivity,
             include_str!("../apps/shopping/index.html"),
             include_str!("../apps/shopping/app.js"),
         ),
         PACKING => (
-            1, "productivity",
-            json!({"en":"Packing List","zh-TW":"行李清單","ja":"持ち物リスト","ko":"여행 짐 목록"}),
+            1, Category::Productivity,
             include_str!("../apps/packing/index.html"),
             include_str!("../apps/packing/app.js"),
         ),
         OCCASIONS => (
-            1, "productivity",
-            json!({"en":"Occasions & Countdowns","zh-TW":"紀念日與倒數","ja":"記念日とカウントダウン","ko":"기념일과 디데이"}),
+            1, Category::Productivity,
             include_str!("../apps/occasions/index.html"),
             include_str!("../apps/occasions/app.js"),
         ),
         HABITS => (
-            1, "productivity",
-            json!({"en":"Habit Tracker","zh-TW":"習慣追蹤","ja":"習慣トラッカー","ko":"습관 추적"}),
+            1, Category::Productivity,
             include_str!("../apps/habits/index.html"),
             include_str!("../apps/habits/app.js"),
         ),
         LENDING => (
-            1, "productivity",
-            json!({"en":"Item Lending","zh-TW":"物品借還","ja":"物品貸借","ko":"물품 대여"}),
+            1, Category::Productivity,
             include_str!("../apps/lending/index.html"),
             include_str!("../apps/lending/app.js"),
         ),
         INVENTORY => (
-            2, "productivity",
-            json!({"en":"Inventory","zh-TW":"物品庫存","ja":"在庫管理","ko":"재고 관리"}),
+            2, Category::Productivity,
             include_str!("../apps/inventory/index.html"),
             include_str!("../apps/inventory/app.js"),
         ),
         TASKS => (
-            1, "productivity",
-            json!({"en":"Tasks","zh-TW":"待辦事項","ja":"タスク","ko":"할 일"}),
+            1, Category::Productivity,
             include_str!("../apps/tasks/index.html"),
             include_str!("../apps/tasks/app.js"),
         ),
         CONTACTS => (
-            1, "productivity",
-            json!({"en":"Contacts","zh-TW":"聯絡人","ja":"連絡先","ko":"연락처"}),
+            1, Category::Productivity,
             include_str!("../apps/contacts/index.html"),
             include_str!("../apps/contacts/contacts.js"),
         ),
         CALENDAR => (
-            9, "productivity",
-            json!({"en":"Calendar","zh-TW":"日曆","ja":"カレンダー","ko":"달력"}),
+            9, Category::Productivity,
             include_str!("../apps/calendar/index.html"),
             include_str!("../apps/calendar/calendar.js"),
         ),
         WEATHER => (
-            3, "utilities",
-            json!({"en":"Weather","zh-TW":"天氣","ja":"天気","ko":"날씨"}),
+            3, Category::Utilities,
             include_str!("../apps/weather/index.html"),
             include_str!("../apps/weather/weather.js"),
         ),
         MAIL => (
             6,
-            "productivity",
-            json!({"en":"Mail","zh-TW":"郵件","ja":"メール","ko":"메일"}),
+            Category::Productivity,
             include_str!("../apps/mail/index.html"),
             include_str!("../apps/mail/mail.js"),
         ),
         SPATIAL_AUDIO => (
             10,
-            "utilities",
-            json!({"en":"Spatial Audio Lab","zh-TW":"3D 空間音訊與 HRTF 測試","ja":"空間オーディオテスト","ko":"공간 오디오 테스트"}),
+            Category::Utilities,
             include_str!("../apps/spatial-audio/index.html"),
             include_str!("../apps/spatial-audio/app.bundle.js"),
         ),
         SPREADSHEET => (
             52,
-            "productivity",
-            json!({"en":"Agentic Office Sheets","zh-TW":"Agentic Office 試算表","ja":"Agentic Office 表計算","ko":"Agentic Office 스프레드시트"}),
+            Category::Productivity,
             include_str!("../apps/spreadsheet/index.html"),
             include_str!("../apps/spreadsheet/sheet.bundle.js"),
         ),
         OFFICE | PRESENTATIONS => (
             47,
-            "productivity",
-            if id == OFFICE {
-                json!({"en":"Agentic Office Documents","zh-TW":"Agentic Office 文件","ja":"Agentic Office 文書","ko":"Agentic Office 문서"})
-            } else {
-                json!({"en":"Agentic Office Slides","zh-TW":"Agentic Office 簡報","ja":"Agentic Office プレゼン","ko":"Agentic Office 프레젠테이션"})
-            },
+            Category::Productivity,
             include_str!("../apps/office/index.html"),
             include_str!("../apps/office/office.bundle.js"),
         ),
         OFFICE_SUITE => (
             4,
-            "productivity",
-            json!({"en":"Agentic Office","zh-TW":"Agentic Office","ja":"Agentic Office","ko":"Agentic Office"}),
+            Category::Productivity,
             include_str!("../apps/office-suite/index.html"),
             include_str!("../apps/office-suite/suite.js"),
         ),
@@ -163,13 +140,7 @@ pub(crate) fn manifest(id: &str) -> Result<Manifest> {
         html = html.replace(">\n<", "><");
         html = html.replacen("</head>", r#"<script defer src="/app.js"></script></head>"#, 1);
     }
-    apps::parse(
-        &json!({
-            "format":1,"revision":revision,"id":id,"category":category,"name":names,"fields":[],"actions":[],
-            "view":{"type":"web","html":html,"script":script}
-        })
-        .to_string(),
-    )
+    apps::bundled_web(id, revision, category, html, script.to_owned())
 }
 
 const EDITOR_RIBBON_MARKER: &str = "<!-- AGENTIC_EDITOR_RIBBON -->";
@@ -236,7 +207,7 @@ mod tests {
             let Some(crate::apps::AppView::Web { script, .. }) = &mut package.manifest.view else {
                 panic!("缺少 Office 編輯器");
             };
-            *script = "void 0".to_owned();
+            *script = String::from("void 0").into();
             assert!(!trusted(package));
         }
         store.seed(source)?;

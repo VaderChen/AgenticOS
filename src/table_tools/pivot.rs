@@ -10,7 +10,8 @@ pub(super) fn expand(
     pivot: &[usize],
     metrics: &[(&str, usize)],
     totals: bool,
-) -> Result<Rows> {
+    column_totals: bool,
+) -> Result<(Rows, Option<Vec<String>>)> {
     ensure!(
         !keys.is_empty() && pivot.len() == 1,
         "樞紐分析需要分組欄及一個樞紐欄"
@@ -60,10 +61,11 @@ pub(super) fn expand(
     );
     let width = header.len();
     ensure!(
-        (positions.len() + 1) * width <= MAX_CELLS,
+        (positions.len() + 1 + usize::from(column_totals && !positions.is_empty())) * width <= MAX_CELLS,
         "樞紐分析結果超過 {MAX_CELLS} 格"
     );
-    let mut output = vec![header];
+    let mut output = Vec::with_capacity(positions.len() + 1);
+    output.push(header);
     for row in &groups[1..] {
         let fields = &row[..keys.len()];
         let index = positions[fields];
@@ -75,6 +77,9 @@ pub(super) fn expand(
         let column = columns[row[keys.len()].as_str()];
         output[index][column..column + span].clone_from_slice(&row[row.len() - span..]);
     }
+    drop(positions);
+    drop(columns);
+    drop(groups);
     if totals {
         // 平均、中位數、相異值等都需要跨類別的原始明細。沿用相同的分組順序。
         for (target, mut row) in output[1..]
@@ -86,7 +91,25 @@ pub(super) fn expand(
             target.extend(row.drain(row.len() - span..));
         }
     }
-    Ok(output)
+    // grouped 以第一次出現的順序回傳類別，與上方展開的欄序相同。
+    if !column_totals || output.len() == 1 {
+        return Ok((output, None));
+    }
+    let mut footer = vec![String::new(); keys.len()];
+    footer[0] = "total".into();
+    ensure!(
+        output[1..].iter().all(|row| row[..keys.len()] != footer),
+        "分組鍵與總計標籤 total 重複，請先調整分組值"
+    );
+    for mut row in grouped(rows, 1, &[field], metrics)?.into_iter().skip(1) {
+        footer.extend(row.drain(row.len() - span..));
+    }
+    if totals {
+        let mut grand = grouped(rows, 1, &[], metrics)?.pop().unwrap();
+        footer.extend(grand.drain(grand.len() - span..));
+    }
+    debug_assert_eq!(footer.len(), width);
+    Ok((output, Some(footer)))
 }
 
 /// 保留未選欄的原始順序。先核算展開量，避免重複複製過長的鍵值或欄名。
@@ -255,6 +278,44 @@ mod tests {
                 .to_string()
                 .contains("32768")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn column_totals_recalculate_filtered_unpaged_records() -> Result<()> {
+        let input = "區,月,額,會員\n乙,二,1,A\n甲,一,9,A\n乙,二,2,B\n甲,二,3,A\n略,一,100,C";
+        let run = |options: &str| -> Result<String> {
+            let raw = format!(r#"{{"header":true,"group_by":[1],"pivot":[2],"pivot_column_totals":true,"filter":{{"column":1,"not_equals":"略"}},{options}}}"#);
+            Ok(query(input, "csv", "csv", &Query::parse(&raw)?)?.text)
+        };
+        assert_eq!(run(r#""pivot_totals":true"#)?,
+            "區,二,一,total_count\n乙,2,,2\n甲,1,1,2\ntotal,3,1,4");
+        assert_eq!(run(r#""avg":[3],"distinct":[4],"pivot_totals":true,"limit":1"#)?,
+            "區,二_avg_3,二_distinct_4,一_avg_3,一_distinct_4,total_avg_3,total_distinct_4\n乙,1.5,2,,,1.5,2\ntotal,2,2,9,1,3.75,2");
+        assert_eq!(run(r#""sort":{"column":1,"descending":true},"median":[3],"rank":[2],"columns":[1,2,4],"offset":1"#)?,
+            "區,二,rank_2\n乙,1.5,2\ntotal,2,");
+        assert_eq!(run(r#""limit":0"#)?, "區,二,一");
+        assert_eq!(run(r#""offset":2"#)?, "區,二,一");
+        Ok(())
+    }
+
+    #[test]
+    fn column_totals_require_pivot_and_unambiguous_label() -> Result<()> {
+        let run = |text: &str, options: &str| -> Result<String> {
+            let raw = format!(r#"{{"header":true,"pivot_column_totals":true,{options}}}"#);
+            Ok(query(text, "csv", "csv", &Query::parse(&raw)?)?.text)
+        };
+        let spec = r#""group_by":[1,2],"pivot":[3]"#;
+        assert_eq!(run("區,店,月\ntotal,南,一\n北,東,二", spec)?,
+                   "區,店,一,二\ntotal,南,1,\n北,東,,1\ntotal,,1,1");
+        assert_eq!(run("區,店,月", spec)?, "區,店");
+        assert!(run("區,店,月\ntotal,,一", spec).is_err());
+        assert!(run("區,店,月\n甲,乙,一", r#""group_by":[1]"#).is_err());
+        let mut edge = "鍵,欄".to_string();
+        for n in 0..255 {
+            edge.push_str(&format!("\n{n},{}", n % 127));
+        }
+        assert!(run(&edge, r#""group_by":[1],"pivot":[2]"#).is_err());
         Ok(())
     }
 }

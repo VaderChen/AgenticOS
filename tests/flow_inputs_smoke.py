@@ -332,6 +332,11 @@ big = dict(batch={"pointer":"/rows"}, inputs={"rows":[{}]*6},
            calls=[dict(name="table_tools",arguments={"action":"trim","from":"csv","to":"records","text":"A"*450+"\n"+"x\n"*110})])
 large = cli(big,fail=True)
 assert large["error"]=="batch_output_too_large" and large["failed_row"]==1 and "result" not in large, str(large)[:320]
+audit_large = dict(big, inputs={"rows":[{}]*4}, failures_only=True)
+checked = cli(audit_large)
+assert checked["result"] == [] and checked["batch"]["omitted"] == checked["completed"] == 4
+assert 65536 < checked["result_bytes"][0] < 262144
+assert cli(dict(big, failures_only=True), fail=True)["error"] == "result_too_large"
 big["calls"].append(dict(name="calculate",arguments={"expression":"1+1"}))
 large = cli(big,fail=True)
 assert large["error"]=="result_too_large" and large["failed_row"]==5 and "result" not in large, str(large)[:320]
@@ -379,6 +384,39 @@ for extra in [[],["--defer-tools","--parallel-queries"]]:
     assert "北區" not in dump(progress)
 print("逐筆回報跨過中間錯誤、失敗識別碼保密、CLI 結束碼、標準和按需 MCP 一致")
 
+# 只列失敗仍須執行每筆工具和選取輸出，並保留原始錯誤政策、索引和用量。
+audit = dict(mixed, failures_only=True)
+brief = cli(audit, fail=True)
+assert brief == dict(partial, result=[partial["result"][1]],
+                     batch=dict(partial["batch"], failures_only=True, omitted=2))
+assert cli(mixed, "--failures-only", fail=True) == brief
+assert "北區" not in dump(brief) and "南區" not in dump(brief)
+assert cli(dict(mixed, failures_only=False), fail=True) == partial
+stopped = cli(dict(audit, continue_on_error=False), fail=True)
+assert stopped["failed_row"] == 1 and "result" not in stopped and stopped["batch"]["completed"] == 1
+assert cli(dict(job, failures_only=True), fail=True) == {}
+for invalid_flag in ["true", 1, None, {}]:
+    assert cli(dict(batch, failures_only=invalid_flag), fail=True) == {}
+preview_only = json.loads(run("--local-tool", "--plan-flow", "--failures-only", data=mixed))
+assert preview_only["batch"]["failures_only"] and "result" not in preview_only
+assert "omitted" not in preview_only["batch"] and preview_only["max_calls"] == plan_mixed["max_calls"]
+assert cli(audit, "--deny", "calculate", fail=True)["error"] == "unavailable"
+assert cli(dict(audit, row_indices=[2, 1]), fail=True)["result"] == brief["result"]
+assert cli(dict(audit, row_indices=[2, 0]))["batch"]["omitted"] == 2
+assert json.loads(view(audit)["content"][0]["text"]) == brief["result"]
+for extra in [[], ["--defer-tools", "--parallel-queries"]]:
+    target = dict(name="agenticos.call", arguments=invoke(audit)) if extra else invoke(audit)
+    wire = lines + [dump(dict(jsonrpc="2.0", id=9, method=method, params=audit)),
+                    dump(dict(jsonrpc="2.0", id=10, method="tools/call", params=target)),
+                    dump(dict(jsonrpc="2.0", id=11, method=plan_method, params=audit))]
+    packets = run("--mcp", "--allow", allow, *extra, data="\n".join(wire)+"\n")
+    results = {p["id"]:p["result"] for p in map(json.loads, packets.splitlines()) if "id" in p}
+    caps = results[1]["capabilities"]["experimental"][method]["batch"]["failuresOnly"]
+    assert caps["field"] == "failures_only" and not caps["default"] and not caps["changesErrorPolicy"]
+    assert results[9] == results[10]["structuredContent"] == json.loads(results[10]["content"][0]["text"]) == brief
+    assert results[10]["isError"] and results[11] == preview_only
+print("只列失敗、整批用量、錯誤停止、選取列、CLI 與兩種 MCP 回覆通過")
+
 all_bad = cli(dict(mixed, failure_context=False, inputs={"資料/列":[invalid]}),fail=True)
 assert all_bad["result"] == [dict(index=0,error="invalid_input",failed_index=0)]
 assert all_bad["completed"] == 0 and all_bad["result_bytes"] == [0,0]
@@ -389,6 +427,10 @@ assert late["result"][0] == dict(index=0,failed_index=1,error="output_schema_mis
                                  stopped=dict(stage="output_schema",completed=2))
 assert late["result"][1] == dict(expected[0],index=1) and late["completed"] == 2
 assert [p["calls"] for p in late["profile"]] == [1,1] and "12345" not in dump(late)
+schema_audit = cli(dict(audit, profile=True, inputs={"資料/列":[last_bad,first]},
+                        output_schema={"type":"object","properties":{"字元數":{"type":"integer","maximum":3}}}),fail=True)
+assert schema_audit["result"] == late["result"][:1] and schema_audit["batch"]["omitted"] == 1
+assert schema_audit["result_bytes"] == late["result_bytes"] and [p["calls"] for p in schema_audit["profile"]] == [1,1]
 for rows, reason in [([first,invalid,first],"duplicate_row_id"),([invalid,{"名稱":"B"}],"input_schema_mismatch")]:
     bad = cli(dict(mixed,inputs={"資料/列":rows}),fail=True)
     assert bad["error"]==reason and bad["batch"]["completed"]==0 and "result" not in bad
@@ -528,6 +570,9 @@ disabled["calls"][1]["arguments"]["expression"] = ref("/不存在","shared")
 skipped = cli(dict(disabled,profile=True))
 assert all(row["skipped"] == [1] and row["result"]["共用"] == "略過" for row in skipped["result"])
 assert skipped["profile"][1]["calls"] == 0
+skip_summary = cli(dict(disabled, failures_only=True, profile=True))
+assert skip_summary["batch"]["skipped_by_step"] == [0, len(skipped["result"])]
+assert skip_summary["result"] == [] and skip_summary["profile"][1]["calls"] == 0
 assert cli(disabled, "--deny", "calculate", fail=True)["error"] == "unavailable"
 # 不可從任一筆跨到其他資料列，或讓 shared 在未指定時退回 inputs。
 for source in ["inputs","shared"]:

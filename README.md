@@ -190,6 +190,10 @@ agenticos --local-tool --run-prompt process-gpu-load '{"pid":"1234"}' --allow pr
 
 此模式使用獨立的 `/root` 家目錄，需在該環境登入。Agent 與它啟動的程序可能變更整台設備的資料和設定，官方 App 的命令審核與沙箱規則仍然適用。若要恢復一般權限，請移除該設定檔並重新開啟桌面 Agent。
 
+## Android 應用程式（實驗功能）
+
+在 Linux 桌面用檔案總管開啟信任的 Android APK／XAPK，或先用 `agenticos --android --check 檔案.apk --json` 查看入口與架構。預設路徑按需將 DEX 編成主機指令，原生庫僅限相容架構。支援範圍、測試樣本、已知缺口與 SDK／NDK 比對方式見[直接執行 Android 應用程式](docs/android-direct.md)。
+
 ## 系統架構
 
 Linux 核心負責硬體與程序管理。原生 C 桌面負責視窗、觸控與繪圖，Rust 服務管理對話、AI 供應商、App 與系統工具。App 可以使用原生控制項、WebView 或 Vulkan 視圖。桌面與工具透過簽章 APK 更新，系統會依架構與板型選擇套件。[架構、建置與驗證](TECHNICAL.md) · [簽章版本索引](https://backup.mars-cloud.com/apps/agenticos/versions.json) · [第三方授權](assets/NOTICE.txt)

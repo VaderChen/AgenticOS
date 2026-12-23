@@ -116,6 +116,7 @@ impl Format {
             | "expense_claim"
             | "sales_quote"
             | "team_plan"
+            | "decision_matrix"
             | "shift_plan"
             | "purchase_plan"
             | "print_plan"

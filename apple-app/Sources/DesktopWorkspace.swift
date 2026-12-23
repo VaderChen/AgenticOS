@@ -1671,7 +1671,7 @@ final class DesktopWorkspaceState {
     }
 }
 
-private struct DesktopScreenshot: FileDocument {
+struct DesktopScreenshot: FileDocument {
     static let readableContentTypes: [UTType] = [.png]
     let png: Data
 
@@ -1685,32 +1685,60 @@ private struct DesktopScreenshot: FileDocument {
     }
 
     init?(video: AppleMetalFrames?) async throws {
-        let width = video?.textures[0].width ?? Int(AOS_DESKTOP_WIDTH)
-        let height = video?.textures[0].height ?? Int(AOS_DESKTOP_HEIGHT)
-        let stride = width * 4
-        var pixels = Data(count: height * stride)
+        let width = video?.width ?? Int(AOS_DESKTOP_WIDTH)
+        let height = video?.height ?? Int(AOS_DESKTOP_HEIGHT)
+        var pixels = Data(count: width * height * 3)
         if let video {
             let deadline = ContinuousClock.now + .seconds(1)
-            while !pixels.withUnsafeMutableBytes({ aos_metal_copy_pixels(video.queue, $0.baseAddress, $0.count) }) {
+            while !pixels.withUnsafeMutableBytes({ aos_metal_copy_rgb(video.queue, $0.baseAddress, $0.count) }) {
                 guard ContinuousClock.now < deadline else { return nil }
                 try await Task.sleep(for: .milliseconds(8))
             }
         } else {
-            guard pixels.withUnsafeMutableBytes({ aos_desktop_pixels($0.bindMemory(to: UInt32.self).baseAddress, 0) }) != 0
+            guard pixels.withUnsafeMutableBytes({ aos_desktop_copy_rgb($0.baseAddress, $0.count) })
             else { return nil }
         }
-        let format = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
+        // 取樣和編碼都在交還畫格後執行，不讓壓縮工作阻塞下一次翻頁。
+        let filter = Self.preferredFilter(pixels, width: width, height: height)
+        png = try Self.encode(pixels, width: width, height: height, filter: filter)
+    }
+
+    private static func encode(_ pixels: Data, width: Int, height: Int, filter: Int32?) throws -> Data {
         let output = NSMutableData()
         guard let provider = CGDataProvider(data: pixels as CFData),
-              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                  bytesPerRow: stride, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGBitmapInfo(rawValue: format), provider: provider, decode: nil,
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 24,
+                                  bytesPerRow: width * 3, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider, decode: nil,
                                   shouldInterpolate: false, intent: .defaultIntent),
               let writer = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil)
         else { throw CocoaError(.fileWriteUnknown) }
-        CGImageDestinationAddImage(writer, image, nil)
+        let properties = filter.map { [kCGImagePropertyPNGDictionary: [kCGImagePropertyPNGCompressionFilter: $0]] as CFDictionary }
+        CGImageDestinationAddImage(writer, image, properties)
         guard CGImageDestinationFinalize(writer) else { throw CocoaError(.fileWriteUnknown) }
-        png = output as Data
+        return output as Data
+    }
+
+    // 文字和大片平色常以原色直接壓縮較小。照片和漸層則通常適合列間差分。
+    // 分散擷取連續列，保留垂直方向的關聯。最多試算 1/16，完整畫面只編碼一次。
+    private static func preferredFilter(_ pixels: Data, width: Int, height: Int) -> Int32? {
+        let bands = min(8, max(4, height / 256))
+        let rows = min(16, height / (16 * bands))
+        guard rows >= 8, width >= 256 else { return nil }
+        let bytes = rows * width * 3
+        var sample = Data(capacity: bytes * bands)
+        for band in 0..<bands {
+            let y = (2 * band + 1) * height / (2 * bands) - rows / 2
+            let start = y * width * 3
+            sample.append(pixels[start..<(start + bytes)])
+        }
+        func size(_ filter: Int32) -> Int? {
+            try? encode(sample, width: width, height: rows * bands, filter: filter).count
+        }
+        let raw = IMAGEIO_PNG_FILTER_NONE
+        let delta = IMAGEIO_PNG_FILTER_UP | IMAGEIO_PNG_FILTER_PAETH
+        guard let direct = size(raw), let predicted = size(delta) else { return nil }
+        // 取樣段首列無法參考上一列，會高估差分所需空間。差距很小時優先用差分。
+        return direct * 100 < predicted * 98 ? raw : delta
     }
 }
 
@@ -2446,7 +2474,79 @@ struct DesktopContextControls: View {
     }
 }
 
+// 檔案配置包含檔案系統的區塊，文字用量只計內容，避免把兩者當成全機用量。
+struct DesktopConversationStorage: View {
+    let storage: ConversationStorage
+    @Binding var expanded: Bool
+
+    private func size(_ bytes: Int64) -> String {
+        if bytes < 1000 { return "\(bytes) B" }
+        return bytes.formatted(.byteCount(style: .file, spellsOutZero: false))
+    }
+
+    private func metric(_ title: LocalizedStringKey, _ bytes: Int64) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            Text(verbatim: size(bytes)).fontWeight(.medium)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "internaldrive").foregroundStyle(Color.accentColor)
+                    Text("對話儲存空間").fontWeight(.semibold)
+                    Spacer()
+                    Text(verbatim: size(storage.fileBytes)).foregroundStyle(.secondary)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? Text("已展開") : Text("已收合"))
+            .accessibilityIdentifier("desktop-show-conversation-storage")
+            if expanded {
+                metric("磁碟占用", storage.allocatedBytes)
+                if let bytes = storage.lastWriteBytes {
+                    metric(storage.incremental ? "上次寫入（僅尾端）" : "上次寫入（完整）", Int64(bytes))
+                }
+                Divider()
+                HStack(spacing: 6) {
+                    Text("工具文字").fontWeight(.semibold)
+                    Spacer()
+                    Text("已壓縮筆數").foregroundStyle(.secondary)
+                    Text(verbatim: String(storage.compressedTools))
+                }
+                if storage.toolBytes > 0 {
+                    GeometryReader { proxy in
+                        let fraction = CGFloat(storage.storedToolBytes) / CGFloat(storage.toolBytes)
+                        Capsule().fill(.quaternary)
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(Color.accentColor).frame(width: max(2, proxy.size.width * fraction))
+                            }
+                    }.frame(height: 6).accessibilityHidden(true)
+                }
+                metric("工具原文", Int64(storage.toolBytes))
+                metric("記憶體內的工具文字", Int64(storage.storedToolBytes))
+                Text("僅計工具文字內容。對話檔仍保留完整原文。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.callout).monospacedDigit()
+        .padding(.horizontal, 14).padding(.bottom, expanded ? 14 : 0)
+        .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityIdentifier("desktop-conversation-storage")
+    }
+}
+
+
 private struct DesktopTurnHistory: View {
+    @State private var showingStorage = false
     let conversation: Conversation
     @Environment(\.dismiss) private var dismiss
     @State private var filter = ConversationTurns.Filter.all
@@ -2490,6 +2590,10 @@ private struct DesktopTurnHistory: View {
                 Divider()
                 let page = conversation.turnPage(filter: filter, cursor: cursors.last, limit: 8, minimumMS: minimumMS)
                 ScrollView {
+                    if conversation.storageAvailable {
+                        DesktopConversationStorage(storage: conversation.storage, expanded: $showingStorage)
+                            .padding(.horizontal).padding(.top, 12)
+                    }
                     if let page {
                         DesktopTurnList(page: page, expanded: $expanded)
                     }
@@ -2740,9 +2844,16 @@ struct DesktopFramePanel: View {
                     }
                     if let gpu = s.metal_snapshots, let cpu = s.cpu_snapshots {
                         GridRow {
-                            memory("顯示緩衝區", bytes: UInt64(s.framebuffer_bytes))
+                            memory("顯示緩衝區", bytes: s.framebuffer_active_bytes ?? UInt64(s.framebuffer_bytes))
                             Spacer()
                             metric("快照 GPU／CPU", value: "\(gpu) / \(cpu)")
+                        }
+                    }
+                    if let active = s.framebuffer_active_bytes, let trims = s.framebuffer_trims, let expansions = s.framebuffer_expansions {
+                        GridRow {
+                            memory("省下的畫格容量", bytes: UInt64(s.framebuffer_bytes) - min(UInt64(s.framebuffer_bytes), active))
+                            Spacer()
+                            metric("擴充／回收次數", value: "\(expansions) / \(trims)")
                         }
                     }
                     if let regions = s.direct_panel_regions, let bytes = s.direct_panel_bytes {
@@ -2764,6 +2875,14 @@ struct DesktopFramePanel: View {
                             memory("WebView 快照", bytes: UInt64(bytes))
                             Spacer()
                             memory("快照中的 Metal", bytes: UInt64(metal))
+                        }
+                    }
+                    if let packed = s.webview_packed_bytes, let original = s.webview_original_bytes,
+                       packed > 0, original >= packed {
+                        GridRow {
+                            memory("靜止快照", bytes: UInt64(packed))
+                            Spacer()
+                            memory("較原圖減少", bytes: UInt64(original - packed))
                         }
                     }
                     if let sent = s.webview_payload_bytes, let full = s.webview_full_bytes, full > 0 {
@@ -3078,14 +3197,7 @@ struct DesktopWorkspace: View {
                 let access = url.startAccessingSecurityScopedResource()
                 defer { if access { url.stopAccessingSecurityScopedResource() } }
                 do {
-                    let file = try FileHandle(forReadingFrom: url)
-                    defer { try? file.close() }
-                    guard let bytes = try file.read(upToCount: LinuxDesktopProcess.packageLimit + 1), bytes.count <= LinuxDesktopProcess.packageLimit,
-                          let manifest = String(data: bytes, encoding: .utf8) else {
-                        state.post(UInt8(ascii: "S"), "app_error")
-                        return
-                    }
-                    postAppLibrary(0x0f, manifest)
+                    postAppLibrary(0x0f, try LinuxDesktopProcess.readPackage(url))
                 } catch {
                     state.post(UInt8(ascii: "S"), "app_error")
                 }
@@ -3233,6 +3345,30 @@ struct DesktopWorkspace: View {
         #endif
         .task {
             await state.reloadEnvironments()
+            #if DEBUG && os(macOS)
+            // 使用一般持久環境，不建立測試輸入管道，也不擷取登入畫面。
+            if smoke == nil, ProcessInfo.processInfo.environment["AGENTICOS_WAYDROID_HOME"] != nil,
+               (CommandLine.arguments.contains("--google-account") || CommandLine.arguments.contains("--waydroid-desktop")) {
+                let account = CommandLine.arguments.contains("--google-account")
+                if account, state.environments.isEmpty { await state.install() }
+                guard state.environments.count == 1, let environment = state.environments.first,
+                      environment.canStart else { return }
+                let marker = environment.installation.guestRoot.appending(path: "etc/agenticos/wifi-onboarded")
+                if account, !FileManager.default.fileExists(atPath: marker.path) { try? Data().write(to: marker) }
+                // Full HD 只套用於指定的 Waydroid 環境，保留一般桌面的顯示偏好。
+                let fullHD = ProcessInfo.processInfo.environment["AGENTICOS_WAYDROID_FHD"] == "1"
+                let mode = fullHD ? (AppResolution.fullHD.fixedMode ?? displayMode) : displayMode
+                await state.start(environment, displayMode: mode, tracksWindow: !fullHD && appResolution == .automatic)
+                for _ in 0..<450 {
+                    if state.ready { break }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                guard state.ready, !Task.isCancelled else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                state.post(64, "desktop")
+                if account { state.post(64, "account-google") }
+            }
+            #endif
             #if DEBUG && os(iOS)
             // 實機測試可指定已安裝的環境，沿用啟動器的完整性檢查與顯示設定。
             let arguments = ProcessInfo.processInfo.arguments

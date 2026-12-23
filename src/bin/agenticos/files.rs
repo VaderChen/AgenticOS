@@ -2069,6 +2069,11 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, first, second, expected] if ui && cmd == "compare-tree" => {
             compare_directories(Path::new(first), Path::new(second), expected, out)
         }
+        [cmd, first, second, kind, start] if ui && cmd == "compare-tree-page" => {
+            let filter = kind.to_str().ok_or_else(invalid)?;
+            let offset = start.to_str().and_then(|n| n.parse::<usize>().ok()).ok_or_else(invalid)?;
+            agenticos::directory_compare::page(Path::new(first), Path::new(second), filter, offset, 16, out)
+        }
         [cmd, first, second, limit @ ..] if cmd == "compare-tree-json" => {
             let limit = match limit {
                 [] => DIRECTORY_RESULTS,
@@ -2477,14 +2482,7 @@ fn compare_directories_json(
     limit: usize,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    use agenticos::directory_compare::{Difference, Event, Summary, compare};
-    #[derive(serde::Serialize)]
-    struct Row {
-        path: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        path_hex: Option<String>,
-        kind: Difference,
-    }
+    use agenticos::directory_compare::{Event, Row, Summary, compare};
     #[derive(serde::Serialize)]
     struct Report {
         #[serde(flatten)]
@@ -2497,11 +2495,7 @@ fn compare_directories_json(
         if let Event::Difference(path, kind) = event
             && rows.len() < limit
         {
-            rows.push(Row {
-                path: path.to_string_lossy().into_owned(),
-                path_hex: path.to_str().is_none().then(|| hex(path.as_os_str())),
-                kind,
-            });
+            rows.push(Row::new(path, kind));
         }
         Ok(())
     })?;

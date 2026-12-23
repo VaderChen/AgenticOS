@@ -104,6 +104,22 @@ struct LocalRequestSpec {
                             "changed":"值不同", "same":"相同", "duplicates":"重複定義", "empty":"目標空值"]
 
     static let all: [String: LocalRequestSpec] = [
+        "table_profile": .init([
+            .init("format", "資料格式", .text, "csv", choices: ["csv","tsv","json","records","jsonl"],
+                  titles: ["csv":"CSV","tsv":"TSV","json":"二維字串陣列","records":"JSON 物件陣列","jsonl":"JSONL"]),
+            .init("view", "報表內容", .text, "columns", choices: ["columns","issues","ranges","summary"],
+                  titles: ["columns":"欄位摘要","issues":"問題明細","ranges":"問題列範圍","summary":"僅統計"]),
+            .init("header", "首列為欄名", .toggle, "true", visible: { !["records","jsonl"].contains($0["format"] ?? "") }),
+            .init("limit", "每頁筆數", .integer, "12", visible: { $0["view"] != "summary" }),
+            .init("offset", "起始索引", .integer, "0", visible: { $0["view"] != "summary" }),
+            .init("data", "原始表格", .paragraph)
+        ], .init("rules", [
+            .init("column", "欄號", .integer),
+            .init("required", "必填", .toggle), .init("unique", "不可重複", .toggle),
+            .init("kind", "格式檢查", choices: ["","integer","decimal","date","boolean"],
+                  titles: ["":"不限格式","integer":"整數","decimal":"十進位數","date":"日期","boolean":"布林值"])
+        ], min: 0, max: 128), defaultPageSize: 12,
+        example: #"{"data":"訂單,交貨日期,數量\nA01,2026-12-05,12\nA02,2026-12-06,4\nA02,2026-12-07,4\nA04,2026-02-29,2\nA05,2026-12-09,8\nA06,2026-12-10,","format":"csv","header":true,"view":"columns","rules":[{"column":1,"required":true,"unique":true},{"column":2,"required":true,"kind":"date"},{"column":3,"required":true,"kind":"integer"}],"limit":12,"offset":0}"#),
         "table_stack": .init([
             .init("mode", "欄位", .text, "union", choices: ["union","common","strict"],
                   titles: ["union":"保留全部","common":"只留共用欄","strict":"欄名須一致"]),
@@ -302,6 +318,13 @@ struct LocalRequestSpec {
             .init("name", "姓名", minWidth: 100), .init("tag", "類別", minWidth: 100),
             .init("attendance", "出席狀態", .text, "in", choices: ["in","out"], titles: ["in":"出席","out":"缺席"])
         ], max: 256, tsv: true), defaultPageSize: 20, example: #"{"limit":20,"mode":"teams","offset":0,"rows":"小林\t設計\tin\n小安\t設計\tin\n阿杰\t研發\tin\n小雨\t研發\tin\n小明\t行銷\tin\n阿文\t行銷\tout","seed":0,"size":2,"spread":true}"#),
+        "decision_matrix": .init([
+            .init("rows", "每行輸入方案名稱，依指標順序用 Tab 分隔數值", .paragraph),
+            .init("eligible_only", "只看合格方案", .toggle, "false")
+        ] + pageFields, .init("criteria", [
+            .init("metric", "指標", minWidth: 105), .init("weight", "權重"),
+            .init("zero", "零分值"), .init("full", "滿分值"), .init("threshold", "必要門檻（選填）", minWidth: 120)
+        ], max: 10, tsv: true), defaultPageSize: 20, example: #"{"criteria":"含稅價\t45\t90000\t50000\t80000\n交期（天）\t25\t30\t5\t21\n保固（月）\t30\t6\t36\t12","eligible_only":false,"limit":20,"offset":0,"rows":"松林\t62000\t12\t24\n海灣\t72000\t8\t36\n晴川\t52000\t22\t36"}"#),
         "shift_plan": .init([
             .init("start", "檢查開始（YYYY-MM-DDTHH:MM）"), .init("end", "檢查結束（YYYY-MM-DDTHH:MM）"),
             .init("minimum", "最少人數", .integer, "2"), .init("issues_only", "只看異常", .toggle, "false")
@@ -484,6 +507,10 @@ struct LocalRequestSpec {
                   visible: { $0["batch"]?.isEmpty == false }),
             .init("continue_on_error", "單筆出錯時繼續", .toggle,
                   visible: { $0["batch"]?.isEmpty == false }),
+            .init("failures_only", "只列失敗", .toggle,
+                  visible: { $0["batch"]?.isEmpty == false }),
+            .init("input_schema", "輸入規格（JSON 物件）", .object),
+            .init("output_schema", "輸出規格（JSON 物件）", .object),
             .init("outputs", "選取輸出（JSON 物件）", .object)
         ], .init("calls", [
             .init("name", "工具名稱", .tool, "calculate"), .init("arguments", "參數（JSON 物件）", .object, "{}")
@@ -530,6 +557,29 @@ struct LocalRequestDraft {
 
     mutating func resetPage() {
         if spec.defaultPageSize != nil { values["offset"] = "0" }
+    }
+
+    // 只有單一頂層文字欄位才提供表格編輯器，避免重寫其他輸入或共用設定。
+    var flowTable: (key: String, format: String, text: String)? {
+        guard spec.grid?.key == "calls", let batch = values["batch"], let inputs = values["inputs"],
+              let spec = try? JSONSerialization.jsonObject(with: Data(batch.utf8)) as? [String: Any],
+              let format = spec["format"] as? String, ["csv", "tsv"].contains(format),
+              let table = try? JSONDecoder().decode(Values.self, from: Data(inputs.utf8)),
+              table.count == 1, let (name, text) = table.first,
+              (try? Self.fragments(inputs).count) == 1,
+              spec["pointer"] as? String == "/" + name.replacingOccurrences(of: "~", with: "~0")
+                  .replacingOccurrences(of: "/", with: "~1") else { return nil }
+        return (name, format, text)
+    }
+
+    mutating func replaceFlowTable(_ text: String, key: String, resetSelection: Bool) throws {
+        guard flowTable?.key == key else { throw Self.invalidTable }
+        let updated = try Self.json([key: text])
+        if resetSelection {
+            guard !text.isEmpty, updated.utf8.count <= 65536 else { throw Self.invalidTable }
+            values["row_indices"] = ""
+        }
+        edit("inputs", value: updated)
     }
 
     // 從剪貼簿明確匯入純文字。先檢查全部欄數與列數，成功後才一次替換。
@@ -627,6 +677,7 @@ struct LocalRequestDraft {
         }
         if key == "batch" && value.isEmpty {
             values["continue_on_error"] = ""
+            values["failures_only"] = ""
             values["row_indices"] = ""
         }
         values[key] = value
@@ -789,6 +840,62 @@ struct LocalRequestDraft {
     }
 }
 
+// 表格須保留原始引號、Tab 和換行，寬列可水平捲動。
+private struct LocalTableText: NSViewRepresentable {
+    @Binding var text: String
+    @Environment(\.isEnabled) private var enabled
+
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+        var text: Binding<String>
+        init(_ text: Binding<String>) { self.text = text }
+        func textDidChange(_ notification: Notification) {
+            guard let editor = notification.object as? NSTextView else { return }
+            text.wrappedValue = editor.string
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator($text) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        let editor = scroll.documentView as! NSTextView
+        editor.identifier = NSUserInterfaceItemIdentifier("local-table-text")
+        editor.isRichText = false
+        editor.allowsUndo = true
+        editor.drawsBackground = false
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isAutomaticTextReplacementEnabled = false
+        editor.isAutomaticSpellingCorrectionEnabled = false
+        editor.isContinuousSpellCheckingEnabled = false
+        editor.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        editor.isHorizontallyResizable = true
+        editor.textContainer?.widthTracksTextView = false
+        editor.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        let style = NSMutableParagraphStyle()
+        style.tabStops = []
+        style.defaultTabInterval = 112
+        editor.defaultParagraphStyle = style
+        editor.typingAttributes[.paragraphStyle] = style
+        editor.delegate = context.coordinator
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let editor = scroll.documentView as? NSTextView else { return }
+        context.coordinator.text = $text
+        editor.isEditable = enabled
+        guard !editor.hasMarkedText(), !editor.string.utf8.elementsEqual(text.utf8) else { return }
+        editor.string = text
+        if let style = editor.defaultParagraphStyle, let storage = editor.textStorage {
+            storage.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: storage.length))
+        }
+    }
+}
+
 struct LocalFormEditor: View {
     @ObservedObject var model: LocalToolsModel
     let draft: LocalRequestDraft
@@ -797,7 +904,9 @@ struct LocalFormEditor: View {
     private func binding(_ field: Field, row: UUID?) -> Binding<String> {
         let id = model.tool?.id
         return Binding(get: {
-            guard let row else { return model.form?.values[field.id] ?? "" }
+            guard let row else {
+                return model.form?.values[field.id] ?? (id == "table_profile" ? field.initial : "")
+            }
             return model.form?.rows.first { $0.id == row }?.values[field.id] ?? ""
         }, set: { value in
             guard model.tool?.id == id else { return }
@@ -825,7 +934,10 @@ struct LocalFormEditor: View {
                 toggle.toggleStyle(.checkbox).labelsHidden()
             } else if field.id == "continue_on_error" {
                 toggle.toggleStyle(.switch).controlSize(.small)
-                    .help("整批預檢通過後保留成功結果。超過用量上限時，整批停止。")
+                    .help("單筆資料錯誤時繼續檢查其他列。超過用量上限時，整批停止。")
+            } else if field.id == "failures_only" {
+                toggle.toggleStyle(.switch).controlSize(.small)
+                    .help("成功列只保留統計。若要檢查所有列，請同時開啟「單筆出錯時繼續」。")
             } else {
                 toggle.toggleStyle(.switch).controlSize(.small)
             }
@@ -839,6 +951,8 @@ struct LocalFormEditor: View {
                 }
             } label: { label(field) }
                 .labelsHidden().frame(maxWidth: .infinity)
+        } else if field.id == "row_indices" {
+            TextField("", text: value, prompt: Text(verbatim: "0, 2, 3")).labelsHidden()
         } else if [.paragraph, .jsonValue, .lines, .integers].contains(field.kind) || field.id == "baseline" {
             TextEditor(text: value)
                 .font(.system(.body, design: .monospaced))
@@ -879,29 +993,70 @@ struct LocalFormEditor: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func tableEditor(_ table: (key: String, format: String, text: String)) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("表格資料（含表頭）").font(.callout.weight(.medium))
+                Text(verbatim: table.key + " · " + table.format.uppercased()).foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                Button("貼上試算表", systemImage: "doc.on.clipboard") { model.pasteFlowTable(from: .general) }
+            }
+            LocalTableText(text: Binding(get: { table.text }, set: { value in
+                model.updateFlowTable(value, key: table.key)
+            }))
+            .frame(maxWidth: .infinity).frame(height: 98).padding(7)
+            .background(.background, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+            .accessibilityLabel("表格資料（含表頭）")
+            .accessibilityIdentifier("local-form-inputs")
+        }
+    }
+
     var body: some View {
-        let fields = draft.activeFields
+        let table = draft.flowTable
+        let fields = draft.activeFields.filter { table == nil || $0.id != "inputs" }
         let wide = fields.filter { [.paragraph, .jsonValue, .lines, .integers, .object].contains($0.kind) || ["url", "base", "baseline", "at"].contains($0.id) }
         let compact = fields.filter { field in !wide.contains { $0.id == field.id } }
         if !fields.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
+                if let table { tableEditor(table) }
                 if !compact.isEmpty {
-                    let count = min(compact.count, compact.count == 5 ? 5 : 4)
+                    let columns = compact.contains { $0.id == "failures_only" } ? 3 : (compact.count == 5 ? 5 : 4)
+                    let count = min(compact.count, columns)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: count),
                               alignment: .leading, spacing: 12) {
                         ForEach(compact) { field in block(field) }
                     }
                 }
-                if wide.count == 3 { block(wide[0]) }
-                if !wide.isEmpty {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: min(2, wide.count)), alignment: .leading) {
-                        ForEach(wide.dropFirst(wide.count == 3 ? 1 : 0)) { field in block(field) }
+                if table != nil {
+                    if let selection = wide.first(where: { $0.id == "row_indices" }) {
+                        HStack {
+                            label(selection).font(.callout)
+                            input(selection).frame(maxWidth: 170).accessibilityLabel(label(selection))
+                        }
                     }
+                    DisclosureGroup("批次設定與計算步驟") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            wideFields(wide.filter { $0.id != "row_indices" })
+                            if let grid = draft.activeGrid { entries(grid) }
+                        }.padding(.top, 8)
+                    }
+                } else {
+                    wideFields(wide)
                 }
             }
             .padding(14).background(Color.accentColor.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
         }
-        if let grid = draft.activeGrid, grid.minRows > 0 || !draft.rows.isEmpty { entries(grid) }
+        if table == nil, let grid = draft.activeGrid, grid.minRows > 0 || !draft.rows.isEmpty || grid.key == "rules" { entries(grid) }
+    }
+
+    @ViewBuilder private func wideFields(_ wide: [Field]) -> some View {
+        if wide.count == 3 { block(wide[0]) }
+        if !wide.isEmpty {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: min(2, wide.count)), alignment: .leading) {
+                ForEach(wide.dropFirst(wide.count == 3 ? 1 : 0)) { field in block(field) }
+            }
+        }
     }
 
     private func entries(_ grid: LocalRequestSpec.GridSpec) -> some View {
@@ -909,7 +1064,7 @@ struct LocalFormEditor: View {
             HStack {
                 if grid.key == "tables" { Text("來源表格").font(.headline) }
                 else if grid.key == "additional" { Text("其他容量").font(.headline) }
-                else if grid.key == "columns" { Text("欄位規則").font(.headline) }
+                else if grid.key == "columns" || grid.key == "rules" { Text("欄位規則").font(.headline) }
                 else if grid.key == "calls" { Text("計算步驟").font(.headline) }
                 else { Text("項目明細").font(.headline) }
                 Text(draft.rows.count, format: .number).font(.caption).foregroundStyle(.secondary)
@@ -921,12 +1076,17 @@ struct LocalFormEditor: View {
                         .help("以 Tab 分欄，取代目前明細")
                 }
             }
+            if grid.key == "rules" {
+                Text("欄號與資料列從 1 開始，列號不含標題。問題列範圍與僅統計不含欄名。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if !draft.rows.isEmpty {
                 HStack(spacing: 8) {
                     if grid.key == "calls" { Text("#").frame(width: 24) }
                     ForEach(grid.columns) { column in
                         label(column).font(.caption).foregroundStyle(.secondary)
-                            .frame(minWidth: column.minWidth, maxWidth: .infinity, alignment: .leading)
+                            .frame(minWidth: column.minWidth, maxWidth: .infinity,
+                                   alignment: column.kind == .toggle || !column.choices.isEmpty ? .center : .leading)
                     }
                     Color.clear.frame(width: 22, height: 1)
                 }

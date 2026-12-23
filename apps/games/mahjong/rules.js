@@ -115,7 +115,10 @@ function shapes(tiles,start=0){
   add([i,i+1],0,1,0)
   add([i,i+2],0,1,0)
  }
- const result=[...combinations.values()]
+ // 同樣有無將眼時，面子更多且面子與搭子的總進度不減，任意接上其他花色都不會更差。
+ // 進度等於 min(2*m+d,5+m)，只保留兩項都可能勝出的組合。
+ const options=[...combinations.values()]
+ const result=options.filter(([m,d,p])=>!options.some(([x,y,z])=>p===z&&x>m&&2*x+y>=2*m+d))
  if(suitCache.size>=4096)suitCache.clear()
  suitCache.set(key,result)
  return result
@@ -129,7 +132,11 @@ function countDistance(c,open,groups=handShapes(c)){
  function combine(i,m,d,p){
   if(m>5||p>1)return
   if(i===4){best=Math.min(best,10-2*m-Math.min(d,5-m)-p);return}
-  for(const [x,y,z] of groups[i])combine(i+1,m+x,d+y,p+z)
+  const row=groups[i]
+  for(let n=0;n<row.length;n++){
+   const g=row[n]
+   if(p+g[2]<=1)combine(i+1,m+g[0],d+g[1],p+g[2])
+  }
  }
  combine(0,open,0,0)
  if(!open){
@@ -171,7 +178,9 @@ function discardIndex(h,level,style,visible,m=[]){
  return index
 }
 // 大師只接收自己的手牌與公開資訊。每種棄牌和吃碰後的牌形，都試算下一摸能減少向聽數的餘張。
-function masterMove(h,open,visible,opponents,options,reply,style,comparisons,seat=-1,round=-1){
+const peakLevel=4
+function masterMove(h,open,visible,opponents,options,reply,style,comparisons,seat=-1,round=-1,strategy=null){
+ const plans=strategy?[]:null
  const known=counts(h.concat(visible)),c=counts(h)
  // 打出的牌和用於副露的牌仍是已知牌。沒有相鄰兩格、同牌或同花色連結的孤張不會使牌形前進。
  const near=(t,d)=>t<27&&t%9+d>=0&&t%9+d<9
@@ -182,6 +191,17 @@ function masterMove(h,open,visible,opponents,options,reply,style,comparisons,sea
   // 以公開副露、牌河與剩餘搭子估計放槍風險。曾打過的牌仍可能放槍。
   const live=d=>near(t,d)?4-known[t+d]:0
   const links=Math.min(live(-2),live(-1))+Math.min(live(-1),live(1))+Math.min(live(1),live(2))
+  if(strategy?.defend){
+   // 每位對手分別估算。字牌沒有順子風險，數牌則要看相鄰牌是否已用盡。
+   // 台灣麻將可胡打過的牌，因此即使是熟張也只降權。
+   const liveSame=4-known[t]
+   return opponents.reduce((sum,q)=>{
+    const recency=q.river.lastIndexOf(t)
+    const familiar=recency<0?1:recency===q.river.length-1?.12:.35
+    const pressure=1+q.open+q.river.length/6
+    return sum+pressure*familiar*(liveSame+links)/12
+   },0)
+  }
   const pressure=opponents.reduce((n,q)=>n+(1+q.open+q.river.length/8)*(q.river.includes(t)?.45:1),0)
   return (4-known[t]+links)*pressure*(1.2-style*.6)/12
  })
@@ -190,9 +210,9 @@ function masterMove(h,open,visible,opponents,options,reply,style,comparisons,sea
   const groups=handShapes(c)
   const gap=countDistance(c,melds,groups),weight=gap?3:16
   const base=-1000*gap-cost-(discard==null?0:risk[discard])
-  if(!comparisons&&base+weight*available<best)return
+  if(!comparisons&&!plans&&base+weight*available<best)return
   // 教學直接保留這次試算的牌種，選牌和展開詳解時不重跑搜尋。
-  const improving=comparisons?[]:null
+  const improving=comparisons||plans&&!strategy.defend?[]:null
   let outs=0,types=0
   for(const t of draws){
    // 模擬下一摸只影響一個花色，另外三組沿用這次棄牌的結果。
@@ -211,6 +231,7 @@ function masterMove(h,open,visible,opponents,options,reply,style,comparisons,sea
   const moveInfo={option,discard,gap,outs,types,risk:risk[discard]||0,value,honor}
   if(improving)moveInfo.improving=improving
   if(comparisons&&!option)comparisons.push(moveInfo)
+  if(plans)plans.push(strategy.defend?moveInfo:{move:moveInfo,rest:c.slice(),melds,cost})
   if(value>best||value===best&&honor<move.honor){best=value;move=moveInfo}
  }
  function discards(melds,option,cost){
@@ -228,7 +249,108 @@ function masterMove(h,open,visible,opponents,options,reply,style,comparisons,sea
   else discards(open+1,option,(open?0:6)+(1-style)*6)
   g.forEach(t=>c[t]++)
  }
- return move
+ if(strategy?.defend)return defensiveDecision(plans,strategy.left,opponents)
+ return plans?peakDecision(plans,strategy,known,risk,seat,round):move
+}
+
+// 陪局者只在低風險的選擇中比較牌效。尾盤或對手副露多時，寧可拆掉聽牌。
+// 吃碰後還得再打一張，若沒有安全的出路就過，不能用「過」的零風險去比較每張牌。
+function defensiveDecision(plans,left,opponents){
+ const pass=plans.find(m=>m.option?.[0]==='過')
+ const cuts=plans.filter(m=>m.discard!=null)
+ const threat=Math.max(0,...opponents.map(q=>q.open+q.river.length/6))
+ const tight=left<=22||threat>=3
+ const limit=Math.min(...cuts.map(m=>m.risk))+(tight?.18:.8)
+ let best=-Infinity,chosen=pass
+ for(const m of cuts){
+  if(m.risk>limit)continue
+  if(pass&&(m.gap>=pass.gap||m.risk>(tight?1:2.5)))continue
+  const v=-1000*m.gap+(m.outs||-100)-m.risk*12
+  if(v>best){best=v;chosen=m}
+ }
+ return chosen
+}
+
+// 只按手牌和公開牌張計算。第一摸後可因牌而異地選擇第二次棄牌，
+// 不可先看第二摸再決定棄牌，同一張牌也不可重複計入兩次摸牌。
+function twoDraws(plan,known,risk){
+ const {move,rest:c,melds}=plan
+ const target=move.gap-1
+ let paths=0
+ for(const first of move.improving){
+  c[first]++;known[first]++
+  let best=0
+  const groups=handShapes(c)
+  // 將眼以外的孤張無法在下一摸改善牌形。嚦咕嚦咕拆單後仍可能需要新牌種。
+  const needKind=!melds&&c.filter(Boolean).length<=9
+  const draws=[]
+  for(let t=0;t<34;t++)if(known[t]<4&&(needKind||c[t]||t<27&&(
+    t%9>0&&c[t-1]||t%9>1&&c[t-2]||t%9<8&&c[t+1]||t%9<7&&c[t+2])))draws.push(t)
+  for(let cut=0;cut<34;cut++)if(c[cut]&&cut!==first){
+   const suit=Math.floor(cut/9),saved=groups[suit]
+   c[cut]--;groups[suit]=shapes(c,suit*9)
+   if(countDistance(c,melds,groups)===target){
+    let n=0
+    for(const draw of draws){
+     const j=Math.floor(draw/9),prior=groups[j]
+     c[draw]++;groups[j]=shapes(c,j*9)
+     if(countDistance(c,melds,groups)<target)n+=4-known[draw]
+     groups[j]=prior;c[draw]--
+    }
+    best=Math.max(best,n-risk[cut]*.1)
+   }
+   groups[suit]=saved;c[cut]++
+  }
+  known[first]--;c[first]--
+  paths+=(4-known[first])*best
+ }
+ return paths
+}
+function winningValue(plan,peak,known,seat,round){
+ const {move,rest}=plan
+ const hand=rest.flatMap((n,t)=>Array(n).fill(t))
+ let melds=peak.melds
+ const [kind,...tiles]=move.option||[]
+ if(kind==='加槓'){
+  melds=melds.map(m=>m.g.length===3&&m.g.every(t=>t===tiles[0])?{...m,g:[...m.g,tiles[0]]}:m)
+ }else if(kind&&kind!=='過'){
+  const hidden=kind==='暗槓'
+  const g=hidden?Array(4).fill(tiles[0]):sort([...tiles,peak.last])
+  melds=[...melds,{hidden,g}]
+ }
+ let value=0
+ for(const tile of move.improving){
+  const result=score([...hand,tile],melds,peak.flowers,tile,seat,round,false,null)
+  if(result)value+=(4-known[tile])*(3+total(result))
+ }
+ return value
+}
+function peakDecision(plans,peak,known,risk,seat,round){
+ const late=Math.max(0,1-peak.left/44)
+ const bestGap=Math.min(...plans.map(({move:m})=>m.gap||(!m.outs?1:0)))
+ // 若連最佳牌形都難在剩餘輪次內靠摸牌完成，允許犧牲進度來避開高風險棄牌。
+ const defend=bestGap>0&&peak.left<=4*bestGap
+ let best=-Infinity,chosen
+ for(const plan of plans){
+  const {move:m,cost}=plan
+  // 聽牌比較實際牌型臺數。餘張為零時可換聽，尾盤沒有兩摸就不再估算兩摸。
+  const danger=(m.discard==null?0:m.risk)*(1+late*late*(m.gap?28:9))
+  let value=-1000*m.gap-danger-cost
+  if(!m.gap){
+   value+=m.outs?m.outs*8+winningValue(plan,peak,known,seat,round)*2:-1100
+  }else if(defend){
+   value=-1000-(m.gap-1)*5-danger-cost+m.outs*.5
+  }else{
+   value+=m.outs*3
+   if(m.gap===bestGap&&peak.left>4&&m.outs){
+    m.paths=twoDraws(plan,known,risk)
+    // 一向聽的第二摸已能胡牌。其餘路徑降低權重，避免高估遠期牌效。
+    value+=Math.min(450,m.paths*(m.gap===1?2:.32))
+   }
+  }
+  if(value>best||value===best&&m.honor<chosen.honor){best=value;chosen=m}
+ }
+ return chosen
 }
 class Table{
  constructor(styles,level,dealer=0,round=0,streak=0,wall=null){
@@ -337,18 +459,20 @@ class Table{
   this.m[p].push({g:sort(g),hidden,from:this.turn,claimed:hidden?null:this.last});this.turn=p;this.options=[];this.drawn=null;this.phase='play'
   if(k.endsWith('槓'))this.draw(true)
  }
- expert(p,comparisons){
+ expert(p,comparisons,defend=false){
   const win=this.options.find(o=>o[0]==='胡')
   if(win)return {option:win}
   const opponents=this.r.flatMap((river,q)=>q===p?[]:[{river,open:this.m[q].length}])
-  return masterMove(this.h[p],this.m[p].length,this.visible(p),opponents,this.options,this.phase==='claim',this.styles[p],comparisons,this.seat(p),this.round)
+  return masterMove(this.h[p],this.m[p].length,this.visible(p),opponents,this.options,this.phase==='claim',this.styles[p],comparisons,this.seat(p),this.round,
+   defend?{defend,left:this.wall.length-16}:
+   this.level===peakLevel?{left:this.wall.length-16,melds:this.m[p],flowers:this.f[p],last:this.last}:null)
  }
- ai(){
+ ai(defend=false){
   if(this.phase==='draw'){this.draw();return '摸牌'}
   const reply=this.phase==='claim',p=reply?this.actor:this.turn,s=this.styles[p],h=this.h[p]
   let o=this.options[0]
-  if(this.level===3){
-   const move=this.expert(p)
+  if(defend||this.level>=3){
+   const move=this.expert(p,undefined,defend)
    if(!move.option){this.discard(h.indexOf(move.discard));return face(this.last)}
    o=move.option
    this.act(o);return o[0]

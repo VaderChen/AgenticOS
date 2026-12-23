@@ -11,6 +11,8 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from desktop_history import store_desktop
+
 
 def digest(path):
     value = hashlib.sha256()
@@ -50,7 +52,7 @@ def keep_desktop(guest, history):
                 saved.flush()
                 if digest(path) != checksum:
                     raise ValueError("舊桌面 ELF 雜湊不符")
-                path.replace(target)
+                store_desktop(path, target, checksum)
             finally:
                 path.unlink(missing_ok=True)
 
@@ -74,6 +76,7 @@ def package(shared, cached, output):
     for folder in (output, cached):
         try:
             old = manifest(folder)
+            old.pop("installationCatalogSHA256", None)
             expected = old.pop("rootfsSHA256", None)
             if (old != release or not expected or (folder / "ota-public.der").read_bytes() != public_key or
                     digest(folder / "rootfs.tar.gz") != expected):

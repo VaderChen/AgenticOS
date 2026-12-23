@@ -5,7 +5,13 @@
 size_t yourdesk_view_request(const char *action,char *out,size_t capacity);
 
 size_t android_session_status(char *out,size_t capacity);
+void android_rotate(void);
+bool android_window_icon(int x,int y,int size);
+const char *android_window_title(void);
 bool android_open(const char *path);
+bool android_account_available(void);
+void android_account_open(void);
+unsigned android_account_label(void);
 struct RemoteViewer;
 struct RemoteViewer *remote_viewer(enum WinId id);
 

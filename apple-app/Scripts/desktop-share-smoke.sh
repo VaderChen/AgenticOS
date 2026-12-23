@@ -9,24 +9,59 @@ import SwiftUI
 import CoreTransferable
 import ImageIO
 import UniformTypeIdentifiers
-private struct DesktopScreenshot { let png: Data }
+// 使用固定的 RGB 畫格測試正式的壓縮、檔案和分享流程。實際複製由原生佇列測試核對。
+struct AppleMetalFrames {
+    let width: Int
+    let height: Int
+    let queue: Data
+}
+let AOS_DESKTOP_WIDTH = 17, AOS_DESKTOP_HEIGHT = 13
+func aos_metal_copy_rgb(_ rgb: Data, _ destination: UnsafeMutableRawPointer?, _ count: Int) -> Bool {
+    guard let destination, count == rgb.count else { return false }
+    rgb.copyBytes(to: destination.assumingMemoryBound(to: UInt8.self), count: count)
+    return true
+}
+func aos_desktop_copy_rgb(_ destination: UnsafeMutableRawPointer?, _ count: Int) -> Bool {
+    return aos_metal_copy_rgb(Data(repeating: 137, count: 17*13*3), destination, count)
+}
 SWIFT
+sed -n '/^struct DesktopScreenshot:/,/^}/p' Sources/DesktopWorkspace.swift >>"$work/test.swift"
 sed -n '/^private struct DesktopShareImage:/,/^private struct DesktopVolumePicker:/{ /DesktopVolumePicker:/!p; }' Sources/DesktopWorkspace.swift >>"$work/test.swift"
 cat >>"$work/test.swift" <<'SWIFT'
 @main struct Smoke {
+    static func verify(_ png: Data, width: Int, height: Int, rgb: Data) {
+        let source = CGImageSourceCreateWithData(png as CFData, nil)!
+        let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+        precondition(image.width == width && image.height == height && image.bitsPerComponent == 8)
+        let ctx = CGContext(data:nil, width:width, height:height, bitsPerComponent:8, bytesPerRow:width*4,
+            space:CGColorSpace(name:CGColorSpace.sRGB)!, bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.draw(image, in:CGRect(x:0, y:0, width:width, height:height))
+        let pixels = ctx.data!.assumingMemoryBound(to: UInt8.self)
+        rgb.withUnsafeBytes { (expected: UnsafeRawBufferPointer) in
+            for i in 0..<(width * height) {
+                precondition(pixels[4*i] == expected[3*i] && pixels[4*i+1] == expected[3*i+1] &&
+                             pixels[4*i+2] == expected[3*i+2])
+            }
+        }
+    }
+
     static func main() async throws {
-        let ctx = CGContext(data:nil,width:2048,height:1024,bitsPerComponent:8,bytesPerRow:0,
-            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
-        ctx.setFillColor(red:0.2,green:0.3,blue:0.7,alpha:1)
-        ctx.fill(CGRect(x:0,y:0,width:300,height:150))
-        let bytes = NSMutableData()
-        let writer = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString,1,nil)!
-        CGImageDestinationAddImage(writer,ctx.makeImage()!,nil)
-        precondition(CGImageDestinationFinalize(writer))
-        let data = bytes as Data
-        let item = try DesktopShareImage(document:.init(png:data),name:"桌面")
+        let small = try await DesktopScreenshot(video:nil)!
+        verify(small.png, width:17, height:13, rgb:Data(repeating:137, count:17*13*3))
+        var rgb = Data(count:2048*1024*3)
+        rgb.withUnsafeMutableBytes { (b: UnsafeMutableRawBufferPointer) in
+            for i in 0..<(2048*1024) {
+                b[3*i] = UInt8(truncatingIfNeeded: i / 2048)
+                b[3*i+1] = UInt8(truncatingIfNeeded: i / 8)
+                b[3*i+2] = UInt8(truncatingIfNeeded: i)
+            }
+        }
+        let document = try await DesktopScreenshot(video:AppleMetalFrames(width:2048, height:1024, queue:rgb))!
+        let data = document.png
+        verify(data, width:2048, height:1024, rgb:rgb)
+        let item = try DesktopShareImage(document:document,name:"桌面")
         precondition(item.filename=="桌面.png" && item.thumbnail.width==1024 && item.thumbnail.height==512)
-        precondition((try? DesktopShareImage(document:.init(png:Data()),name:"空白")) == nil)
+        precondition((try? DesktopShareImage(png:Data(),name:"空白")) == nil)
         let provider = NSItemProvider()
         provider.register(item)
         let exported: Data = try await withCheckedThrowingContinuation { continuation in

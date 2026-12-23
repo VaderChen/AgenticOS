@@ -1,0 +1,67 @@
+# 只放進臨時測試 initrd。使用未登入的獨立資料分區。
+# 在空白測試機上維持通知為拒絕，避免首次執行對話框中斷取樣。
+deny_notifications() {
+    a 'pm set-permission-flags com.google.android.youtube android.permission.POST_NOTIFICATIONS user-set user-fixed' || :
+}
+if [ -f /aos-audio-service ]; then
+    a 'pm disable-user --user 0 org.lineageos.setupwizard
+       settings put global device_provisioned 1
+       settings put secure user_setup_complete 1' || :
+fi
+playback() {
+    echo "PLAY_BEGIN display=$1"
+    if command -v prepare_hd >/dev/null; then
+        prepare_hd "$1"
+        a 'dumpsys SurfaceFlinger --timestats -enable -clear >/dev/null'
+    else
+        a "am start -W --display $1 -a android.intent.action.VIEW -d https://www.youtube.com/watch?v=YE7VzlLtp-4 -p com.google.android.youtube" || :
+        a 'dumpsys SurfaceFlinger --timestats -enable -clear >/dev/null' || :
+        # 先等冷啟動與串流準備完成。只在測試映像觀察播放狀態。
+        for warm in $(seq 1 32); do
+            if a 'dumpsys media_session' | grep -Eq 'state=PlaybackState.*state=(3,|PLAYING)'; then break; fi
+            sleep 1
+        done
+        echo "PLAY_WAIT=$warm"
+        sleep 3
+    fi
+    for tick in $(seq 1 14); do
+        echo "PLAY_SAMPLE=$tick $(cut -d' ' -f1 /proc/uptime)"
+        a 'dumpsys window | grep mCurrentFocus | head -1
+           dumpsys media_session | grep -E "state=PlaybackState|package=com.google.android.youtube" | cut -c 1-150 | head -4
+           layers=$(dumpsys SurfaceFlinger --list | grep -i "youtube" | grep -E "BLAST|SurfaceView|InternalMainActivity#[0-9]")
+           echo "$layers" | head -8
+           layer=$(echo "$layers"|grep -Ei "SurfaceView.*BLAST|BLAST.*SurfaceView" | tail -1)
+           if [ -z "$layer" ]; then layer=$(echo "$layers"|grep -i "SurfaceView"|grep -vi "Background for"|tail -1); fi
+           if [ -z "$layer" ]; then layer=$(echo "$layers"|grep BLAST|tail -1); fi
+           if [ -n "$layer" ];then
+               # API 36 清單包有階層資訊，查詢延遲時只接受真實圖層名稱。
+               layer=$(echo "$layer" | sed -E "s/^RequestedLayerState\\{(.*#[0-9]+)[ }].*/\\1/")
+               echo "PLAY_LAYER=$layer"
+               dumpsys SurfaceFlinger --latency "$layer" | grep -v "^0[[:space:]]"
+               echo PLAY_END_LAYER
+           fi' || :
+        if [ "$tick" = 1 ] || [ "$tick" = 12 ]; then
+            a 'ps -A | grep -Ei "youtube|systemui|surfaceflinger|system_server|waydroid|android:|launcher"
+               dumpsys power |grep -E "mWakefulness=|mIsPowered=|mLastSleepReason=|mScreenOffTimeoutSetting=" |head -8
+               dumpsys display |grep -E "DisplayDeviceInfo.*AgenticOS|mDisplayState=|mDisplayEnabled=" |head -10|cut -c1-182
+               dumpsys SurfaceFlinger --list | grep -Ei "surfaceview|youtube|blast|video"
+               dumpsys SurfaceFlinger | grep -Ei "refresh.rate|GLES:|[[:space:]](CLIENT|DEVICE)[[:space:]]" | head -16
+               grep -E "MemTotal|MemAvailable|SwapTotal|SwapFree" /proc/meminfo
+               if [ -r /sys/block/zram0/mm_stat ]; then cat /sys/block/zram0/mm_stat; fi' || :
+            a 'dumpsys activity exit-info com.google.android.youtube |grep -E "reason=|status=|description=" |head -6 |cut -c1-154
+               logcat -b events -d |grep -E "am_kill|am_crash|am_anr|am_proc_died" | grep -i youtube |tail -6|cut -c1-155
+               logcat -b crash -d |grep -E "FATAL|Cmdline|Abort message|Fatal signal|#[0-6][0-9] pc " |head -16|cut -c1-182
+               logcat -d -t 4000 | grep -Ei "AOSGL|AOSCodec|AOSAlloc|FATAL EXCEPTION|Fatal signal|playback error|[EW] (MediaCodec|CCodec|ExoPlayer|AudioTrack|libEGL|SurfaceUtils)|CCodec.*allocate\(" |cut -c1-174| tail -22' || :
+        fi
+        sleep 2
+    done
+    a 'dumpsys SurfaceFlinger --timestats -dump | grep -Ei "totalFrames|droppedFrames|missedFrames|fps|layerName|averageFPS" | head -65
+       dumpsys SurfaceFlinger --timestats -disable >/dev/null
+       dumpsys media.audio_flinger |grep -Ei "standby|sample rate|frames written|write blocked|latency|underrun|frame count" |head -18' || :
+    a 'dumpsys media.metrics | grep -Eo "codec\\.(frames[A-Za-z]+|frameRate)=[^,]+"|tail -15' || :
+    if [ "$1" = 0 ] && command -v prepare_hd >/dev/null; then
+        a 'cmd media_session dispatch pause; wm size reset; wm density reset' || :
+        sleep 2
+    fi
+    echo PLAY_DONE
+}

@@ -1,6 +1,10 @@
 # Android APK 執行器（實驗功能）
 
-在已安裝 Android Translation Layer（ATL）及私有 Wayland 顯示程式或 TigerVNC 的 Linux 桌面，可從檔案總管開啟 APK。預覽不會執行程式。Agent 或使用者也能從一般帳號呼叫 CLI。
+目前桌面採用 Waydroid 執行 APK 和 XAPK。Apple Silicon 的安裝、啟動、圖示、視窗旋轉和實測範圍見 [Mac 測試版](waydroid-mac.md)。正式版 ISO 尚未包含這套執行環境。套件預覽只讀取中繼資料和圖示。
+
+## 舊版執行方式與實驗記錄
+
+以下資料保留供比對。舊版採用[直接執行](android-direct.md)，需在編譯時指定 `--features android-reference`，並自行準備對應的舊版助手。下列舊版指令、後端選項及測試結果適用於該架構。
 
 ```sh
 agenticos --android --status
@@ -8,7 +12,9 @@ agenticos --android --check "/home/agenticos/Downloads/Example.apk"
 agenticos --android "/home/agenticos/Downloads/Example.apk"
 ```
 
-`--status` 顯示找到的執行器路徑。`--check` 檢查副檔名、ZIP 結構與 AndroidManifest.xml 二進位標頭，並嘗試讀取套件版本與 SDK 需求，未驗證簽章、來源或應用程式相容性。只開啟信任的檔案。程式使用目前桌面帳號的權限，沒有 Android 系統的應用程式隔離機制。
+`--status` 顯示目前的執行器。加上 `--json` 可查主機架構、ARM32 偵測和原生助手。`--check` 讀取 Android 二進位清單、分割套件、DEX 數及原生庫架構。檢查不驗證簽章、來源或功能相容性。只開啟信任的檔案，程式使用目前桌面帳號的權限，未提供 Android 系統的應用程式隔離機制。
+
+使用原版 Google 地圖時，請參考[桌面啟動指令](android-direct.md#在桌面啟動原版-google-地圖)。將經過驗簽的 Play 服務以 `--with-code-apk` 載入，Play 商店只供查詢。單獨開啟 APK 不會自動執行其他套件。已測試離線首頁和搜尋欄輸入，目前尚無地圖圖磚或導航。
 
 ### 啟動畫面與結束提示
 
@@ -44,10 +50,13 @@ Android 視窗若停在第一個完整畫格滿 12 秒，桌面會檢查一次�
 
 ## 選裝 ART 執行器
 
-同一桌面帳號的檔案總管、CLI 與 MCP 共用 `~/.config/agenticos/android-engine`。預設 `auto` 先使用既有自訂介面，否則選 ATL。選項只接受固定名稱，缺少主要元件時保留原設定。執行失敗後不自動換引擎重送同一份 APK。
+同一桌面帳號的檔案總管、CLI 與 MCP 共用 `~/.config/agenticos/android-engine`。預設 `auto` 等同 `direct`。只有明確選定外部執行器才會使用它。既有的明確設定會保留，失敗時不切換引擎。若要固定使用內建路徑，請選 `direct`。
 
 ```sh
 agenticos --android --status --json
+agenticos --android --set-engine direct
+# 下列為外部執行器的選裝設定
+agenticos --android --set-engine adapter
 agenticos --android --set-engine atl
 agenticos --android --set-engine shiraz
 agenticos --android --set-engine a4l
@@ -110,10 +119,12 @@ agenticos --android --apklayer "/home/agenticos/Downloads/Example.apk"
 - ARM64 實測停用 Xvnc，透過 MCP 啟動 ATL 的 AdaptiveIconDemo，已核對紅底藍圓、內容區、鍵鼠事件及關窗回收。橋接程式為 67,680 位元組，Alpine 的 Wayland 客戶端、伺服端、游標與 EGL 介面合計 349,448 位元組。尚需 libffi、libxkbcommon 與鍵盤資料等，既有相依套件可以共用。此數字不含 GTK 與 ART。
 - 沒有選裝私有 Wayland 時，ATL 使用 `/usr/bin/Xvnc` 建立獨立的 960 × 540 顯示區，按視窗大小等比例縮放，轉送滑鼠、捲輪與鍵盤事件。一次開啟一個 Android 視窗。
 - Xvnc 工作程序使用私有目錄、獨立的 X 授權檔及 Unix socket，停用 X11 和 RFB 的 TCP 監聽以及剪貼簿同步。關閉 Android 視窗會結束執行器與顯示程序。
-- CLI 在已有 X11 或 Wayland 工作階段時直接啟動選定的執行器。自動模式若安裝了自訂的 `/usr/local/libexec/agenticos-android`，CLI 優先交由該執行器處理。
-- 原生桌面需另行安裝執行器、顯示介面、字型與相關執行期。首次啟動可能等待 ART 建立快取。目前尚未隨系統映像提供。
+- 自訂的 `/usr/local/libexec/agenticos-android` 由 `--set-engine adapter` 明確選用。
+- ATL、Shiraz 等外部方案需另裝各自的執行器與顯示介面。使用 ART 的外部方案首次啟動可能要建立快取。內建直接執行不使用這些元件。
 
 ## 驗證
+
+內建執行器的測試見[直接執行驗證](android-direct.md#驗證)。以下為選裝 ATL 的獨立測試。
 
 在隔離的 Linux 測試環境中，以一般帳號執行 `tests/android_apk_smoke.sh`，依序傳入 agenticos 和上游 AdaptiveIconDemo APK 的路徑，驗證檢查模式、錯誤檔案及外部顯示介面。
 
@@ -121,7 +132,7 @@ agenticos --android --apklayer "/home/agenticos/Downloads/Example.apk"
 
 ## 本機 MCP 與 Agent
 
-`--check 檔案.apk --json` 和 `android_apk_info` 共用結果。`manifest` 可包含套件名稱、版本名稱、版本代碼、最低與目標 SDK。超過 4 MiB 或無法解析時回傳 null，未提供或需查資源表的欄位會省略。這些值由 APK 自行宣告。`libraries_by_abi` 列出各架構的原生函式庫檔案數。
+`--check 檔案.apk --json` 和 `android_apk_info` 共用結果。`manifest` 可包含套件名稱、版本名稱、版本代碼、最低與目標 SDK。超過 4 MiB 或無法解析時回傳 null，未提供或需查資源表的欄位會省略。這些值由 APK 自行宣告。`libraries_by_abi` 列出各架構的原生函式庫檔案數。 `selected_native_abi` 為主機可選的單一 ABI，沒有可用原生庫時為 null。`split_apks` 列出 XAPK 的分割套件。
 
 Linux 版的內建 Agent、`--local-tool` 和 `--mcp` 共用下列工具。檢查與啟動均以一般桌面帳號執行。
 

@@ -160,6 +160,7 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     "raid_capacity": dict(request='{"size":"4","unit":"TB","drives":5,"spares":1}'),
                     "expense_claim": dict(request=json.dumps(dict(rows="2028-02-29\t車票\t650\tpersonal\tA\n2028-03-01\t住宿\t1800\tcompany",advance="500"))),
                     "sales_quote": dict(request=json.dumps(dict(rows="設計\t2.5\t800\t10\n印刷\t100\t3", tax_rate="5", inclusive=True))),
+                    "decision_matrix": dict(request=r'{"criteria":"含稅價\t45\t90000\t50000\t80000\n交期（天）\t25\t30\t5\t21\n保固（月）\t30\t6\t36\t12","eligible_only":false,"limit":20,"offset":0,"rows":"松林\t62000\t12\t24\n海灣\t72000\t8\t36\n晴川\t52000\t22\t36"}'),
                     "shift_plan": dict(request=r'{"end":"2028-03-01T06:00","issues_only":false,"limit":20,"minimum":2,"offset":0,"rows":"阿辰\t2028-02-29T22:00\t2028-03-01T02:00\n小林\t2028-02-29T22:00\t2028-03-01T00:00\n阿辰\t2028-03-01T01:00\t2028-03-01T03:00\n美玲\t2028-03-01T02:00\t2028-03-01T06:00\n文杰\t2028-03-01T03:00\t2028-03-01T06:00","start":"2028-02-29T22:00"}'),
                     "purchase_plan": dict(request=json.dumps(dict(rows="文具行\tA4\t5\t2\t3\t20\t6\t4\t1.25"))),
                     "subscription_calendar": dict(request='{"year":2028,"month":2,"items":[{"name":"甲","amount":"1.20","cycle":"monthly","start":"2028-01-31"}]}'),
@@ -228,6 +229,14 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                 cases["cron_overlap"] = dict(cases["cron_preview"], other="0 9 * * MON")
                 cases["cron_windows"] = dict(cases["cron_overlap"], minutes="15", other_minutes="20")
                 reports = {
+                    "table_stack": dict(tables=[dict(name=s,format="csv",text="數量\n"+n)
+                                                  for s,n in [("甲","1"),("乙","2")]]),
+                    "context_preview": dict(messages=[dict(role="user",content="測試")]),
+                    "trace_report": dict(current=json.dumps([dict(ph="X",ts=0,dur=5000,pid=1,tid=1,name="Frame")])),
+                    "har_report": dict(current=json.dumps(dict(log=dict(entries=[
+                        dict(startedDateTime="2026-01-01T00:00:00.000Z",time=120,
+                             request=dict(method="GET",url="https://demo.test/"),response=dict(status=200,bodySize=512))
+                    ])))),
                     "cashflow_report": dict(data="2028-01-01,甲,-20"),
                     "budget_report": dict(data="甲,60,20"),
                     "storage_report": dict(data="12,a.log"),
@@ -304,6 +313,12 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                 print("長品名報價跨頁與 Apple 16 KiB 通道通過")
                 assert results["team_plan"]["included"] == 5 and results["team_plan"]["excluded"] == 1
                 assert [p["row"] for p in results["team_plan"]["items"]] == [1, 3, 5, 2, 4, 6]
+                assert results["decision_matrix"]["winner"] == "海灣"
+                assert results["decision_matrix"]["items"][2]["blocked"] == ["交期（天）"]
+                assert results["table_stack"]["items"] == [["1"], ["2"]]
+                assert results["context_preview"]["compaction_plan"]["status"] == "fits"
+                assert results["trace_report"]["items"][0]["self_us"] == 5000
+                assert results["har_report"]["items"][0]["ms"] == 120
                 assert results["shift_plan"]["items"][2]["conflicts"] == [1, 3]
                 assert results["shift_plan"]["missing_person_minutes"] == 120
                 assert results["shift_plan"]["staffed_person_minutes"] == 840

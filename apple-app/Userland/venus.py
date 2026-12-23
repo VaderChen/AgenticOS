@@ -4,13 +4,11 @@ from __future__ import annotations
 import ctypes as c
 import errno
 import fcntl
-import hashlib
 import itertools
 import os
 import select
 import shutil
 import struct
-import tarfile
 import tempfile
 import threading
 import time
@@ -35,7 +33,8 @@ def require(condition, number=errno.EINVAL):
 
 class MesaRuntime:
     def __init__(self, modules, diagnostics):
-        self.archive = modules / "mesa-runtime.tgz"
+        from browser_archive import preferred
+        self.archive = preferred(modules / "mesa-runtime.tgz", "mesa-runtime")
         self.checksum = modules / "mesa-runtime.sha256"
         app = next((parent for parent in modules.parents if parent.suffix == ".app"), None)
         self.library = None
@@ -52,30 +51,33 @@ class MesaRuntime:
     def install(self, process):
         if not self.library or not self.archive.is_file():
             return None
-        revision = self.checksum.read_text().strip()
-        require(len(revision) == 64 and all(x in "0123456789abcdef" for x in revision))
+        from browser_archive import checksums, digest_stream
+        embedded, revision = checksums(self.checksum, legacy=self.archive.suffix != ".zst")
         path = "/opt/agenticos/mesa-" + revision
         target = process.host_path(path)
+        require(not target.is_symlink())
         if not target.is_dir():
             target.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=target.parent) as folder:
-                staging = Path(folder) / "root"
-                staging.mkdir()
-                with self.archive.open("rb") as source:
-                    digest = hashlib.sha256()
-                    for block in iter(lambda: source.read(1 << 20), b""):
-                        digest.update(block)
-                    require(digest.hexdigest() == revision, errno.EIO)
-                    source.seek(0)
-                    with tarfile.open(fileobj=source, mode="r|gz") as archive:
-                        for entry in archive:
+            with self.archive.open("rb") as source:
+                with memoryview(bytearray(64 * 1024)) as buffer:
+                    require(digest_stream(source, buffer) == embedded, errno.EIO)
+                from runtime_files import clone_runtime
+                if clone_runtime(getattr(process, "profile", None), target, self.archive.parent, revision, mesa=True):
+                    return path
+                source.seek(0)
+                with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+                    staging = Path(folder) / "root"
+                    staging.mkdir()
+                    from runtime_archive import open_tar, members
+                    with open_tar(self.archive, fileobj=source, gzip_mode="r|gz") as archive:
+                        for entry in members(archive):
                             member = Path(entry.name)
                             require(entry.isfile() and not member.is_absolute() and ".." not in member.parts)
                             file = staging / member
                             file.parent.mkdir(parents=True, exist_ok=True)
                             with file.open("xb") as output:
-                                shutil.copyfileobj(archive.extractfile(entry), output)
-                staging.rename(target)
+                                shutil.copyfileobj(archive.extractfile(entry), output, 64 * 1024)
+                    staging.rename(target)
         return path
 
     def connect(self):

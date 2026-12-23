@@ -4,6 +4,8 @@ pub(crate) use budget::{BUDGET, BUDGET_HELP, budget};
 mod aging;
 mod profile;
 mod reconcile;
+pub(crate) mod scan;
+pub(crate) mod footprint;
 mod storage_change;
 pub(crate) mod env_compare;
 mod trace_cli;
@@ -14,6 +16,7 @@ pub(crate) mod trace;
 pub(crate) mod junit;
 pub(crate) mod claim;
 pub(crate) mod quote;
+pub(crate) mod decision;
 pub(crate) mod shifts;
 pub(crate) mod teams;
 pub(crate) mod purchase;
@@ -47,7 +50,7 @@ const MAX_INPUT: usize = 65536;
 
 // 共用分析介面的套件以同一份清單取得視窗角色與內建套件。
 pub(crate) fn analysis_view(id: &str) -> bool {
-    matches!(id, RECONCILE | BUDGET | AGING | PROFILE | CASH | STORAGE | env_compare::ID | junit::ID | junit::stability::ID | stack::ID | trace::ID | har::ID | coverage::ID | claim::ID | quote::ID | shifts::ID | teams::ID | purchase::ID | subscriptions::ID | CHECK | STUDIO | crate::table_mask::ID | crate::world_time::windows::ID | schema::ID | schema::migration::ID | eval::ID)
+    matches!(id, RECONCILE | BUDGET | AGING | PROFILE | CASH | STORAGE | env_compare::ID | junit::ID | junit::stability::ID | stack::ID | trace::ID | har::ID | coverage::ID | claim::ID | quote::ID | decision::ID | shifts::ID | teams::ID | purchase::ID | subscriptions::ID | CHECK | STUDIO | crate::table_mask::ID | crate::world_time::windows::ID | schema::ID | schema::migration::ID | eval::ID)
 }
 
 #[derive(Deserialize)]
@@ -241,15 +244,23 @@ impl Size {
     }
 }
 
-// 在全體中選出所需區間，只排序本頁。並列時依名稱和類型決定順序。
+// 分批篩選和最後分頁使用相同的排序，並列時依名稱和類型決定順序。
+fn rank_order<K: Ord, T, R: Ord>(score: impl Fn(&T) -> R) -> impl Fn(&(K, T), &(K, T)) -> std::cmp::Ordering {
+    move |a, b| score(&b.1).cmp(&score(&a.1)).then_with(|| a.0.cmp(&b.0))
+}
+
+// 在全體中選出所需區間，只排序本頁。
 fn rank_page<K: Ord, T, R: Ord>(
     items: &mut [(K, T)], offset: usize, limit: usize, score: impl Fn(&T) -> R,
 ) {
+    rank_page_by(items, offset, limit, rank_order(score));
+}
+
+fn rank_page_by<T>(items: &mut [T], offset: usize, limit: usize, order: impl Fn(&T, &T) -> std::cmp::Ordering) {
     let end = offset.saturating_add(limit).min(items.len());
     if offset >= end { return; }
-    let order = |a: &(K, T), b: &(K, T)| score(&b.1).cmp(&score(&a.1)).then_with(|| a.0.cmp(&b.0));
-    if end < items.len() { items.select_nth_unstable_by(end, order); }
-    if offset != 0 { items[..end].select_nth_unstable_by(offset, order); }
+    if end < items.len() { items.select_nth_unstable_by(end, &order); }
+    if offset != 0 { items[..end].select_nth_unstable_by(offset, &order); }
     items[offset..end].sort_unstable_by(order);
 }
 
@@ -499,6 +510,11 @@ pub fn cli(command: &str, args: &[String]) -> Result<()> {
         println!("{}", reconcile::files(args)?);
         return Ok(());
     }
+    if command == "--table-profile" && args.first().is_some_and(|s| s == "--policy") {
+        ensure!(args.len() == 2, "請提供規則檔路徑，從標準輸入讀取表格");
+        println!("{}", profile::with_policy(&args[1])?);
+        return Ok(());
+    }
     if command == "--table-stack" {
         return stack::cli(args);
     }
@@ -527,19 +543,35 @@ pub fn cli(command: &str, args: &[String]) -> Result<()> {
         return eval::cli(args);
     }
     let storage_mode = command == "--storage-report";
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if storage_mode && args.first().is_some_and(|a| a == "--compare-folders") {
+        return crate::directory_compare::cli(&args[1..]);
+    }
+    if storage_mode && args.first().is_some_and(|a| a == "--footprint") {
+        return footprint::cli(&args[1..]);
+    }
     if storage_mode && args.first().is_some_and(|a| a == "--inventory") {
         ensure!(args.len() == 2, "請指定一個目錄");
         println!("{}", inventory(Path::new(&args[1]))?);
         return Ok(());
     }
     if storage_mode && args.first().is_some_and(|a| a == "--duplicates") {
-        let (root, size) = match args {
-            [_, root] => (root, None),
-            [_, root, flag, size] if flag == "--size" => (root, Some(size_bounds(size.trim())
-                .context("請輸入單檔大小或範圍，例如 >=10MiB 或 1KB..2MB")?)),
-            _ => bail!("請指定目錄及選填的 --size 條件"),
-        };
-        let report = duplicates::report(Path::new(root), None, size.as_ref(), 16,
+        let root = args.get(1).context("請指定目錄")?;
+        let mut size = None;
+        let mut page = duplicates::Page::default();
+        let mut flags = args[2..].iter().map(String::as_str);
+        while let Some(flag) = flags.next() {
+            match flag {
+                "--size" if size.is_none() => {
+                    size = Some(size_bounds(flags.next().context("缺少大小")?.trim())
+                        .context("請輸入單檔大小或範圍，例如 >=10MiB 或 1KB..2MB")?);
+                }
+                "--summary" | "--private" => page.option(flag, None)?,
+                "--offset" | "--limit" => page.option(flag, flags.next())?,
+                _ => bail!("請核對重複檔案查詢條件"),
+            }
+        }
+        let report = duplicates::report_page(Path::new(root), None, size.as_ref(), &page, 16,
             std::time::Duration::from_secs(100), &mut |_| Ok(()))?;
         println!("{}", serde_json::to_string(&report)?);
         return Ok(());
@@ -586,6 +618,7 @@ pub fn cli(command: &str, args: &[String]) -> Result<()> {
                     "--expense-claim" => claim::HELP,
                     "--sales-quote" => quote::HELP,
                     "--team-plan" => teams::HELP,
+                    "--decision-matrix" => decision::HELP,
                     "--shift-plan" => shifts::HELP,
                     "--purchase-plan" => purchase::HELP,
                     "--subscriptions" => subscriptions::HELP,
@@ -600,9 +633,14 @@ pub fn cli(command: &str, args: &[String]) -> Result<()> {
             );
             if storage_mode {
                 println!("agenticos --storage-report --inventory 目錄");
-                println!("agenticos --storage-report --duplicates 目錄 [--size 條件]，唯讀比對同大小非空檔案的內容，最多顯示 16 組，每組最多 4 個路徑");
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                println!("agenticos --storage-report --compare-folders 左目錄 右目錄 [--summary | --kind all|left_only|right_only|content|type|link_target|unchecked --offset 起點 --limit 筆數]，依內容與相對路徑比較");
+                println!("agenticos --storage-report --footprint 目錄 [--scope 相對子目錄] [--size 單檔大小] [--allocated 單檔配置] [--modified 修改日期] [--sort allocated|logical|difference|private|shared] [--offset 起點] [--limit 1到100]");
+                println!("agenticos --storage-report --duplicates 目錄 [--private] [--size 條件] [--summary | --offset 起點 --limit 1到16]，唯讀比對同大小非空檔案。每組最多 4 個路徑，摘要不含檔名。--private 依額外獨占量排序");
                 println!("agenticos --storage-report --compare 基準目錄或- 目前目錄 [tree|file|category|extension|folder] [offset] [--size 條件] [--category 類別]，- 從標準輸入讀取 --inventory JSON");
                 println!("agenticos --storage-report --directory 目錄 [extension|category|folder|tree|file] [offset] [--size 條件] [--category 類別]");
+            } else if command == "--table-profile" {
+                println!("agenticos --table-profile --policy 規則.json < 表格.csv，規則檔省略 data，原始表格上限 256 KiB");
             } else if command == "--reconcile-report" {
                 println!("agenticos --reconcile-report --files 帳本 對帳單 [csv|tsv] [filter] [offset] [--reference 單號]");
             }
@@ -621,6 +659,7 @@ pub fn cli(command: &str, args: &[String]) -> Result<()> {
             "--expense-claim" => claim::calculate(&input)?,
             "--sales-quote" => quote::calculate(&input)?,
             "--team-plan" => teams::calculate(&input)?,
+            "--decision-matrix" => decision::calculate(&input)?,
             "--shift-plan" => shifts::calculate(&input)?,
             "--purchase-plan" => purchase::calculate(&input)?,
             "--subscriptions" => subscriptions::calculate(&input)?,
@@ -637,212 +676,79 @@ pub fn cli(command: &str, args: &[String]) -> Result<()> {
 }
 
 pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
-    if id == stack::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"productivity",
-            "name":{"zh-TW":"多表彙整","en":"Append Tables","ja":"テーブルの追加","ko":"표 이어 붙이기"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/table-stack/index.html"),
-                    "script":include_str!("../apps/table-stack/app.js")}
-        }).to_string());
+    use crate::apps::{Category, bundled_web, web_app};
+    match id {
+        stack::ID => web_app!(id, 1, Productivity, "table-stack"),
+        trace::ID => web_app!(id, 1, Development, "trace-report"),
+        har::ID => web_app!(id, 1, Development, "har-report"),
+        coverage::ID => web_app!(id, 1, Development, "coverage-report"),
+        junit::stability::ID => web_app!(id, 1, Development, "test-stability"),
+        junit::ID => web_app!(id, 1, Development, "junit-report"),
+        env_compare::ID => web_app!(id, 1, Development, "env-compare"),
+        schema::migration::ID => web_app!(id, 1, Development, "schema-migration"),
+        claim::ID => web_app!(id, 1, Productivity, "expense-claim"),
+        quote::ID => web_app!(id, 1, Productivity, "sales-quote"),
+        teams::ID => web_app!(id, 1, Productivity, "team-plan"),
+        decision::ID => web_app!(id, 1, Productivity, "decision-matrix"),
+        shifts::ID => web_app!(id, 1, Productivity, "shift-plan"),
+        purchase::ID => web_app!(id, 1, Productivity, "purchase-plan"),
+        subscriptions::ID => web_app!(id, 1, Utilities, "subscriptions"),
+        crate::table_mask::ID => web_app!(id, 1, Productivity, "table-mask"),
+        STUDIO => web_app!(id, 3, Development, "flow-studio"),
+        crate::world_time::windows::ID => {
+            let cities = crate::world_time::cities().map(|(zone, names)| (zone, names[1])).collect::<Vec<_>>();
+            let script = include_str!("../apps/meeting-windows/app.js")
+                .replace("/* 城市 */", &serde_json::to_string(&cities)?);
+            bundled_web(id, 1, Category::Productivity, include_str!("../apps/meeting-windows/index.html").to_owned(), script)
+        }
+        _ => shared_report(id),
     }
-    if id == trace::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"development",
-            "name":{"zh-TW":"執行時間軸","en":"Execution Timeline","ja":"実行タイムライン","ko":"실행 타임라인"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/trace-report/index.html"),
-                    "script":include_str!("../apps/trace-report/app.js")}
-        }).to_string());
-    }
-    if id == har::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"development",
-            "name":{"zh-TW":"網路效能分析","en":"Network Performance","ja":"ネットワーク性能分析","ko":"네트워크 성능 분석"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/har-report/index.html"),
-                    "script":include_str!("../apps/har-report/app.js")}
-        }).to_string());
-    }
-    if id == coverage::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"development",
-            "name":{"zh-TW":"測試覆蓋率","en":"Code Coverage","ja":"コードカバレッジ","ko":"코드 커버리지"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/coverage-report/index.html"),
-                    "script":include_str!("../apps/coverage-report/app.js")}
-        }).to_string());
-    }
-    if id == junit::stability::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"development",
-            "name":{"zh-TW":"測試穩定度","en":"Test Stability","ja":"テストの安定性","ko":"테스트 안정성"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/test-stability/index.html"),
-                    "script":include_str!("../apps/test-stability/app.js")}
-        }).to_string());
-    }
-    if id == junit::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"development",
-            "name":{"zh-TW":"測試報告","en":"JUnit Test Report","ja":"JUnit テストレポート","ko":"JUnit 테스트 보고서"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/junit-report/index.html"),
-                    "script":include_str!("../apps/junit-report/app.js")}
-        }).to_string());
-    }
-    if id == env_compare::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"development",
-            "name":{"zh-TW":"環境設定比對","en":"Compare .env Files","ja":"環境設定の比較","ko":"환경 설정 비교"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/env-compare/index.html"),
-                    "script":include_str!("../apps/env-compare/app.js")}
-        }).to_string());
-    }
-    if id == schema::migration::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"development",
-            "name":{"zh-TW":"規格遷移測試","en":"Schema Migration Test","ja":"スキーマ移行テスト","ko":"스키마 이전 테스트"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/schema-migration/index.html"),
-                    "script":include_str!("../apps/schema-migration/app.js")}
-        }).to_string());
-    }
-    if id == claim::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"productivity",
-            "name":{"zh-TW":"費用報銷","en":"Expense Claim","ja":"経費精算","ko":"경비 정산"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/expense-claim/index.html"),
-                    "script":include_str!("../apps/expense-claim/app.js")}
-        }).to_string());
-    }
-    if id == quote::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"productivity",
-            "name":{"zh-TW":"報價單","en":"Sales Quote","ja":"見積書","ko":"견적서"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/sales-quote/index.html"),
-                    "script":include_str!("../apps/sales-quote/app.js")}
-        }).to_string());
-    }
-    if id == teams::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"productivity",
-            "name":{"zh-TW":"活動分組","en":"Team Builder","ja":"グループ分け","ko":"팀 나누기"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/team-plan/index.html"),
-                    "script":include_str!("../apps/team-plan/app.js")}
-        }).to_string());
-    }
-    if id == shifts::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"productivity",
-            "name":{"zh-TW":"團隊排班表","en":"Shift Planner","ja":"シフト管理","ko":"근무표"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/shift-plan/index.html"),
-                    "script":include_str!("../apps/shift-plan/app.js")}
-        }).to_string());
-    }
-    if id == purchase::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"productivity",
-            "name":{"zh-TW":"採購清單","en":"Purchase Planner","ja":"仕入計画","ko":"구매 계획"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/purchase-plan/index.html"),
-                    "script":include_str!("../apps/purchase-plan/app.js")}
-        }).to_string());
-    }
-    if id == subscriptions::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"utilities",
-            "name":{"zh-TW":"訂閱行事曆","en":"Subscription Calendar","ja":"サブスクカレンダー","ko":"구독 달력"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/subscriptions/index.html"),
-                    "script":include_str!("../apps/subscriptions/app.js")}
-        }).to_string());
-    }
-    if id == crate::table_mask::ID {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"productivity",
-            "name":{"zh-TW":"欄位遮蔽","en":"Column Masking","ja":"列のマスキング","ko":"열 마스킹"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/table-mask/index.html"),
-                    "script":include_str!("../apps/table-mask/app.js")}
-        }).to_string());
-    }
-    if id == crate::world_time::windows::ID {
-        let cities = crate::world_time::cities().map(|(zone, names)| (zone, names[1])).collect::<Vec<_>>();
-        let script = include_str!("../apps/meeting-windows/app.js")
-            .replace("/* 城市 */", &serde_json::to_string(&cities)?);
-        return crate::apps::parse(&json!({
-            "format":1, "revision":1, "id":id, "category":"productivity",
-            "name":{"zh-TW":"跨時區排程","en":"Time Zone Planner","ja":"時差スケジュール","ko":"시간대별 일정"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/meeting-windows/index.html"),
-                    "script":script}
-        }).to_string());
-    }
-    if id == STUDIO {
-        return crate::apps::parse(&json!({
-            "format":1, "revision":3, "id":id, "category":"development",
-            "name":{"zh-TW":"Agent 流程工作台","en":"Agent Flow Studio","ja":"エージェントフロー","ko":"에이전트 흐름"},
-            "fields":[], "actions":[],
-            "view":{"type":"web","html":include_str!("../apps/flow-studio/index.html"),
-                    "script":include_str!("../apps/flow-studio/app.js")}
-        }).to_string());
-    }
-    let (category, names, app) = match id {
+}
+
+fn shared_report(id: &str) -> Result<crate::apps::Manifest> {
+    use crate::apps::Category;
+    let names = crate::apps::titles::localized(id)?;
+    let (category, app) = match id {
         RECONCILE => (
-            "productivity",
-            json!({"zh-TW":"雙表對帳","en":"Statement Reconciliation","ja":"入出金照合","ko":"거래 명세 대조"}),
+            Category::Productivity,
             include_str!("../apps/reconcile/app.js"),
         ),
         BUDGET => (
-            "productivity",
-            json!({"zh-TW":"預算執行分析","en":"Budget Review","ja":"予算執行分析","ko":"예산 집행 분석"}),
+            Category::Productivity,
             include_str!("../apps/budget/app.js"),
         ),
         AGING => (
-            "productivity",
-            json!({"zh-TW":"帳齡分析","en":"Aging Report","ja":"債権・債務の年齢表","ko":"채권·채무 연령 분석"}),
+            Category::Productivity,
             include_str!("../apps/aging/app.js"),
         ),
         eval::ID => (
-            "development",
-            json!({"zh-TW":"Agent 回歸測試","en":"Agent Regression Tests","ja":"エージェント回帰テスト","ko":"에이전트 회귀 테스트"}),
+            Category::Development,
             include_str!("../apps/output-eval/app.js"),
         ),
         schema::ID => (
-            "development",
-            json!({"zh-TW":"結構化輸出檢查","en":"Output Validator","ja":"構造化出力の検証","ko":"구조화 출력 검사"}),
+            Category::Development,
             include_str!("../apps/output-check/app.js"),
         ),
         PROFILE => (
-            "productivity",
-            json!({"zh-TW":"表格資料品質","en":"Table Quality","ja":"表データの品質","ko":"표 데이터 품질"}),
+            Category::Productivity,
             include_str!("../apps/table-profile/app.js"),
         ),
         CASH => (
-            "productivity",
-            json!({"zh-TW":"收支報表","en":"Cash Flow","ja":"収支レポート","ko":"수지 보고서"}),
+            Category::Productivity,
             include_str!("../apps/reports/app.js"),
         ),
         STORAGE => (
-            "utilities",
-            json!({"zh-TW":"檔案容量分布","en":"Storage Breakdown","ja":"ファイル容量の内訳","ko":"파일 용량 분포"}),
+            Category::Utilities,
             include_str!("../apps/reports/app.js"),
         ),
         CHECK => (
-            "development",
-            json!({"zh-TW":"Agent 工具測試台","en":"Agent Tool Tests","ja":"エージェントツールテスト","ko":"에이전트 도구 테스트"}),
+            Category::Development,
             include_str!("../apps/tool-check/app.js"),
         ),
         _ => bail!("未知的分析工具"),
     };
     let html = include_str!("../apps/reports/index.html")
-        .replace("{{title}}", names["zh-TW"].as_str().unwrap())
+        .replace("{{title}}", names["zh-TW"])
         .replace("{{app}}", id);
     let script = [include_str!("../apps/reports/bridge.js"), "\n", app].concat();
     let revision = match id {
@@ -850,9 +756,5 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         CHECK | schema::ID => 3,
         _ => 2,
     };
-    crate::apps::parse(
-        &json!({"format":1,"revision":revision,"id":id,"category":category,
-        "name":names,"fields":[],"actions":[],"view":{"type":"web","html":html,"script":script}})
-        .to_string(),
-    )
+    crate::apps::bundled_web(id, revision, category, html, script)
 }

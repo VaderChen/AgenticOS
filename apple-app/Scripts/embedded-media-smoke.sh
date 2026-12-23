@@ -1,6 +1,12 @@
 #!/bin/sh
 # 只替換遠端網頁載入，避免測試使用 Netflix 帳號或觸發鑰匙圈。
 set -eu
+if [ -n "${1:-}" ]; then
+    bundle=$(cd "$1/Contents" && pwd -P)
+    test -x "$bundle/Helpers/ffmpeg"
+    export PATH="$bundle/Helpers:$PATH"
+    export AGENTICOS_MEDIA_PROBE="$bundle/Helpers/ffmpeg"
+fi
 cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/agenticos-embedded.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -20,6 +26,12 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
 @main struct Probe {
     @MainActor static func main() async throws {
         _ = NSApplication.shared
+        if let expected = ProcessInfo.processInfo.environment["AGENTICOS_MEDIA_PROBE"] {
+            let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ffmpeg")
+            precondition(helper.resolvingSymlinksInPath() == URL(fileURLWithPath: expected).resolvingSymlinksInPath())
+            precondition(FileManager.default.isExecutableFile(atPath: helper.path))
+            print("使用 App 隨附的 FFmpeg")
+        }
         let canvas = DesktopCanvas(frame:CGRect(x:0,y:0,width:800,height:600))
         let window = NSWindow(contentRect:canvas.bounds, styleMask:.borderless, backing:.buffered, defer:false)
         window.contentView = canvas
@@ -208,13 +220,23 @@ struct DesktopVolumes { var grants: [(mountPath:String,url:URL,disconnecting:Boo
     }
 }
 SWIFT
-xcrun swiftc -parse-as-library "$work/test.swift" -o "$work/test"
+probe="$work/test"
+if [ -n "${bundle:-}" ]; then
+    # 保留正式播放器的搜尋順序，讓測試執行檔與封裝後的工具共用同一個目錄結構。
+    contents="$work/MediaProbe.app/Contents"
+    mkdir -p "$contents/MacOS"
+    cp "$bundle/Info.plist" "$contents/"
+    ln -s "$bundle/Helpers" "$contents/Helpers"
+    ln -s "$bundle/Frameworks" "$contents/Frameworks"
+    probe="$contents/MacOS/$(plutil -extract CFBundleExecutable raw "$contents/Info.plist")"
+fi
+xcrun swiftc -parse-as-library "$work/test.swift" -o "$probe"
 if command -v ffmpeg >/dev/null; then
     ffmpeg -loglevel error -f lavfi -i sine=duration=8 -ac 2 "$work/music A.flac"
     ffmpeg -loglevel error -f lavfi -i testsrc2=size=320x180:duration=2 -i "$work/music A.flac" -c:v libx264 -c:a aac -shortest "$work/movie.mkv"
     ffmpeg -loglevel error -i "$work/music A.flac" "$work/music B.mp3"
     ffmpeg -loglevel error -f lavfi -i testsrc2=size=320x180:duration=2 -i "$work/music B.mp3" -c:v ffv1 -c:a flac -shortest "$work/轉碼.mkv"
-    "$work/test" "$work" media
+    "$probe" "$work" media
 else
-    "$work/test" "$work"
+    "$probe" "$work"
 fi

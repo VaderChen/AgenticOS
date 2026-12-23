@@ -165,6 +165,33 @@ static void check_mask_edges(void) {
     puts("WebView 遮罩 147456 組首尾與位移核對通過");
 }
 
+static void check_reused_blocks(void) {
+    uint32_t pixels[5*16+1], packed[80], mask[3], hits = 123;
+    for (unsigned i = 0; i < 16; ++i) pixels[i] = 0xff182030u + i;
+    for (unsigned i = 1; i < 5; ++i) memcpy(pixels + i*16, pixels, 64);
+    // 刻意讓兩種內容落入同一格。A、A、B、B、A，最後一個 A 須另存。
+    for (unsigned i = 2; i < 4; ++i) {
+        pixels[i*16] += 2;
+        pixels[i*16+1]--;
+    }
+    pixels[80] = pixels[0];
+    assert(aos_web_idle_slot(pixels) == aos_web_idle_slot(pixels + 32));
+    uint32_t words = aos_web_pack_idle(pixels, 81, NULL, 80, &hits);
+    assert(words == 8 + 4*16 && hits == 2);
+    assert(!aos_web_pack_idle(pixels, 81, packed, words-1, &hits) && hits == 0);
+    assert(aos_web_pack_idle(pixels, 81, packed, words, &hits) == words && hits == 2);
+    assert(packed[0] == packed[1] && packed[2] == packed[3] && packed[0] != packed[2]);
+    assert(packed[4] != packed[2] && packed[5] != packed[4]);
+    for (unsigned i = 0; i <= 81; ++i) {
+        if (i < 81) pixels[i] ^= 1;
+        aos_web_idle_mask(packed, pixels, 81, mask);
+        for (unsigned j = 0; j < 3; ++j)
+            assert(mask[j] == (i < 81 && i / 32 == j ? 1u << (i % 32) : 0u));
+        if (i < 81) pixels[i] ^= 1;
+    }
+    puts("重複區塊、同位置不同內容、容量邊界、尾端及單像素差異通過");
+}
+
 static void check_idle(void) {
     uint32_t source[520], next[520], packed[600], mask[18];
     for (uint32_t i = 0; i < 520; ++i) {
@@ -174,11 +201,11 @@ static void check_idle(void) {
         if (i % 80 == 63) source[i] ^= 1;
     }
     for (uint32_t count = 1; count <= 520; ++count) {
-        uint32_t words = aos_web_pack_idle(source, count, NULL, 600);
+        uint32_t words = aos_web_pack_idle(source, count, NULL, 600, NULL);
         assert(words && words % 4 == 0 && words < 600);
-        assert(!aos_web_pack_idle(source, count, packed, words - 1));
+        assert(!aos_web_pack_idle(source, count, packed, words - 1, NULL));
         packed[words] = 0xabcdefu;
-        assert(aos_web_pack_idle(source, count, packed, words) == words && packed[words] == 0xabcdefu);
+        assert(aos_web_pack_idle(source, count, packed, words, NULL) == words && packed[words] == 0xabcdefu);
         memcpy(next, source, count * 4);
         for (uint32_t i = 0; i <= count; ++i) {
             if (i < count) next[i] ^= 1u << (i % 32);
@@ -203,7 +230,7 @@ static void check_idle(void) {
         for (uint32_t count = 1; count <= 520; ++count) {
             unsigned bytes = count * 4;
             assert(aos_web_pixels_on_white(input + 1, bytes, bytes, (uint8_t *)source, bytes, bytes, count, 1, blue));
-            assert(aos_web_pack_idle(source, count, packed, 600));
+            assert(aos_web_pack_idle(source, count, packed, 600, NULL));
             assert(aos_web_matches_idle_white(input + 1, count, blue, packed));
             for (uint32_t i = 0; i < count; ++i) {
                 input[1 + i * 4] ^= 1;
@@ -213,12 +240,13 @@ static void check_idle(void) {
         }
     }
     puts("靜止畫面 RGBA 與 BGRA 白底比對、透明度、錯位來源及逐像素變更通過");
-    assert(!aos_web_pack_idle(source, 0, NULL, 0));
-    assert(!aos_web_pack_idle(source, AOS_WEB_MAX_PIXELS + 1, NULL, UINT32_MAX));
+    assert(!aos_web_pack_idle(source, 0, NULL, 0, NULL));
+    assert(!aos_web_pack_idle(source, AOS_WEB_MAX_PIXELS + 1, NULL, UINT32_MAX, NULL));
     puts("WebView 靜止基準 520 種長度、逐位元變動、索引界線及不完整尾組通過");
 }
 
 int main(void) {
+    check_reused_blocks();
     check_idle();
     check_mask_edges();
     check_rows();

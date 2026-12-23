@@ -96,11 +96,17 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
         crate::reports::claim::ID => &["expense_claim"],
         crate::reports::quote::ID => &["sales_quote"],
         crate::reports::teams::ID => &["team_plan"],
+        crate::reports::decision::ID => &["decision_matrix"],
         crate::reports::shifts::ID => &["shift_plan"],
         crate::reports::purchase::ID => &["purchase_plan"],
         crate::reports::subscriptions::ID => &["subscription_calendar"],
         crate::reports::CASH => &["cashflow_report"],
-        crate::reports::STORAGE => &["storage_report"],
+        crate::reports::STORAGE => &[
+            "storage_report", "directory_footprint", "directory_footprint_filtered", "directory_disk_usage", "directory_largest_files",
+            "directory_file_types", "directory_file_ages", "directory_file_rankings",
+            "directory_empty_files", "directory_empty_folders", "directory_duplicate_files",
+            "directory_duplicate_files_by_size", "directory_duplicate_files_page", "directory_duplicate_space",
+        ],
         crate::reports::STUDIO => &["desktop.calculate_flow","desktop.find_tools","desktop.list_tools"],
         crate::reports::CHECK => &["desktop.list_tools","desktop.find_tools","desktop.calculate_flow"],
         crate::mail_merge::ID => &["mail_merge"],
@@ -230,7 +236,7 @@ fn names(id: &str) -> impl Iterator<Item = &'static str> {
     })
 }
 
-// 只在以介面名稱或前綴搜尋時建立索引。保留名稱和套件 ID，釋放視圖及腳本。
+// 只在以介面名稱或前綴搜尋時建立索引。工具服務不需載入內建畫面。
 type Labels = std::collections::BTreeMap<String, Option<String>>;
 fn label_index() -> anyhow::Result<Labels> {
     let mut labels = Labels::new();
@@ -256,22 +262,26 @@ fn label_index() -> anyhow::Result<Labels> {
         include_str!("../../apps/vnc-viewer.aosapp"),
         include_str!("../../apps/yourdesk.aosapp"),
     ];
-    for manifest in crate::apps::builtin_manifests()?
-        .into_iter()
-        .map(|m| Ok(AppLabel { id: m.id, name: m.name }))
-        .chain(files.into_iter().map(serde_json::from_str::<AppLabel>))
-    {
-        let app = manifest?;
-        for label in app.name.values().chain(std::iter::once(&app.id)) {
-            // 不同套件同名時必須指定 ID，避免選錯工具。
-            labels
-                .entry(label.trim().to_ascii_lowercase())
-                .and_modify(|id| {
-                    if id.as_ref() != Some(&app.id) {
-                        *id = None;
-                    }
-                })
-                .or_insert_with(|| Some(app.id.clone()));
+    let mut insert = |id: &str, label: &str| {
+        // 不同套件同名時必須指定 ID，避免選錯工具。
+        labels
+            .entry(label.trim().to_ascii_lowercase())
+            .and_modify(|found| {
+                if found.as_deref() != Some(id) {
+                    *found = None;
+                }
+            })
+            .or_insert_with(|| Some(id.to_owned()));
+    };
+    for (id, names) in crate::apps::titles::ALL.iter().copied().chain(crate::games::titles()) {
+        for label in names.into_iter().chain([id]) {
+            insert(id, label);
+        }
+    }
+    for file in files {
+        let app: AppLabel = serde_json::from_str(file)?;
+        for label in app.name.values().chain([&app.id]) {
+            insert(&app.id, label);
         }
     }
     Ok(labels)

@@ -21,6 +21,7 @@ const examples = {
   'aging-review': {request:JSON.stringify({as_of:'2026-12-31',data:'青禾,A001,2026-12-01,1200,300\n明川,B013,2027-01-10,850'},null,2)},
   'output-regression': {request:JSON.stringify({suite:{expect:[{pointer:'/數量',gte:1}],cases:[{id:'A'},{id:'B'}]},outputs:{A:{數量:0},B:{數量:3}},baseline:{A:{數量:2},B:{數量:0}}},null,2)},
   'output-review': {request:JSON.stringify({schema:{type:'object',required:['編號'],properties:{編號:{type:'integer',minimum:1}}},value:{編號:0}},null,2)},
+  'pivot-review': {text:'門市,月份,收入\n北,一月,80\n北,一月,40\n北,二月,60\n南,一月,30',from:'csv',query:JSON.stringify({group_by:[1],pivot:[2],sum:[3],avg:[3]},null,2)},
   'table-quality': {request:JSON.stringify({data:'編號,日期\n001,2026-12-01\n001,2026-02-29',rules:[{column:1,unique:true},{column:2,kind:'date'}]},null,2)},
   'cashflow-review': {request:JSON.stringify({data:'2026-12-01,稿費,1800\n2026-12-02,交通,-60.50',group:'category'},null,2)},
   'storage-review': {request:JSON.stringify({data:'120,src/main.rs\n80,src/lib.rs\n60,README',group:'extension'},null,2)},

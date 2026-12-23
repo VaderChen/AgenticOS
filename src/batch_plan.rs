@@ -10,51 +10,26 @@ pub(crate) const PACK: &str = "utilities.packing";
 pub(crate) const CONTEXT: &str = "development.context-plan";
 
 pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
-    let (category, [zh, en, ja, ko], mode) = match id {
-        MEETING => (
-            "productivity",
-            [
-                "會議議程分場",
-                "Meeting Agenda",
-                "会議の議題配分",
-                "회의 안건 배분",
-            ],
-            "meeting",
-        ),
-        BACKUP => (
-            "utilities",
-            [
-                "備份分卷規劃",
-                "Backup Volumes",
-                "バックアップ分割計画",
-                "백업 분할 계획",
-            ],
-            "backup",
-        ),
-        PACK => (
-            "utilities",
-            ["行李分裝", "Luggage Planner", "荷物の振り分け", "짐 분배"],
-            "packing",
-        ),
-        CONTEXT => (
-            "development",
-            [
-                "模型上下文分批",
-                "Context Planner",
-                "コンテキスト分割",
-                "컨텍스트 분할",
-            ],
-            "context",
-        ),
+    use crate::apps::Category;
+    let (category, mode) = match id {
+        MEETING => (Category::Productivity, "meeting"),
+        BACKUP => (Category::Utilities, "backup"),
+        PACK => (Category::Utilities, "packing"),
+        CONTEXT => (Category::Development, "context"),
         _ => anyhow::bail!("未知的分批工具"),
     };
-    crate::apps::parse(
-        &json!({"format":1,"revision":1,"id":id,"category":category,
- "name":{"zh-TW":zh,"en":en,"ja":ja,"ko":ko},"fields":[],"actions":[],
- "view":{"type":"web","html":include_str!("../apps/batch-plan/index.html").replace("@MODE@",mode)
- .replace("@NAMES@", &serde_json::to_string(&[en,zh,ja,ko])?.replace('&',"&amp;").replace('\'',"&#39;")),
- "script":include_str!("../apps/batch-plan/app.js")}})
-        .to_string(),
+    let names = serde_json::to_string(&crate::apps::titles::get(id)?)?
+        .replace('&', "&amp;")
+        .replace('\'', "&#39;");
+    let html = include_str!("../apps/batch-plan/index.html")
+        .replace("@MODE@", mode)
+        .replace("@NAMES@", &names);
+    crate::apps::bundled_web(
+        id,
+        1,
+        category,
+        html,
+        include_str!("../apps/batch-plan/app.js").to_owned(),
     )
 }
 

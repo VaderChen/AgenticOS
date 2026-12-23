@@ -2,12 +2,17 @@
 use crate::{file_checksum::changed, file_compare};
 use rustix::fs::{self, AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat};
 use serde::Serialize;
+use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+mod page;
+pub use page::{Row, cli, page};
 use std::{
     collections::BTreeMap,
-    ffi::{OsStr, OsString},
+    ffi::OsStr,
     io,
     os::{
-        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+        fd::{AsFd, BorrowedFd, OwnedFd},
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
@@ -15,8 +20,10 @@ use std::{
 
 const MAX_NAMES: usize = 32_768;
 const MAX_DEPTH: usize = 40;
+#[cfg(target_os = "linux")]
 const ITEM: OFlags = OFlags::PATH.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
-const DIRECTORY: OFlags = OFlags::DIRECTORY
+const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
@@ -59,7 +66,7 @@ pub enum Event<'a> {
 }
 
 fn identity(stat: &Stat) -> (u64, u64) {
-    (stat.st_dev, stat.st_ino)
+    (stat.st_dev as u64, stat.st_ino)
 }
 
 fn same_revision(a: &Stat, b: &Stat) -> bool {
@@ -84,17 +91,48 @@ fn verify(fd: BorrowedFd<'_>, name: &OsStr, before: &Stat) -> io::Result<()> {
     Ok(())
 }
 
+// 逐層以資料夾描述元存取。Linux 先固定一般檔案，再以唯讀開啟，避免換檔時開到裝置。
+// Darwin 逐層拒絕符號連結，開啟後及讀取完成時都重新核對版本。
+fn open_checked(parent: &OwnedFd, name: &OsStr, stat: &Stat, folder: bool) -> io::Result<OwnedFd> {
+    let fd = if folder {
+        fs::openat(parent, name, DIRECTORY, Mode::empty())?
+    } else {
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+        #[cfg(target_os = "linux")]
+        {
+            let pinned = fs::openat(parent, name, ITEM, Mode::empty())?;
+            if !same_revision(stat, &fs::fstat(&pinned)?) {
+                return Err(changed());
+            }
+            fs::open(
+                format!("/proc/self/fd/{}", pinned.as_raw_fd()),
+                flags,
+                Mode::empty(),
+            )?
+        }
+        #[cfg(target_os = "macos")]
+        {
+            fs::openat(parent, name, flags | OFlags::NOFOLLOW, Mode::empty())?
+        }
+    };
+    if !same_revision(stat, &fs::fstat(&fd)?) {
+        return Err(changed());
+    }
+    Ok(fd)
+}
+
 struct Scan<F> {
     event: F,
     summary: Summary,
     names_remaining: usize,
+    buffers: file_compare::ContentBuffers,
 }
 
 impl<F: FnMut(Event<'_>) -> io::Result<()>> Scan<F> {
     fn names(
         &mut self,
         folder: &OwnedFd,
-        names: &mut BTreeMap<OsString, u8>,
+        names: &mut BTreeMap<Box<OsStr>, u8>,
         side: u8,
     ) -> io::Result<()> {
         for entry in Dir::read_from(folder)? {
@@ -108,7 +146,8 @@ impl<F: FnMut(Event<'_>) -> io::Result<()>> Scan<F> {
                 break;
             }
             self.names_remaining -= 1;
-            *names.entry(OsStr::from_bytes(name).to_owned()).or_default() |= side;
+            // 名稱不再修改，索引只存位址與長度。一次查找就合併同名項目。
+            *names.entry(OsStr::from_bytes(name).into()).or_default() |= side;
         }
         Ok(())
     }
@@ -140,7 +179,7 @@ impl<F: FnMut(Event<'_>) -> io::Result<()>> Scan<F> {
             }
         }
         for (name, sides) in names {
-            path.push(&name);
+            path.push(name.as_ref());
             self.summary.scanned += 1;
             (self.event)(Event::Progress(self.summary.scanned))?;
             match sides {
@@ -163,50 +202,43 @@ impl<F: FnMut(Event<'_>) -> io::Result<()>> Scan<F> {
         path: &mut PathBuf,
         depth: usize,
     ) -> io::Result<()> {
-        let opened = pair.map(|dir| -> io::Result<_> {
-            let fd = fs::openat(dir, name, ITEM, Mode::empty())?;
-            let before = fs::fstat(&fd)?;
-            Ok((fd, before, FileType::from_raw_mode(before.st_mode)))
-        });
-        let [Ok((a, left, left_type)), Ok((b, right, right_type))] = opened else {
+        let [Ok(left), Ok(right)] =
+            pair.map(|dir| fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW))
+        else {
             return self.report(path, Difference::Unchecked);
         };
-        let difference = match (left_type, right_type) {
-            (l, r) if l != r => Some(Difference::Type),
-            (FileType::Directory, FileType::Directory) => {
-                match [&a, &b].map(|fd| fs::openat(fd, ".", DIRECTORY, Mode::empty())) {
-                    [Ok(a), Ok(b)] => {
-                        self.folder([&a, &b], path, depth + 1)?;
-                        None
-                    }
-                    _ => Some(Difference::Unchecked),
+        #[cfg(target_os = "macos")]
+        if crate::reports::scan::offline(&left) || crate::reports::scan::offline(&right) {
+            return self.report(path, Difference::Unchecked);
+        }
+        let kinds = [left.st_mode, right.st_mode].map(FileType::from_raw_mode);
+        let difference = if kinds == [FileType::Directory; 2] {
+            match (
+                open_checked(pair[0], name, &left, true),
+                open_checked(pair[1], name, &right, true),
+            ) {
+                (Ok(a), Ok(b)) => {
+                    self.folder([&a, &b], path, depth + 1)?;
+                    None
                 }
-            }
-            (FileType::RegularFile, FileType::RegularFile) => {
-                let result = if left.st_size == right.st_size {
-                    let proc_path =
-                        |fd: &OwnedFd| Path::new("/proc/self/fd").join(fd.as_raw_fd().to_string());
-                    file_compare::compare(&proc_path(&a), &proc_path(&b), None, |_, _| Ok(()))
-                        .map(|result| result.equal)
-                } else {
-                    Ok(false)
-                };
-                match result {
-                    Ok(true) => None,
-                    Ok(false) => Some(Difference::Content),
-                    Err(error) if error.kind() == io::ErrorKind::StaleNetworkFileHandle => {
-                        return Err(error);
-                    }
-                    Err(_) => Some(Difference::Unchecked),
+                (Err(e), _) | (_, Err(e)) if e.kind() == io::ErrorKind::StaleNetworkFileHandle => {
+                    return Err(e);
                 }
+                _ => Some(Difference::Unchecked),
             }
-            (FileType::Symlink, FileType::Symlink) => {
-                match [&a, &b].map(|fd| fs::readlinkat(fd, "", Vec::new())) {
-                    [Ok(a), Ok(b)] => (a != b).then_some(Difference::LinkTarget),
-                    _ => Some(Difference::Unchecked),
+        } else {
+            match self.non_directory(pair, name, &left, &right, kinds) {
+                Ok(diff) => diff,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::StaleNetworkFileHandle | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    return Err(e);
                 }
+                Err(_) => Some(Difference::Unchecked),
             }
-            _ => Some(Difference::Unchecked),
         };
         verify(pair[0].as_fd(), name, &left)?;
         verify(pair[1].as_fd(), name, &right)?;
@@ -214,6 +246,39 @@ impl<F: FnMut(Event<'_>) -> io::Result<()>> Scan<F> {
             self.report(path, difference)?;
         }
         Ok(())
+    }
+    fn non_directory(
+        &mut self,
+        pair: [&OwnedFd; 2],
+        name: &OsStr,
+        left: &Stat,
+        right: &Stat,
+        kinds: [FileType; 2],
+    ) -> io::Result<Option<Difference>> {
+        Ok(match kinds {
+            [l, r] if l != r => Some(Difference::Type),
+            [FileType::RegularFile, FileType::RegularFile] => {
+                if left.st_size != right.st_size {
+                    Some(Difference::Content)
+                } else {
+                    let mut a = File::from(open_checked(pair[0], name, left, false)?);
+                    let mut b = File::from(open_checked(pair[1], name, right, false)?);
+                    let equal = self.buffers.equal(&mut a, &mut b, left.st_size as u64)?;
+                    if !same_revision(left, &fs::fstat(&a)?)
+                        || !same_revision(right, &fs::fstat(&b)?)
+                    {
+                        return Err(changed());
+                    }
+                    (!equal).then_some(Difference::Content)
+                }
+            }
+            [FileType::Symlink, FileType::Symlink] => {
+                let a = fs::readlinkat(pair[0], name, Vec::new())?;
+                let b = fs::readlinkat(pair[1], name, Vec::new())?;
+                (a != b).then_some(Difference::LinkTarget)
+            }
+            _ => Some(Difference::Unchecked),
+        })
     }
 }
 
@@ -223,20 +288,31 @@ pub fn compare(
     expected_left: Option<(u64, u64)>,
     event: impl FnMut(Event<'_>) -> io::Result<()>,
 ) -> io::Result<Summary> {
+    // 移除結尾的分隔符，避免以「連結/」繞過 O_NOFOLLOW。
+    let left: PathBuf = left.components().collect();
+    let right: PathBuf = right.components().collect();
     let open = |path: &Path| -> io::Result<_> {
         let folder = fs::openat(CWD, path, DIRECTORY, Mode::empty())?;
         let before = fs::fstat(&folder)?;
+        #[cfg(target_os = "macos")]
+        if crate::reports::scan::offline(&before) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "請先下載此資料夾",
+            ));
+        }
         Ok((folder, before))
     };
-    let (a, left_before) = open(left)?;
+    let (a, left_before) = open(&left)?;
     if expected_left.is_some_and(|id| id != identity(&left_before)) {
         return Err(changed());
     }
-    let (b, right_before) = open(right)?;
+    let (b, right_before) = open(&right)?;
     let mut scan = Scan {
         event,
         summary: Summary::default(),
         names_remaining: MAX_NAMES,
+        buffers: Default::default(),
     };
     (scan.event)(Event::Progress(0))?;
     scan.folder([&a, &b], &mut PathBuf::new(), 0)?;

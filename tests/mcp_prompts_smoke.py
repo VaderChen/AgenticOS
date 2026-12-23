@@ -7,6 +7,8 @@ binary = sys.argv[1]
 cases = {
     "list-reconciliation": ("compare_lists", {"left": "甲\n甲\n乙", "right": "甲\n丙"}),
     "score-target": ("weighted_average", {"items": '[{"name":"平時","weight":"2","score":"0"},{"name":"期末","weight":"3"}]', "target":"50"}),
+    "pivot-review": ("table_query", {"from":"csv","text":"店,月,營收\n甲,一,35\n甲,一,45\n乙,二,10",
+                                      "query":json.dumps(dict(group_by=[1],pivot=[2],avg=[3]))}),
     "bill-settlement": ("split_bill", {"people": '[{"name":"甲","paid":"100"},{"name":"乙","paid":"0"}]', "decimals": "2"}),
     "mail-merge-preview": ("mail_merge", {"request": json.dumps(dict(template="Hi {{name}}", data="name\nAda"))}),
     "table-review": ("table_compare", {"request": json.dumps(dict(before="ID,v\n01,2", after="ID,v\n01,3", keys=["ID"]))}),
@@ -49,6 +51,7 @@ for key, (tool, args) in cases.items():
     call, = plan(json.loads(run(["--local-tool", "--prompt", key, "-"], json.dumps(args))))
     assert call["name"] == tool
     expected.append(json.loads(run(["--local-tool", tool, "-"], json.dumps(call["arguments"]))))
+assert json.loads(expected[2]["text"])[-1] == ["total","40","10","30"]
 assert expected[0]["different"] == 3
 assert expected[1]["required_average"] == "83.34"
 for opts in (policy, policy+["--defer-tools"], ["--desktop-agent"]):

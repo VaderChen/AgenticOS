@@ -1,0 +1,79 @@
+#!/bin/sh
+[ "$$" = 1 ] || exit 1
+export PATH=/usr/sbin:/usr/bin:/bin:/sbin
+/usr/bin/busybox --install -s /usr/bin
+trap 'echo ERROR;sync; poweroff -f' EXIT
+set -eu
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+epoch=$(cat /epoch)
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        aos.epoch=*) epoch=${arg#*=} ;;
+        aos.window=1) touch /window-mode ;;
+        aos.net=online) echo online >/netmode ;;
+    esac
+done
+date -u -s "@$epoch"
+for mod in virtio_pci virtio_blk ext4; do modprobe "$mod"; done
+if [ -f /aos-audio-service ]; then
+    modprobe virtio_gpu
+    # 只使用客體內新建的壓縮記憶體。容量按需分配，不將頁面寫入資料磁碟。
+    if modprobe zram && [ -b /dev/zram0 ] && [ "$(cat /sys/block/zram0/disksize)" = 0 ]; then
+        size=$(awk '/^MemTotal:/ {n=int($2/2048); print (n>1024 ? 1024 : n)}' /proc/meminfo)
+        if echo "${size}M" >/sys/block/zram0/disksize && mkswap /dev/zram0 >/dev/null && swapon /dev/zram0; then
+            # 以壓縮頁保留較少使用的程序，減少重讀唯讀壓縮分區。
+            echo 100 >/proc/sys/vm/swappiness || :
+            # zram 沒有磁碟尋道成本，缺頁時只解壓被要求的那一頁。
+            echo 0 >/proc/sys/vm/page-cluster || :
+            echo "AOS_ZRAM_MIB=$size"
+        else
+            echo AOS_ZRAM_MIB=0
+        fi
+    fi
+fi
+last=/dev/vdf
+[ ! -f /compact ] || last=/dev/vde
+for i in $(seq 1 50); do [ ! -b "$last" ] || break; sleep .1; done
+mkdir -p /mnt /mods
+mount /dev/vda /mnt
+if [ -f /compact ]; then
+    cp /compact /mnt/
+    if [ -f /aos-audio-service ]; then cp /aos-audio-service /mnt/; fi
+    if [ -f /aos-mediaserver ]; then cp /aos-mediaserver /mnt/; fi
+    modprobe virtio_balloon || :
+    modprobe virtio_rng || :
+else
+    modprobe squashfs
+    mount -t squashfs -o ro /dev/vdb /mods
+    mount -o bind /mods/modules /usr/lib/modules
+fi
+export AOS_NETMODE="$(cat /netmode)"
+if [ -f /libaos_avc.so ] || [ -f /libGLES_agentic.so ]; then
+    modprobe virtio_console
+    for lib in /lib*.so /gralloc.agentic.so /audio.agentic.so; do [ ! -f "$lib" ] || cp "$lib" /mnt/; done
+fi
+if [ -f /window-mode ]; then
+    modprobe virtio_console
+    modprobe 9pnet_virtio && modprobe 9p || :
+    cp /font-list /fonts /mnt/
+    if [ -f /compact ]; then cp /window-session /packages-probe; fi
+fi
+if [ "$AOS_NETMODE" = online ]; then
+    export AOS_MAP_QUERY="$(cat /query)"
+    # 此核心將 DHCP 所需的封包通訊端編譯為模組。
+    modprobe af_packet
+    modprobe virtio_net
+fi
+for mod in fuse overlay loop tun configs nfnetlink nfnetlink_log nf_conntrack_netlink xfrm_user dummy xt_owner xt_bpf xt_quota xt_IDLETIMER br_netfilter nf_conntrack; do modprobe "$mod" || :; done
+for x in dev proc sys; do mount -o bind /$x /mnt/$x; done
+mkdir -p /mnt/dev/shm /mnt/dev/pts /mnt/sys/fs/cgroup
+mount -t tmpfs tmpfs /mnt/dev/shm
+mount -t devpts devpts /mnt/dev/pts
+mount -t cgroup2 none /mnt/sys/fs/cgroup
+cp /guest /prop /probe /packages-probe /mnt/
+export AOS_TEST=1
+cp /usr/bin/busybox /mnt/busybox
+cp -L /lib/ld-musl-aarch64.so.1 /mnt/guestld
+exec switch_root /mnt /bin/sh /guest

@@ -23,6 +23,7 @@ void aos_snapshot_destroy(void *);
 int aos_snapshot_copy_shared(void *, unsigned, unsigned, bool, void *, size_t, size_t, size_t, PyObject *);
 
 bool aos_snapshot_submit(void *, unsigned, unsigned, bool, void (*)(void *, int), void *);
+void check_idle_frames(id<MTLDevice> device);
 
 struct Pending {
     dispatch_semaphore_t done;
@@ -159,6 +160,7 @@ int main(void) {
     @autoreleasepool {
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();
         assert(device);
+        check_idle_frames(device);
         for (unsigned count = 2; count <= 3; count++) {
             for (unsigned padding = 0; padding <= 9; padding += 9) {
                 // 單一完整區段、奇數區段數及帶填充的窄列。
@@ -172,7 +174,65 @@ int main(void) {
     }
 }
 OBJC
+cat >"$work/frame-driver.c" <<'C'
+#include "iPadUserland.c"
+#include <assert.h>
+void boot_splash_destroy(struct BootSplash *splash) { assert(!splash); }
+
+// 從單一畫格開始，在呈現器仍持有前一張時強制重疊讀寫，輪流回收不同的槽。
+void check_display_queue(void *pixels, void *buffer, void *view, unsigned width, unsigned height, size_t pitch) {
+    AOSMetalFrames *frames = aos_metal_frames_create_display(pixels, buffer, view, width, height, pitch);
+    assert(frames && frames->surface && frames->use_gpu);
+    uint32_t *source = frames->surface;
+    size_t bytes = (size_t)width * height * 4;
+    void *output = malloc(bytes);
+    assert(output);
+    for (size_t i = 0; i < bytes / 4; i++) source[i] = 0xff000000u | (i & 0xffffff);
+    for (unsigned n = 0; n <= 8; n++) {
+        uint64_t seq = 0;
+        int held = n ? aos_metal_frame_acquire(frames, 0, &seq) : -1;
+        if (n) assert(held >= 0 && seq == n && aos_metal_frame_texture(frames, held));
+        source[n] ^= 0x10000u;
+        struct FrameTransfer tx = {.frames=frames, .source=(const uint8_t *)source};
+        assert(reserve_frame(frames, &tx) && tx.gpu && tx.slot == n % 2);
+        // 第一張只有寫入槽，之後才會出現尚不可回收的備用槽。
+        assert(aos_metal_frames_trim(frames) == (n == 0));
+        assert(frames->slots[tx.slot] && frames->writing == (int)tx.slot);
+        if (n % 2) {
+            assert(begin_snapshot(tx, 0));
+            assert(dispatch_group_wait(frames->pending_snapshots, dispatch_time(DISPATCH_TIME_NOW, 5*NSEC_PER_SEC)) == 0);
+        } else {
+            int changed = aos_snapshot_copy(frames->snapshot, tx.latest, tx.slot, tx.first);
+            assert(changed == 1);
+            finish_frame(&tx, changed, 0);
+        }
+        AOSFrameStats full = aos_metal_frame_stats(frames);
+        assert(full.framebuffer_active_bytes == pitch * height * (n ? 2 : 1));
+        assert(full.published == n+1 && full.framebuffer_expansions == n);
+        if (n) {
+            assert(!aos_metal_frames_trim(frames));
+            aos_metal_frame_release(frames, held);
+        }
+        assert(aos_metal_frames_trim(frames));
+        AOSFrameStats single = aos_metal_frame_stats(frames);
+        assert(single.framebuffer_active_bytes == pitch*height && single.framebuffer_trims == n);
+        assert(aos_metal_copy_pixels(frames, output, bytes) && !memcmp(output, source, bytes));
+        assert(aos_metal_copy_rgb(frames, output, (size_t)width * height * 3));
+        const uint8_t *rgb = output;
+        for (size_t i = 0; i < (size_t)width * height; ++i) {
+            assert(rgb[3*i] == (uint8_t)(source[i] >> 16));
+            assert(rgb[3*i+1] == (uint8_t)(source[i] >> 8));
+            assert(rgb[3*i+2] == (uint8_t)source[i]);
+        }
+    }
+    aos_metal_frames_destroy(frames);
+    free(output);
+}
+C
 frameworks="$(xcode-select -p)/Library/Frameworks"
+xcrun clang -INative -O2 -F"$frameworks" -I"$frameworks/Python3.framework/Headers" \
+    -c "$work/frame-driver.c" -o "$work/frame-driver.o"
 xcrun clang -INative -O2 -fobjc-arc -F"$frameworks" -I"$frameworks/Python3.framework/Headers" \
-    -framework Foundation -framework Metal -lz -framework Python3 -Wl,-rpath,"$frameworks" -Wl,-dead_strip Native/iPadGraphics.m "$work/main.m" -o "$work/check"
+    -framework Foundation -framework Metal -lz -framework Python3 -Wl,-rpath,"$frameworks" -Wl,-dead_strip \
+    Native/iPadGraphics.m Scripts/metal-frame-idle-smoke.m "$work/frame-driver.o" "$work/main.m" -o "$work/check"
 "$work/check"

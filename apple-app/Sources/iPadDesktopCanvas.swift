@@ -154,12 +154,26 @@ final class AppleDesktopRefresh: NSObject {
 
 final class AppleMetalFrames: @unchecked Sendable {
     let device: MTLDevice
-    let textures: [MTLTexture]
+    let width, height: Int
     let queue: OpaquePointer
     let updates: DispatchSourceUserDataOr
-    private let storage: [MTLBuffer]
+    // 不支援快照核心時，CPU 同步仍使用原有兩份共享緩衝區。
+    private let fallback: (storage: [MTLBuffer], textures: [MTLTexture])?
+    private let pressure: DispatchSourceMemoryPressure
+    private let spareTimer: DispatchSourceTimer
+
+    // 只有需要第二張畫格才啟動一次性檢查。連續動畫期間不逐幀取消或重設計時器。
+    private func checkSpareLater() {
+        spareTimer.schedule(deadline: .now() + 3, leeway: .milliseconds(300))
+    }
     let rowBytes: Int
-    var storageBytes: Int { storage.reduce(0) { $0 + $1.length } }
+    var storageBytes: Int { rowBytes * height * Int(AOS_METAL_FRAME_SLOTS) }
+
+    func texture(for slot: Int32) -> MTLTexture? {
+        if let fallback { return fallback.textures[Int(slot)] }
+        guard let handle = aos_metal_frame_texture(queue, slot) else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(handle).takeUnretainedValue() as? MTLTexture
+    }
 
     init?(mode: DesktopDisplayMode) {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
@@ -170,34 +184,60 @@ final class AppleMetalFrames: @unchecked Sendable {
                                                                height: mode.height, mipmapped: false)
         format.storageMode = .shared
         format.usage = .shaderRead
-        var buffers: [MTLBuffer] = []
-        var views: [MTLTexture] = []
-        for _ in 0..<Int(AOS_METAL_FRAME_SLOTS) {
+        func makeSlot() -> (buffer: MTLBuffer, texture: MTLTexture)? {
             guard let buffer = device.makeBuffer(length: bytes, options: .storageModeShared),
                   let view = buffer.makeTexture(descriptor: format, offset: 0, bytesPerRow: stride) else { return nil }
-            buffers.append(buffer)
-            views.append(view)
+            return (buffer, view)
         }
-        guard let queue = aos_metal_frames_create(buffers[0].contents(), buffers[1].contents(),
-                                                  UInt32(mode.width), UInt32(mode.height), stride) else { return nil }
-        aos_metal_frames_bind_buffers(queue, Unmanaged.passUnretained(buffers[0] as AnyObject).toOpaque(),
-                                     Unmanaged.passUnretained(buffers[1] as AnyObject).toOpaque())
+        guard let first = makeSlot() else { return nil }
+        let queue: OpaquePointer
+        if let display = aos_metal_frames_create_display(first.buffer.contents(),
+            Unmanaged.passUnretained(first.buffer as AnyObject).toOpaque(),
+            Unmanaged.passUnretained(first.texture as AnyObject).toOpaque(),
+            UInt32(mode.width), UInt32(mode.height), stride) {
+            queue = display
+            fallback = nil
+        } else {
+            guard let second = makeSlot(),
+                  let cpu = aos_metal_frames_create(first.buffer.contents(), second.buffer.contents(),
+                                                    UInt32(mode.width), UInt32(mode.height), stride) else { return nil }
+            queue = cpu
+            fallback = ([first.buffer, second.buffer], [first.texture, second.texture])
+        }
         rowBytes = stride
         self.device = device
         self.queue = queue
-        storage = buffers
-        textures = views
+        width = mode.width
+        height = mode.height
+        pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        spareTimer = DispatchSource.makeTimerSource(queue: .main)
         // 只通知主執行緒有新版畫格。來不及處理的通知可合併，呈現器會取得最新畫面。
         updates = DispatchSource.makeUserDataOrSource(queue: .main)
         aos_metal_frames_set_update(queue, { context in
             guard let context else { return }
             let video = Unmanaged<AppleMetalFrames>.fromOpaque(context).takeUnretainedValue()
             video.updates.or(data: 1)
+        }, { context in
+            guard let context else { return }
+            Unmanaged<AppleMetalFrames>.fromOpaque(context).takeUnretainedValue().checkSpareLater()
         }, Unmanaged.passUnretained(self).toOpaque())
         updates.activate()
+        spareTimer.setEventHandler { [weak self] in
+            guard let self else { return }
+            if !aos_metal_frames_trim_idle(self.queue) { self.checkSpareLater() }
+        }
+        spareTimer.activate()
+        // 接收系統事件，不額外輪詢。忙碌中的雙緩衝區由佇列保留。
+        pressure.setEventHandler { [weak self] in
+            guard let self else { return }
+            _ = aos_metal_frames_trim(self.queue)
+        }
+        pressure.activate()
     }
 
     deinit {
+        spareTimer.cancel()
+        pressure.cancel()
         updates.cancel()
         aos_metal_frames_destroy(queue)
     }
@@ -307,6 +347,7 @@ final class AppleDesktopPresenter {
     private let layer: CAMetalLayer
     private let commands: MTLCommandQueue?
     private let pipeline: MTLRenderPipelineState?
+    private let presentation: MTLComputePipelineState?
     // 只在第一次大幅縮小且選用抗鋸齒時建立，無法建立時沿用平滑縮放。
     private lazy var downsamplePipeline: MTLRenderPipelineState? = {
         guard let shaders = video.device.makeDefaultLibrary(),
@@ -372,8 +413,7 @@ final class AppleDesktopPresenter {
 
     func layout(in bounds: CGRect, scale: CGFloat, fillsScreen: Bool) {
         guard !bounds.isEmpty, scale > 0 else { return }
-        let texture = video.textures[0]
-        let source = CGSize(width: texture.width, height: texture.height)
+        let source = CGSize(width: video.width, height: video.height)
         let area = desktopPanelRect(source: source, in: bounds, fillsScreen: fillsScreen)
         let factor = area.width / source.width
         let transform = CGAffineTransform(scaleX: factor, y: factor)
@@ -428,6 +468,15 @@ final class AppleDesktopPresenter {
         sampler.magFilter = .linear
         linear = video.device.makeSamplerState(descriptor: sampler)
         let shaders = video.device.makeDefaultLibrary()
+        #if os(macOS)
+        // 共用桌面合成的 GPU 運算資源。無法建立時沿用原本的三角形繪製。
+        presentation = shaders?.makeFunction(name: "desktop_present").flatMap {
+            try? video.device.makeComputePipelineState(function: $0)
+        }
+        if presentation != nil { layer.framebufferOnly = false }
+        #else
+        presentation = nil
+        #endif
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = shaders?.makeFunction(name: "desktop_vertex")
         descriptor.fragmentFunction = shaders?.makeFunction(name: "desktop_fragment")
@@ -447,7 +496,7 @@ final class AppleDesktopPresenter {
         retryDelay = 0
         needsRedraw = true
         guard rasterTarget != .zero else { return }
-        // 略過短暫遮蔽。只縮小輸出圖層，保留客體共用緩衝區與最後一張畫格。
+        // 略過短暫遮蔽。保留客體共用緩衝區與最後一張畫格。
         trimTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self else { return }
@@ -459,9 +508,20 @@ final class AppleDesktopPresenter {
     private func trimDrawable() {
         // nextDrawable 或 GPU 命令未完成時，由 drawing 結束後接手。
         trimPending = drawing && suspended
-        guard suspended, !drawing, drawableSize.width > 1 || drawableSize.height > 1 else { return }
-        layer.drawableSize = CGSize(width: 1, height: 1)
-        drawableTrims &+= 1
+        guard suspended, !drawing else { return }
+        if drawableSize.width > 1 || drawableSize.height > 1 {
+            layer.drawableSize = CGSize(width: 1, height: 1)
+            drawableTrims &+= 1
+        }
+        if !aos_metal_frames_trim(video.queue) {
+            // 客體最後一次非同步快照可能比輸出圖層晚完成。只補試一次，不定時喚醒。
+            trimTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, let self, suspended, !drawing else { return }
+                trimTask = nil
+                _ = aos_metal_frames_trim(video.queue)
+            }
+        }
     }
 
     func resume() {
@@ -562,29 +622,39 @@ final class AppleDesktopPresenter {
             }
         }
         guard !suspended, canPresent(), let drawable, let pipeline, let command = commands?.makeCommandBuffer() else { return }
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = drawable.texture
-        pass.colorAttachments[0].loadAction = .dontCare
-        pass.colorAttachments[0].storeAction = .store
-        guard let nearest = nearest ?? linear, let linear = linear ?? self.nearest,
-              let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
+        guard let nearest = nearest ?? linear, let linear = linear ?? self.nearest else { return }
 
         // 只在送出前替換即時畫格，同時確認替換後是否需依 FIFO 呈現。
         var fifo = false
         slot = aos_metal_frame_prepare(video.queue, acquiredSlot, &sequence, &fifo)
-        guard slot >= 0 else {
-            encoder.endEncoding()
-            return
-        }
-        let source = video.textures[Int(slot)]
+        guard slot >= 0, let source = video.texture(for: slot) else { return }
+        let target = drawable.texture
         let filter = scaling.needsFilter(width: source.width, height: source.height,
-                                         outputWidth: drawable.texture.width, outputHeight: drawable.texture.height)
-        encoder.setRenderPipelineState(filter ? (downsamplePipeline ?? pipeline) : pipeline)
-        encoder.setFragmentTexture(source, index: 0)
-        let nativeSize = source.width == drawable.texture.width && source.height == drawable.texture.height
-        encoder.setFragmentSamplerState(scaling == .pixel || nativeSize ? nearest : linear, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        encoder.endEncoding()
+                                         outputWidth: target.width, outputHeight: target.height)
+        let nativeSize = source.width == target.width && source.height == target.height
+        let sampler = scaling == .pixel || nativeSize ? nearest : linear
+        if let presentation, !target.isFramebufferOnly, let encoder = command.makeComputeCommandEncoder() {
+            var downsample: UInt32 = filter ? 1 : 0
+            encoder.setComputePipelineState(presentation)
+            encoder.setTexture(source, index: 0)
+            encoder.setTexture(target, index: 1)
+            encoder.setSamplerState(sampler, index: 0)
+            encoder.setBytes(&downsample, length: MemoryLayout<UInt32>.size, index: 0)
+            encoder.dispatchThreadgroups(MTLSize(width: (target.width+15)/16, height: (target.height+7)/8, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+            encoder.endEncoding()
+        } else {
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].loadAction = .dontCare
+            pass.colorAttachments[0].storeAction = .store
+            guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
+            encoder.setRenderPipelineState(filter ? (downsamplePipeline ?? pipeline) : pipeline)
+            encoder.setFragmentTexture(source, index: 0)
+            encoder.setFragmentSamplerState(sampler, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            encoder.endEncoding()
+        }
         let frame = sequence, rendered = slot
         submissionID &+= 1
         let attempt = submissionID, recovering = retryDelay > 0

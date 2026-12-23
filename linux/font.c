@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -55,8 +56,9 @@ static void scratch_free(void *ptr, FontScratch *s) {
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "third_party/stb_truetype.h"
 
-static stbtt_fontinfo faces[4];
-static bool loaded[4];
+enum { SYSTEM_FACES=4, ANDROID_START=4, FACE_COUNT=8 };
+static stbtt_fontinfo faces[FACE_COUNT];
+static bool loaded[FACE_COUNT];
 static unsigned nface;
 enum GlyphState { EMPTY, MEASURED, BOUNDED, RASTERIZED };
 typedef struct {
@@ -69,33 +71,71 @@ typedef struct {
 enum { GLYPH_SETS = 256, GLYPH_WAYS = 4 };
 static Glyph glyphs[GLYPH_SETS][GLYPH_WAYS];
 static uint8_t next_slot[GLYPH_SETS];
-int linux_font_load(const char *dir) {
-  const char *names[] = {"NotoSans-Regular.ttf", "NotoSansTC-Regular.ttf",
-                         "NotoSansJP-Regular.ttf", "NotoSansKR-Regular.ttf"};
-  nface = 0;
-  for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
-    char file[512];
-    snprintf(file, sizeof file, "%s/%s", dir, names[i]);
-    int fd = open(file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    struct stat s;
-    if (fd < 0)
-      continue;
-    if (fstat(fd, &s) || !S_ISREG(s.st_mode) || s.st_size < 1024 ||
-        s.st_size > 32 * 1024 * 1024 || (s.st_mode & 022)) {
-      close(fd);
-      continue;
-    }
-    const void *data = mmap(NULL, s.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (data == MAP_FAILED)
-      continue;
-    if (!stbtt_InitFont(&faces[i], data, 0)) {
-      munmap((void *)data, s.st_size);
-      continue;
-    }
-    loaded[i] = true;
-    nface++;
+static const unsigned char *map_font(const char *dir,const char *name,size_t *length) {
+  char path[512];
+  int n=snprintf(path,sizeof path,"%s/%s",dir,name);
+  if (n<0 || (size_t)n>=sizeof path) return NULL;
+  int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+  if (fd<0) return NULL;
+  struct stat s;
+  void *data=MAP_FAILED;
+  if (!fstat(fd,&s) && S_ISREG(s.st_mode) && s.st_size>=1024 &&
+      s.st_size<=32*1024*1024 && !(s.st_mode&022)) {
+    *length=(size_t)s.st_size;
+    data=mmap(NULL,*length,PROT_READ,MAP_PRIVATE,fd,0);
   }
+  close(fd);
+  return data==MAP_FAILED ? NULL:data;
+}
+static void load_regular(const char *dir,const char *name,unsigned slot) {
+  size_t length=0;
+  const unsigned char *data=map_font(dir,name,&length);
+  if (!data) return;
+  if (stbtt_InitFont(&faces[slot],data,0)) {
+    loaded[slot]=true;
+    ++nface;
+  } else munmap((void *)data,length);
+}
+// 同一個字型合集中各語系的順序可能不同，以 PostScript 名稱辨識，三個字面只映射一次。
+static void load_cjk(const char *dir) {
+  static const char *const names[]={"NotoSansCJKtc-Regular","NotoSansCJKjp-Regular","NotoSansCJKkr-Regular"};
+  size_t length=0;
+  const unsigned char *data=map_font(dir,"NotoSansCJK-Regular.ttc",&length);
+  if (!data) return;
+  int count=stbtt_GetNumberOfFonts(data);
+  unsigned before=nface;
+  for (int i=0;i<count && count<=32;++i) {
+    int offset=stbtt_GetFontOffsetForIndex(data,i);
+    stbtt_fontinfo face={0};
+    if (offset<0 || (size_t)offset>length-12 || !stbtt_InitFont(&face,data,offset)) continue;
+    int bytes=0;
+    const char *value=stbtt_GetFontNameString(&face,&bytes,3,1,0x409,6);
+    if (!value || bytes<=0 || bytes>128 || bytes%2) continue;
+    for (unsigned j=0;j<sizeof names/sizeof *names;++j) {
+      unsigned slot=ANDROID_START+1+j;
+      if (loaded[slot] || strlen(names[j])!=(size_t)bytes/2) continue;
+      int k=0;
+      while (k<bytes && !value[k] && value[k+1]==names[j][k/2]) k+=2;
+      if (k!=bytes) continue;
+      faces[slot]=face;
+      loaded[slot]=true;
+      ++nface;
+    }
+  }
+  if (before==nface) munmap((void *)data,length);
+}
+int linux_font_load(const char *dir) {
+  const char *names[]={"NotoSans-Regular.ttf","NotoSansTC-Regular.ttf",
+                       "NotoSansJP-Regular.ttf","NotoSansKR-Regular.ttf"};
+  nface=0;
+  if (!strcmp(dir,"/usr/share/fonts/agenticos")) {
+    const char *android="/usr/share/fonts/android";
+    load_regular(android,"Roboto-Regular.ttf",ANDROID_START);
+    load_cjk(android);
+    if (nface) fprintf(stderr,"Android 共用字型 Roboto=%d TC=%d JP=%d KR=%d\n",
+                      loaded[4],loaded[5],loaded[6],loaded[7]);
+  }
+  for (unsigned i=0;i<SYSTEM_FACES;++i) load_regular(dir,names[i],i);
   return (int)nface;
 }
 static Glyph *lookup(unsigned cp, unsigned zoom) {
@@ -112,8 +152,9 @@ static Glyph *lookup(unsigned cp, unsigned zoom) {
   *g = (Glyph){.cp = cp, .scale = zoom, .language = language, .state = MEASURED};
   static const unsigned order[][4] = {
       {0, 1, 2, 3}, {0, 1, 2, 3}, {0, 2, 1, 3}, {0, 3, 1, 2}};
-  for (unsigned i = 0; i < 4; i++) {
-    unsigned face_index = order[language][i];
+  if (language>=sizeof order/sizeof *order) language=0;
+  for (unsigned i=0;i<FACE_COUNT;++i) {
+    unsigned face_index=order[language][i%SYSTEM_FACES]+(i<SYSTEM_FACES ? ANDROID_START:0);
     if (!loaded[face_index])
       continue;
     const stbtt_fontinfo *face = &faces[face_index];

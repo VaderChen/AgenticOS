@@ -138,6 +138,87 @@ agenticos --storage-report --inventory ./apps/reports | agenticos --storage-repo
 
 掃描上限為 64 層和 100,000 個項目，每次最多回傳 50 組。以 `agenticos --storage-report --directory ./apps folder 50` 重新掃描並略過前 50 組。讀取失敗、非 UTF-8 檔名、控制字元或群組名稱超過 384 位元組時會回報錯誤。
 
+## 磁碟占用和檔案大小
+
+同時比較資料夾內一般檔案的實際配置和邏輯長度，可用下列唯讀命令。沒有路徑清單的 63 KiB 限制。
+
+```sh
+agenticos --storage-report --footprint ./apps --sort allocated --limit 12
+agenticos --storage-report --footprint ./apps --scope reports --sort difference
+agenticos-monitor disk-footprint ./apps --sort logical --offset 12 --limit 12
+```
+
+前兩行可用於 Linux，也可換成 Mac App 的執行檔。第三行使用 Linux 活動監視器。所有命令都讀取資料夾內第一層的名稱並遞迴統計子目錄，一次最多掃描十萬個項目和 64 層。只讀屬性，包含隱藏和空檔案，略過符號連結、其他掛載點及特殊檔案。讀取失敗計入 `read_errors`，離線檔案計入 `skipped_offline`，這些數字非零代表結果可能不完整。不能以配置區塊直接推算刪除後的可用空間，共享區塊與快照可能讓可釋放的容量減少。
+
+- `logical_bytes` 為檔案長度合計，`allocated_bytes` 為配置區塊換算的位元組數。目錄本身的配置不列入。排序可指定 `allocated`、`logical` 或 `difference`，分別按磁碟占用、檔案大小或兩者差距的絕對值遞減排列。
+- 在目前範圍內，同一檔案若有多個硬連結，依第一層名稱的原始位元組順序歸入第一個項目。其餘連結計入 `skipped_hard_links`。單一檔案的 `files` 為 0 代表它已在其他項目計入，空檔案則為 1。重新進入子目錄會按該範圍獨立計算。
+- `scope` 是相對於選取目錄的子目錄，不接受絕對路徑或 `..`。無法以 UTF-8 表示的名稱附 `name_hex`，請勿使用替代字元拼接路徑。
+- `count` 是第一層項目數，`summary.files` 是遞迴統計的一般檔案數。CLI 每頁預設 32 筆，可指定 1 至 100 筆。續頁使用 `next_offset`，若為 null 即結束。各次查詢重新掃描，資料夾有異動時排名可能改變。
+
+Linux 的 Agent 在已授權的 MCP 連線中可呼叫 `directory_footprint`。用 `agenticos --find-tools 'app:utilities.storage-report'` 探索此應用程式的可用工具。工具以一般桌面帳號執行，`path` 須為絕對路徑，`limit` 為 1 至 16。以下為 `tools/call` 參數。
+
+```json
+{"name":"directory_footprint","arguments":{"path":"/home/agenticos/Downloads","scope":"","sort":"difference","offset":"0","limit":"12"}}
+```
+
+### 比較獨占與共享區塊
+
+```sh
+agenticos --storage-report --footprint "$HOME/Downloads" --sort private --limit 16
+agenticos-monitor disk-footprint "$HOME/Downloads" --sort shared --size '>=1MiB'
+```
+
+原有的三種排序只讀取基本屬性。選擇 `private` 或 `shared` 後，會針對符合條件的檔案再查詢配置，依已確認的獨占或共享位元組數遞減排列，同分以名稱的原始位元組順序排列。Mac 查詢檔案系統回報的獨占大小，Linux 以唯讀方式開啟一般檔案並查詢 FIEMAP 的共享旗標，不要求寫回、不讀取檔案內容。所有排序都會先將硬連結歸入同一項。
+
+兩種排序均會在 `summary` 和 `items` 的每一列加入 `sharing`，篩選外的 `excluded` 只列基本用量。
+
+| 欄位 | 說明 |
+| --- | --- |
+| `private_bytes` | 檔案系統判定未與其他檔案共享的區塊用量 |
+| `shared_bytes` | 檔案系統判定共享的區塊用量，逐檔相加時可能重複 |
+| `unclassified_bytes` | 無法判斷是否共享的配置容量 |
+| `unclassified_files` | 無法判定的檔案數。非零時，前兩項僅涵蓋已確認的部分 |
+
+前三項合計等於該列的 `allocated_bytes`。缺少權限、系統不支援、區段尚未配置完成、壓縮或回報數字不一致時，無法確定的用量會保留在未判定欄。Linux 每檔最多查詢 128 批，每批最多 32 個區段。掃描期間檔案及共享狀況可能變動，遇到異動請重新查詢。兩份完全共享的複本會分別計入共享量，不能直接將這些數字當成磁碟實際占用或可刪除容量。
+
+Linux 的一般與按需 MCP 使用原有的 `directory_footprint`、`directory_footprint_filtered` 工具。Mac App 則使用明確指定目錄的 CLI，純計算 MCP 不讀取主機目錄。
+
+```json
+{"name":"directory_footprint_filtered","arguments":{"path":"/home/agenticos/Downloads","scope":"","size":">=1MiB","allocated":"","modified":"","sort":"shared","offset":"0","limit":"12"}}
+```
+
+在 Mac 上可用下列指令比對兩次建置的 `Contents/Helpers/agenticos-apple-tools`。測試會在獨立暫存目錄建立十萬筆空檔與稀疏檔，比對首頁、中段與末段的完整 JSON，暖機後交替量測九輪。測量範圍包含程序啟動、掃描和輸出，與整個桌面的記憶體用量分開看。
+
+```sh
+python3 tests/storage_footprint_benchmark.py "$old_helper" "$new_helper" > 分頁量測.csv
+```
+
+### 找出久未修改的大檔案
+
+例如想查下載資料夾中，哪些檔案至少有 100 MiB、實際也占用 50 MiB 以上，且最近 90 天都沒有修改，可執行以下命令。
+
+```sh
+agenticos --storage-report --footprint "$HOME/Downloads" \
+  --size '>=100MiB' --allocated '>=50MiB' --modified '<last90d' --limit 12
+agenticos-monitor disk-footprint "$HOME/Downloads" --scope 專案 --modified lastmonth --sort logical
+```
+
+每項條件都能獨立使用。多項條件會先套用在每個一般檔案上，全部符合才按第一層子項彙總、排序和分頁。篩選後只列有符合檔案的子項。硬連結只計入一處，排除的檔案也會去重。未提供條件時仍列出空目錄與已計入其他位置的別名。
+
+| 條件 | 用法 |
+| --- | --- |
+| `--size` | 單檔邏輯長度。可用 `0`、`>1GiB`、`1MB..5MB` 或 `..100KiB`。範圍含兩端，MB 採十進位，MiB 採二進位。 |
+| `--allocated` | 單檔實際配置的區塊數乘以 512 位元組，語法與 `--size` 相同。合用 `--size '>0' --allocated 0` 可找到有長度但尚未配置區塊的檔案。 |
+| `--modified` | 檔案的當地修改日，支援 `2026-02-01..2026-02-28`、`..2026-03-31`、`today`、`last7d`、`lastmonth`、`thisyear` 等檔案搜尋條件。`last90d` 包含今天與前 89 個日曆日，`<last90d` 表示早於這段期間。 |
+
+篩選結果的 `summary` 是全部符合的檔案，`excluded` 是條件外的檔案。兩者都包含檔案數、邏輯大小與磁碟配置。讀取失敗、其他掛載點等略過項目另列。實際套用的條件見 `filters`。有修改日條件時，`modified_from` 和 `modified_through` 為含端點的本地日期，未設限的一端為 `null`。每次查詢都會重新判斷當地日期，跨日翻頁可改用明確日期。修改日無法判定檔案是否仍有人使用。
+
+Linux 本機 MCP 可呼叫 `directory_footprint_filtered`。三個條件均以字串傳入，未使用的條件填空字串，至少要有一項。其餘欄位和目錄存取方式沿用 `directory_footprint`。可用 `agenticos --find-tools 'app:utilities.storage-report param:modified'` 查詢。
+
+```json
+{"name":"directory_footprint_filtered","arguments":{"path":"/home/agenticos/Downloads","scope":"","size":">=100MiB","allocated":"","modified":"<last90d","sort":"allocated","offset":"0","limit":"12"}}
+```
+
 ## Agent 介面
 
 | 應用程式 ID | 本機與 MCP 工具 | 唯讀範本 |

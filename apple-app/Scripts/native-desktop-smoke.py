@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from uuid import uuid4
+from native_smoke_workspace import smoke_workspace
 
 
 def run(app, root, phase):
@@ -40,11 +40,10 @@ def run(app, root, phase):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("--keep-environment", action="store_true", help="測試成功後仍保留完整的 Linux 測試環境")
     arguments = parser.parse_args()
     executable = arguments.app.resolve() / "Contents" / "MacOS" / "AgenticOS"
-    root = Path(__file__).resolve().parents[1] / ".build" / "native-smoke" / str(uuid4()).upper()
-    root.mkdir(parents=True)
-    try:
+    with smoke_workspace(keep_environment=arguments.keep_environment) as root:
         first = run(executable, root, "write-a")
         second = run(executable, root, "write-b")
         restored_first = run(executable, root, "read-a")
@@ -79,8 +78,6 @@ def main():
         print("重開後選擇環境 A 與 B，兩邊從相同檔名讀回各自內容。")
         print("從桌面返回啟動選單後，兩套安裝都可重新選擇。")
         print(f"Linux framebuffer 已核對為 {width}×{height}。")
-    finally:
-        print(f"Smoke 資料與畫面　{root}")
 
 
 if __name__ == "__main__":

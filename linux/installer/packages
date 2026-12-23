@@ -77,7 +77,7 @@ while read -r component version package_arch; do
       done
       for f in apps/*.aosapp; do put "$f" "opt/agenticos/$f" 644; done
       put assets/boot/agenticos.gif opt/agenticos/agenticos-boot.gif 644
-      for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt assets/McBopomofo-MIT.txt assets/IronCalc-MIT.txt assets/IronCalc-THIRD-PARTY-NOTICES.md linux/third_party/STB-LICENSE linux/third_party/LUCIDE-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done
+      for f in assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt assets/McBopomofo-MIT.txt assets/RustyDroid-MIT.txt assets/androidrecomp-MIT.txt assets/IronCalc-MIT.txt assets/IronCalc-THIRD-PARTY-NOTICES.md linux/third_party/STB-LICENSE linux/third_party/LUCIDE-LICENSE kernel/third_party/md4c/LICENSE.md; do put "$f" "usr/share/licenses/agenticos/${f##*/}" 644; done
       put linux/installer/agenticos.openrc etc/init.d/agenticos 755
       put linux/installer/agenticos-wifi.openrc etc/init.d/agenticos-wifi 755
       put linux/installer/bmc.openrc etc/init.d/agenticos-bmc 755
@@ -157,6 +157,7 @@ while read -r component version package_arch; do
       deps="$media_apk_dependencies"
       put "$a/agenticos-media" usr/local/libexec/agenticos-media 755
       put "$a/agenticos-media-hrtf.so" usr/local/libexec/agenticos-media-hrtf.so 644
+      put "$a/agenticos-android-codec" opt/agenticos/agenticos-android-codec 755
       put "$a/agenticos-yourdesk-video" usr/local/libexec/agenticos-yourdesk-video 755
       put "$a/agenticos-wallpaper-vaapi" usr/local/libexec/agenticos-wallpaper-vaapi 755
       if [ "$arch" = x86_64 ]; then

@@ -1,25 +1,17 @@
 //! 可在系統 WebView 透過檔案選擇器編輯本機文件的內建 App。
-use crate::apps::{self, Manifest, Package};
+use crate::apps::{Manifest, Package};
 use anyhow::Result;
-use serde_json::json;
 
 pub(crate) const ID: &str = "studio.document-editor";
 
 pub(crate) fn manifest() -> Result<Manifest> {
-    apps::parse(&json!({
-        "format": 1,
-            "revision": 4,
-            "id": ID,
-        "category": "productivity",
-        "name": {"en":"Document Editor","zh-TW":"文件編輯器","ja":"ドキュメントエディタ","ko":"문서 편집기"},
-        "fields": [],
-        "actions": [],
-        "view": {
-            "type": "web",
-            "html": include_str!("../apps/document-editor/index.html"),
-            "script": include_str!("../apps/document-editor/editor.js"),
-        }
-    }).to_string())
+    crate::apps::bundled_web(
+        ID,
+        4,
+        crate::apps::Category::Productivity,
+        include_str!("../apps/document-editor/index.html").to_owned(),
+        include_str!("../apps/document-editor/editor.js").to_owned(),
+    )
 }
 
 pub(crate) fn trusted(package: &Package) -> bool {

@@ -1,5 +1,7 @@
 /dist/
 /build/
+/apple-app/build/
+__pycache__/
 /target/
 .DS_Store
 *.bak

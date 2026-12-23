@@ -178,7 +178,14 @@ assert.equal(invoke(["--transform",JSON.stringify([{op:"table_query",from:"json"
 pivotMessages.at(-1).params.arguments.query=JSON.stringify(pivotTotals);
 const totalsReply=invoke(["--mcp","--allow","table_query"],pivotMessages.map(m=>JSON.stringify(m)).join("\n")+"\n");
 assert.deepEqual(JSON.parse(totalsReply.trim().split("\n").at(-1)).result.structuredContent,{rows:3,columns:7,text:totalsOutput});
-for(const term of ["樞紐列總計","pivot row totals","樞紐分析表","pivot table","ピボットテーブル","피벗 테이블"])
+const bothTotals={...pivotTotals,pivot_column_totals:true};
+const bothOutput=totalsOutput+"\ntotal,9007199254740993.3,4503599627370496.65,7,3.5,9007199254741000.3,2251799813685250.075";
+assert.equal(invoke(["--table","json","csv","--query",JSON.stringify(bothTotals)],pivotInput),bothOutput);
+assert.equal(invoke(["--transform",JSON.stringify([{op:"table_query",from:"json",to:"csv",query:bothTotals}])],pivotInput),bothOutput);
+pivotMessages.at(-1).params.arguments.query=JSON.stringify(bothTotals);
+const bothReply=invoke(["--mcp","--allow","table_query"],pivotMessages.map(m=>JSON.stringify(m)).join("\n")+"\n");
+assert.deepEqual(JSON.parse(bothReply.trim().split("\n").at(-1)).result.structuredContent,{rows:4,columns:7,text:bothOutput});
+for(const term of ["樞紐欄總計","pivot column totals","ピボット列総計","피벗 열 총계","樞紐列總計","pivot row totals","樞紐分析表","pivot table","ピボットテーブル","피벗 테이블"])
   assert.equal(JSON.parse(invoke(["--find-tools",term,"--limit","1","--json"])).matches[0].tool.name,"table_query",term);
 const sumInput=JSON.stringify([
   ["區域","收入","支出","月份"],["甲","9007199254740993.1","-9.99","5"],["乙","-.001","","5"],
@@ -705,6 +712,24 @@ async function check(engine){
       assert(await page.isChecked("#pivotTotals"));
       assert.equal(await page.inputValue("#result"),totalsOutput);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.check("#pivotColumnTotals");
+      await page.click("#convert");
+      assert.equal(await page.inputValue("#result"),bothOutput);
+      await page.click("#editQuery");
+      assert.deepEqual(JSON.parse(await page.inputValue("#queryText")),bothTotals);
+      await page.fill("#queryText",JSON.stringify({...bothTotals,offset:1,limit:1,columns:[1,7]}));
+      await page.click("#applyQuery");
+      assert.equal(await page.inputValue("#result"),"區,total_avg_3\n乙,7\ntotal,2251799813685250.075");
+      assert(await page.isChecked("#pivotColumnTotals"));
+      await page.click("#editQuery");
+      await page.fill("#queryText",JSON.stringify({...pivotQuery,pivot_column_totals:true,running_sum:[3]}));
+      await page.click("#applyQuery");
+      assert.equal(await page.inputValue("#result"),"區,02,01,running_sum_3\n甲,9007199254740993.3,0,0\n乙,,7,7\ntotal,9007199254740993.3,7,");
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      await page.click("#editQuery");
+      await page.fill("#queryText",JSON.stringify(pivotTotals));
+      await page.click("#applyQuery");
+      assert(!await page.isChecked("#pivotColumnTotals"));
       await page.uncheck("#pivotTotals");
       await page.fill("#avg","");
       await page.fill("#sum","");

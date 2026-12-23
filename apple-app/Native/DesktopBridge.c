@@ -1,5 +1,7 @@
 #include "DesktopBridge.h"
+#include "DesktopPixels.h"
 #include "../../kernel/system.h"
+#include "../../linux/input-text.h"
 #include "DesktopSnapshot.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -111,6 +113,10 @@ bool aos_desktop_pointer(int x, int y, bool down) {
 
 bool aos_desktop_key(unsigned key) {
     return key <= 126 && host_enqueue((struct Event){.kind = KEY, .first = (int)key});
+}
+
+uint8_t aos_desktop_key_character(unsigned key, bool shift) {
+    return (uint8_t)text_key(key, shift);
 }
 
 bool aos_desktop_text(const char *text) {
@@ -264,6 +270,15 @@ uint64_t aos_desktop_pixels(uint32_t *destination, uint64_t after) {
     if (latest != after) memcpy(destination, snapshot, sizeof snapshot);
     pthread_mutex_unlock(&host_lock);
     return latest;
+}
+
+bool aos_desktop_copy_rgb(void *destination, size_t capacity) {
+    if (!destination || capacity < PIXELS * 3) return false;
+    pthread_mutex_lock(&host_lock);
+    bool available = revision != 0;
+    if (available) aos_pack_rgb(destination, (const uint8_t *)snapshot, PIXELS);
+    pthread_mutex_unlock(&host_lock);
+    return available;
 }
 
 static uint64_t host_millis(void) {

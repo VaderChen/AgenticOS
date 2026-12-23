@@ -1,0 +1,12 @@
+# AgenticOS 提供 Android 原版字型。晶片架構和語系設定不影響檔案內容。
+share_fonts() {
+    local dir=/dev/shm/aosfonts
+    mkdir -p "$dir" || return 1
+    mount -t 9p -o ro,nosuid,nodev,noexec,trans=virtio,version=9p2000.L,msize=262144 aosfonts "$dir" || return 1
+    # root 可以檢查摘要，Android 系統服務和應用也必須能讀取。
+    [ -z "$(find "$dir" \( -type d ! -perm -005 -o -type f ! -perm -004 \) -print -quit)" ] || return 1
+    (cd "$dir" && sha256sum -c /font-list >/dev/null) || return 1
+    mount --bind "$dir" /and/system/fonts || return 1
+    echo "AOS_FONTS=agenticos /system/fonts $(wc -l </font-list)"
+}
+if ! share_fonts; then echo 'AOS_FONTS=android-fallback'; fi

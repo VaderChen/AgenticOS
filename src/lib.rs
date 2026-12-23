@@ -96,7 +96,7 @@ pub mod media_visual;
 #[cfg(any(target_os = "linux", test))]
 pub mod media_modes;
 pub mod file_handler;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod directory_compare;
 #[cfg(target_os = "linux")]
 pub mod file_acl;

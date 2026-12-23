@@ -41,6 +41,29 @@ def mcp(options, calls):
     return replies
 
 with tempfile.TemporaryDirectory() as tmp:
+    profile = dict(data="匯入欄名,內容\n1,私人說明\n2,錯\n2,0\n3,1",
+                   rules=[dict(column=1,unique=True),dict(column=2,kind="integer")])
+    for view in ("columns","issues","ranges","summary"):
+        raw = json.dumps(dict(profile,view=view),ensure_ascii=False)
+        req = dict(request=raw)
+        expected = json.loads(run("--table-profile","-",data=raw))
+        assert expected == json.loads(cli("table_profile",value=req))
+        assert expected == mcp(["--allow","table_profile"],[("table_profile",req)])[3]["structuredContent"]
+        dispatch = dict(name="table_profile",arguments=req)
+        assert expected == mcp(["--allow","table_profile","--defer-tools"],[("agenticos.call",dispatch)])[3]["structuredContent"]
+        result = json.dumps(expected,ensure_ascii=False)
+        assert "私人說明" not in result
+        if view in ("ranges","summary"):
+            assert "匯入欄名" not in result
+            assert expected["issue_count"] == 3
+        if view == "ranges":
+            assert expected["items"] == [dict(first_row=1,last_row=3,rows=3)]
+    policy = Path(tmp) / "表格規則.json"
+    policy.write_text(json.dumps(dict(view="summary",rules=profile["rules"])))
+    assert json.loads(run("--table-profile","--policy",str(policy),data=profile["data"])) == expected
+    policy.write_text(json.dumps(profile))
+    run("--table-profile","--policy",str(policy),data=profile["data"],ok=False)
+    print("Mac App 表格品質的四種檢視、規則檔、CLI、本機工具、一般與按需 MCP 一致")
     base = Path(tmp) / "before.info"
     base.write_text("SF:cart.ts\nDA:7,3\nend_of_record")
     now = "SF:cart.ts\nDA:7,0\nend_of_record"
@@ -120,10 +143,47 @@ with tempfile.TemporaryDirectory() as tmp:
     assert {f["path"] for f in duplicates["groups"][0]["files"]} == {"other", "另一份"}
     run("--storage-report", "--duplicates", str(root / "link"), ok=False)
     run("--storage-report", "--duplicates", tmp, "--size", "2MiB..1MiB", ok=False)
+    summary = json.loads(run("--storage-report", "--duplicates", tmp, "--summary", "--size", "8B"))
+    assert summary == dict(duplicates, groups=[], summary_only=True)
+    page = json.loads(run("--storage-report", "--duplicates", tmp, "--offset", "0", "--limit", "1", "--size", "8B"))
+    assert page == dict(duplicates, offset=0)
+    run("--storage-report", "--duplicates", tmp, "--summary", "--limit", "1", ok=False)
+    space = json.loads(run("--storage-report", "--duplicates", tmp, "--private", "--size", "8B"))
+    assert space["groups"][0]["space"] == space["space"]
+    assert space["groups"][0]["duplicate_logical_bytes"] == 8
+    assert json.loads(run("--storage-report", "--duplicates", tmp, "--summary", "--private", "--size", "8B")) == dict(
+        space, groups=[], summary_only=True)
+    run("--storage-report", "--duplicates", tmp, "--private", "--private", ok=False)
     blocked = mcp([], [("directory_duplicate_files_by_size", {"path":tmp,"size":"8B"}),
+                       ("directory_duplicate_files_page", {"path":tmp, "size":"", "offset":"0", "limit":"0"}),
+                       ("directory_duplicate_space", {"path":tmp, "size":"", "offset":"0", "limit":"0"}),
                        ("storage_report", {"request":json.dumps({"duplicates":tmp})})])
-    assert all(blocked[i]["isError"] for i in (3,4))
-    print("Mac 本機重複檔案篩選與 MCP 權限分離通過")
+    assert all(blocked[i]["isError"] for i in (3,4,5,6))
+    print("Mac 本機重複檔案分頁、摘要、篩選與 MCP 權限分離通過")
+
+# 只讀檔案摘要，不把網頁內容或主機資料夾公開給 MCP。
+import hashlib
+package = Path("../apps/mahjong.aosapp").resolve()
+raw = package.read_bytes()
+manifest = json.loads(raw)
+summary = json.loads(run("--app-info", str(package)))
+assert summary == {**{k:manifest[k] for k in ("id", "name", "category", "revision")},
+                   "file":package.name, "size":len(raw), "sha256":hashlib.sha256(raw).hexdigest()}
+assert mcp([], [("app_package_info", {"path":str(package)})])[3]["isError"]
+run("--app-info", ok=False)
+run("--app-info", str(package), "extra", ok=False)
+with tempfile.TemporaryDirectory() as folder:
+    bad = Path(folder) / "測試.aosapp"
+    bad.write_bytes(b'{"id":"invalid"}')
+    run("--app-info", str(bad), ok=False)
+    with bad.open("wb") as large:
+        large.truncate(64 * 1024 * 1024 + 1)
+    run("--app-info", str(bad), ok=False)
+    other = bad.with_suffix(".txt")
+    other.write_bytes(raw)
+    run("--app-info", str(other), ok=False)
+assert package.read_bytes() == raw
+print("Mac 套件摘要、檔案雜湊、錯誤格式、超限與 MCP 檔案權限隔離通過")
 
 tools = json.loads(cli("--list"))["tools"]
 names = {t["name"] for t in tools}
@@ -227,6 +287,40 @@ print("Mac App 選取原第 2 筆的預檢、CLI 與 MCP 結果一致")
 
 table = {"text":"品項,金額\n鍵盤,1140\n滑鼠,340\n鍵盤,810","from":"csv","to":"records",
          "query":json.dumps({"header":True,"group_by":[1],"sum":[2]})}
+pivot_data = "門市,月份,收入\n北,一月,80\n北,一月,40\n北,二月,60\n南,一月,30"
+pivot_query = dict(header=True,group_by=[1],pivot=[2],sum=[3],avg=[3],pivot_totals=True,pivot_column_totals=True)
+raw = json.dumps(pivot_query)
+pivot = {"from":"csv","to":"json","text":pivot_data,"query":raw}
+expected_pivot = json.loads(cli("table_query",value=pivot))
+assert json.loads(expected_pivot["text"])[-1] == ["total","150","50","60","60","210","52.5"]
+assert json.loads(run("--table","csv","json","--query",raw,data=pivot_data)) == json.loads(expected_pivot["text"])
+assert mcp(["--allow","table_query"],[("table_query",pivot)])[3]["structuredContent"] == expected_pivot
+dispatch = {"name":"table_query","arguments":pivot}
+assert mcp(["--allow","table_query","--defer-tools"],[("agenticos.call",dispatch)])[3]["structuredContent"] == expected_pivot
+run("--table","csv","json","--query",'{"header":true,"pivot_column_totals":true}',data=pivot_data,ok=False)
+workflow = {"name":"pivot-review","arguments":{"from":"csv","text":pivot_data,"query":json.dumps({"group_by":[1],"pivot":[2],"avg":[3],"sum":[3]})}}
+missing_key = dict(workflow,arguments=dict(workflow["arguments"],query='{"group_by":[1]}'))
+bad_query = dict(workflow,arguments=dict(workflow["arguments"],query='{"group_by":[1],"pivot":[2],"pivot":[3]}'))
+def prompt_calls(allowed):
+    requests = [{"jsonrpc":"2.0","id":0,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"pivot","version":"1"}}},
+        {"jsonrpc":"2.0","method":"notifications/initialized"}]
+    calls = [("agenticos/checkPrompt",workflow),("agenticos/runPrompt",workflow),("prompts/get",workflow),
+             ("agenticos/runPrompt",missing_key),("agenticos/checkPrompt",bad_query),("prompts/list",{})]
+    requests.extend(dict(jsonrpc="2.0",id=i,method=method,params=params)
+                    for i,(method,params) in enumerate(calls,1))
+    replies = run("--mcp","--allow",allowed,data="".join(json.dumps(m)+"\n" for m in requests))
+    return {m["id"]:m for m in map(json.loads,replies.splitlines())}
+granted = prompt_calls("table_query")
+assert granted[1]["result"]["dispatched"] is False
+assert granted[2]["result"]["results"][0]["result"] == expected_pivot
+assert "pivot_column_totals" in granted[3]["result"]["messages"][0]["content"]["text"]
+assert "error" in granted[4] and "error" in granted[5]
+assert "pivot-review" in {item["name"] for item in granted[6]["result"]["prompts"]}
+denied = prompt_calls("calculate")
+assert all("error" in denied[i] for i in [1,2,3])
+assert "pivot-review" not in {item["name"] for item in denied[6]["result"]["prompts"]}
+print("樞紐列、欄與全表統計通過，Mac CLI、一般與按需 MCP 相同")
 expected = json.loads(cli("table_query",value=table))
 assert {v["品項"]:v["sum_2"] for v in json.loads(expected["text"])} == {"鍵盤":"1950","滑鼠":"340"}
 calls = [("table_query",table), ("provider_profile",{}), ("calculate",{"expression":"137*2"})]
@@ -291,10 +385,23 @@ assert mcp([], [("usage_report", args)])[3]["structuredContent"] == estimate
 deferred = [("agenticos.call", {"name":"usage_report","arguments":args})]
 assert mcp(["--defer-tools"], deferred)[3]["structuredContent"] == estimate
 print("Mac App 混合費率、預算區間、零費率模型與兩種 MCP 呼叫通過")
+events = '\n'.join([
+    'data: {"choices":[{"delta":{"content":"ignore me"}}]}',
+    'data: {"model":"a","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}',
+    'data: [DONE]',
+    '{"method":"thread/tokenUsage/updated","params":{"threadId":"t","tokenUsage":{"last":{"inputTokens":7,"outputTokens":2},"total":{"inputTokens":17,"outputTokens":9}}}}'
+])
+events += '\n' + events.splitlines()[-1]
+summary = json.loads(run("--usage-report", "--events", data=events))
+assert summary["total_tokens"] == 13 and summary["stream"] == dict(events=4, skipped=1, duplicates=1)
+args = {"request":json.dumps(dict(events=events))}
+assert mcp([], [("usage_report",args)])[3]["structuredContent"] == summary
+assert mcp(["--defer-tools"], [("agenticos.call",{"name":"usage_report","arguments":args})])[3]["structuredContent"] == summary
+print("本機事件串流、重複快照與兩種 MCP 入口通過")
 print(f"CLI 與 MCP 一致，共 {len(names)} 項，按需探索及權限檢查通過")
 PY
 xcrun --sdk macosx swiftc -parse-as-library -target arm64-apple-macos14.0 -swift-version 5 \
-    Sources/AppAppearance.swift Sources/LocalToolsWindow.swift Sources/LocalToolForms.swift Sources/LocalToolReports.swift Sources/LocalDuplicateFiles.swift Scripts/local-tools-smoke.swift \
+    Sources/AppAppearance.swift Sources/LocalToolsWindow.swift Sources/LocalToolForms.swift Sources/LocalToolReports.swift Sources/LocalDuplicateFiles.swift Sources/LocalDiskUsage.swift Sources/LocalFolderComparison.swift Scripts/local-tools-smoke.swift \
     -o "$work/local-tools-smoke"
 shift
 AGENTICOS_FORM_FIXTURE="$work/form-calls.json" "$work/local-tools-smoke" "$helper" "$@"
@@ -312,6 +419,7 @@ initialize = {"jsonrpc":"2.0","id":0,"method":"initialize","params":{
 initialized = {"jsonrpc":"2.0","method":"notifications/initialized"}
 messages = [initialize, initialized]
 tool_fields = {
+    "table_query": {"text","from","to","query"},
     "text_diff": {"left","right","context"},
     "text_diff_ranges": {"left","right","context"},
     "text_diff_select": {"left","right","context","hunks"},

@@ -39,7 +39,7 @@
     if(result.length>16384) throw Error(words[14]);
     return result;
   }
-  // 與 CLI 相同的 Myers 對角線順序，限制追蹤矩陣的大小。
+  // 與 CLI 共用同一種平手順序。索引以每層第一個可能的刪除數為起點。
   const insert=(v,i)=>i===0 || (i<v.length && v[i-1]<v[i]);
   function edits(a,b,limit=1024){
     let start=0,end=0;
@@ -48,24 +48,29 @@
     const n=a.length-start-end,m=b.length-start-end;
     const pack=(ops,coarse=false)=>({ops:" ".repeat(start)+ops+" ".repeat(end),coarse});
     if(n && m && Math.abs(n-m)<=limit){
+      limit=Math.min(limit,n+m);
+      const maxRemove=Math.floor((limit+n-m)/2),maxAdd=Math.floor((limit+m-n)/2);
       const trace=[[0]];
-      for(let d=1;d<=Math.min(limit,n+m);d++){
-        const v=trace[d-1], next=new Uint32Array(d+1);
-        for(let i=0;i<=d;i++){
-          let x=insert(v,i)?v[i]:v[i-1]+1,y=x+d-2*i;
+      for(let d=1;d<=maxRemove+maxAdd;d++){
+        // 兩端的刪除與新增數各有上限。座標最大為 16384 行加 1024 次編輯。
+        const first=Math.max(0,d-maxAdd),last=Math.min(d,maxRemove);
+        const v=trace[d-1],base=Math.max(0,d-1-maxAdd),next=new Uint16Array(last-first+1);
+        for(let i=first;i<=last;i++){
+          const k=i-base;
+          let x=insert(v,k)?v[k]:v[k-1]+1,y=x+d-2*i;
           while(x<n && y<m && a[start+x]===b[start+y]){x++;y++;}
           if(x===n && y===m){
             const ops=[];
             for(let j=d-1;j>=0;j--){
-              const add=insert(trace[j],i);
+              const base=Math.max(0,j-maxAdd),add=insert(trace[j],i-base);
               if(!add)i--;
-              const prev=trace[j][i];
+              const prev=trace[j][i-base];
               ops.push(" ".repeat(x-prev-Number(!add)),add?"+":"-");
               x=prev;
             }
             return pack(ops.reverse().join(""));
           }
-          next[i]=x;
+          next[i-first]=x;
         }
         trace.push(next);
       }

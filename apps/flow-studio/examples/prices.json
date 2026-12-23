@@ -1,0 +1,60 @@
+{
+  "batch": {
+    "pointer": "/商品表",
+    "format": "tsv",
+    "id": "/編號"
+  },
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "編號",
+      "原價",
+      "調整率"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "編號": {
+        "type": "string",
+        "minLength": 1
+      },
+      "原價": {
+        "type": "string",
+        "minLength": 1
+      },
+      "調整率": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "calls": [
+    {
+      "name": "percentage_calc",
+      "arguments": {
+        "request": {
+          "json": {
+            "mode": "adjust",
+            "a": null,
+            "b": null
+          },
+          "bindings": {
+            "/a": {
+              "from": "inputs",
+              "pointer": "/原價"
+            },
+            "/b": {
+              "from": "inputs",
+              "pointer": "/調整率"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "調整後金額": {
+      "from": 0,
+      "pointer": "/value"
+    }
+  }
+}

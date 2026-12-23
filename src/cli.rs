@@ -48,12 +48,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "android_apk_info",
-        "檢查 Android APK 的二進位清單標頭，列出 DEX 數、原生函式庫和 ABI，不執行、不驗證簽章。path 為絕對路徑。native_abi_matches 為 null 時未發現原生函式庫。",
+        "檢查 Android APK／XAPK 的清單、分割套件、DEX 數及原生函式庫。selected_native_abi 顯示所選架構。path 為絕對路徑。只檢查檔案，不執行或驗證簽章。",
         &["path"],
     ),
     (
         "android_open",
-        "僅在使用者明確要求執行信任的 Android APK 時使用。path 為絕對路徑。使用一般桌面帳號啟動，沒有 Android 沙箱。accepted 只代表已受理，不代表已成功載入。不要自動重試。",
+        "僅在使用者明確要求執行信任的 Android APK／XAPK 時使用。path 為絕對路徑。使用一般桌面帳號啟動，沒有 Android 沙箱。accepted 只代表已受理，不代表已成功載入。不要自動重試。",
         &["path"],
     ),
     (
@@ -1464,6 +1464,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ("expense_claim", crate::reports::claim::HELP, &["request"]),
     ("sales_quote", crate::reports::quote::HELP, &["request"]),
     ("team_plan", crate::reports::teams::HELP, &["request"]),
+    ("decision_matrix", crate::reports::decision::HELP, &["request"]),
     ("shift_plan", crate::reports::shifts::HELP, &["request"]),
     ("purchase_plan", crate::reports::purchase::HELP, &["request"]),
     ("subscription_calendar", crate::reports::subscriptions::HELP, &["request"]),
@@ -1704,7 +1705,7 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "table_query",
-        r#"在本機查詢二維文字表格。保留明細並附加分區合計、平均、最低、最高和全距（最高減最低）如 {"partition_sum":[3],"partition_avg":[3],"partition_min":[3],"partition_max":[3],"partition_range":[3],"partition_by":[1]}，省略 partition_by 則按全表計算。保留明細時也可指定 partition_median、partition_q1、partition_q3、partition_iqr、partition_nonblank、partition_distinct、partition_blank、partition_duplicates、partition_mode、partition_first_nonblank、partition_last_nonblank，例如 partition_median:[3]。與分組統計的同名運算規則相同，依排序、去重後的分區計算。忽略空白，全空留空，分頁前計算。保留明細標記同值總次數與出現順序如 {"frequency":[2],"occurrence":[2],"partition_by":[1]}，依各欄原文計數，含空值，排序去重後分頁前計算。同區前後列如 {"lag":[2],"lead":[2],"shift":1,"partition_by":[1]}，排序去重後分頁前取原文，越界留空，空白占列。shift 預設 1，範圍 1 至 32768。由小至大排名用 rank_asc、dense_rank_asc。由大至小排名如 {"rank":[3],"dense_rank":[3],"partition_by":[1]}，附加 rank_3、dense_rank_3。並列分別為 1、1、3 與 1、1、2，空白不排名，保留列序並在分頁前計算。最近幾列的相異值數與重複筆數如 {"moving_distinct":[3],"moving_duplicates":[3],"window":7,"partition_by":[1]}，忽略空白，依原文計算，重複不含每個值的首次出現。移動非空白數與空白數如 {"moving_nonblank":[3],"moving_blank":[3],"window":7,"partition_by":[1]}，含本列，文字與零為非空白。移動最小值、最大值與全距（最大值減最小值）如 {"moving_min":[3],"moving_max":[3],"moving_range":[3],"window":7,"partition_by":[1]}，含本列最近七列，空白占列，全空留空。結果接在移動加總之後、排名之前。移動加總如 {"moving_sum":[3],"window":7,"partition_by":[1]}，按分區精確加總含本列最近七列，空白占列，全空留空。可與移動平均共用視窗，moving_sum_3 排在平均欄後。移動平均如 {"moving_avg":[3],"window":7,"partition_by":[1]}，在差額欄後附加 moving_avg_3，含本列最近 7 列，預設 3 列，允許 1 至 32768。空白占列但不計入分母，無數值留空，四捨五入至小數第六位。前筆差額用 delta 如 {"delta":[3],"partition_by":[1]}，依序附加 delta_3，為組內本筆減上筆有效數值，首筆及空白留空。可與累計同用，差額欄排在累計欄之後。逐筆累計用 running_sum 欄號陣列，搭配 partition_by 按欄值分開累計並保留明細，如 {"header":true,"running_sum":[3],"partition_by":[1]}。排序去重後、分頁前附加 running_sum_3。排序後、分頁前可用 dedup 依指定欄位文字比對，例如 {"dedup":{"columns":[1,2],"keep":"last"}}。keep 可選 first（預設首筆）、last（末筆）、single（僅出現一次）、repeated（所有重複列）。排序後可用 offset 略過資料列、limit 限制筆數（皆為 0 至 32768，不含欄名），例如 {"sort":{"column":2,"numeric":true,"descending":true},"limit":10}。text 最多 32 KiB，from、to 可為 csv、tsv、json、records（JSON 物件陣列）、jsonl（每行一個 JSON 物件）。兩種物件格式查詢固定保留首列欄名，輸出值為字串。query 為 JSON 字串，例如 {"header":true,"filter":{"column":2,"contains":"甲"},"sort":{"column":1,"descending":true},"columns":[2,1]}。各項可省略。欄號從 1 起算。filter 和 sort 可各傳單一物件或 1 至 8 個物件的陣列。filter_mode 選 all（預設，全部符合）或 any（任一符合）。排序依陣列先後決定優先順序，欄號不可重複。filter 每項指定一種條件。文字可用 equals、not_equals、contains、not_contains、starts_with（開頭）、ends_with（結尾），區分大小寫，保留空白。one_of（在清單中）與 none_of（不在清單中）接受非空字串陣列，逐格精確比對。另可用 number 或 blank。blank 為 true 選空白，false 選非空白，空字串或僅含半形空格、Tab、換行均算空白。number 可指定 eq、gt、gte、lt、lte 或含上下限的 between，十進位值用字串，例如 {"column":2,"number":{"between":["-1.5","20"]}}，空白或非數值格會略過。篩選後可用 group_by 陣列依欄位分組計數，例如 [2,1] 產生原第二欄、原第一欄及 count 筆數欄，sum 陣列如 [3,4] 會在 count 後依序加上 sum_3 和 sum_4，省略 group_by 則統計全表。blank 和 duplicates 為欄號陣列，分別計算空白格數及非空白文字扣除每種值首次出現後的重複筆數。nonblank 和 distinct 為欄號陣列，分別計算非空白筆數及不重複非空白文字數，區分大小寫及前導零，接在數值統計後。mode 為眾數欄號陣列，依原文統計最常出現的非空白值，同票取首見值，全空留空。first_nonblank、last_nonblank 為欄號陣列，各取篩選後依輸入順序首筆、末筆非空白原文，接在 mode 後，排序只影響輸出。數值統計也可同時指定 avg、min、max、median、q1、q3、iqr、range 欄號陣列，依序在加總後輸出平均、最小值、最大值、中位數、第一與第三四分位數（含端點線性插值）、四分位距（q3 減 q1）、全距（最大值減最小值），例如 {"group_by":[1],"avg":[2],"max":[2]}。使用十進位運算，平均四捨五入到小數第六位。略過空白，全空時回傳空字串，其他非數字報錯。欄轉列用 {"header":true,"unpivot":[2,3]}，篩選後保留其他欄，將指定欄依序轉成 variable、value，保留空值。不可與分組、統計、pivot 合用。樞紐分析用 {"header":true,"group_by":[1],"pivot":[2],"sum":[3]} 將第二欄的值展開為欄名，可同時指定多項統計，欄名如 02_sum_3，省略時計數。樞紐分析可用 "pivot_totals":true 追加每列總計，從篩選後明細重算 total_count 或 total_sum_3、total_avg_3 等欄。sort 和 columns 改用彙總後的欄號。預設依文字穩定排序，sort.numeric 設為 true 可依十進位數值排序，空白與非數值置後。回傳 text、rows、columns。"#,
+        r#"在本機查詢二維文字表格。保留明細並附加分區合計、平均、最低、最高和全距（最高減最低）如 {"partition_sum":[3],"partition_avg":[3],"partition_min":[3],"partition_max":[3],"partition_range":[3],"partition_by":[1]}，省略 partition_by 則按全表計算。保留明細時也可指定 partition_median、partition_q1、partition_q3、partition_iqr、partition_nonblank、partition_distinct、partition_blank、partition_duplicates、partition_mode、partition_first_nonblank、partition_last_nonblank，例如 partition_median:[3]。與分組統計的同名運算規則相同，依排序、去重後的分區計算。忽略空白，全空留空，分頁前計算。保留明細標記同值總次數與出現順序如 {"frequency":[2],"occurrence":[2],"partition_by":[1]}，依各欄原文計數，含空值，排序去重後分頁前計算。同區前後列如 {"lag":[2],"lead":[2],"shift":1,"partition_by":[1]}，排序去重後分頁前取原文，越界留空，空白占列。shift 預設 1，範圍 1 至 32768。由小至大排名用 rank_asc、dense_rank_asc。由大至小排名如 {"rank":[3],"dense_rank":[3],"partition_by":[1]}，附加 rank_3、dense_rank_3。並列分別為 1、1、3 與 1、1、2，空白不排名，保留列序並在分頁前計算。最近幾列的相異值數與重複筆數如 {"moving_distinct":[3],"moving_duplicates":[3],"window":7,"partition_by":[1]}，忽略空白，依原文計算，重複不含每個值的首次出現。移動非空白數與空白數如 {"moving_nonblank":[3],"moving_blank":[3],"window":7,"partition_by":[1]}，含本列，文字與零為非空白。移動最小值、最大值與全距（最大值減最小值）如 {"moving_min":[3],"moving_max":[3],"moving_range":[3],"window":7,"partition_by":[1]}，含本列最近七列，空白占列，全空留空。結果接在移動加總之後、排名之前。移動加總如 {"moving_sum":[3],"window":7,"partition_by":[1]}，按分區精確加總含本列最近七列，空白占列，全空留空。可與移動平均共用視窗，moving_sum_3 排在平均欄後。移動平均如 {"moving_avg":[3],"window":7,"partition_by":[1]}，在差額欄後附加 moving_avg_3，含本列最近 7 列，預設 3 列，允許 1 至 32768。空白占列但不計入分母，無數值留空，四捨五入至小數第六位。前筆差額用 delta 如 {"delta":[3],"partition_by":[1]}，依序附加 delta_3，為組內本筆減上筆有效數值，首筆及空白留空。可與累計同用，差額欄排在累計欄之後。逐筆累計用 running_sum 欄號陣列，搭配 partition_by 按欄值分開累計並保留明細，如 {"header":true,"running_sum":[3],"partition_by":[1]}。排序去重後、分頁前附加 running_sum_3。排序後、分頁前可用 dedup 依指定欄位文字比對，例如 {"dedup":{"columns":[1,2],"keep":"last"}}。keep 可選 first（預設首筆）、last（末筆）、single（僅出現一次）、repeated（所有重複列）。排序後可用 offset 略過資料列、limit 限制筆數（皆為 0 至 32768，不含欄名），例如 {"sort":{"column":2,"numeric":true,"descending":true},"limit":10}。text 最多 32 KiB，from、to 可為 csv、tsv、json、records（JSON 物件陣列）、jsonl（每行一個 JSON 物件）。兩種物件格式查詢固定保留首列欄名，輸出值為字串。query 為 JSON 字串，例如 {"header":true,"filter":{"column":2,"contains":"甲"},"sort":{"column":1,"descending":true},"columns":[2,1]}。各項可省略。欄號從 1 起算。filter 和 sort 可各傳單一物件或 1 至 8 個物件的陣列。filter_mode 選 all（預設，全部符合）或 any（任一符合）。排序依陣列先後決定優先順序，欄號不可重複。filter 每項指定一種條件。文字可用 equals、not_equals、contains、not_contains、starts_with（開頭）、ends_with（結尾），區分大小寫，保留空白。one_of（在清單中）與 none_of（不在清單中）接受非空字串陣列，逐格精確比對。另可用 number 或 blank。blank 為 true 選空白，false 選非空白，空字串或僅含半形空格、Tab、換行均算空白。number 可指定 eq、gt、gte、lt、lte 或含上下限的 between，十進位值用字串，例如 {"column":2,"number":{"between":["-1.5","20"]}}，空白或非數值格會略過。篩選後可用 group_by 陣列依欄位分組計數，例如 [2,1] 產生原第二欄、原第一欄及 count 筆數欄，sum 陣列如 [3,4] 會在 count 後依序加上 sum_3 和 sum_4，省略 group_by 則統計全表。blank 和 duplicates 為欄號陣列，分別計算空白格數及非空白文字扣除每種值首次出現後的重複筆數。nonblank 和 distinct 為欄號陣列，分別計算非空白筆數及不重複非空白文字數，區分大小寫及前導零，接在數值統計後。mode 為眾數欄號陣列，依原文統計最常出現的非空白值，同票取首見值，全空留空。first_nonblank、last_nonblank 為欄號陣列，各取篩選後依輸入順序首筆、末筆非空白原文，接在 mode 後，排序只影響輸出。數值統計也可同時指定 avg、min、max、median、q1、q3、iqr、range 欄號陣列，依序在加總後輸出平均、最小值、最大值、中位數、第一與第三四分位數（含端點線性插值）、四分位距（q3 減 q1）、全距（最大值減最小值），例如 {"group_by":[1],"avg":[2],"max":[2]}。使用十進位運算，平均四捨五入到小數第六位。略過空白，全空時回傳空字串，其他非數字報錯。欄轉列用 {"header":true,"unpivot":[2,3]}，篩選後保留其他欄，將指定欄依序轉成 variable、value，保留空值。不可與分組、統計、pivot 合用。樞紐分析用 {"header":true,"group_by":[1],"pivot":[2],"sum":[3]} 將第二欄的值展開為欄名，可同時指定多項統計，欄名如 02_sum_3，省略時計數。樞紐分析可用 "pivot_column_totals":true 在每個非空頁末尾附加 total 列，每欄依篩選後全部明細重算，不參與排序、去重、逐筆統計及分頁。與每列總計並用可得全表統計。用 "pivot_totals":true 追加每列總計，從篩選後明細重算 total_count 或 total_sum_3、total_avg_3 等欄。sort 和 columns 改用彙總後的欄號。預設依文字穩定排序，sort.numeric 設為 true 可依十進位數值排序，空白與非數值置後。回傳 text、rows、columns。"#,
         &["text", "from", "to", "query"],
     ),
     (
@@ -2013,6 +2014,12 @@ const BUILTINS: &[(&str, &str, &[&str])] = &[
         "host_directory_compare",
         "Recursively compare two local folders by relative path and file content. Supply two absolute Linux paths. Reports left-only, right-only, mismatched entries, symbolic link targets that differ and unchecked items without reading link targets or returning file contents. A directory present on only one side is reported once. Uses desktop account permissions and returns counts, up to 16 rows, and flags for limits or omitted rows.",
         &["left", "right"],
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "host_directory_compare_page",
+        "Read-only comparison of two absolute Linux folders with desktop account permissions. Choose kind all, left_only, right_only, content, type, link_target, unchecked, or summary for counts without paths. Start at 0 and follow next_offset. Each request rescans. Returns up to 16 relative paths, whole-tree counts, and equal (null if inconclusive). Never follows directory entries that are symlinks.",
+        &["left", "right", "kind", "start"],
     ),
     (
         "host_name_search",
@@ -2677,6 +2684,16 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         &["path"],
     ),
     (
+        "directory_footprint",
+        "唯讀逐層分析資料夾一般檔案。path 為絕對目錄，scope 為相對子目錄或空字串。sort 可為 allocated 磁碟占用、logical 檔案大小、difference 兩者差距絕對值、private 獨占或 shared 共享。後兩種回傳 sharing，須核對 unclassified_files，shared_bytes 逐檔累加可能重複。offset 從 0 開始，limit 為 1 到 16。依 next_offset 續頁。排除符號連結和其他掛載點，同一硬連結只計一次。核對 read_errors 與 skipped_mounts。配置區塊不等於可以釋放的容量。",
+        &["path", "scope", "sort", "offset", "limit"],
+    ),
+    (
+        "directory_footprint_filtered",
+        "依單檔大小、磁碟占用和修改日期唯讀分析目錄。path 絕對路徑、scope 相對子目錄或空字串。size 檔案大小、allocated 實際配置可用 >=10MiB、1KB..2MB 或 0。modified 當地修改日期可用 <last30d、last7d、lastmonth、2026-01-01..2026-03-31。未指定的條件傳空字串，至少一項有效且須全部符合。sort 選 allocated、logical、difference、private 獨占或 shared 共享。後兩種在符合條件的結果中附 sharing，核對 unclassified_files，共享可能重複計算。offset 從 0 開始，limit 1 到 16。summary 為符合總量，excluded 為條件外總量。依 next_offset 續頁，硬連結只計一次，核對 read_errors 和 skipped_mounts。不能據此認定檔案已無用途。",
+        &["path", "scope", "size", "allocated", "modified", "sort", "offset", "limit"],
+    ),
+    (
         "directory_disk_usage",
         "Rank the direct children of an absolute host directory by recursive allocated bytes. regular_logical_bytes and regular_allocated_bytes compare the total file lengths with allocated space for regular files only. allocated_bytes also includes directory and other metadata blocks. Give a limit from 1 to 16, using 10 if unspecified. Includes hidden files, counts hard links once, reports read errors and skips other mounts where mount IDs are available. Symlinks inside the tree are not followed.",
         &["path", "limit"],
@@ -2715,6 +2732,16 @@ const COMMANDS: &[(&str, &str, &[&str])] = &[
         "directory_duplicate_files",
         "Find groups of nonempty regular files with the same content under an absolute directory, using the desktop account. Returns relative paths, copy counts and duplicate logical bytes. Skips symlinks, other mounts and additional hard links to the same inode. Reports incomplete scans, read errors and skipped mounts. Displays up to three groups and up to four paths per group. Logical bytes are not a physical space estimate.",
         &["path"],
+    ),
+    (
+        "directory_duplicate_space",
+        "唯讀按額外獨占空間排序重複檔案。每組假設保留一份，不計共享、硬連結及未判定區塊。space.extra_private_bytes 為估算，並非保證可釋放量。path 是絕對目錄，size 可留空或填如 >=10MiB，offset 從 0 起算，limit 填 1 到 3。兩者皆 0 只回傳無檔名摘要。每次重新掃描。",
+        &["path", "size", "offset", "limit"],
+    ),
+    (
+        "directory_duplicate_files_page",
+        "唯讀查詢重複檔案分頁或不含檔名的摘要。path 為絕對目錄，size 留空不限大小或填如 >=10MiB。offset 從 0 起算，limit 填 1 到 3，下一頁傳回 next_offset。offset 與 limit 都填 0 則只取摘要。每次重新掃描，limited 表示未完成，邏輯大小與可釋放空間可能不同。",
+        &["path", "size", "offset", "limit"],
     ),
     (
         "directory_duplicate_files_by_size",
@@ -2898,7 +2925,7 @@ pub(super) fn independent_calculation(name: &str) -> bool {
             | "weighted_average"
             | "recipe_scale"
             | "compare_unit_prices"
-            | "trip_cost" | "disk_allocation" | "restock" | "expense_claim" | "sales_quote" | "team_plan" | "shift_plan" | "purchase_plan" | "print_plan" | "tool_profile" | "context_preview" | "usage_report" | "inference_report" | "budget_report" | "aging_report" | "reconcile_report" | "output_check" | "output_eval" | "env_compare" | "schema_migration" | "junit_report" | "test_stability" | "table_stack" | "trace_report" | "har_report" | "coverage_report" | "table_profile" | "cashflow_report" | "subscription_calendar" | "storage_report" | "mail_merge" | "table_compare" | "frame_report" | "project_schedule" | "log_query" | "compare_versions" | "raid_capacity" | "batch_plan" | "energy_cost" | "url_inspect" | "xml_inspect" | "meeting_poll" | "table_mask" | "meeting_windows"
+            | "trip_cost" | "disk_allocation" | "restock" | "expense_claim" | "sales_quote" | "team_plan" | "decision_matrix" | "shift_plan" | "purchase_plan" | "print_plan" | "tool_profile" | "context_preview" | "usage_report" | "inference_report" | "budget_report" | "aging_report" | "reconcile_report" | "output_check" | "output_eval" | "env_compare" | "schema_migration" | "junit_report" | "test_stability" | "table_stack" | "trace_report" | "har_report" | "coverage_report" | "table_profile" | "cashflow_report" | "subscription_calendar" | "storage_report" | "mail_merge" | "table_compare" | "frame_report" | "project_schedule" | "log_query" | "compare_versions" | "raid_capacity" | "batch_plan" | "energy_cost" | "url_inspect" | "xml_inspect" | "meeting_poll" | "table_mask" | "meeting_windows"
             | "compare_lists"
             | "cron_preview" | "cron_overlap" | "cron_windows"
             | "board_replay"
@@ -3007,7 +3034,7 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "print_queue"
                 | "print_history" | "print_history_filter"
                 | "mail_draft_link" | "mail_draft_parse"
-                | "split_bill" | "recipe_scale" | "percentage_calc" | "weighted_average" | "compare_unit_prices" | "trip_cost" | "disk_allocation" | "restock" | "expense_claim" | "sales_quote" | "team_plan" | "shift_plan" | "purchase_plan" | "print_plan" | "tool_profile" | "context_preview" | "usage_report" | "inference_report" | "budget_report" | "aging_report" | "reconcile_report" | "output_check" | "output_eval" | "env_compare" | "schema_migration" | "junit_report" | "test_stability" | "table_stack" | "trace_report" | "har_report" | "coverage_report" | "table_profile" | "cashflow_report" | "subscription_calendar" | "storage_report" | "mail_merge" | "table_compare" | "frame_report" | "project_schedule" | "log_query" | "compare_versions" | "raid_capacity" | "batch_plan" | "energy_cost" | "url_inspect" | "xml_inspect" | "meeting_poll" | "table_mask" | "meeting_windows" | "compare_lists" | "cron_preview" | "cron_overlap" | "cron_windows" | "board_replay" | "board_variation" | "mines_hint" | "starlight_hint" | "starlight_play" | "tide_drop" | "tide_hint" | "workday_calc" | "timesheet_total" | "image_size_calc" | "image_print_size" | "break_even" | "frame_memory" | "subnet_calc" | "permission_compare" | "permission_mode" | "permission_apply_umask" | "permission_umask" | "color_contrast" | "text_stats" | "text_frequency" | "text_lines" | "text_patch" | "text_patch_reverse" | "text_diff" | "text_diff_select" | "text_diff_whitespace" | "text_diff_ranges" | "rea_disassemble" | "regex_test" | "data_checksums" | "data_verify_checksum_entry" | "uuid_filter" | "uuid_convert" | "uuid_inspect" | "uuid_generate" | "find_meeting_time" | "convert_world_time" | "timestamp_convert" | "timestamp_zoned" | "calculate" | "estimate_transfer" | "convert_all_units" | "calculate_integer" | "json_tools" | "json_pointer" | "json_apply" | "json_merge" | "json_set" | "json_zip" | "json_concat" | "json_patch" | "json_compare_records" | "json_keys" | "json_rank" | "json_rank_grouped" | "json_pointer_page" | "json_find_key" | "table_tools" | "table_query" | "table_join" | "data_pipeline" | "data_codec"
+                | "split_bill" | "recipe_scale" | "percentage_calc" | "weighted_average" | "compare_unit_prices" | "trip_cost" | "disk_allocation" | "restock" | "expense_claim" | "sales_quote" | "team_plan" | "decision_matrix" | "shift_plan" | "purchase_plan" | "print_plan" | "tool_profile" | "context_preview" | "usage_report" | "inference_report" | "budget_report" | "aging_report" | "reconcile_report" | "output_check" | "output_eval" | "env_compare" | "schema_migration" | "junit_report" | "test_stability" | "table_stack" | "trace_report" | "har_report" | "coverage_report" | "table_profile" | "cashflow_report" | "subscription_calendar" | "storage_report" | "mail_merge" | "table_compare" | "frame_report" | "project_schedule" | "log_query" | "compare_versions" | "raid_capacity" | "batch_plan" | "energy_cost" | "url_inspect" | "xml_inspect" | "meeting_poll" | "table_mask" | "meeting_windows" | "compare_lists" | "cron_preview" | "cron_overlap" | "cron_windows" | "board_replay" | "board_variation" | "mines_hint" | "starlight_hint" | "starlight_play" | "tide_drop" | "tide_hint" | "workday_calc" | "timesheet_total" | "image_size_calc" | "image_print_size" | "break_even" | "frame_memory" | "subnet_calc" | "permission_compare" | "permission_mode" | "permission_apply_umask" | "permission_umask" | "color_contrast" | "text_stats" | "text_frequency" | "text_lines" | "text_patch" | "text_patch_reverse" | "text_diff" | "text_diff_select" | "text_diff_whitespace" | "text_diff_ranges" | "rea_disassemble" | "regex_test" | "data_checksums" | "data_verify_checksum_entry" | "uuid_filter" | "uuid_convert" | "uuid_inspect" | "uuid_generate" | "find_meeting_time" | "convert_world_time" | "timestamp_convert" | "timestamp_zoned" | "calculate" | "estimate_transfer" | "convert_all_units" | "calculate_integer" | "json_tools" | "json_pointer" | "json_apply" | "json_merge" | "json_set" | "json_zip" | "json_concat" | "json_patch" | "json_compare_records" | "json_keys" | "json_rank" | "json_rank_grouped" | "json_pointer_page" | "json_find_key" | "table_tools" | "table_query" | "table_join" | "data_pipeline" | "data_codec"
                 | "system_load"
                 | "system_pressure"
                 | "memory_status"
@@ -3025,11 +3052,11 @@ pub(super) fn plan_diagnostic(name: &str) -> bool {
                 | "mounted_volumes"
                 | "filesystem_capacity_for_path"
                 | "app_package_info"
-                | "directory_disk_usage"
+                | "directory_disk_usage" | "directory_footprint" | "directory_footprint_filtered"
                 | "directory_empty_files" | "directory_empty_folders" | "directory_largest_files"
                 | "directory_file_rankings" | "directory_file_types"
                 | "directory_file_ages"
-                | "directory_duplicate_files" | "directory_duplicate_files_by_size"
+                | "directory_duplicate_files" | "directory_duplicate_files_by_size" | "directory_duplicate_files_page" | "directory_duplicate_space"
                 | "file_users"
                 | "volume_users"
                 | "resolve_network_location"
@@ -3195,11 +3222,11 @@ fn platform_program(name: &str) -> Option<&str> {
         | "swap_status"
         | "filesystem_capacity_for_path"
         | "mounted_volumes"
-        | "directory_disk_usage"
+        | "directory_disk_usage" | "directory_footprint" | "directory_footprint_filtered"
         | "directory_empty_files" | "directory_empty_folders" | "directory_largest_files"
         | "directory_file_rankings" | "directory_file_types"
         | "directory_file_ages"
-        | "directory_duplicate_files" | "directory_duplicate_files_by_size"
+        | "directory_duplicate_files" | "directory_duplicate_files_by_size" | "directory_duplicate_files_page" | "directory_duplicate_space"
         | "storage_health"
         | "block_device_topology"
         | "disk_latency"
@@ -3330,11 +3357,22 @@ impl Availability {
     }
 }
 pub(super) fn tools() -> &'static [Tool] {
-    static CATALOG: LazyLock<Vec<Tool>> = LazyLock::new(|| {
+    static CATALOG: LazyLock<Vec<Tool>> = LazyLock::new(|| build_tools(false));
+    &CATALOG
+}
+
+// 先套用純計算派送表，再配置說明與參數。兩種目錄使用同一份定義和排序。
+pub(super) fn calculation_tools() -> &'static [Tool] {
+    static CALCULATIONS: LazyLock<Vec<Tool>> = LazyLock::new(|| build_tools(true));
+    &CALCULATIONS
+}
+
+fn build_tools(calculations_only: bool) -> Vec<Tool> {
         let mut tools: Vec<_> = BUILTINS
             .iter()
             .chain(COMMANDS)
-            .filter(|(name, _, _)| platform_program(name).is_some())
+            .filter(|(name, _, _)| (!calculations_only || calculation(name).is_some())
+                && platform_program(name).is_some())
             .map(|(n, d, p)| {
                 let mut tool = Tool::new("cli", n, d, p);
                 if *n == "matter_set_power" {
@@ -3577,11 +3615,15 @@ pub(super) fn tools() -> &'static [Tool] {
                 if *n == "network_connections" {
                     tool.params.insert("filter".into(), ["all", "tcp", "udp", "listeners"].map(str::to_owned).into());
                 }
-                if let Some(family) = tool.params.get_mut("family") {
-                    *family = vec!["ipv4".into(), "ipv6".into()];
+                // 選項屬於工具的操作語意。目錄範圍與路由範圍可以共用欄位名稱。
+                if matches!(*n, "ip_route" | "ip_rule" | "ip_neigh") {
+                    tool.params.insert("family".into(), ["ipv4", "ipv6"].map(str::to_owned).into());
                 }
-                if let Some(scope) = tool.params.get_mut("scope") {
-                    *scope = vec!["default".into(), "all".into()];
+                if *n == "ip_route" {
+                    tool.params.insert("scope".into(), ["default", "all"].map(str::to_owned).into());
+                }
+                if matches!(*n, "directory_footprint" | "directory_footprint_filtered") {
+                    tool.params.insert("sort".into(), crate::reports::footprint::SORTS.map(str::to_owned).into());
                 }
                 if *n == "nstat" {
                     tool.params.insert(
@@ -3629,8 +3671,6 @@ pub(super) fn tools() -> &'static [Tool] {
         tools.sort_by(|left, right| left.name().cmp(right.name()));
         tools.dedup_by(|left, right| left.name() == right.name());
         tools
-    });
-    &CATALOG
 }
 fn public(ip: IpAddr) -> bool {
     match ip {
@@ -4154,6 +4194,8 @@ pub(super) fn calculation(name: &str) -> Option<Calculation> {
         "text_patch" => |args| calculate_patch(args, false),
         "text_patch_reverse" => |args| calculate_patch(args, true),
         "text_stats" => |args| Ok(super::local_tools::stats(calculation_text(args)?)),
+        "timestamp_convert" => |args| super::local_tools::timestamp(calculation_text(args)?, &args["from"]),
+        "timestamp_zoned" => |args| super::local_tools::timestamp_zoned(calculation_text(args)?, &args["from"], &args["zone"]),
         "text_lines" => |args| Ok(serde_json::json!({"text":crate::transform::text_lines::run(calculation_text(args)?, &args["mode"])?})),
         "text_frequency" => |args| super::local_tools::frequency::count(calculation_text(args)?, &args["mode"]),
         "board_replay" => |args| crate::board_replay::replay(&args["record"]),
@@ -4282,6 +4324,7 @@ pub(super) fn calculation(name: &str) -> Option<Calculation> {
         "expense_claim" => |args| crate::reports::claim::calculate(&args["request"]),
         "sales_quote" => |args| crate::reports::quote::calculate(&args["request"]),
         "team_plan" => |args| crate::reports::teams::calculate(&args["request"]),
+        "decision_matrix" => |args| crate::reports::decision::calculate(&args["request"]),
         "shift_plan" => |args| crate::reports::shifts::calculate(&args["request"]),
         "purchase_plan" => |args| crate::reports::purchase::calculate(&args["request"]),
         "subscription_calendar" => |args| crate::reports::subscriptions::calculate(&args["request"]),
@@ -4562,7 +4605,7 @@ pub(super) fn run_observed(
                 command.arg("--status");
             } else {
                 let path = Path::new(&args["path"]);
-                ensure!(path.is_absolute(), "請指定 APK 絕對路徑");
+                ensure!(path.is_absolute(), "請指定 APK／XAPK 絕對路徑");
                 command.arg(if name=="android_open" { "--desktop" } else { "--check" }).arg(path);
             }
             command.arg("--json");
@@ -5809,13 +5852,55 @@ pub(super) fn run_observed(
             return Ok(serde_json::to_value(report)?);
         }
         #[cfg(target_os = "linux")]
-        "directory_duplicate_files" | "directory_duplicate_files_by_size" => {
+        "directory_footprint" | "directory_footprint_filtered" => {
+            let path = Path::new(&args["path"]);
+            ensure!(path.is_absolute(), "請提供資料夾的絕對路徑");
+            let limit: usize = args["limit"].parse().context("請指定每頁筆數")?;
+            ensure!((1..=16).contains(&limit), "每頁筆數須為 1 到 16");
+            let tool = executable("agenticos-monitor").context("找不到活動監視器")?;
+            let (mut command, home) = crate::desktop_account::command_for(&tool)?;
+            command.current_dir(home).arg("disk-footprint").arg(path)
+                .args(["--scope", &args["scope"], "--sort", &args["sort"], "--offset", &args["offset"], "--limit", &args["limit"]]);
+            if name == "directory_footprint_filtered" {
+                let filters = ["size", "allocated", "modified"].map(|key| {
+                    let value = args[key].trim();
+                    (!value.is_empty()).then_some(value)
+                });
+                ensure!(filters.iter().any(Option::is_some), "請提供至少一項磁碟分析條件");
+                crate::reports::footprint::Filters::parse(filters[0], filters[1], filters[2])?;
+                for (flag, value) in ["--size", "--allocated", "--modified"].into_iter().zip(filters) {
+                    if let Some(value) = value { command.arg(flag).arg(value); }
+                }
+            }
+            let deadline = Instant::now() + Duration::from_secs(16);
+            let (status, output) = crate::process::bounded_output(
+                &mut command, &[], stop, 512 * 1024, Some(until.map_or(deadline, |end| end.min(deadline))),
+            )?;
+            ensure!(status.success(), "無法分析磁碟用量，請核對目錄、權限、掃描範圍和排序參數");
+            return serde_json::from_slice(&output).context("磁碟用量回覆無效");
+        }
+        #[cfg(target_os = "linux")]
+        "directory_duplicate_files" | "directory_duplicate_files_by_size" | "directory_duplicate_files_page" | "directory_duplicate_space" => {
             let path = Path::new(&args["path"]);
             ensure!(path.is_absolute(), "請提供資料夾的絕對路徑");
             let tool = executable("agenticos-monitor").context("找不到活動監視器")?;
             let (mut command, home) = crate::desktop_account::command_for(&tool)?;
             command.current_dir(home).arg("disk-duplicates").arg(path).args(["--json", "--agent"]);
-            if name == "directory_duplicate_files_by_size" {
+            let paged = matches!(name, "directory_duplicate_files_page" | "directory_duplicate_space");
+            if name == "directory_duplicate_space" { command.arg("--private"); }
+            if paged {
+                let (offset, limit) = (args["offset"].trim(), args["limit"].trim());
+                if (offset, limit) == ("0", "0") {
+                    command.arg("--summary");
+                } else {
+                    let mut page = crate::reports::duplicates::Page::default();
+                    page.option("--offset", Some(offset))?;
+                    page.option("--limit", Some(limit))?;
+                    page.validate(3)?;
+                    command.args(["--offset", offset, "--limit", limit]);
+                }
+            }
+            if name == "directory_duplicate_files_by_size" || (paged && !args["size"].trim().is_empty()) {
                 let size = args["size"].trim();
                 crate::file_range::size_bounds(size).context("請輸入單檔大小或範圍，例如 >=10MiB 或 1KB..2MB")?;
                 command.args(["--size", size]);
@@ -5917,8 +6002,6 @@ pub(super) fn run_observed(
         "convert_world_time" => return Ok(serde_json::to_value(crate::world_time::convert(
             &args["local"], &args["from"], args["to"].split(',')
         )?)?),
-        "timestamp_zoned" => return super::local_tools::timestamp_zoned(input, &args["from"], &args["zone"]),
-        "timestamp_convert" => return super::local_tools::timestamp(input, &args["from"]),
         "data_pipeline" => {
             let pipeline = crate::transform::Pipeline::parse(&args["steps"])?;
             let count = pipeline.len();
@@ -5984,12 +6067,21 @@ pub(super) fn run_observed(
         #[cfg(target_os = "linux")]
         "host_text_diff" => return host_text_diff(&args["left"], &args["right"], until, stop),
         #[cfg(target_os = "linux")]
-        "host_directory_compare" => {
+        "host_directory_compare" | "host_directory_compare_page" => {
             let (left, right) = (Path::new(&args["left"]), Path::new(&args["right"]));
             ensure!(left.is_absolute() && right.is_absolute(), "請提供兩個資料夾的絕對路徑");
             let (mut command, _) = crate::desktop_account::command()?;
-            command.args(["--files", "--ui", "compare-tree-json"])
-                .arg(left).arg(right).arg("16");
+            command.args(["--files", "--ui"]);
+            if name == "host_directory_compare_page" {
+                let kind = args["kind"].as_str();
+                ensure!(matches!(kind, "all" | "left_only" | "right_only" | "content" | "type" | "link_target" | "unchecked" | "summary"),
+                    "請選擇有效的差異類別");
+                let start = args["start"].parse::<usize>().context("請輸入有效的起點")?;
+                ensure!(start <= 32768 && (kind != "summary" || start == 0), "請核對起點，摘要模式請填 0");
+                command.arg("compare-tree-page").arg(left).arg(right).arg(kind).arg(start.to_string());
+            } else {
+                command.arg("compare-tree-json").arg(left).arg(right).arg("16");
+            }
             let deadline = Instant::now() + Duration::from_secs(25);
             let (status, reply) = crate::process::bounded_output(
                 &mut command, &[], stop, 512 * 1024,

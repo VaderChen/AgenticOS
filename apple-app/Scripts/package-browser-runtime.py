@@ -1,5 +1,6 @@
 """將使用者已解開的可信 ARM64 Linux Chrome、X11 與相依庫封裝供本機使用。"""
 import argparse
+import gzip
 import os
 import tempfile
 from pathlib import Path
@@ -33,7 +34,9 @@ def package(root, output):
         raise ValueError("輸出必須放在來源目錄外")
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         archive = Path(work) / "BrowserRuntime.tar.gz"
-        with tarfile.open(archive, mode="w:gz", compresslevel=1) as tar:
+        with archive.open("xb") as output_file, \
+                gzip.GzipFile(filename="", fileobj=output_file, mode="wb", compresslevel=6, mtime=0) as compressed, \
+                tarfile.open(fileobj=compressed, mode="w|") as tar:
             for path in ("usr/bin/Xtigervnc", "usr/bin/xkbcomp", "usr/bin/dash", "usr/bin/sh",
                          "usr/lib/ld-linux-aarch64.so.1", "usr/lib/aarch64-linux-gnu",
                          "usr/share/X11", "usr/share/fonts", "opt/google/chrome",

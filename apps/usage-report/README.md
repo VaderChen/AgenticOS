@@ -1,6 +1,6 @@
 # 模型用量報表
 
-桌面套件 `development.usage-report` 接受逐行 JSON，最多 128 筆。每筆對應一次獨立推論或一個回合。只貼入用量資料，避免加入對話內容、金鑰或多次累計快照。可複製 TSV 表格到試算表。
+桌面套件 `development.usage-report` 的逐筆模式接受最多 128 筆 JSON。較多資料或含其他訊息的串流，可以選「匯入日誌」。每筆對應一次獨立推論或一個回合。只貼入用量資料，避免加入對話內容、金鑰或多次累計快照。可複製 TSV 表格到試算表。
 
 支援 [Codex 回合完成事件](https://learn.chatgpt.com/docs/non-interactive-mode) 的 `usage`、Responses 的 `response.usage`，以及 [LocalAI](https://github.com/mudler/LocalAI) 等 OpenAI 相容服務的 Chat Completions 用量欄位。並未連線到供應商，亦不讀取既有工作階段。
 
@@ -12,6 +12,56 @@ printf '%s\n' '{"request":"{\"records\":[{\"input_tokens\":100,\"output_tokens\"
 MCP 使用 `usage_report`，參數 `request` 為 JSON 字串，與直接 CLI 的輸入相同。CLI 請求上限 64 KiB，每筆輸入和輸出為非負 32 位整數。快取數已包含在輸入內，推理數也不再額外加到輸出。
 
 上述第一個例子合計 153 tokens。第二筆缺少快取回報，所以命中率只計第一筆的 60 ÷ 100。未回報、無效或超過輸入的快取值不納入分母。明確回報 0 的紀錄仍計入分母。分母為 0 時 `cache_hit_ratio` 為 null。
+
+## 匯入用量日誌
+
+桌面版選「匯入日誌」後，可以選擇本機 JSONL、SSE 或 gzip 檔案，也可以貼上文字。選檔時逐塊讀取，支援取消。若瀏覽器沒有 gzip 解壓縮功能，可使用未壓縮的日誌或下方 CLI。結果只保留各模型的統計資料，切換回「返回逐筆」就能繼續編輯原本的紀錄。費率可在讀完後調整，無須重讀檔案。貼上時文字本身會占用記憶體，大型資料建議選檔或用 CLI。
+
+Mac 版在「本機工具 → Agent 與分析 → 用量報表」選「分析用量日誌」。會套用表單中的費率、預算、視窗大小和預留輸出，另開模型分組報表，不會合併或修改表單中的逐筆紀錄。若資料沒有視窗資訊，請留空視窗大小與預留輸出，或指定實際視窗大小。
+
+### 選擇統計來源
+
+在桌面版的匯入區或 Mac 版「分析用量日誌」旁選擇來源。CLI 和本機 MCP 使用相同的 `event_format`。每次匯入只選一種，避免重複加總不同層次的用量。
+
+- `mixed` 為預設值，按逐次推論統計，不讀取 `turn.completed`。如果同一串流的多個中途片段都有用量，請改用串流結尾。
+- `codex_exec` 只計 [Codex CLI 的完成回合](https://github.com/openai/codex/blob/main/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L697-L755)。每個 `turn.completed` 各算一筆，數字相同也保留。失敗回合列入略過數，若有失敗會另列 `stream.failed_turns`。回合可能包含多次推論，因此不計單次預檢和上下文餘量。Mac 版會保留原表單設定，這次匯入不套用視窗或預留輸出。CLI 和 MCP 請省略 `context_window` 與 `reserve_output`。若沒有模型名稱，請用未指定模型的預設費率試算。
+- `chat_trailer` 只計 [LocalAI 在串流結尾送出的用量](https://github.com/mudler/LocalAI/blob/master/core/http/endpoints/openai/chat.go#L940-L976)。適用於請求有設定 `stream_options.include_usage` 的聊天串流。事件的 `object` 須為 `chat.completion.chunk`、`choices` 須為空陣列，且有非空值的 `usage`。
+
+```sh
+agenticos --usage-report --events '{"event_format":"codex_exec"}' < turns.jsonl
+agenticos --usage-report --events '{"event_format":"chat_trailer","group_by":"model"}' < chat.sse.gz
+```
+
+兩種指定來源都不會合併重播的完整事件。沒有符合條件的用量時，匯入會報錯。切換桌面版來源後，請重新選檔或貼上日誌。
+
+### CLI 與 Agent
+
+```sh
+agenticos --usage-report --events '{"group_by":"model","limit":128}' < usage.jsonl.gz
+printf '%s\n' 'data: {"usage":{"prompt_tokens":40,"completion_tokens":6}}' 'data: [DONE]' |
+  agenticos --usage-report --events
+```
+
+第二個例子會得到 46 個 token。標準輸入也能接管線，無須預先解壓縮或建立暫存檔。CLI 支援串接多個 gzip 區段，原始日誌之間需有換行。瀏覽器請選單一 gzip 檔。讀取到結尾才會輸出 JSON。遇到格式錯誤、用量欄位不完整或 gzip 損毀時整次失敗。錯誤行號由 1 起算。Mac 版也可以把 `agenticos` 換成 App 內的 `Contents/MacOS/AgenticOS`。
+
+MCP 工具 `usage_report` 與 `--local-tool usage_report` 共用相同參數。`request` 內的 `events` 為換行分隔的文字，與 `records` 擇一。以下為工具引數。
+
+```json
+{"request":"{\"events\":\"{\\\"model\\\":\\\"A\\\",\\\"usage\\\":{\\\"prompt_tokens\\\":9,\\\"completion_tokens\\\":3}}\\n{\\\"model\\\":\\\"B\\\",\\\"input_tokens\\\":20,\\\"output_tokens\\\":7}\",\"group_by\":\"model\"}"}
+```
+
+MCP 只接收傳入的文字，不提供主機檔案路徑或任意讀檔功能。請先移除對話、工具參數、個人資料與金鑰。模型名稱會顯示於分組結果。含 `events` 的 JSON 請求總長仍受 64 KiB 和各連線既有上限限制。大型日誌可透過本機 CLI 的標準輸入交付，選項 JSON 單獨計算 64 KiB。
+
+### 如何計數
+
+- 支援 UTF-8、LF 或 CRLF。SSE 每個 `data:` 行須有一份完整 JSON。空行、註解、`event:`、`id:`、`retry:` 和 `[DONE]` 不算事件。輸出中 `stream.events = records + stream.skipped + stream.duplicates`。
+- [LocalAI 的串流回覆](https://github.com/mudler/LocalAI/blob/master/core/http/endpoints/openai/chat.go)可用 `stream_options.include_usage` 取得結尾用量。沒有用量的片段會略過。支援獨立用量、頂層 `usage` 及 Responses 的 `response.completed`、`response.incomplete` 內的 `response.usage`。
+- [Codex App Server](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/ThreadTokenUsage.ts) 的 `thread/tokenUsage/updated` 使用 `params.tokenUsage.last`。執行日誌裡的 `token_count` 使用 `info.last_token_usage`，支援 `event_msg` 外層。遇到 `turn_context` 時使用其模型名稱，`session_meta` 會重設當前日誌的模型及累計基準。
+- 依[單次與累計用量的區別](https://github.com/openai/symphony/blob/main/elixir/docs/token_accounting.md)，同一執行緒連續兩份有效快照的累計輸入、輸出都相同時只計一次。相同的單次用量若累計值已增加，仍各計一次。沒有累計值時不推斷重複。缺少執行緒 ID 的 App Server 事件共用一個序列。請勿混合記錄同一推論的不同來源、重播整段歷史或交錯多個無識別碼的日誌。
+- 預設事件模式略過整回合總量及沒有單次用量的事件。只有獨立回合結果時，也可用逐筆 `records` 模式。被截斷或漏掉的事件無法由其他快照推算回來。
+- 每行最多 8 MiB，最多一百萬筆有效用量。分組時最多 128 組，包含未標示模型。最多追蹤 128 個有累計數字的序列。事件模式每頁最多 128 組，預設 20。保留費用上下限、預算、快取、推理及預檢統計，改以 `context.exceeded_count`、`cost.unpriced_count` 和 `cost.unknown_cache_count` 提供筆數，不回傳個別索引或 `comparison_rows`。
+
+可用 `python3 -B tests/usage_events_smoke.py target/release/agenticos --codex` 驗證 CLI、一般 MCP、按需工具和隔離的 Codex App Server。瀏覽器測試使用 `node tests/usage_events_smoke.cjs target/release/agenticos`，需有 Playwright、Chromium 與 WebKit。
 
 ## 推理用量
 

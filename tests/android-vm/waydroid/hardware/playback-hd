@@ -1,0 +1,63 @@
+# 只用於一次性測試 initrd。固定 Google Play 21.50.522、繁體中文和測試顯示尺寸。
+# 選單座標只用於操作。分析程式另外核對硬體解碼器在整段取樣期送出的畫格。
+open_movie() {
+    a "am start -W --display $1 -a android.intent.action.VIEW -d https://www.youtube.com/watch?v=$2 -p com.google.android.youtube"
+}
+prepare_hd() {
+    if [ "$1" = 0 ]; then
+        a 'wm size 1920x1080; wm density 320; settings put system min_refresh_rate 60.0'
+        sleep 2
+    fi
+    open_movie "$1" WhWc3b3KhnY
+    for warm in $(seq 1 28); do
+        if a 'dumpsys media_session' | grep -Eq 'state=PlaybackState.*state=(3,|PLAYING)'; then break; fi
+        sleep 1
+    done
+    echo "PLAY_WAIT=$warm"
+    # 冷啟動時串流畫質清單有時仍為空白。先讓播放器取得串流資訊再切到測試影片。
+    sleep 56
+    open_movie "$1" YE7VzlLtp-4
+    sleep 10
+    open_movie "$1" aqz-KE-bpKQ
+    sleep 8
+    if a 'dumpsys activity activities | grep -E "Display #[0-9]+|topResumedActivity="' |
+        awk -v target="$1" '/Display #/ {split($2,a,"#"); id=a[2]+0}
+        /topResumedActivity=.*com[.]google[.]android[.]youtube\// && id==target {ok=1}
+        END { exit !ok }'; then
+        if [ "$1" = 0 ]; then
+            a "input -d $1 tap 650 445; sleep .7; input -d $1 tap 1872 49; sleep 1"
+        else
+            a "input -d $1 tap 160 150; sleep .7; input -d $1 tap 504 39; sleep 1"
+        fi
+        # 解析度排序會改變。由測試主機讀取選單後點選。
+        echo HD_MENU
+        if [ "$1" = 0 ]; then
+            for port in /sys/class/virtio-ports/*/name; do
+                [ "$(cat "$port")" = os.agentic.quality ] || continue
+                exec 8<>"/dev/$(basename "$(dirname "$port")")"
+                for step in settings advanced 1080p60; do
+                    a 'screencap -p' | base64 -w0 >&8
+                    echo >&8
+                    # 客體使用 dash，逾時由主機辨識程序和 watch.py 管理。
+                    read -r x y <&8 || break
+                    case "$x:$y" in
+                        *[!0-9:]*|:*|*:) echo HD_NO_CHOICE; break ;;
+                        *) a "input -d 0 tap $x $y"; sleep 1 ;;
+                    esac
+                done
+                exec 8>&-
+                break
+            done
+        fi
+    else
+        echo HD_NO_FOCUS
+    fi
+    for i in $(seq 1 40); do
+        if a 'dumpsys SurfaceFlinger | grep -i "name:.*SurfaceView.*youtube.*w/h:1920x1080,"' | grep -q '1920x1080'; then
+            echo "HD_READY=$i"
+            break
+        fi
+        sleep 1
+    done
+    sleep 5
+}

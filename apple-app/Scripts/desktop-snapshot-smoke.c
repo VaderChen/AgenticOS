@@ -30,9 +30,14 @@ int main(void) {
     for (int y=0; y<67; ++y) assert(changed[y] == (y==63 || y==64 || y==66));
     assert(changed[67]==9);
     assert(!publish_desktop_snapshot() && revision == 0);
+    static uint8_t rgb[PIXELS * 3];
+    assert(!aos_desktop_copy_rgb(rgb, sizeof rgb));
     damage_screen();
-    panel_pixels[0] = 1;
+    panel_pixels[0] = 0xab123456;
     assert(publish_desktop_snapshot() == sizeof snapshot);
+    assert(!aos_desktop_copy_rgb(rgb, sizeof rgb - 1));
+    assert(aos_desktop_copy_rgb(rgb, sizeof rgb));
+    assert(rgb[0] == 0x12 && rgb[1] == 0x34 && rgb[2] == 0x56);
     uint64_t recent = read_frame(fast, 0, 0, AOS_DESKTOP_HEIGHT);
     uint64_t previous = read_frame(slow, 0, 0, AOS_DESKTOP_HEIGHT);
     assert(!publish_desktop_snapshot());

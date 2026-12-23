@@ -26,6 +26,8 @@ pub(super) fn capabilities() -> Value {
            "embeddedJson":{"field":"json_pointer","targets":["references","jsonArguments","outputs"],
                            "maxBytes":MAX_BYTES,"beforeEach":true,"preserveTypes":true},
            "batch":{"field":"batch","pointer":"JSON Pointer","id":"optional_unique_string_pointer",
+                    "format":{"default":"json","options":["json","csv","tsv"],"table":{"header":true,
+                        "maxColumns":batch::MAX_COLUMNS,"maxHeaderBytes":MAX_NAME_BYTES,"cellType":"string"}},
                     "maxRows":MAX_CHECKS,"maxTotalCalls":MAX_CHECKS,"maxResultBytes":MAX_BYTES,
                     "preflightAll":true,"preserveOrder":true,"rowBase":0,
                     "shared":{"field":"shared","from":"shared","pointer":"JSON Pointer","type":"object",
@@ -33,6 +35,8 @@ pub(super) fn capabilities() -> Value {
                               "targets":["references","bindings","when"]},
                     "rowSelection":{"field":"row_indices","indexBase":0,"unique":true,
                                     "order":"input","preserveIndices":true,"validateAllIds":true},
+                    "failuresOnly":{"field":"failures_only","default":false,"omitted":"batch.omitted",
+                                    "skippedCounts":"batch.skipped_by_step","changesErrorPolicy":false},
                     "continueOnError":{"field":"continue_on_error","default":false,"phase":"execute",
                         "error":"batch_rows_failed","failedRowFields":["index","error","failed_index","stopped"]}},
            "jsonArguments":{"template":"json","targets":"bindings","maxBindings":MAX_BINDINGS,
@@ -736,7 +740,7 @@ impl Stage {
 
 // 只有 CLI 從明確指定的檔案讀取範本。標準輸入永遠只會寫入資料欄，
 // 不能替換工具、步驟、規格或權限。兩份文件均先檢查重複鍵和數值精度。
-pub(super) fn load_template(path: &str, raw: &str) -> Result<Value> {
+pub(super) fn load_template(path: &str, raw: &str, table: bool) -> Result<Value> {
     use std::io::Read;
     ensure!(
         std::fs::metadata(path)?.is_file(),
@@ -752,8 +756,29 @@ pub(super) fn load_template(path: &str, raw: &str) -> Result<Value> {
         template.is_object() && template.get("inputs").is_none(),
         "範本須為不含 inputs 的流程物件"
     );
-    template["inputs"] = schema::parse(raw)
-        .map_err(|_| anyhow::anyhow!("請檢查輸入資料的 JSON、重複欄位、數字及 64 KiB 容量限制"))?;
+    template["inputs"] = if table {
+        // 只有範本能指定資料位置和分隔格式。標準輸入即使長得像 JSON 也視為原始文字。
+        ensure!(raw.len() <= MAX_BYTES, "表格超過 64 KiB");
+        let batch = &template["batch"];
+        ensure!(
+            matches!(batch["format"].as_str(), Some("csv" | "tsv"))
+                && batch.get("shared").is_none(),
+            "--table 需要 csv 或 tsv 範本，若有共用設定請改用 inputs 物件"
+        );
+        let key = batch["pointer"]
+            .as_str()
+            .filter(|p| valid_pointer(p))
+            .and_then(|p| p.strip_prefix('/'))
+            .filter(|p| !p.is_empty() && !p.contains('/'))
+            .context("--table 的 batch.pointer 須指定 inputs 的單一頂層欄位")?
+            .replace("~1", "/")
+            .replace("~0", "~");
+        json!({ (key): raw })
+    } else {
+        schema::parse(raw).map_err(|_| {
+            anyhow::anyhow!("請檢查輸入資料的 JSON、重複欄位、數字及 64 KiB 容量限制")
+        })?
+    };
     Ok(template)
 }
 
@@ -815,13 +840,14 @@ impl Service {
                     | "output_schema"
                     | "failure_context"
                     | "continue_on_error"
+                    | "failures_only"
                     | "row_indices"
                     | "plan_only"
                     | "profile"
                     | "timeout_ms"
                     | "_meta"
             )),
-            "純計算流程只接受 calls、inputs、batch、input_schema、outputs、output_schema、failure_context、continue_on_error、row_indices、plan_only、profile、timeout_ms 和 _meta"
+            "純計算流程只接受 calls、inputs、batch、input_schema、outputs、output_schema、failure_context、continue_on_error、failures_only、row_indices、plan_only、profile、timeout_ms 和 _meta"
         );
         let calls = params["calls"].as_array().context("請提供 calls 陣列")?;
         ensure!(
@@ -869,6 +895,10 @@ impl Service {
                 |row, plan, exec| self.run_row(params, exec, plan, catalog, lookup, row),
             )?
         } else {
+            ensure!(
+                params.get("failures_only").is_none(),
+                "failures_only 需要 batch"
+            );
             ensure!(
                 params.get("row_indices").is_none(),
                 "row_indices 需要 batch"

@@ -141,20 +141,41 @@ static inline bool aos_web_solid16(const uint32_t *block) {
 #endif
 }
 
+/* 位置表只在建立本張基準時使用。不同位置即使落在同一格，也須比對全部 64 位元組。
+   表內記錄區塊序號加一，零代表尚未使用。共用的是原色偏移量，沒有間接引用鏈。 */
+enum { AOS_WEB_IDLE_BITS = 11, AOS_WEB_IDLE_SLOTS = 1u << AOS_WEB_IDLE_BITS };
+static inline uint32_t aos_web_idle_slot(const uint32_t *p) {
+    uint32_t key = 0;
+    for (unsigned i = 0; i < 16; ++i) key += p[i] * (i + 1u);
+    return (key * 2654435761u) >> (32 - AOS_WEB_IDLE_BITS);
+}
+
 /* 第一遍只估算長度，超過預算即可停止。第二遍寫入同一份唯讀基準。 */
 static inline uint32_t aos_web_pack_idle(const uint32_t *source, uint32_t pixels,
-                                         uint32_t *output, uint32_t capacity) {
+                                         uint32_t *output, uint32_t capacity, uint32_t *reused) {
+    if (reused) *reused = 0;
     if (!source || !pixels || pixels > AOS_WEB_MAX_PIXELS) return 0;
     const uint32_t blocks = (pixels + 15) / 16;
     uint32_t words = (blocks + 3) & ~3u;
     if (words > capacity) return 0;
     if (output) memset(output + blocks, 0, (words - blocks) * 4);
+    uint32_t seen[AOS_WEB_IDLE_SLOTS] = {0}, matches = 0;
     for (uint32_t i = 0; i < blocks; ++i) {
         const uint32_t *part = source + i * 16;
         uint32_t n = pixels - i * 16;
-        if (n >= 16 && aos_web_solid16(part)) {
-            if (output) output[i] = part[0];
-            continue;
+        if (n >= 16) {
+            if (aos_web_solid16(part)) {
+                if (output) output[i] = part[0];
+                continue;
+            }
+            const uint32_t slot = aos_web_idle_slot(part);
+            const uint32_t previous = seen[slot];
+            if (previous && !memcmp(part, source + (previous - 1) * 16, 64)) {
+                if (output) output[i] = output[previous - 1];
+                ++matches;
+                continue;
+            }
+            seen[slot] = i + 1;
         }
         if (capacity - words < 16) return 0;
         if (output) {
@@ -164,6 +185,7 @@ static inline uint32_t aos_web_pack_idle(const uint32_t *source, uint32_t pixels
         }
         words += 16;
     }
+    if (reused) *reused = matches;
     return words;
 }
 

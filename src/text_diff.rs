@@ -12,6 +12,9 @@ use std::{
 const BYTES: usize = 256 * 1024;
 const LINES: usize = 16384;
 const MAX_EDITS: usize = 1024;
+const INLINE_CHARS: usize = 4096;
+// 行內與行間共用前沿。搜尋越過文字末端時，座標最多再前進編輯上限次。
+const _: () = assert!(LINES + MAX_EDITS <= u16::MAX as usize && INLINE_CHARS <= LINES);
 const HELP: &str = "agenticos --text-diff [--patch-path 專案相對路徑] [--context 0..20] [--hunks 1,3] [--ignore-case] [--whitespace exact|leading|trailing|edges|tabs2|tabs4|tabs8|collapse|all] [--output patch|added|removed|merged|ranges|spans|segments] [--json] 舊檔 新檔
 任一側可用 - 讀取標準輸入。每側限 UTF-8、256 KiB、16384 行。
 --patch-path 僅供 patch 標頭使用，預設 text，不讀寫指定路徑。
@@ -35,10 +38,37 @@ fn lines(text: &str) -> Result<Vec<&str>> {
     Ok(lines)
 }
 
-// Myers 前沿只存可到達的對角線。相同距離優先保留刪除在前的順序。
-fn insertion(previous: &[usize], i: usize) -> bool {
-    i == 0 || (i < previous.len() && previous[i - 1] < previous[i])
+// Myers 的每一層以累積刪除數索引。只保留仍能在預算內抵達終點的對角線。
+struct Frontier {
+    first: usize,
+    ends: Vec<u16>,
 }
+
+impl Frontier {
+    // 搜尋和回溯沿用同一個平手規則，確保重複行的區塊位置不變。
+    fn predecessor(&self, removed: usize) -> (usize, Edit) {
+        let i = removed - self.first;
+        if i == 0 || (i < self.ends.len() && self.ends[i - 1] < self.ends[i]) {
+            (usize::from(self.ends[i]), Edit::Add)
+        } else {
+            (usize::from(self.ends[i - 1]), Edit::Remove)
+        }
+    }
+}
+
+fn backtrack(trace: &[Frontier], mut removed: usize, mut x: usize, edits: &mut Vec<Edit>) {
+    let prefix = edits.len();
+    for row in trace.iter().rev() {
+        let (start, op) = row.predecessor(removed);
+        let deleted = usize::from(op == Edit::Remove);
+        edits.extend(std::iter::repeat_n(Edit::Keep, x - start - deleted));
+        edits.push(op);
+        removed -= deleted;
+        x = start;
+    }
+    edits[prefix..].reverse();
+}
+
 fn changes<T: PartialEq>(a: &[T], b: &[T]) -> (Vec<Edit>, bool) {
     bounded_changes(a, b, MAX_EDITS)
 }
@@ -58,39 +88,32 @@ fn bounded_changes<T: PartialEq>(a: &[T], b: &[T], limit: usize) -> (Vec<Edit>, 
     let (a, b) = (&a[..a.len() - suffix], &b[..b.len() - suffix]);
     let mut coarse = false;
     if !a.is_empty() && !b.is_empty() && a.len().abs_diff(b.len()) <= limit {
-        let mut trace = vec![vec![0usize]];
-        'search: for d in 1..=limit.min(a.len() + b.len()) {
+        // 最終刪除數減新增數必為兩側長度差，兩者合計不超過 limit。
+        // 這兩個計數只會增加，裁去的路徑不可能再進入有效區間。
+        let limit = limit.min(a.len() + b.len());
+        let max_remove = (limit + a.len() - b.len()) / 2;
+        let max_add = (limit + b.len() - a.len()) / 2;
+        let mut trace = vec![Frontier { first: 0, ends: vec![0] }];
+        'search: for d in 1..=max_remove + max_add {
             let previous = &trace[d - 1];
-            let mut next = Vec::with_capacity(d + 1);
-            for i in 0..=d {
-                let mut x = if insertion(previous, i) {
-                    previous[i]
-                } else {
-                    previous[i - 1] + 1
-                };
+            let first = d.saturating_sub(max_add);
+            let last = d.min(max_remove);
+            let mut ends = Vec::with_capacity(last + 1 - first);
+            for i in first..=last {
+                let (start, op) = previous.predecessor(i);
+                let mut x = start + usize::from(op == Remove);
                 let mut y = x + d - 2 * i;
                 while x < a.len() && y < b.len() && a[x] == b[y] {
                     x += 1;
                     y += 1;
                 }
                 if x == a.len() && y == b.len() {
-                    let mut diagonal = i;
-                    for j in (0..d).rev() {
-                        let add = insertion(&trace[j], diagonal);
-                        if !add {
-                            diagonal -= 1;
-                        }
-                        let start = trace[j][diagonal];
-                        edits.extend(std::iter::repeat_n(Keep, x - start - usize::from(!add)));
-                        edits.push(if add { Add } else { Remove });
-                        x = start;
-                    }
-                    edits[prefix..].reverse();
+                    backtrack(&trace, i, x, &mut edits);
                     break 'search;
                 }
-                next.push(x);
+                ends.push(x as u16);
             }
-            trace.push(next);
+            trace.push(Frontier { first, ends });
         }
     }
     // 大幅改寫仍可產生完整可套用的差異，避免建立無上限的追蹤矩陣。
@@ -308,7 +331,7 @@ fn segment_line(span: InlineChange, a: &str, b: &str) -> SegmentLine {
     // 純增刪和行尾換行差異也保留一個定位點。
     let (segments, coarse) = if span.old_chars == 0 || span.new_chars == 0 {
         single(false)
-    } else if span.old_chars + span.new_chars > 4096 {
+    } else if span.old_chars + span.new_chars > INLINE_CHARS {
         single(true)
     } else {
         let window = |s: &str, n| s.chars().skip(span.column - 1).take(n).collect::<Vec<_>>();
@@ -495,10 +518,10 @@ pub(crate) fn compare_selected(
     if merged {
         patch.extend(a[copied..].iter().copied());
     }
-    Ok(
-        json!({"equal":hunks.is_empty(),"added":added,"removed":removed,"hunks":count,
-        "coarse":coarse,"text":patch}),
-    )
+    let mut result = json!({"equal":hunks.is_empty(),"added":added,"removed":removed,
+        "hunks":count,"coarse":coarse});
+    result["text"] = Value::String(patch);
+    Ok(result)
 }
 
 fn read(path: &str, limit: usize) -> Result<String> {
@@ -608,7 +631,7 @@ mod tests {
                 let (script, coarse) = changes(a, b);
                 assert!(!coarse);
                 let (mut i, mut j, mut cost) = (0, 0, 0);
-                for edit in script {
+                for &edit in &script {
                     match edit {
                         Edit::Keep => {
                             assert_eq!(a[i], b[j]);
@@ -637,7 +660,34 @@ mod tests {
                     }
                 }
                 assert_eq!(cost, i + j - 2 * lcs[i][j]);
+                // 只留下恰好足夠的預算時，連平手時選中的編輯順序也必須相同。
+                for limit in [cost, cost + 1] {
+                    let (bounded, coarse) = bounded_changes(a, b, limit);
+                    assert!(!coarse && bounded == script, "{a:?} {b:?} {limit}");
+                }
             }
+        }
+    }
+
+    #[test]
+    fn edit_budget_keeps_extreme_diagonals_and_full_length_coordinates() {
+        let a = vec![0; LINES];
+        let mut b = a.clone();
+        for i in 0..MAX_EDITS / 2 {
+            b[i * (LINES - 1) / (MAX_EDITS / 2 - 1)] = 1;
+        }
+        let (script, coarse) = changes(&a, &b);
+        assert!(!coarse);
+        assert_eq!(script.iter().filter(|&&e| e != Edit::Keep).count(), MAX_EDITS);
+        assert!(bounded_changes(&a, &b, MAX_EDITS - 1).1);
+
+        // 首尾不同，但中間可沿最外側的單一對角線找到相同行。
+        let mut longer = vec![1; MAX_EDITS + 1];
+        longer[MAX_EDITS / 2] = 0;
+        for (left, right) in [(&a[..1], &longer[..]), (&longer[..], &a[..1])] {
+            let (script, coarse) = changes(left, right);
+            assert!(!coarse && script[MAX_EDITS / 2] == Edit::Keep);
+            assert!(bounded_changes(left, right, MAX_EDITS - 1).1);
         }
     }
     #[test]

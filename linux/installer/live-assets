@@ -1,0 +1,20 @@
+#!/bin/sh
+# 僅供安裝媒體使用。從已簽章的離線套件復原打包時逐檔比對過的資源。
+set -eu
+manifest=/etc/agenticos/live-assets.sha256
+cd /
+if sha256sum -cs "$manifest" 2>/dev/null; then exit 0; fi
+index=$(/usr/local/sbin/agenticos-source --embedded-index)
+repo=${index%/*}
+stage=$(mktemp -d /opt/.agenticos-live.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+cd "$stage"
+apk --no-network --keys-dir /etc/apk/keys extract "$repo"/agenticos-desktop-*.apk "$repo"/agenticos-fonts-*.apk
+sha256sum -c "$manifest" || exit 1
+while read -r digest path; do
+    case "$path" in
+        opt/agenticos/agenticos|opt/agenticos/agenticos-desktop|usr/share/fonts/agenticos/*.ttf) ;;
+        *) exit 1 ;;
+    esac
+    mv "$path" "/$path"
+done < "$manifest"

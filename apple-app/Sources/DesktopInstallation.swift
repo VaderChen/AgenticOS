@@ -16,6 +16,7 @@ struct DesktopInstallation: Sendable {
         let rootfsSHA256: String?
         let packages: [String]?
         var supersededOTAArchiveSHA256: String?
+        var installationCatalogSHA256: String?
 
         var supportsAppleDesktop: Bool { launcher == "agenticos-desktop" && architecture == "arm64" }
         var supportsLinuxDesktop: Bool { launcher == "linux-arm64-desktop" && architecture == "arm64" }
@@ -107,11 +108,13 @@ struct DesktopInstallation: Sendable {
             try manager.copyItem(at: tool, to: installation.linuxTool)
         }
         try name.write(to: staged.appending(path: "name.txt"), atomically: true, encoding: .utf8)
-        var bytes = Data("AgenticFS-v1\0".utf8)
-        bytes.count = 2 << 20
         let storage = manifest.supportsLinuxDesktop ? installation.linuxVolume : installation.volume
         try manager.createDirectory(at: storage.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try bytes.write(to: storage, options: .atomic)
+        // 仍在暫存目錄內。只寫檔頭，再把長度延至 2 MiB，空白區由檔案系統補零。
+        try Data("AgenticFS-v1\0".utf8).write(to: storage, options: .atomic)
+        let volumeFile = try FileHandle(forWritingTo: storage)
+        try volumeFile.truncate(atOffset: 2 << 20)
+        try volumeFile.close()
         try installation.verify(manifest)
         // 整份安裝一次移入，重開 App 時不會看見只複製一半的使用者空間。
         try manager.moveItem(at: staged, to: directory)
@@ -139,19 +142,53 @@ struct DesktopInstallation: Sendable {
         guard let hash, try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw InstallationError.missingPackage
         }
-        let actual = SHA256.hash(data: try Data(contentsOf: file, options: .mappedIfSafe))
-            .map { String(format: "%02x", $0) }.joined()
+        let actual = try digest(file)
         guard actual == hash else { throw InstallationError.invalidPackage }
     }
 
+    private static let verificationBytes = 64 << 10
+
+    private static let alphabet = Array("0123456789abcdef".utf8)
+
+    private static func hex(_ digest: SHA256.Digest) -> String {
+        return String(unsafeUninitializedCapacity: SHA256.Digest.byteCount * 2) { bytes in
+            var offset = 0
+            for byte in digest {
+                bytes[offset] = alphabet[Int(byte >> 4)]
+                bytes[offset + 1] = alphabet[Int(byte & 15)]
+                offset += 2
+            }
+            return offset
+        }
+    }
+
     private static func digest(_ file: URL) throws -> String {
+        var buffer = [UInt8](repeating: 0, count: verificationBytes)
+        return try digest(file, buffer: &buffer)
+    }
+
+    private static func digest(_ file: URL, buffer: inout [UInt8]) throws -> String {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
+        return try digest(handle.fileDescriptor, buffer: &buffer)
+    }
+
+    // 批次核對整份套件時也只用一份固定緩衝區。
+    private static func digest(_ fd: Int32, buffer: inout [UInt8]) throws -> String {
         var digest = SHA256()
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
-            digest.update(data: chunk)
+        try buffer.withUnsafeMutableBytes { bytes in
+            while true {
+                let count = Darwin.read(fd, bytes.baseAddress, bytes.count)
+                if count == 0 { break }
+                if count < 0 {
+                    let code = errno
+                    if code == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+                }
+                digest.update(bufferPointer: UnsafeRawBufferPointer(rebasing: bytes[..<count]))
+            }
         }
-        return digest.finalize().map { String(format: "%02x", $0) }.joined()
+        return hex(digest.finalize())
     }
 
     func removeFromWorkspace() throws {
@@ -197,7 +234,7 @@ struct DesktopInstallation: Sendable {
         return fd
     }
 
-    private func unpack(_ manifest: Manifest, from resources: URL) throws {
+    private func unpack(_ manifest: Manifest, from resources: URL, replacing: URL? = nil) throws {
         let manager = FileManager.default
         try manager.createDirectory(at: guestRoot, withIntermediateDirectories: true)
         #if os(macOS)
@@ -205,14 +242,17 @@ struct DesktopInstallation: Sendable {
               packages.allSatisfy({ !$0.contains("/") && $0.hasSuffix(".apk") }) else {
             throw InstallationError.invalidPackage
         }
-        try unpackAPKs(packages.map { resources.appending(path: $0) }, resources: resources)
+        try unpackAPKs(packages.map { resources.appending(path: $0) }, resources: resources,
+                       bundled: manifest, replacing: replacing)
         #elseif !targetEnvironment(simulator)
         let archive = resources.appending(path: "rootfs.tar.gz")
         try Self.verifyFile(archive, hash: manifest.rootfsSHA256)
-        let embedded = EmbeddedLinuxResources(resources)
-        let status = aos_ipad_unpack(embedded.home?.path, embedded.modules.path, embedded.engine.path,
-                                     archive.path, guestRoot.path)
-        guard status == 0 else { throw InstallationError.extractor("解包程序狀態 \(status)") }
+        if !cloneBundledFiles(manifest, resources: resources, packages: [archive], replacing: replacing) {
+            let embedded = EmbeddedLinuxResources(resources)
+            let status = aos_ipad_unpack(embedded.home?.path, embedded.modules.path, embedded.engine.path,
+                                         archive.path, guestRoot.path)
+            guard status == 0 else { throw InstallationError.extractor("解包程序狀態 \(status)") }
+        }
         #else
         throw InstallationError.missingPackage
         #endif
@@ -239,7 +279,7 @@ struct DesktopInstallation: Sendable {
                   archive == bundled.supersededOTAArchiveSHA256 else { return previous }
         }
         return try replaceGuestDesktop(expected: previous) { payload in
-            try payload.unpack(bundled, from: resources)
+            try payload.unpack(bundled, from: resources, replacing: directory)
             try payload.verify(bundled)
             return bundled
         }
@@ -497,11 +537,12 @@ struct DesktopInstallation: Sendable {
         }
     }
 
-    private func unpackAPKs(_ packages: [URL], resources: URL) throws {
+    private func unpackAPKs(_ packages: [URL], resources: URL, bundled: Manifest? = nil, replacing: URL? = nil) throws {
         let keys = ["--keys-dir", resources.appending(path: "keys", directoryHint: .isDirectory).path]
         let command = resources.appending(path: "extractor/apk")
         let paths = packages.map(\.path)
         try run(command, keys + ["verify"] + paths)
+        if let bundled, cloneBundledFiles(bundled, resources: resources, packages: packages, replacing: replacing) { return }
         try run(command, keys + ["extract", "--no-chown", "--destination", guestRoot.path] + paths)
     }
 
@@ -513,9 +554,12 @@ struct DesktopInstallation: Sendable {
         process.arguments = arguments
         if let stdout { process.standardOutput = stdout } else { process.standardOutput = output }
         process.standardError = output
+        // 先接收結束通知，再啟動。排空管線後只等實際退出，不必等候下一輪 RunLoop。
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
         let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        exited.wait()
         guard process.terminationStatus == 0 else {
             throw InstallationError.extractor(String(decoding: data, as: UTF8.self))
         }
@@ -542,3 +586,113 @@ struct DesktopInstallation: Sendable {
         }
     }
 }
+
+#if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
+private extension DesktopInstallation {
+    // 只採用 App 內的套件清單。其他環境只提供候選資料區塊，絕不沿用其目錄結構。
+    struct PackageCatalog: Decodable {
+        struct File: Decodable {
+            let size: Int64
+            let mode: mode_t
+            let modified: Int
+            let sha256: String
+        }
+        let format: Int
+        let packages: [String: String]
+        let directories: [String]
+        let files: [String: File]
+        let links: [String: String]
+
+        func valid(for release: Manifest) -> Bool {
+            guard format == 1, let service = release.serviceSHA256, let desktop = release.desktopSHA256,
+                  files["opt/agenticos/agenticos"]?.sha256 == service,
+                  files["opt/agenticos/agenticos-desktop"]?.sha256 == desktop else { return false }
+            return (directories + files.keys + links.keys).allSatisfy { name in
+                !name.utf8.contains(0) && name.split(separator: "/", omittingEmptySubsequences: false)
+                    .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+            }
+        }
+    }
+
+    func cloneBundledFiles(_ release: Manifest, resources: URL, packages: [URL], replacing: URL?) -> Bool {
+        let parent = directory.deletingLastPathComponent()
+        let manager = FileManager.default
+        let index = resources.appending(path: "installation-files.json")
+        // 首次安裝不必載入索引。舊版、外部 ISO、OTA 及不支援複製的磁碟保留原流程。
+        guard let expected = release.installationCatalogSHA256,
+              let entries = try? manager.contentsOfDirectory(atPath: parent.path) else { return false }
+        // 更新提交後會刪除原安裝，不能把它當成可持續共享的來源。
+        let removed = replacing?.lastPathComponent
+        let peers = entries.lazy.filter { UUID(uuidString: $0) != nil && $0 != removed }
+        guard !peers.isEmpty,
+              (try? parent.resourceValues(forKeys: [.volumeSupportsFileCloningKey]))?.volumeSupportsFileCloning == true,
+              let data = try? Data(contentsOf: index),
+              Self.hex(SHA256.hash(data: data)) == expected,
+              let catalog = try? JSONDecoder().decode(PackageCatalog.self, from: data), catalog.valid(for: release),
+              catalog.packages.count == packages.count else { return false }
+        var buffer = [UInt8](repeating: 0, count: Self.verificationBytes)
+        for url in packages {
+            guard let hash = catalog.packages[url.lastPathComponent] else { return false }
+            #if os(macOS)
+            guard (try? Self.digest(url, buffer: &buffer)) == hash else { return false }
+            #else
+            // iPad 的資料包已由 unpack 核對過。
+            guard hash == release.rootfsSHA256 else { return false }
+            #endif
+        }
+        let base = open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard base >= 0 else { return false }
+        defer { close(base) }
+        // 大檔優先，讓不同版本能早點退出。同一輪只配置一次雜湊用的緩衝區。
+        let files = catalog.files.sorted { $0.value.size > $1.value.size }
+        for peer in peers {
+            let root = openat(base, peer + "/linux-root", O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+            guard root >= 0 else { continue }
+            defer { close(root) }
+            // 每次嘗試都在全新空目錄內。任一項失敗時丟棄整批，不能混入解包結果。
+            // 放在安裝目錄外，即使暫存清理失敗也不會隨新環境提交。
+            let stage = parent.appending(path: ".clone-" + UUID().uuidString)
+            guard mkdir(stage.path, 0o755) == 0 else { return false }
+            defer { try? manager.removeItem(at: stage) }
+            let target = open(stage.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+            guard target >= 0 else { return false }
+            defer { close(target) }
+            guard catalog.directories.allSatisfy({ mkdirat(target, $0, 0o755) == 0 }),
+                  files.allSatisfy({ Self.cloneFile($0.key, $0.value, from: root, to: target, buffer: &buffer) }),
+                  catalog.links.allSatisfy({ symlinkat($0.value, target, $0.key) == 0 }) else { continue }
+            // guestRoot 此刻是空目錄。連結最後才建立，建立一般檔案時不會經由連結寫入。
+            return rename(stage.path, guestRoot.path) == 0
+        }
+        return false
+    }
+
+    static func cloneFile(_ path: String, _ entry: PackageCatalog.File, from source: Int32,
+                          to target: Int32, buffer: inout [UInt8]) -> Bool {
+        guard entry.mode == 0o644 || entry.mode == 0o755 else { return false }
+        let flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY
+        let input = openat(source, path, flags)
+        guard input >= 0 else { return false }
+        defer { close(input) }
+        func matches(_ fd: Int32) -> Bool {
+            var info = stat()
+            return fstat(fd, &info) == 0 && info.st_mode == (mode_t(S_IFREG) | entry.mode) &&
+                info.st_size == entry.size && info.st_mtimespec.tv_sec == entry.modified &&
+                info.st_mtimespec.tv_nsec == 0 && info.st_flags == 0 && info.st_nlink == 1 && info.st_uid == geteuid()
+        }
+        guard matches(input), fclonefileat(input, target, path, UInt32(CLONE_NOOWNERCOPY)) == 0 else { return false }
+        // 核對實際複本，避免在讀取來源期間遇到其他程序改寫。拒絕額外的資源分支和客體屬性。
+        let output = openat(target, path, flags)
+        guard output >= 0 else { return false }
+        defer { close(output) }
+        guard matches(output) else { return false }
+        let count = flistxattr(output, nil, 0, 0)
+        if count != 0 {
+            let allowed = "com.apple.provenance".utf8CString
+            guard count == allowed.count else { return false }
+            var name = [CChar](repeating: 0, count: count)
+            guard flistxattr(output, &name, count, 0) == count, name.elementsEqual(allowed) else { return false }
+        }
+        return (try? digest(output, buffer: &buffer)) == entry.sha256
+    }
+}
+#endif

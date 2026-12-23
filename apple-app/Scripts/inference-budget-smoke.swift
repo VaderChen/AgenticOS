@@ -34,9 +34,11 @@ struct InferenceBudgetSmoke {
         try await checkWorkspaceTools()
         checkRetryDelay()
         try await checkModelListCancellation()
+        try await checkStreamBoundaries()
         try checkConversationUsage()
         try checkReplyTiming()
         try checkConversationTurns()
+        try await checkConversationStorage()
         try checkReviewHistory()
         try await checkToolRounds()
         try await checkToolBatch()
@@ -243,6 +245,63 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
 }
 
 // 回傳一段尚未結束的清單，確認關閉選單會中止網路讀取。
+// 同一個用戶端交錯接收資料，覆蓋前綴、換行、UTF-8 及回覆容量邊界。
+private final class StreamFixture: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let url = request.url!
+        let mode = url.deletingLastPathComponent().lastPathComponent
+        let plain = mode.hasPrefix("json")
+        let headers = ["Content-Type": plain ? "application/json" : "text/event-stream"]
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: headers)!
+        client!.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let text = "蘋果🍎與橘子-\(mode)"
+        let body = #"{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"\#(text)"}]}]}"#
+        let final = "data:" + #"{"type":"response.completed","response":\#(body)}"# + "\r\r"
+        if let step = Int(mode) {
+            let delta = "data: " + #"{"type":"response.output_text.delta","# + "\r\ndata: " + #""delta":"\#(text)"}"#
+            let packet = Data(("\u{feff}" + delta + "\r\n\r\n:心跳\r忽略\n\nid: 2\n\n" + final).utf8)
+            for start in stride(from: 0, to: packet.count, by: step) {
+                client!.urlProtocol(self, didLoad: packet.subdata(in: start..<min(start + step, packet.count)))
+            }
+        } else {
+            let tail = Data((plain ? body : final).utf8)
+            let size = (8 << 20) + (mode.hasSuffix("over") ? 1 : 0) - tail.count
+            var padding = Data(repeating: 32, count: size)
+            if !plain { padding[0] = 58; padding[size - 1] = 10 }
+            client!.urlProtocol(self, didLoad: padding)
+            client!.urlProtocol(self, didLoad: tail + (mode == "early" ? Data(":尾端心跳\n".utf8) : Data()))
+        }
+        client!.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private func checkStreamBoundaries() async throws {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StreamFixture.self]
+    let client = ResponsesClient(configuration: config)
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for mode in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "13", "63", "4096",
+                     "early", "sse-over", "json", "json-over"] {
+            group.addTask {
+                let settings = ProviderSettings(baseURL: "http://localhost/\(mode)", model: mode, apiKey: "", stream: true)
+                let preview = OSAllocatedUnfairLock(initialState: [String]())
+                do {
+                    let entries = try await client.answer(prompt: mode, history: [], settings: settings,
+                        onPreview: { value in preview.withLock { $0.append(value) } })
+                    let expected = "蘋果🍎與橘子-\(mode)"
+                    precondition(!mode.hasSuffix("over") && entries.last?.text == expected)
+                    precondition(preview.withLock { $0 } == (Int(mode) == nil ? [] : [expected]))
+                } catch ProviderError.invalidResponse where mode.hasSuffix("over") {}
+            }
+        }
+        try await group.waitForAll()
+    }
+    print("交錯接收、分段 BOM、多行事件、跨段 UTF-8、三種換行與 JSON、串流 8 MiB 邊界通過。")
+}
+
 private final class PendingModelList: URLProtocol, @unchecked Sendable {
     static let started = OSAllocatedUnfairLock(initialState: false)
     static let stopped = OSAllocatedUnfairLock(initialState: false)
@@ -349,6 +408,89 @@ private func checkReplyTiming() throws {
     precondition(ConversationTurns.Query(arguments: ["min_duration_ms": UInt32.max])?.minimumMS == UInt32.max)
     print("回覆計時、跨批次等待、首段預覽、缺值分母、篩選門檻、跨新增續頁和儲存還原通過。")
 }
+
+private func checkConversationStorage() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appending(path: "conversation.json")
+    let raw = String(repeating: "私密/工具/原文\n🧾\u{0}e\u{301}中\\\"⟩", count: 4800)
+    let turn = [TranscriptEntry(kind: .user, text: "文件清單"),
+                TranscriptEntry(kind: .tool, text: raw, tool: "清單", run: .reused),
+                TranscriptEntry(kind: .assistant, text: "收到")]
+    let small = [TranscriptEntry(kind: .user, text: "請再試"),
+                 TranscriptEntry(kind: .assistant, text: "完成")]
+    var archive = ConversationArchive()
+    let initial = try archive.load(file)
+    precondition(initial.isEmpty && archive.storage.entries == 0)
+    // 短文字和不適合壓縮的輸出原樣保留，長篇使用者訊息也不進工具統計。
+    let plainFile = root.appending(path: "一般.json")
+    var seed: UInt64 = 37
+    let noise = String(decoding: (0..<16384).map { _ -> UInt8 in
+        seed = seed &* 6364136223846793005 &+ 1
+        return UInt8((seed >> 32) % 95 + 32)
+    }, as: UTF8.self)
+    let mixed = [TranscriptEntry(kind: .tool, text: String(repeating: "x", count: 4095)),
+                 TranscriptEntry(kind: .tool, text: noise), TranscriptEntry(kind: .user, text: raw)]
+    var plain = ConversationArchive()
+    try plain.append(mixed, after: [], to: plainFile)
+    precondition(plain.storage.compressedTools == 0 && plain.storage.toolBytes == 4095 + noise.utf8.count)
+    let exact = try plain.load(plainFile)
+    precondition(exact == mixed && plain.storage.entries == 3 && plain.storage.storedToolBytes == plain.storage.toolBytes)
+    try FileManager.default.removeItem(at: plainFile)
+    try archive.append(turn, after: initial, to: file)
+    let before = try Data(contentsOf: file)
+    precondition(archive.storage.entries == 3 && archive.storage.compressedTools == 1)
+    precondition(archive.storage.toolBytes == raw.utf8.count && archive.storage.storedToolBytes < raw.utf8.count / 2)
+    precondition(!archive.storage.incremental && archive.storage.lastWriteBytes == before.count)
+    precondition(before.range(of: Data("私密/工具/原文".utf8)) != nil)
+    var loaded = ConversationArchive()
+    var history = try loaded.load(file)
+    precondition(history == turn && history[1].text.utf8.elementsEqual(raw.utf8))
+    for _ in 0..<5 {
+        try loaded.append(small, after: history, to: file)
+        history += small
+        let bytes = try Data(contentsOf: file)
+        if loaded.storage.incremental {
+            precondition(bytes.starts(with: before.dropLast()))
+            precondition(loaded.storage.lastWriteBytes! < 512)
+        }
+        let entries = try JSONDecoder().decode([TranscriptEntry].self, from: bytes)
+        precondition(entries == history && entries[1].text.utf8.elementsEqual(raw.utf8))
+    }
+    let saved = try Data(contentsOf: file)
+    // 舊對話實例、取消儲存、連結替換及截斷都不得覆蓋已提交內容。
+    do { try archive.append(small, after: turn, to: file); preconditionFailure() }
+    catch let error as CocoaError { precondition(error.code == .fileWriteFileExists) }
+    let writing = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        try loaded.append(small, after: history, to: file)
+    }
+    do { try await writing.value; preconditionFailure() } catch is CancellationError {}
+    let same = try Data(contentsOf: file)
+    let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
+    precondition(same == saved && files == ["conversation.json"])
+    let original = root.appending(path: "原始.json")
+    try FileManager.default.moveItem(at: file, to: original)
+    try FileManager.default.createSymbolicLink(at: file, withDestinationURL: original)
+    var rejected = ConversationArchive()
+    precondition((try? rejected.load(file)) == nil)
+    try FileManager.default.removeItem(at: file)
+    try Data(saved.dropLast()).write(to: file)
+    precondition((try? rejected.load(file)) == nil)
+    let invalid = try Data(contentsOf: file)
+    precondition(invalid == saved.dropLast())
+    for body in [Data("[]".utf8), Data("[ \n ]\n".utf8), before + Data("\n".utf8)] {
+        try body.write(to: file)
+        var plain = ConversationArchive()
+        let legacy = try plain.load(file)
+        try plain.append(small, after: legacy, to: file)
+        let reloaded = try JSONDecoder().decode([TranscriptEntry].self, from: Data(contentsOf: file))
+        precondition(reloaded == legacy + small && !plain.storage.incremental)
+    }
+    print("對話儲存、舊格式、原始 UTF-8、重複追加、取消、外部替換、連結與截斷保護通過")
+}
+
 
 private func checkConversationTurns() throws {
     var index = ConversationTurns()

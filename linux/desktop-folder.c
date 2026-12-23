@@ -93,12 +93,16 @@ bool desktop_folder_open(void) {
   desktop_folder_refresh();
   return true;
 }
-bool desktop_folder_open_item(int index) {
+bool desktop_folder_path(int index,char *path,size_t capacity) {
   const struct DesktopItem *item = desktop_folder_item(index);
   if (!item) return false;
+  int bytes=snprintf(path,capacity,"%s/%s",folder.current->path,item->name);
+  return bytes>0 && (size_t)bytes<capacity;
+}
+bool desktop_folder_open_item(int index) {
+  const struct DesktopItem *item=desktop_folder_item(index);
   char path[PATH_MAX];
-  int bytes = snprintf(path,sizeof path,"%s/%s",folder.current->path,item->name);
-  return bytes > 0 && (size_t)bytes < sizeof path && files_open_target(path,item->kind=='d');
+  return item && desktop_folder_path(index,path,sizeof path) && files_open_target(path,item->kind=='d');
 }
 
 static bool record(char *line) {

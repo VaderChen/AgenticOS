@@ -4,17 +4,19 @@ set -eu
 case ${1-} in
     '') rebuild=0 ;;
     --build) rebuild=1 ;;
+    --waydroid) rebuild=0 ;;
     -h|--help)
-        printf '%s\n' '用法：./run.command [--build]' '在 macOS 開啟 AgenticOS。加上 --build 可先建置最新原始碼。'
+        printf '%s\n' '用法：./run.command [--build | --waydroid]' '在 macOS 開啟 AgenticOS。加上 --build 可先建置最新原始碼。加上 --waydroid 可開啟 ARM64 測試版。'
         exit 0 ;;
-    *) printf '%s\n' '用法：./run.command [--build]' >&2; exit 2 ;;
+    *) printf '%s\n' '用法：./run.command [--build | --waydroid]' >&2; exit 2 ;;
 esac
 if [ "$#" -gt 1 ]; then
-    printf '%s\n' '用法：./run.command [--build]' >&2
+    printf '%s\n' '用法：./run.command [--build | --waydroid]' >&2
     exit 2
 fi
 
 cd "$(dirname "$0")"
+if [ "${1-}" = --waydroid ]; then exec ./Waydroid.command; fi
 arch=$(uname -m)
 build="$PWD/.build/mac-$arch"
 app="$build/Build/Products/Release/AgenticOS.app"

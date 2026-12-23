@@ -52,6 +52,10 @@ int main(void) {
     ++changes;
   }
   assert(changes == 120);
+  assert(activity_animate(screen, WIDTH, 1500));
+  assert(activity_wait(1500,80) == 50);
+  assert(!activity_animate(screen, WIDTH,1549));
+  assert(activity_animate(screen, WIDTH,1550));
   activity_begin(1020,false,60000);
   activity_place(screen, WIDTH, -6, -4, 0, 0, WIDTH, HEIGHT, accent);
   fill(bg);
@@ -63,6 +67,7 @@ int main(void) {
   activity_place(screen, WIDTH, 25, 2, 24, 0, WIDTH, HEIGHT, accent);
   activity_finish(screen, WIDTH);
   memcpy(frame, screen, sizeof screen);
+  assert(activity_wait(6000,80) == 17);
   assert(activity_animate(screen, WIDTH, 6100));
   regions = activity_regions();
   assert(regions.count == 1);

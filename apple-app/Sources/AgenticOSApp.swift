@@ -28,11 +28,13 @@ enum AgenticOSInstance {
                 if message == 1, let state = AgenticOSInstance.desktopState, state.ready,
                    let desktop = state.linuxDesktop, desktop.exitStatus == nil {
                     data = (try? JSONEncoder().encode(desktop.frameSample())) ?? Data()
-                } else if (message == 2 || message == 3), let state = AgenticOSInstance.desktopState, state.ready,
+                } else if (message == 2 || message == 3 || message == 4), let state = AgenticOSInstance.desktopState, state.ready,
                           state.linuxDesktop?.exitStatus == nil,
                           let conversation = state.conversation, conversation.storageAvailable {
                     if message == 2 {
                         data = (try? JSONEncoder().encode(conversation.usage)) ?? Data()
+                    } else if message == 4 {
+                        data = (try? JSONSerialization.data(withJSONObject: conversation.storage.fields)) ?? Data()
                     } else if let payload, CFDataGetLength(payload) <= 512,
                               let args = try? JSONSerialization.jsonObject(with: payload as Data) as? [String: Any],
                               let request = ConversationTurns.Query(arguments: args) {
@@ -66,6 +68,14 @@ enum AgenticOSInstance {
             return ["available": false]
         }
         return usage.fields
+    }
+
+    static func conversationStorage(in directory: URL) -> [String: Any] {
+        guard let data = query(in: directory, message: 4),
+              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ["available": false]
+        }
+        return fields
     }
 
     static func conversationTurns(in directory: URL, arguments: [String: Any]) -> [String: Any] {
@@ -189,7 +199,7 @@ struct ModelRetryLabel: View {
 
 @main @MainActor
 struct AgenticOSApp: App {
-    @State private var conversation: Conversation
+    @State private var conversation: Conversation?
     private let preferences: UserDefaults
 
     #if DEBUG && os(macOS)
@@ -217,7 +227,7 @@ struct AgenticOSApp: App {
         var directory = URL.applicationSupportDirectory.appending(path: "AgenticOS", directoryHint: .isDirectory)
         #if os(macOS)
         let args = Array(CommandLine.arguments.dropFirst())
-        if let mode = args.first, ["--mcp","--local-tool","--matter","--time-zone","--storage-report","--env-compare","--tool-profile","--junit-report","--test-stability","--coverage-report","--trace-report","--har-report","--table-stack","--team-plan"].contains(mode) {
+        if let mode = args.first, ["--mcp","--local-tool","--app-info","--matter","--time-zone","--storage-report","--env-compare","--tool-profile","--usage-report","--junit-report","--test-stability","--coverage-report","--trace-report","--har-report","--table","--table-stack","--table-profile","--team-plan","--decision-matrix"].contains(mode) {
             LocalToolRunner.forward(args)
         }
         if args.first == "--provider-models" || args.first == "--provider-mcp" {
@@ -225,6 +235,14 @@ struct AgenticOSApp: App {
         }
         if args.first == "--conversation-turns" {
             AgenticOSInstance.turnCommand(args.dropFirst(), in: directory)
+        }
+        if args.first == "--conversation-storage" {
+            guard args.count == 1 else {
+                print(AppleDisplayTools.encode(["error": "對話儲存空間查詢不接受參數"]))
+                exit(EXIT_FAILURE)
+            }
+            print(AppleDisplayTools.encode(AgenticOSInstance.conversationStorage(in: directory)))
+            exit(EXIT_SUCCESS)
         }
         if args == ["--conversation-usage"] || args == ["--conversation-mcp"] {
             if args == ["--conversation-usage"] {
@@ -248,11 +266,20 @@ struct AgenticOSApp: App {
                     ], "additionalProperties": false] as [String: Any],
                     "annotations": annotations
                 ]
-                AppleDisplayTools.serveTools(server: "agenticos-apple-conversation", catalog: [tool, turns]) { name, args in
+                let storage: [String: Any] = [
+                    "name": "apple_conversation_storage",
+                    "description": "查詢目前 Apple 桌面的已保存對話筆數、檔案大小 file_bytes、磁碟配置 allocated_bytes、工具原文 tool_text_bytes、記憶體內工具文字 stored_tool_bytes 與壓縮筆數 compressed_tools。這次開啟後若已儲存，另提供最近編碼寫入的位元組 last_write_bytes 及是否只改尾端 incremental。只回傳統計，不含內容或路徑。未開啟時 available 為 false。",
+                    "inputSchema": ["type": "object", "properties": [String: Any](), "additionalProperties": false] as [String: Any],
+                    "annotations": annotations
+                ]
+                AppleDisplayTools.serveTools(server: "agenticos-apple-conversation", catalog: [tool, turns, storage]) { name, args in
                     if name == "apple_conversation_turns" {
                         return AgenticOSInstance.conversationTurns(in: directory, arguments: args)
                     }
                     guard args.isEmpty else { return ["error": "用量查詢不接受參數"] }
+                    if name == "apple_conversation_storage" {
+                        return AgenticOSInstance.conversationStorage(in: directory)
+                    }
                     return AgenticOSInstance.conversationUsage(in: directory)
                 }
             }
@@ -288,7 +315,20 @@ struct AgenticOSApp: App {
         }
         #endif
         self.preferences = preferences
+        // 桌面會在選定環境後開啟該環境的對話。獨立聊天視窗才讀取根目錄的舊紀錄。
+        #if os(macOS)
+        #if DEBUG
+        if smoke != nil || ProcessInfo.processInfo.environment["AGENTICOS_UI_TEST_SESSION"] != nil {
+            _conversation = State(initialValue: Conversation(directory: directory))
+        }
+        #endif
+        #elseif os(iOS) && !targetEnvironment(simulator)
+        if DesktopInstallation.linuxResources() == nil {
+            _conversation = State(initialValue: Conversation(directory: directory))
+        }
+        #else
         _conversation = State(initialValue: Conversation(directory: directory))
+        #endif
         #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
         var environments = directory.appending(path: "Environments", directoryHint: .isDirectory)
         #if DEBUG && os(macOS)
@@ -307,7 +347,7 @@ struct AgenticOSApp: App {
         Window("AgenticOS", id: "agenticos-desktop") {
             Group {
                 #if DEBUG
-                if smoke != nil || ProcessInfo.processInfo.environment["AGENTICOS_UI_TEST_SESSION"] != nil {
+                if let conversation {
                     ConversationView(conversation: conversation).defaultAppStorage(preferences)
                         .task { await smoke?.run(conversation) }
                 } else {
@@ -332,14 +372,13 @@ struct AgenticOSApp: App {
         .keyboardShortcut("k", modifiers: [.command, .shift])
         #else
         WindowGroup("AgenticOS") {
-            #if os(iOS) && !targetEnvironment(simulator)
-            if DesktopInstallation.linuxResources() != nil {
-                DesktopWorkspace(state: workspace).defaultAppStorage(preferences)
-            } else {
+            if let conversation {
                 ConversationView(conversation: conversation).defaultAppStorage(preferences)
             }
-            #else
-            ConversationView(conversation: conversation).defaultAppStorage(preferences)
+            #if os(iOS) && !targetEnvironment(simulator)
+            if conversation == nil {
+                DesktopWorkspace(state: workspace).defaultAppStorage(preferences)
+            }
             #endif
         }
         #endif

@@ -1141,6 +1141,11 @@ fn main_result() -> Result<()> {
         if command == Some("disk-usage") {
             return disk_usage::run(args);
         }
+        if command == Some("disk-footprint") {
+            let mut options = vec!["--footprint".to_owned()];
+            options.extend(env::args().skip(2));
+            return agenticos::reports::cli("--storage-report", &options);
+        }
         if command == Some("disk-duplicates") {
             return disk_duplicates::run(args);
         }
@@ -2158,7 +2163,7 @@ fn main_result() -> Result<()> {
             );
             #[cfg(target_os = "linux")]
             println!(
-                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-usage PATH [LIMIT] [--files] [--empty-dirs] [--empty-files] [--types] [--ages] [--json] [--progress]\nagenticos-monitor disk-duplicates PATH [--size RANGE] [--json] [--progress]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
+                "agenticos-monitor rfkill [--json]\nagenticos-monitor disk-footprint PATH [--scope SUBDIR] [--size SIZE] [--allocated SIZE] [--modified DATES] [--sort allocated|logical|difference|private|shared] [--offset N] [--limit N]\nagenticos-monitor disk-usage PATH [LIMIT] [--files] [--empty-dirs] [--empty-files] [--types] [--ages] [--json] [--progress]\nagenticos-monitor disk-duplicates PATH [--size RANGE] [--summary | --offset N --limit N] [--json] [--progress]\nagenticos-monitor net-rx [CURSOR] [--sample] [--json]\nagenticos-monitor tcp-activity [--json]\nagenticos-monitor udp-activity [--json]\nagenticos-monitor cpu-activity [CURSOR] [--sample] [--json]\nagenticos-monitor irq-load hard|soft [FILTER] [CPU|all] [--sample] [--json]\nagenticos-monitor kernel-log [FILTER] [all|warning|error] [LINES] [--json]\nagenticos-monitor process-gpu PID [CURSOR] [--sample] [--json]\nagenticos-monitor clock-status [--json]\nagenticos-monitor swap-status [CURSOR] [--sample] [--json]"
             );
             #[cfg(target_os = "linux")]
             println!(

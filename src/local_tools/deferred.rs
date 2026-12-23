@@ -46,86 +46,90 @@ pub(super) fn listing() -> Value {
 }
 
 impl Service {
+    // 一般 MCP、按需探索與 CLI 共用名稱解析、可見範圍與頁面上限，不呼叫目標工具。
+    pub(super) fn search_tools(&self, mut args: Value, run: super::Execution<'_>) -> Result<Value> {
+        let fields = args.as_object_mut().context("參數須為物件")?;
+        if let Some(topic) = fields.remove("help") {
+            ensure!(fields.len() == 1 && fields.get("query").and_then(Value::as_str) == Some(""),
+                "help 必須搭配空 query，不可與搜尋條件合用");
+            let text = match topic.as_str() {
+                Some("search") => SEARCH_HELP,
+                Some("steps") => STEPS_HELP,
+                _ => bail!("help 須為 search 或 steps"),
+            };
+            return Ok(json!({"help":topic,"description":text}));
+        }
+        let offset = match fields.remove("offset") {
+            None => 0,
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .context("offset 須為非負整數")?,
+        };
+        let requested = fields.remove("limit").map(|v| {
+            v.as_u64()
+                .filter(|n| (1..=128).contains(n))
+                .map(|n| n as usize)
+                .context("limit 須為 1 至 128 的整數")
+        }).transpose()?;
+        let names = fields.remove("names");
+        ensure!(fields.len() == 1, "搜尋只接受 query、names、offset 和 limit");
+        let query = fields
+            .get("query")
+            .and_then(Value::as_str)
+            .context("query 須為字串")?;
+        ensure!(query.chars().count() <= 4096, "查詢超過 4096 字元");
+        run.report(0.0, "正在搜尋工具")?;
+        let normalized = retrieval::query_width(query);
+        let (detail, text) = retrieval::detail_query(&normalized);
+        let ids = detail == retrieval::Detail::Ids;
+        let named_preview = matches!(detail, retrieval::Detail::Schema | retrieval::Detail::Options);
+        if let Some(names) = names {
+            ensure!(query.is_empty() || (named_preview && text.is_empty()), "指定 names 時 query 須留空或填 schema:、options:");
+            let limit = requested.unwrap_or(usize::MAX).min(self.policy.page_size.unwrap_or(3));
+            let result = self.describe_page(&names, offset, limit, detail, run)?;
+            run.report(1.0, "查詢完成")?;
+            return Ok(result);
+        }
+        let query = text;
+        let (scope, text) = retrieval::scope(query);
+        let kernel =
+            if scope.or_else(|| retrieval::qualified(text).map(|p| p.0)) == Some("cli") {
+                vec![]
+            } else {
+                self.kernel()?
+            };
+        let catalog = self.catalog(&kernel);
+        // 未指定筆數時沿用連線的分頁方式。摘要可放大，仍遵守明示的上限。
+        let default_size = self.policy.page_size.unwrap_or(3);
+        let cap = self.policy.page_size.unwrap_or(if detail == retrieval::Detail::Brief || ids { 128 } else { 3 });
+        let limit = requested.unwrap_or(default_size).min(cap);
+        let (page, next, tasks) = self.page(&catalog, query, offset, limit);
+        if ids {
+            let tools = Value::Array(page.into_iter().map(|tool| detail.describe(tool)).collect());
+            run.report(1.0, "搜尋完成")?;
+            return Ok(tasks.attach(json!({"tools":tools,"next_offset":next})));
+        }
+        let transformable = page
+            .iter()
+            .filter(|t| retrieval::transformable(t))
+            .map(|t| t.name())
+            .collect::<Vec<_>>();
+        let tools = page.into_iter().map(|tool| self.search_item(tool, detail)).collect::<Vec<_>>();
+        run.report(1.0, "搜尋完成")?;
+        Ok(tasks.attach(json!({"tools":tools,"next_offset":next,"transformable":transformable})))
+    }
+
     pub(super) fn deferred(
         &self,
         key: &str,
         mut args: Value,
         run: super::Execution<'_>,
     ) -> Result<Value> {
-        let fields = args.as_object_mut().context("參數須為物件")?;
         match key {
-            "agenticos.search" => {
-                if let Some(topic) = fields.remove("help") {
-                    ensure!(fields.len() == 1 && fields.get("query").and_then(Value::as_str) == Some(""),
-                        "help 必須搭配空 query，不可與搜尋條件合用");
-                    let text = match topic.as_str() {
-                        Some("search") => SEARCH_HELP,
-                        Some("steps") => STEPS_HELP,
-                        _ => bail!("help 須為 search 或 steps"),
-                    };
-                    return Ok(json!({"help":topic,"description":text}));
-                }
-                let offset = match fields.remove("offset") {
-                    None => 0,
-                    Some(v) => v
-                        .as_u64()
-                        .and_then(|n| usize::try_from(n).ok())
-                        .context("offset 須為非負整數")?,
-                };
-                let requested = fields.remove("limit").map(|v| {
-                    v.as_u64()
-                        .filter(|n| (1..=128).contains(n))
-                        .map(|n| n as usize)
-                        .context("limit 須為 1 至 128 的整數")
-                }).transpose()?;
-                let names = fields.remove("names");
-                ensure!(fields.len() == 1, "搜尋只接受 query、names、offset 和 limit");
-                let query = fields
-                    .get("query")
-                    .and_then(Value::as_str)
-                    .context("query 須為字串")?;
-                ensure!(query.chars().count() <= 4096, "查詢超過 4096 字元");
-                run.report(0.0, "正在搜尋工具")?;
-                let normalized = retrieval::query_width(query);
-                let (detail, text) = retrieval::detail_query(&normalized);
-                let ids = detail == retrieval::Detail::Ids;
-                let named_preview = matches!(detail, retrieval::Detail::Schema | retrieval::Detail::Options);
-                if let Some(names) = names {
-                    ensure!(query.is_empty() || (named_preview && text.is_empty()), "指定 names 時 query 須留空或填 schema:、options:");
-                    let limit = requested.unwrap_or(usize::MAX).min(self.policy.page_size.unwrap_or(3));
-                    let result = self.describe_page(&names, offset, limit, detail, run)?;
-                    run.report(1.0, "查詢完成")?;
-                    return Ok(result);
-                }
-                let query = text;
-                let (scope, text) = retrieval::scope(query);
-                let kernel =
-                    if scope.or_else(|| retrieval::qualified(text).map(|p| p.0)) == Some("cli") {
-                        vec![]
-                    } else {
-                        self.kernel()?
-                    };
-                let catalog = self.catalog(&kernel);
-                // 未指定筆數時沿用連線的分頁方式。摘要可放大，仍遵守明示的上限。
-                let default_size = self.policy.page_size.unwrap_or(3);
-                let cap = self.policy.page_size.unwrap_or(if detail == retrieval::Detail::Brief || ids { 128 } else { 3 });
-                let limit = requested.unwrap_or(default_size).min(cap);
-                let (page, next, tasks) = self.page(&catalog, query, offset, limit);
-                if ids {
-                    let tools = Value::Array(page.into_iter().map(|tool| detail.describe(tool)).collect());
-                    run.report(1.0, "搜尋完成")?;
-                    return Ok(tasks.attach(json!({"tools":tools,"next_offset":next})));
-                }
-                let transformable = page
-                    .iter()
-                    .filter(|t| retrieval::transformable(t))
-                    .map(|t| t.name())
-                    .collect::<Vec<_>>();
-                let tools = page.into_iter().map(|tool| self.search_item(tool, detail)).collect::<Vec<_>>();
-                run.report(1.0, "搜尋完成")?;
-                Ok(tasks.attach(json!({"tools":tools,"next_offset":next,"transformable":transformable})))
-            }
+            "agenticos.search" => self.search_tools(args, run),
             "agenticos.call" => {
+                let fields = args.as_object_mut().context("參數須為物件")?;
                 let check_only = match fields.remove("check_only") {
                     None => false,
                     Some(Value::Bool(flag)) => flag,

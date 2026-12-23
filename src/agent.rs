@@ -125,7 +125,7 @@ impl Tool {
         }
     }
     fn input_schema(&self) -> Value {
-        let properties: BTreeMap<_, _> = self
+        let properties: serde_json::Map<_, _> = self
             .params
             .iter()
             .map(|(k, options)| {
@@ -136,15 +136,16 @@ impl Tool {
                 if !options.is_empty() {
                     spec["enum"] = json!(options);
                 }
-                (k, spec)
+                (k.clone(), spec)
             })
             .collect();
-        json!({
+        let mut schema = json!({
             "type": "object",
-            "properties": properties,
             "required": self.params.keys().collect::<Vec<_>>(),
             "additionalProperties": false
-        })
+        });
+        schema["properties"] = Value::Object(properties);
+        schema
     }
     pub(crate) fn schema(&self) -> Value {
         let mut schema = json!({

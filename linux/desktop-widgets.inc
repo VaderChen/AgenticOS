@@ -257,8 +257,12 @@ static void widget_sample_network(uint64_t now) {
 }
 static enum ThemeWidget gallery_selected(void);
 static bool widget_metric_due(enum ThemeWidget id,uint64_t last,uint64_t now) {
-  if (last && now-last<2000) return false;
-  return window_focus()==WIN_WIDGET_GALLERY ? gallery_selected()==id : widget_visible(id);
+  /* 閒置時合併桌面讀值與重繪。保持低於流量及 CPU 差分樣本的六秒有效期。
+     操作桌面或預覽元件時恢復原本的更新頻率。 */
+  bool gallery = window_focus()==WIN_WIDGET_GALLERY;
+  unsigned interval = !gallery && screen_idle_quiet(now) ? 4800 : 2000;
+  if (last && now-last<interval) return false;
+  return gallery ? gallery_selected()==id : widget_visible(id);
 }
 static void widget_sample_metrics(uint64_t now) {
   bool devices=widget_metric_due(THEME_WIDGET_DEVICE,widget_metrics.device_at,now);

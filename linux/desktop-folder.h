@@ -1,5 +1,6 @@
 #pragma once
 #include <poll.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -7,6 +8,7 @@ enum { DESKTOP_FOLDER_WAITERS = 2 };
 struct DesktopItem { char kind, name[256], label[768]; };
 
 int desktop_folder_count(void);
+bool desktop_folder_path(int index,char *path,size_t capacity);
 const struct DesktopItem *desktop_folder_item(int index);
 unsigned desktop_folder_revision(void);
 bool desktop_folder_waiting(void);

@@ -24,13 +24,13 @@ async function run(engine){
   const tap=id=>button(id).tap()
   const saved=()=>page.evaluate(k=>JSON.parse(sessionStorage.getItem(k)),key)
   const progress=()=>page.evaluate(k=>Number(localStorage.getItem(k)),lights)
-  async function deal(dealer,points){
-   await page.evaluate(([key,wall,dealer,points])=>{
+  async function deal(dealer,points,teaching=false){
+   await page.evaluate(([key,wall,dealer,points,teaching])=>{
     const x=JSON.parse(sessionStorage.getItem(key))
-    Object.assign(x,{dealer,wall,moves:[-2],talk:null,sound:false,speed:340})
+    Object.assign(x,{dealer,wall,moves:[-2],talk:null,sound:false,speed:340,teaching})
     if(points)x.points=points
     window.addEventListener('pagehide',()=>{for(const s of [sessionStorage,localStorage])s.setItem(key,JSON.stringify(x))},{once:true})
-   },[key,fixedWall(),dealer,points])
+   },[key,fixedWall(),dealer,points,teaching])
    await page.reload()
   }
   async function check(label){
@@ -103,6 +103,18 @@ async function run(engine){
   await tap('start');await tap('beginDuel')
   await button('hand0').waitFor()
   await check('board')
+  assert.ok(await page.evaluate(()=>{
+   const box=s=>document.querySelector(s).getBoundingClientRect()
+   const offset=box('[data-do=leave]').left-box('#mj').left
+   const text=document.createRange()
+   const leave=document.querySelector('[data-do=leave]')
+   text.selectNodeContents(leave)
+   text.setStart(leave.firstChild,'‹ '.length)
+   return offset>box('#mj').width*.04&&offset<box('#mj').width*.06&&
+    Math.abs(box('.actionNote').left-text.getBoundingClientRect().left)<1&&
+    box('[data-do=records]').right<box('.rival').left
+  }),'左上按鈕應內縮，出牌訊息應與「關卡」的首字對齊')
+  assert.equal(await button('atlas').count(),0)
   await tap('records');assert.match(await page.innerText('.overlay'),/阿貓.*小晴.*阿狗/s);await tap('close')
   const original=await saved()
   await page.evaluate(k=>{
@@ -179,8 +191,43 @@ async function run(engine){
   assert.equal((await saved()).chapter,null)
   assert.equal(await page.locator('.person .reaction').count(),3)
   assert.equal(await page.locator('.silhouette').count(),0)
+  // 從代打離桌、存局帶入教學、結算換局及進出故事，都不得讓巔峰啟用教學或代打。
+  await tap('tip');await tap('tip')
+  assert.equal(await button('tip').textContent(),'代打')
+  await tap('leave');await tap('exit')
+  await tap('level4');await check('peak')
+  assert.equal(await button('atlas').count(),1)
+  await tap('mode1');assert.equal(await button('level4').count(),0)
+  await tap('mode0');await tap('start')
+  async function onlyHints(){
+   assert.equal(await button('atlas').count(),0)
+   assert.equal((await saved()).level,4)
+   assert.equal((await saved()).teaching,false)
+   assert.match(await page.innerText('.keys'),/巔峰/)
+   for(let i=0;i<4;i++){
+    assert.equal(await button('tip').textContent(),i%2?'提示關':'提示開')
+    assert.doesNotMatch(await button('tip').getAttribute('aria-label'),/教學|代打/)
+    assert.equal(await page.locator('.lesson,.coached,.recommended,[data-do=takeOver],[data-do=explain]').count(),0)
+    await tap('tip')
+   }
+  }
+  await onlyHints()
+  await deal(0,null,true);await onlyHints()
+  await tap('act0');await button('next').waitFor()
+  assert.equal(await page.locator('.countdown').count(),0)
+  await tap('next');await onlyHints()
+  await tap('hand0');await tap('hand0')
+  await page.waitForFunction(()=>document.querySelector('.river .tile'))
+  await page.waitForFunction(()=>document.querySelector('[data-do=pass],[data-do=hand0],.verdict'))
+  assert.equal((await saved()).level,4)
+  await tap('leave');await tap('exit');await tap('mode1');await tap('start')
+  await tap('tip');await page.reload()
+  assert.equal((await saved()).standard.level,4)
+  assert.equal(await button('tip').textContent(),'教學')
+  await tap('leave');await tap('exit');await tap('mode0')
+  assert.equal(await page.innerText('.choose .chosen'),'巔峰')
   assert.deepEqual(errors,[])
-  console.log(engine,'選模式留首頁、按開始看序章、取消與直接開桌、放槍規則、標準模式、120 張表情、八關固定牌山胡牌、剪影陪局者、舊存局轉換、陪局負分、雙方歸零、重試、存局、回顧、重玩通過')
+  console.log(engine,'選模式留首頁、按開始看序章、取消與直接開桌、放槍規則、標準模式、120 張表情、八關固定牌山胡牌、剪影陪局者、舊存局轉換、陪局負分、雙方歸零、重試、存局、回顧、重玩、巔峰限制與跨模式續玩通過')
  }finally{await browser.close()}
 }
 ;(async()=>{for(const engine of ['webkit','chromium'])await run(engine)})().catch(e=>{console.error(e);process.exitCode=1})

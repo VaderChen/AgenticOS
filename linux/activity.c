@@ -16,6 +16,7 @@ static struct { uint8_t angle, coverage; } ring[AREA];
 static unsigned count, phase, refresh_millihertz;
 static struct DamageRegions visible;
 static uint64_t frame_time, deadline;
+static uint64_t visible_since;
 static bool initialized, reduced_motion;
 
 static void prepare_ring(void) {
@@ -88,7 +89,12 @@ void activity_finish(uint32_t *pixels, int stride) {
     }
     if (right) graphics_add_region(&visible, (struct Region){left, top, right-left, bottom-top});
   }
-  if (visible.count && !reduced_motion) deadline = display_next_frame(frame_time,refresh_millihertz);
+  if (visible.count && !reduced_motion) {
+    if (!visible_since || frame_time < visible_since) visible_since = frame_time;
+    deadline = display_next_frame(frame_time,refresh_millihertz);
+  } else {
+    visible_since = 0;
+  }
 }
 struct DamageRegions activity_regions(void) { return visible; }
 bool activity_animate(uint32_t *pixels, int stride, uint64_t now) {
@@ -101,7 +107,12 @@ bool activity_animate(uint32_t *pixels, int stride, uint64_t now) {
       pixels[(size_t)(tile->y + i / ACTIVITY_SIZE) * stride + tile->x + i % ACTIVITY_SIZE] = sample(tile, i);
     }
   }
-  deadline = display_next_frame(now,refresh_millihertz);
+  // 只有小圓環在動時，長時間等待不必讓整張桌面每次垂直同步都重做合成。
+  // 角度仍取自單調時鐘。輸入、應用畫格與其他動畫有各自的更新時機。
+  unsigned rate = refresh_millihertz;
+  if (now - visible_since >= 1500 && rate > 20000)
+    rate /= (rate + 19999) / 20000;
+  deadline = display_next_frame(now,rate);
   return true;
 }
 unsigned activity_wait(uint64_t now, unsigned maximum) {

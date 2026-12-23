@@ -29,15 +29,33 @@ final class Scene: UIResponder, UIWindowSceneDelegate, WKScriptMessageHandler {
         (()=>{
           let seed=115, sequence=0
           Math.random=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296)
+          // 由檢視器觀察詳解實際停留時間與第一張牌，避免把模擬器命令的啟動時間算進去。
+          let shown=0,closed=0
+          new MutationObserver(()=>{
+            if(document.querySelector('.analysis[open]'))shown ||= performance.now()
+            else if(shown){
+              closed ||= performance.now()
+              const tile=document.querySelector('.river .tile')
+              if(tile){
+                webkit.messageHandlers.state.postMessage(JSON.stringify({
+                  event:'autoplay',sequence:++sequence,scale:visualViewport.scale,
+                  elapsed:closed-shown,delay:performance.now()-closed,discard:tile.title,discarded:document.querySelectorAll('.river .tile').length
+                }))
+                shown=closed=0
+              }
+            }
+          }).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['open']})
           for(const event of ['load','pointerdown','pointerup','pointercancel']){
             window.addEventListener(event,()=>requestAnimationFrame(()=>{
               const controls={}
-              for(const el of document.querySelectorAll('[data-do]')){
+              for(const el of document.querySelectorAll('[data-do],.analysis[open] button')){
                 const {x,y,width,height}=el.getBoundingClientRect()
-                controls[el.dataset.do]=[x+width/2,y+height/2,width,height,el.textContent.trim()]
+                controls[el.dataset.do||'backToTable']=[x+width/2,y+height/2,width,height,el.textContent.trim()]
               }
               webkit.messageHandlers.state.postMessage(JSON.stringify({
                 event,sequence:++sequence,controls,scale:visualViewport.scale,
+                reason:document.querySelector('.lesson .why')?.textContent,
+                suggestion:document.querySelector('.hand .coached')?.title,
                 selected:document.querySelector('.pick')?.dataset.do||'',
                 discarded:document.querySelectorAll('.river .tile').length
               }))

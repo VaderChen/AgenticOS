@@ -3,13 +3,14 @@
 
 def run_job():
     import importlib.util
+    from zipimport import zipimporter
     import json
     import uno
     from pathlib import Path
 
     # 所有路徑都相對於受控的私人設定檔。工作描述由 Rust 輸入驗證與主程序建立。
     stage = Path(uno.fileUrlToSystemPath(__file__)).resolve().parents[4]
-    spec = importlib.util.spec_from_file_location("agentic_office_engine", stage / "engine.py")
+    spec = zipimporter(str(stage / "office.pyz")).find_spec("agentic_office_engine")
     engine = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(engine)
     kind, command, request = json.loads((stage / "job.json").read_text(encoding="utf-8"))

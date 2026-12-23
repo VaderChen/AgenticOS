@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LocalTool: Decodable, Identifiable {
     struct Schema: Decodable {
@@ -20,6 +21,20 @@ struct LocalTool: Decodable, Identifiable {
         let keys = inputSchema.properties.keys
         return first.filter { keys.contains($0) } + keys.filter { !first.contains($0) }.sorted()
     }
+    // 只複製欄位名稱與合法選項，不複製表單值、檔案路徑或範例。
+    @MainActor static func copyIndex(_ tools: [Self], to board: NSPasteboard) -> Bool {
+        guard !tools.isEmpty else { return false }
+        let items: [[String: Any]] = tools.map { tool in
+            ["id": tool.id.contains(".") ? tool.id : "cli." + tool.id,
+             "name": tool.id, "options": tool.inputSchema.properties.mapValues { $0.enum ?? [] }]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: ["tools":items], options: [.sortedKeys]) else {
+            return false
+        }
+        board.clearContents()
+        return board.setString(String(decoding: data, as: UTF8.self), forType: .string)
+    }
+
     var change: LocalTextChange? { LocalTextChange(rawValue: name) }
     var schedule: LocalSchedule? { LocalSchedule(rawValue: name) }
     var defaults: [String: String] {
@@ -54,13 +69,13 @@ actor LocalToolRunner {
         exit(EXIT_FAILURE)
     }
 
-    private func run(_ arguments: [String], input: Data = Data(), job: Process = Process()) throws -> Data {
+    private func run(_ arguments: [String], input: Data = Data(), file: FileHandle? = nil, job: Process = Process()) throws -> Data {
         guard input.count <= 256 * 1024 else { throw LocalToolFailure(String(localized: "參數超過 256 KiB")) }
         try Task.checkCancellation()
         let stdin = Pipe(), output = Pipe()
         job.executableURL = executable
         job.arguments = arguments
-        job.standardInput = stdin
+        if let file { job.standardInput = file } else { job.standardInput = stdin }
         job.standardOutput = output
         job.standardError = output
         // 子行程先讀到 EOF 再輸出。即使工具提前退出，也不讓 SIGPIPE 中止 Mac App。
@@ -72,7 +87,7 @@ actor LocalToolRunner {
             if job.isRunning { job.terminate() }
         }
         try Task.checkCancellation()
-        try writer.write(contentsOf: input)
+        if file == nil { try writer.write(contentsOf: input) }
         try writer.close()
         let reader = output.fileHandleForReading
         var data = Data()
@@ -98,16 +113,42 @@ actor LocalToolRunner {
         return String(decoding: data, as: UTF8.self)
     }
 
-    func duplicates(_ folder: URL, size: String) async throws -> LocalDuplicateReport {
+    func packageInfo(_ file: URL) throws -> LocalPackageSummary {
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        let data = try run(["--app-info", file.path])
+        return try JSONDecoder().decode(LocalPackageSummary.self, from: data)
+    }
+
+    func compareFolders(_ left: URL, _ right: URL, offset: Int) async throws -> LocalFolderReport {
+        let scoped = right.startAccessingSecurityScopedResource()
+        defer { if scoped { right.stopAccessingSecurityScopedResource() } }
+        return try await scan(left, mode: "--compare-folders",
+                              options: [right.path, "--offset", String(offset), "--limit", "32768"])
+    }
+
+    func duplicates(_ folder: URL, size: String, offset: Int, byPrivate: Bool = false) async throws -> LocalDuplicateReport {
+        try await scan(folder, mode: "--duplicates",
+                       options: ["--offset", String(offset), "--limit", String(LocalDuplicateReport.pageSize)]
+                           + (byPrivate ? ["--private"] : [])
+                           + (size.isEmpty ? [] : ["--size", size]))
+    }
+
+    func footprint(_ folder: URL, scope: String, sort: String, offset: Int, filter: LocalDiskFilter) async throws -> LocalDiskReport {
+        try await scan(folder, mode: "--footprint", options: ["--scope", scope, "--sort", sort,
+            "--offset", String(offset), "--limit", String(LocalDiskReport.pageSize)] + filter.arguments)
+    }
+
+    private func scan<T: Decodable & Sendable>(_ folder: URL, mode: String, options: [String]) async throws -> T {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
-        let arguments = ["--storage-report", "--duplicates", folder.path] + (size.isEmpty ? [] : ["--size", size])
+        let arguments = ["--storage-report", mode, folder.path] + options
         let job = Process()
         // 中止正在等候讀取的子行程，不必等到掃描結束才接受取消。
         return try await withTaskCancellationHandler {
             let data = try run(arguments, job: job)
             try Task.checkCancellation()
-            return try JSONDecoder().decode(LocalDuplicateReport.self, from: data)
+            return try JSONDecoder().decode(T.self, from: data)
         } onCancel: {
             if job.isRunning { job.terminate() }
         }
@@ -116,6 +157,29 @@ actor LocalToolRunner {
     func catalog() throws -> [LocalTool] {
         struct Listing: Decodable { let tools: [LocalTool] }
         return try JSONDecoder().decode(Listing.self, from: run(["--local-tool", "--list"])).tools
+    }
+
+    func search(_ query: String) throws -> [String] {
+        struct Page: Decodable {
+            let tools: [String]
+            let next_offset: Int?
+        }
+        var ids: [String] = []
+        var offset = 0
+        repeat {
+            try Task.checkCancellation()
+            let input = try JSONSerialization.data(withJSONObject: [
+                "query": "ids: " + query, "offset": offset, "limit": 128
+            ])
+            let data = try run(["--local-tool", "--search"], input: input)
+            let page = try JSONDecoder().decode(Page.self, from: data)
+            ids.append(contentsOf: page.tools.map { $0.hasPrefix("cli.") ? String($0.dropFirst(4)) : $0 })
+            guard let next = page.next_offset else { return ids }
+            guard next > offset, next == ids.count else {
+                throw LocalToolFailure(String(localized: "工具目錄已變更，請重新搜尋"))
+            }
+            offset = next
+        } while true
     }
 
     // 主機工具會逐位元比對內建頁面。配對碼只經標準輸入傳給本機控制器。
@@ -166,6 +230,9 @@ actor LocalToolRunner {
               let text, text.utf8.count <= 16_000 else { return nil }
         var rows: [[String]]
         switch format {
+        case "json":
+            guard let data = try? JSONDecoder().decode([[String]].self, from: Data(text.utf8)) else { return nil }
+            rows = data
         case "tsv", "csv":
             guard !text.contains("\"") else { return nil }
             let separator: Character = format == "tsv" ? "\t" : ","
@@ -180,13 +247,37 @@ actor LocalToolRunner {
             rows = [keys] + records.map { row in keys.map { row[$0] ?? "" } }
         default: return nil
         }
-        guard let first = rows.first, (1...5).contains(first.count), rows.count <= 25,
+        let widthLimit = id == "table_query" ? 12 : 5
+        guard let first = rows.first, (1...widthLimit).contains(first.count), rows.count <= 25,
               rows.allSatisfy({ $0.count == first.count && $0.allSatisfy { $0.count <= 50 } }) else { return nil }
         return rows
     }
 
     func evaluate(_ id: String, arguments: [String: String]) throws -> Output {
         let data = try run(["--local-tool", id], input: JSONEncoder().encode(arguments))
+        return try output(id, arguments: arguments, data: data)
+    }
+
+    func usageFile(_ url: URL, options: String) async throws -> Output {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard url.isFileURL, try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw LocalToolFailure(String(localized: "請選擇一般檔案"))
+        }
+        // 檔案描述符直接交給子行程，路徑和對話原文均不放進命令列或 MCP。
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let job = Process()
+        return try await withTaskCancellationHandler {
+            let data = try run(["--usage-report", "--events", options], file: file, job: job)
+            try Task.checkCancellation()
+            return try output("usage_report", arguments: [:], data: data)
+        } onCancel: {
+            if job.isRunning { job.terminate() }
+        }
+    }
+
+    private func output(_ id: String, arguments: [String: String], data: Data) throws -> Output {
         let value = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
         // 大型結果保留工具輸出的 UTF-8，避免縮排時再配置整份 JSON。
         let formatted = data.count > 16_000 ? data : try JSONSerialization.data(withJSONObject: value,
@@ -204,12 +295,65 @@ actor LocalToolRunner {
     }
 }
 
+// 樞紐表和手寫查詢保留各自的設定，共用同一份輸入資料。
+struct LocalPivotDraft {
+    var enabled = false
+    var row = 1
+    var category = 2
+    var value = 3
+    var metric = "sum"
+    var rowTotals = true
+    var columnTotals = true
+    var format = "tsv"
+
+    // 僅替換預覽中的合計標籤，保留工具輸出供試算表和 MCP 使用。
+    func preview(_ rows: [[String]], headers: [String]) -> [[String]] {
+        guard enabled, var names = rows.first, !names.isEmpty else { return rows }
+        var display = rows
+        let objects = format == "records"
+        if columnTotals, rows.count > 1 {
+            let index = objects ? (headers.indices.contains(row - 1) ? names.firstIndex(of: headers[row - 1]) : nil) : 0
+            if let index { display[rows.count - 1][index] = String(localized: "欄總計") }
+        }
+        if rowTotals {
+            let key = metric == "count" ? "total_count" : "total_\(metric)_\(value)"
+            if let index = objects ? names.firstIndex(of: key) : names.indices.last {
+                names[index] = String(localized: "列總計")
+                display[0] = names
+            }
+        }
+        return display
+    }
+
+    func parameters(_ input: [String: String]) throws -> [String: String] {
+        guard row > 0, category > 0, metric == "count" || value > 0 else {
+            throw LocalToolFailure(String(localized: "欄號從 1 開始。"))
+        }
+        guard row != category else { throw LocalToolFailure(String(localized: "分組欄與類別欄請選不同欄位。")) }
+        var query: [String: Any] = ["header": true, "group_by": [row], "pivot": [category],
+            "pivot_totals": rowTotals, "pivot_column_totals": columnTotals]
+        if metric != "count" { query[metric] = [value] }
+        var result = input
+        let data = try JSONSerialization.data(withJSONObject: query, options: [.sortedKeys])
+        result["query"] = String(decoding: data, as: UTF8.self)
+        result["to"] = format
+        return result
+    }
+}
+
 @MainActor
 final class LocalToolsModel: ObservableObject {
     @Published private(set) var catalog: [LocalTool] = []
     @Published private(set) var tool: LocalTool?
+    @Published var pivot = LocalPivotDraft() {
+        didSet { invalidate() }
+    }
+    @Published private(set) var pivotHeaders: [String] = []
     @Published var arguments: [String: String] = [:] {
         didSet {
+            if arguments["text"] != oldValue["text"] || arguments["from"] != oldValue["from"] {
+                pivotHeaders.removeAll()
+            }
             if form != nil { form = nil } else { invalidate() }
         }
     }
@@ -225,6 +369,33 @@ final class LocalToolsModel: ObservableObject {
     private let runner: LocalToolRunner
 
     init(runner: LocalToolRunner = LocalToolRunner()) { self.runner = runner }
+
+    func packageInfo(_ file: URL) async throws -> LocalPackageSummary {
+        try await runner.packageInfo(file)
+    }
+
+    struct CatalogResult {
+        let query: String
+        let matches: Set<String>
+        let failure: String?
+    }
+    @Published private(set) var catalogResult: CatalogResult?
+
+    // 快速搜尋留在視窗。進階條件停止輸入後才送出，取消的舊查詢不得蓋掉目前結果。
+    func searchCatalog(_ query: String?) async {
+        guard !Task.isCancelled else { return }
+        catalogResult = nil
+        guard let query else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(180))
+            let result = try await runner.search(query)
+            try Task.checkCancellation()
+            catalogResult = CatalogResult(query: query, matches: Set(result), failure: nil)
+        } catch {
+            guard !Task.isCancelled else { return }
+            catalogResult = CatalogResult(query: query, matches: [], failure: error.localizedDescription)
+        }
+    }
 
     func load() async {
         guard catalog.isEmpty, !busy else { return }
@@ -309,12 +480,14 @@ final class LocalToolsModel: ObservableObject {
         previousComparison = nil
         scheduleDraft.removeAll()
         tool = selected
+        pivot = LocalPivotDraft()
+        pivotHeaders.removeAll()
         arguments = selected?.defaults ?? [:]
         form = selected?.spec.map(LocalRequestDraft.init)
         initialRevision = revision
     }
 
-    enum Example { case single, batch, quotes }
+    enum Example { case single, batch, quotes, itinerary, prices }
 
     func useExample(_ variant: Example = .single) {
         guard let example = tool?.example else { return }
@@ -322,7 +495,35 @@ final class LocalToolsModel: ObservableObject {
         comparisonDraft.removeAll()
         previousComparison = nil
         let inForm = form != nil
-        if variant == .quotes, tool?.id == "desktop.calculate_flow" {
+        if pivot.enabled, tool?.id == "table_query" {
+            pivot = LocalPivotDraft(enabled: true)
+            arguments["from"] = "csv"
+            arguments["text"] = "門市,月份,營收\n台北,一月,2400\n台北,一月,1800\n台中,一月,3600\n台北,二月,5200\n台中,二月,4600\n高雄,二月,3900"
+        } else if variant == .itinerary, tool?.id == "desktop.calculate_flow" {
+            arguments = ["request": #"""
+            {
+              "plan_only": true,
+              "failure_context": true,
+              "batch": {"pointer":"/行程表","format":"csv","id":"/行程"},
+              "input_schema": {"type":"object","required":["行程","時間","時區"],"additionalProperties":false,"properties":{"行程":{"type":"string","minLength":1},"時間":{"type":"string","minLength":1},"時區":{"type":"string","minLength":1}}},
+              "calls": [{"name":"timestamp_zoned","arguments":{"text":{"from":"inputs","pointer":"/時間"},"from":"rfc3339","zone":{"from":"inputs","pointer":"/時區"}}}],
+              "outputs": {"當地時間":{"from":0,"pointer":"/local"},"時區":{"from":0,"pointer":"/zone"}},
+              "inputs": {"行程表":"行程,時間,時區\n台北晨會,2026-03-09T01:30:00Z,Asia/Taipei\n倫敦展覽,2026-03-29T01:30:00Z,Europe/London\n東京接機,2026-04-02T15:30:00Z,Asia/Tokyo"}
+            }
+            """#]
+        } else if variant == .prices, tool?.id == "desktop.calculate_flow" {
+            arguments = ["request": #"""
+            {
+              "plan_only": true,
+              "failure_context": true,
+              "batch": {"pointer":"/商品表","format":"tsv","id":"/編號"},
+              "input_schema": {"type":"object","required":["編號","原價","調整率"],"additionalProperties":false,"properties":{"編號":{"type":"string","minLength":1},"原價":{"type":"string","minLength":1},"調整率":{"type":"string","minLength":1}}},
+              "calls": [{"name":"percentage_calc","arguments":{"request":{"json":{"mode":"adjust","a":null,"b":null},"bindings":{"/a":{"from":"inputs","pointer":"/原價"},"/b":{"from":"inputs","pointer":"/調整率"}}}}}],
+              "outputs": {"調整後金額":{"from":0,"pointer":"/value"}},
+              "inputs": {"商品表":"編號\t原價\t調整率\n001\t1200\t-10\n002\t450\t-5\n003\t1680\t15"}
+            }
+            """#]
+        } else if variant == .quotes, tool?.id == "desktop.calculate_flow" {
             arguments = ["request": #"""
             {
               "plan_only": true, "failure_context": true,
@@ -368,6 +569,51 @@ final class LocalToolsModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
 
+    func pasteFlowTable(from board: NSPasteboard) {
+        guard let key = form?.flowTable?.key else { return }
+        updateFlowTable(board.string(forType: .string) ?? "", key: key, resetSelection: true)
+    }
+
+    func updateFlowTable(_ text: String, key: String, resetSelection: Bool = false) {
+        guard tool?.id == "desktop.calculate_flow", var draft = form else { return }
+        do {
+            try draft.replaceFlowTable(text, key: key, resetSelection: resetSelection)
+            form = draft
+        } catch { message = error.localizedDescription }
+    }
+
+    func pasteProfileRules(from board: NSPasteboard) async {
+        guard !busy, tool?.id == "table_profile", let original = form else { return }
+        let current = revision
+        busy = true
+        defer { busy = false }
+        let invalid = LocalToolFailure(String(localized: "請貼上不含原始資料的表格檢查規則。"))
+        do {
+            guard let text = board.string(forType: .string), text.utf8.count <= 65536,
+                  var next = try? LocalRequestDraft(original.spec, request: text),
+                  next.values["data"] == nil, !next.rows.isEmpty else { throw invalid }
+            // 只替換規則和檢視設定。已有表格時，先用共用引擎檢查規則能否套用。
+            next.resetPage()
+            var result: LocalToolRunner.Output?
+            if let data = original.values["data"], !data.isEmpty {
+                next.values["data"] = data
+                result = try await runner.evaluate("table_profile", arguments: ["request":try next.request()])
+            } else {
+                var columns = Set<Int>()
+                for row in next.rows {
+                    guard let column = Int(row.values["column"] ?? ""), column > 0,
+                          columns.insert(column).inserted, row.values["required"] == "true"
+                          || row.values["unique"] == "true" || row.values["kind"]?.isEmpty == false else { throw invalid }
+                }
+            }
+            guard !Task.isCancelled, current == revision else { return }
+            form = next
+            output = result
+        } catch {
+            if !Task.isCancelled, current == revision { message = error.localizedDescription }
+        }
+    }
+
     func pasteRows(from board: NSPasteboard) {
         guard var draft = form else { return }
         do {
@@ -377,6 +623,7 @@ final class LocalToolsModel: ObservableObject {
     }
 
     func resolved() throws -> [String: String] {
+        if pivot.enabled, tool?.id == "table_query" { return try pivot.parameters(arguments) }
         guard let form else { return arguments }
         return ["request": try form.request()]
     }
@@ -395,8 +642,10 @@ final class LocalToolsModel: ObservableObject {
         let text: String
         switch item {
         case .policy:
-            guard tool?.id == "table_mask", var draft = form, !draft.rows.isEmpty else { return false }
+            guard let id = tool?.id, ["table_mask", "table_profile"].contains(id),
+                  var draft = form, !draft.rows.isEmpty else { return false }
             draft.values.removeValue(forKey: "data")
+            draft.resetPage()
             do { text = try draft.request() }
             catch { message = error.localizedDescription; return false }
         case .request:
@@ -429,9 +678,13 @@ final class LocalToolsModel: ObservableObject {
         let current = revision
         guard current != initialRevision, output == nil, message == nil else { return }
         if tool?.id == "table_mask", form?.rows.isEmpty != false { return }
-        if tool?.id == "storage_report", form?.values["data"]?.isEmpty != false { return }
+        if let id = tool?.id, ["storage_report", "table_profile"].contains(id), form?.values["data"]?.isEmpty != false { return }
         if form == nil && tool?.change == nil {
-            guard tool?.schedule != nil, arguments.values.allSatisfy({ !$0.isEmpty }) else { return }
+            if pivot.enabled, tool?.id == "table_query" {
+                guard arguments["text"]?.isEmpty == false else { return }
+            } else {
+                guard tool?.schedule != nil, arguments.values.allSatisfy({ !$0.isEmpty }) else { return }
+            }
         }
         do {
             try await Task.sleep(for: .milliseconds(380))
@@ -631,6 +884,17 @@ final class LocalToolsModel: ObservableObject {
         busy = true
         defer { busy = false }
         do {
+            if tool.id == "table_query", pivot.enabled, pivotHeaders.isEmpty {
+                // 由共用表格解析器只輸出標題，保留引號、換行、JSON 欄序和重複欄名。
+                var requestHeader = arguments
+                requestHeader["to"] = "json"
+                requestHeader["query"] = #"{"header":true,"limit":0}"#
+                let header = try await runner.evaluate(tool.name, arguments: requestHeader)
+                guard !Task.isCancelled, request == revision else { return }
+                if let text = header.text {
+                    pivotHeaders = try JSONDecoder().decode([[String]].self, from: Data(text.utf8)).first ?? []
+                }
+            }
             let result = try await runner.evaluate(tool.name, arguments: resolved())
             if !Task.isCancelled && request == revision { output = result }
         } catch {
@@ -661,11 +925,14 @@ private struct LocalToolGroup: Identifiable {
             ("table_query", "表格查詢"),
             ("table_join", "合併表格"),
             ("table_stack", "多表彙整"),
+            ("table_profile", "表格資料品質"),
             ("table_mask", "欄位遮蔽"),
             ("table_compare", "比對表格"),
             ("weighted_average", "加權平均"),
             ("timesheet_total", "工時統計"),
             ("workday_calc", "工作日"),
+            ("timestamp_convert", "時間戳轉換"),
+            ("timestamp_zoned", "時間戳與時區"),
             ("meeting_windows", "跨時區排程"),
             ("meeting_poll", "時段投票"),
             ("project_schedule", "專案排程"),
@@ -675,6 +942,7 @@ private struct LocalToolGroup: Identifiable {
             ("expense_claim", "費用報銷"),
             ("sales_quote", "報價單"),
             ("team_plan", "活動分組"),
+            ("decision_matrix", "方案評比"),
             ("shift_plan", "團隊排班表"),
             ("purchase_plan", "採購清單"),
             ("break_even", "損益平衡"),
@@ -810,6 +1078,8 @@ extension LocalTool {
         switch name {
         case "table_tools": sample = ["text": orders, "to": "tsv"]
         case "table_query": sample = ["text": orders, "query": #"{"header":true,"group_by":[1],"sum":[2]}"#]
+        case "timestamp_convert": sample = ["text": "1711929600123456789", "from": "ns"]
+        case "timestamp_zoned": sample = ["text": "2026-03-09T01:30:00Z", "from": "rfc3339", "zone": "Asia/Taipei"]
         case "calculate": sample = ["expression": "(1140 + 340 + 810) / 2"]
         case "json_tools": sample = ["text": #"{"items":[{"name":"鍵盤","price":1140},{"name":"滑鼠","price":340}]}"#]
         case "json_pointer": sample = ["text": #"{"items":["鍵盤","滑鼠"]}"#, "pointer": "/items/0"]
@@ -923,6 +1193,76 @@ enum LocalSchedule: String, CaseIterable {
     }
 }
 
+private struct LocalPivotEditor: View {
+    @ObservedObject var model: LocalToolsModel
+    let tool: LocalTool
+
+    private func column(_ title: LocalizedStringKey, _ number: Binding<Int>) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.callout.weight(.medium))
+            if model.pivotHeaders.isEmpty || model.pivotHeaders.count > 128 {
+                TextField(title, value: number, format: .number.grouping(.never))
+                    .textFieldStyle(.roundedBorder)
+            } else {
+                Picker(title, selection: number) {
+                    if !(1...model.pivotHeaders.count).contains(number.wrappedValue) {
+                        Text("請選欄位").tag(number.wrappedValue)
+                    }
+                    ForEach(model.pivotHeaders.indices, id: \.self) { i in
+                        Text(verbatim: "\(i+1) · " + String(model.pivotHeaders[i].prefix(48))).tag(i+1)
+                    }
+                }.labelsHidden()
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                column("分組欄", $model.pivot.row)
+                Button("交換列與欄", systemImage: "arrow.left.arrow.right") {
+                    var draft = model.pivot
+                    (draft.row, draft.category) = (draft.category, draft.row)
+                    model.pivot = draft
+                }.labelStyle(.iconOnly).help("交換列與欄").padding(.top, 18)
+                column("類別欄", $model.pivot.category)
+                column("統計值", $model.pivot.value).disabled(model.pivot.metric == "count")
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("統計方式").font(.callout.weight(.medium))
+                    Picker("統計方式", selection: $model.pivot.metric) {
+                        Text("加總").tag("sum")
+                        Text("筆數").tag("count")
+                        Text("平均").tag("avg")
+                        Text("中位數").tag("median")
+                        Text("最小值").tag("min")
+                        Text("最大值").tag("max")
+                        Text("相異值數").tag("distinct")
+                        Text("空白格數").tag("blank")
+                        Text("非空白格數").tag("nonblank")
+                    }.labelsHidden()
+                }
+            }
+            HStack(spacing: 16) {
+                Toggle("每列總計", isOn: $model.pivot.rowTotals)
+                Toggle("每欄總計", isOn: $model.pivot.columnTotals)
+                Spacer()
+                Picker("輸出格式", selection: $model.pivot.format) {
+                    ForEach(tool.inputSchema.properties["to"]?.enum ?? [], id: \.self) { key in
+                        Text(verbatim: key.uppercased()).tag(key)
+                    }
+                }.fixedSize()
+            }
+            if model.pivotHeaders.isEmpty || model.pivotHeaders.count > 128 {
+                Text("首列請填欄名，欄號從 1 開始。").font(.caption).foregroundStyle(.secondary)
+            } else if model.pivot.rowTotals || model.pivot.columnTotals {
+                Text("總計依全部明細重算。平均值不計空白格。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12).background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
 private struct LocalScheduleEditor: View {
     @ObservedObject var model: LocalToolsModel
     let mode: LocalSchedule
@@ -996,6 +1336,187 @@ private struct LocalScheduleEditor: View {
     }
 }
 
+struct LocalPackageSummary: Decodable, Identifiable {
+    let id, file, category, sha256: String
+    let name: [String: String]
+    let size, revision: Int
+
+    func title(_ locale: Locale) -> String {
+        let code = locale.language.languageCode?.identifier
+        return name[code == "zh" ? "zh-TW" : code ?? "en"] ?? name["en"] ?? id
+    }
+
+    var categoryLabel: LocalizedStringKey {
+        switch category {
+        case "productivity": "生產力"
+        case "utilities": "實用工具"
+        case "development": "開發工具"
+        case "media": "多媒體"
+        case "games": "遊戲"
+        default: "其他"
+        }
+    }
+}
+
+struct LocalPackageDetails: View {
+    let info: LocalPackageSummary
+    @Environment(\.locale) private var locale
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(systemName: "shippingbox").font(.largeTitle).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: info.title(locale)).font(.title2.bold()).lineLimit(2)
+                    Text(verbatim: info.id).font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                Spacer()
+                Text(verbatim: "v\(info.revision)").font(.headline.monospacedDigit())
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Color.accentColor.opacity(0.12), in: Capsule())
+            }
+            Divider()
+            Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 10) {
+                GridRow { Text("檔案").foregroundStyle(.secondary); Text(verbatim: info.file).textSelection(.enabled) }
+                GridRow { Text("類別").foregroundStyle(.secondary); Text(info.categoryLabel) }
+                GridRow {
+                    Text("檔案大小").foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        Text(info.size, format: .number).monospacedDigit()
+                        Text("位元組")
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: "SHA-256").font(.caption.bold()).foregroundStyle(.secondary)
+                Text(verbatim: info.sha256).font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+            HStack {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString(info.sha256, forType: .string)
+                } label: {
+                    Label(copied ? "已複製" : "複製 SHA-256", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                Spacer()
+                Button("關閉") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(24).frame(width: 516)
+    }
+}
+
+private struct LocalPackagePicker: View {
+    let model: LocalToolsModel
+    @State private var loading = false
+    @State private var info: LocalPackageSummary?
+    @State private var failed = false
+
+    var body: some View {
+        Button {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [UTType(filenameExtension: "aosapp") ?? .data]
+            guard panel.runModal() == .OK, let file = panel.url else { return }
+            loading = true
+            Task {
+                defer { loading = false }
+                do { info = try await model.packageInfo(file) }
+                catch { failed = true }
+            }
+        } label: {
+            Label("檢視套件資訊", systemImage: "shippingbox")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .disabled(loading)
+        .sheet(item: $info) { LocalPackageDetails(info: $0) }
+        .alert("無法讀取套件", isPresented: $failed) {} message: {
+            Text("請選擇格式正確且不超過 64 MiB 的 .aosapp 檔案。")
+        }
+    }
+}
+
+enum UsageEventFormat: String {
+    case mixed
+    case codexExec = "codex_exec"
+    case chatTrailer = "chat_trailer"
+
+    var hint: LocalizedStringKey {
+        switch self {
+        case .mixed: "沿用費率與視窗設定，略過 Codex 回合總量。"
+        case .codexExec: "只計完成回合。沿用費率，不計算單次推論的視窗餘量。"
+        case .chatTrailer: "只計 choices 為空陣列且附有用量的聊天片段。"
+        }
+    }
+}
+
+struct UsageFileSelection: Identifiable {
+    let id = UUID()
+    let url: URL
+    let form: LocalRequestDraft
+    var format: UsageEventFormat = .mixed
+
+    func options() throws -> String {
+        var draft = form
+        draft.rows = []
+        draft.values["group_by"] = "model"
+        draft.values["offset"] = "0"
+        draft.values["limit"] = "128"
+        if format == .codexExec {
+            draft.values["context_window"] = ""
+            draft.values["reserve_output"] = ""
+        }
+        let options = try draft.request()
+        guard format != .mixed else { return options }
+        // 僅插入固定的列舉值。保留表單驗證過的費率 JSON 原文及精度。
+        return "{\"event_format\":\"\(format.rawValue)\"," + options.dropFirst()
+    }
+}
+
+private struct UsageFileReport: View {
+    let selection: UsageFileSelection
+    @Environment(\.dismiss) private var dismiss
+    @State private var result: LocalToolRunner.Output?
+    @State private var error: String?
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("用量日誌", systemImage: "chart.bar.doc.horizontal").font(.title2.bold())
+                Text(verbatim: selection.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let result {
+                    Button(copied ? "已複製" : "複製 JSON") {
+                        NSPasteboard.general.clearContents()
+                        copied = NSPasteboard.general.setString(result.json, forType: .string)
+                    }
+                }
+                Button("關閉") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            if let error {
+                Text(verbatim: error).foregroundStyle(.red).textSelection(.enabled)
+            } else if let report = result?.report {
+                ScrollView { LocalReportView(report: report).padding(2) }
+            } else {
+                ProgressView("正在讀取用量日誌…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }.padding(20).frame(width: 740, height: 520, alignment: .topLeading)
+            .task {
+                do {
+                    result = try await LocalToolRunner().usageFile(selection.url, options: selection.options())
+                } catch {
+                    if !Task.isCancelled { self.error = error.localizedDescription }
+                }
+            }
+    }
+}
+
 struct LocalToolsWindow: View {
     static let windowID = "local-tools"
     @AppStorage("appLanguage") private var language: AppLanguage = .automatic
@@ -1003,14 +1524,21 @@ struct LocalToolsWindow: View {
     @StateObject private var model: LocalToolsModel
     @State private var sections: [LocalToolGroup] = []
     @State private var search = ""
+    @State private var advanced = false
     @State private var raw = false
     @State private var copied: String?
     @State private var expanded = false
     @State private var showDuplicates = false
+    @State private var showDiskUsage = false
+    @State private var showComparison = false
+    @State private var usageFile: UsageFileSelection?
+    @State private var usageFormat: UsageEventFormat = .mixed
     @AppStorage("localToolAutoPreview") private var automatic = true
 
-    init(model: LocalToolsModel? = nil) {
+    init(model: LocalToolsModel? = nil, catalogQuery: String? = nil) {
         _model = StateObject(wrappedValue: model ?? LocalToolsModel())
+        _advanced = State(initialValue: catalogQuery != nil)
+        _search = State(initialValue: catalogQuery ?? "")
     }
 
     var body: some View {
@@ -1054,30 +1582,81 @@ struct LocalToolsWindow: View {
 
     private var sidebar: some View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lookup = advanced && !query.isEmpty ? query : nil
+        let pending = lookup != nil && model.catalogResult?.query != lookup
         let visible = sections.compactMap { group -> LocalToolGroup? in
             guard !query.isEmpty else { return group }
             let items = group.items.filter {
-                $0.title.localizedCaseInsensitiveContains(query)
+                if advanced { return !pending && model.catalogResult?.matches.contains($0.tool.id) == true }
+                return $0.title.localizedCaseInsensitiveContains(query)
                     || $0.tool.name.localizedCaseInsensitiveContains(query)
                     || group.title.localizedCaseInsensitiveContains(query)
+                    || ($0.tool.id == "table_query" && (String(localized: "樞紐分析", locale: language.locale)
+                        .localizedCaseInsensitiveContains(query) || "pivot".localizedCaseInsensitiveContains(query)))
                     || ($0.tool.id == "storage_report" && (String(localized: "重複檔案", locale: language.locale)
-                        .localizedCaseInsensitiveContains(query) || "duplicates".localizedCaseInsensitiveContains(query)))
+                        .localizedCaseInsensitiveContains(query) || "duplicates".localizedCaseInsensitiveContains(query)
+                        || String(localized: "磁碟空間分析", locale: language.locale).localizedCaseInsensitiveContains(query)
+                        || String(localized: "比較資料夾", locale: language.locale).localizedCaseInsensitiveContains(query)
+                        || "compare folders".localizedCaseInsensitiveContains(query)
+                        || "footprint".localizedCaseInsensitiveContains(query)))
             }
             return items.isEmpty ? nil : LocalToolGroup(id: group.id, title: group.title, items: items)
         }
         return VStack(spacing: 0) {
             HStack {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜尋工具", text: $search).textFieldStyle(.plain)
+                Button { advanced.toggle() } label: {
+                    Image(systemName: advanced ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .foregroundStyle(advanced ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("進階搜尋")
+                .accessibilityAddTraits(advanced ? .isSelected : [])
+                .accessibilityIdentifier("local-tools-advanced")
+                .help("進階搜尋")
+                TextField(advanced ? LocalizedStringKey("進階搜尋") : LocalizedStringKey("搜尋工具"), text: $search).textFieldStyle(.plain)
+                    .accessibilityIdentifier("local-tools-search")
                 if !search.isEmpty {
                     Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                 }
             }.padding(8).background(.background, in: RoundedRectangle(cornerRadius: 8)).padding(12)
+            .onChange(of: lookup) { if copied == "tool-index" { copied = nil } }
+            .task(id: lookup) { await model.searchCatalog(lookup) }
+            if advanced {
+                HStack {
+                    Menu("搜尋範例") {
+                        Button("辦公應用程式") { search = "app:office.*" }
+                        Button("可輸出 CSV") { search = "param:to=csv" }
+                        Button("表格工具") { search = "name:table_*" }
+                        Button("支援預檢") { search = "is:checkable" }
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    Spacer()
+                    if pending {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button {
+                            if LocalTool.copyIndex(visible.flatMap { $0.items.map(\.tool) }, to: .general) {
+                                copied = "tool-index"
+                            }
+                        } label: {
+                            Image(systemName: copied == "tool-index" ? "checkmark" : "doc.on.doc")
+                        }
+                        .help("複製工具索引")
+                        .accessibilityLabel("複製工具索引")
+                        .accessibilityIdentifier("local-tools-copy-index")
+                        .disabled(visible.isEmpty)
+                        .buttonStyle(.borderless)
+                    }
+                }.padding(.horizontal, 14).padding(.bottom, 6)
+            }
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        if visible.isEmpty && !search.isEmpty {
+                        if let lookup, let result = model.catalogResult, result.query == lookup, let searchFailure = result.failure {
+                            Text(verbatim: searchFailure).foregroundStyle(.secondary).padding(12)
+                        } else if visible.isEmpty && !search.isEmpty && !pending {
                             Text("沒有符合的工具").foregroundStyle(.secondary).padding(12)
                         }
                         ForEach(visible) { group in
@@ -1122,7 +1701,7 @@ struct LocalToolsWindow: View {
                 .onChange(of: model.tool?.schedule) {
                     if let mode = model.tool?.schedule { reader.scrollTo(mode.rawValue) }
                 }
-                .onChange(of: search) {
+                .onChange(of: visible.first?.items.first?.tool.id) {
                     if let first = visible.first?.items.first { reader.scrollTo(first.tool.id, anchor: .top) }
                 }
                 .onMoveCommand { direction in
@@ -1137,10 +1716,13 @@ struct LocalToolsWindow: View {
                 }
             }
             Divider()
+            LocalPackagePicker(model: model).padding(.horizontal, 12).padding(.top, 10)
             HStack {
                 Label("只在本機運算", systemImage: "lock")
                 Spacer()
-                Text(model.catalog.count, format: .number).monospacedDigit()
+                if !pending {
+                    Text(visible.reduce(0) { $0 + $1.items.count }, format: .number).monospacedDigit()
+                }
             }.font(.caption).foregroundStyle(.secondary).padding(14)
         }.background(Color.accentColor.opacity(0.055))
     }
@@ -1167,6 +1749,8 @@ struct LocalToolsWindow: View {
                         Button("單筆計算") { model.useExample() }
                         Button("批次計算") { model.useExample(.batch) }
                         Button("批次報價") { model.useExample(.quotes) }
+                        Button("跨時區行程表 · CSV") { model.useExample(.itinerary) }
+                        Button("試算表調價 · TSV") { model.useExample(.prices) }
                     }.fixedSize()
                 } else if tool.example != nil {
                     Button("套用範例") { model.useExample() }
@@ -1182,7 +1766,27 @@ struct LocalToolsWindow: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, 5)
                     }.font(.callout).foregroundStyle(.secondary)
-                    if let mode = tool.schedule {
+                    if tool.id == "table_query" {
+                        Picker("表格操作", selection: $model.pivot.enabled) {
+                            Text("查詢條件").tag(false)
+                            Text("樞紐分析").tag(true)
+                        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                            .accessibilityIdentifier("local-tools-pivot-mode")
+                    }
+                    if tool.id == "table_query", model.pivot.enabled {
+                        HStack {
+                            Text("資料來源").font(.headline)
+                            Spacer()
+                            Picker("來源格式", selection: Binding(get: { model.arguments["from"] ?? "csv" },
+                                set: { if model.tool?.id == "table_query" { model.arguments["from"] = $0 } })) {
+                                ForEach(tool.inputSchema.properties["from"]?.enum ?? [], id: \.self) { key in
+                                    Text(verbatim: key.uppercased()).tag(key)
+                                }
+                            }.fixedSize()
+                        }
+                        field("text", tool: tool)
+                        LocalPivotEditor(model: model, tool: tool)
+                    } else if let mode = tool.schedule {
                         LocalScheduleEditor(model: model, mode: mode)
                     } else if let change = tool.change {
                         if model.previousComparison != nil {
@@ -1202,6 +1806,24 @@ struct LocalToolsWindow: View {
                             }
                         }
                     } else if let form = model.form {
+                        if tool.id == "usage_report" {
+                            HStack {
+                                Picker("統計來源", selection: $usageFormat) {
+                                    Text("逐次推論").tag(UsageEventFormat.mixed)
+                                    Text("Codex CLI · 完成回合").tag(UsageEventFormat.codexExec)
+                                    Text("LocalAI · 串流結尾").tag(UsageEventFormat.chatTrailer)
+                                }.fixedSize().accessibilityIdentifier("local-tools-usage-format")
+                                Button("分析用量日誌…", systemImage: "doc.badge.magnifyingglass") {
+                                    let panel = NSOpenPanel()
+                                    panel.allowsMultipleSelection = false
+                                    if panel.runModal() == .OK, let url = panel.url {
+                                        usageFile = UsageFileSelection(url: url, form: form, format: usageFormat)
+                                    }
+                                }.disabled(model.busy).accessibilityIdentifier("local-tools-usage-file")
+                                 .sheet(item: $usageFile) { UsageFileReport(selection: $0) }
+                            }
+                            Text(usageFormat.hint).font(.callout).foregroundStyle(.secondary)
+                        }
                         if tool.id == "table_mask" {
                             Text("只輸出規則指定的欄位。同欄同值共用代號，分享前請檢查保留欄位。")
                                 .font(.callout).foregroundStyle(.secondary)
@@ -1235,8 +1857,16 @@ struct LocalToolsWindow: View {
                                         LocalDuplicateFiles(size: form.values["size"] ?? "")
                                     }
                             }
-                            Text("容量清單僅匯入路徑與大小。掃描重複檔案時才會比對內容。")
-                                .font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 10) {
+                                Button("磁碟空間分析", systemImage: "internaldrive") { showDiskUsage = true }
+                                    .accessibilityIdentifier("local-tools-footprint")
+                                    .sheet(isPresented: $showDiskUsage) { LocalDiskUsage() }
+                                Button("比較資料夾", systemImage: "arrow.left.arrow.right") { showComparison = true }
+                                    .accessibilityIdentifier("local-tools-compare-folders")
+                                    .sheet(isPresented: $showComparison) { LocalFolderComparison() }
+                            }
+                            Text("容量清單僅匯入路徑與大小。掃描重複檔案或比較資料夾時會讀取檔案內容。")
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         LocalFormEditor(model: model, draft: form)
                     } else {
@@ -1267,11 +1897,18 @@ struct LocalToolsWindow: View {
                                     Task { await model.inspectColumns() }
                                 }.disabled(model.busy || form.values["data"]?.isEmpty != false)
                                 .help("重新讀取會將所有欄位設為遮蔽")
+                            } else if tool.id == "table_profile" {
+                                Button("複製規則", systemImage: copied == "policy" ? "checkmark" : "doc.on.doc") {
+                                    if model.copy(.policy, to: .general) { copied = "policy" }
+                                }.disabled(form.rows.isEmpty)
+                                Button("貼上規則", systemImage: "doc.on.clipboard") {
+                                    Task { await model.pasteProfileRules(from: .general) }
+                                }.disabled(model.busy)
                             } else if form.rows.isEmpty, form.spec.grid?.minRows == 0 {
                                 Button("新增容量", systemImage: "plus") { model.form?.append() }
                             }
                         }
-                        if model.form != nil || tool.schedule != nil || tool.change != nil {
+                        if model.form != nil || tool.schedule != nil || tool.change != nil || model.pivot.enabled {
                             Toggle("自動試算", isOn: $automatic).toggleStyle(.checkbox)
                         }
                         if model.busy { ProgressView().controlSize(.small) }
@@ -1302,6 +1939,7 @@ struct LocalToolsWindow: View {
         case "removed": Text("刪除行數")
         case "text", "request": Text("輸入資料")
         case "expression": Text("算式")
+        case "zone": Text("時區")
         case "from": Text("來源格式")
         case "to": Text("輸出格式")
         case "action": Text("操作")
@@ -1326,7 +1964,9 @@ struct LocalToolsWindow: View {
         )
         let options = tool.inputSchema.properties[key]
         return VStack(alignment: .leading, spacing: 6) {
-            caption(key).font(.headline)
+            if !(key == "text" && tool.id == "table_query" && model.pivot.enabled) {
+                caption(key).font(.headline)
+            }
             if let choices = options?.enum {
                 Picker(selection: value) {
                     ForEach(choices, id: \.self) { option in
@@ -1340,7 +1980,7 @@ struct LocalToolsWindow: View {
                 TextEditor(text: value)
                     .font(.system(.body, design: .monospaced)).scrollContentBackground(.hidden)
                     .autocorrectionDisabled(tool.change != nil)
-                    .frame(height: tool.change != nil ? 165 : (tool.fields.count == 1 ? 154 : 104)).padding(9)
+                    .frame(height: tool.change != nil ? 165 : (tool.fields.count == 1 || (tool.id == "table_query" && model.pivot.enabled) ? 154 : 104)).padding(9)
                     .background(.background, in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(.quaternary))
                     .accessibilityLabel(caption(key))
@@ -1487,6 +2127,13 @@ struct LocalToolsWindow: View {
                             }.disabled(model.busy)
                         }
                     }
+                    if report.failuresOnly && !report.planned {
+                        if report.allRowsPassed {
+                            Label("全部通過。成功列只保留統計。", systemImage: "checkmark.circle")
+                        } else if !report.failedRows.isEmpty {
+                            Label("只列失敗，成功列只保留統計。", systemImage: "line.3.horizontal.decrease.circle")
+                        }
+                    }
                     if !report.failedRows.isEmpty && model.form != nil {
                         Button("選取失敗列並返回預檢", systemImage: "arrow.counterclockwise") {
                             model.selectFailedRows()
@@ -1523,8 +2170,19 @@ struct LocalToolsWindow: View {
                     LocalPatchPreview(patch: patch).id(model.revision)
                 } else if !raw, model.tool?.change == .ranges, let rows = value.preview {
                     LocalChangeRanges(rows: rows).id(model.revision)
-                } else if let rows = value.preview, !raw {
-                    LocalResultGrid(rows: rows, localized: false)
+                } else if let preview = value.preview, !raw {
+                    let isPivot = model.tool?.id == "table_query" && model.pivot.enabled
+                    let rows = isPivot ? model.pivot.preview(preview, headers: model.pivotHeaders) : preview
+                    let hasFooter = isPivot && model.pivot.columnTotals && rows.count > 1
+                    let count = rows.first?.count ?? 0
+                    if count > 5 {
+                        ScrollView(.horizontal) {
+                            LocalResultGrid(rows: rows, localized: false, footer: hasFooter)
+                                .frame(minWidth: CGFloat(count) * 112)
+                        }
+                    } else {
+                        LocalResultGrid(rows: rows, localized: false, footer: hasFooter)
+                    }
                 } else if raw || value.report?.showPayload != false {
                     let result = raw ? value.json : value.text ?? value.json
                     ScrollView([.horizontal, .vertical]) {

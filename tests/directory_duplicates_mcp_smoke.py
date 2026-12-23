@@ -9,6 +9,8 @@ import tempfile
 binary, monitor = sys.argv[1:3]
 tool = "directory_duplicate_files_by_size"
 original = "directory_duplicate_files"
+page_tool = "directory_duplicate_files_page"
+space_tool = "directory_duplicate_space"
 
 
 def run(*args, ok=True):
@@ -18,7 +20,7 @@ def run(*args, ok=True):
 
 
 def call(root, deferred):
-    command = [binary, "--mcp", "--allow", tool]
+    command = [binary, "--mcp", "--allow", f"{tool},{page_tool},{space_tool}"]
     if deferred:
         command.append("--defer-tools")
     messages = [dict(id=1, method="initialize", params=dict(protocolVersion="2025-11-25")),
@@ -29,6 +31,15 @@ def call(root, deferred):
         (tool, dict(path=".", size="1024")),
         (original, dict(path=root)),
         (tool, dict(path=root, size="0")),
+        (page_tool, dict(path=root, size="", offset="1", limit="1")),
+        (page_tool, dict(path=root, size="1KiB..2KiB", offset="0", limit="0")),
+        (page_tool, dict(path=root, size="", offset="0", limit="4")),
+        (page_tool, dict(path=root, size="", offset="1", limit="0")),
+        (page_tool, dict(path=root, size="", offset="-1", limit="1")),
+        (space_tool, dict(path=root, size="", offset="0", limit="1")),
+        (space_tool, dict(path=root, size="", offset="0", limit="0")),
+        (space_tool, dict(path=root, size="", offset="0", limit="4")),
+        (space_tool, dict(path=root, size="2MiB..1MiB", offset="0", limit="0")),
     ], 2):
         params = dict(name=name, arguments=args)
         if deferred:
@@ -40,6 +51,20 @@ def call(root, deferred):
     assert not replies[2]["isError"], replies[2]
     assert all(replies[i]["isError"] for i in (3, 4, 5))
     assert replies[6]["structuredContent"]["bytes_hashed"] == 0
+    assert replies[7]["structuredContent"] == page, replies[7]
+    assert replies[8]["structuredContent"] == summary, replies[8]
+    assert all(replies[i]["isError"] for i in (9, 10, 11))
+    assert replies[12]["structuredContent"] == first_space, replies[12]
+    assert replies[13]["structuredContent"] == summary_space, replies[13]
+    assert replies[14]["isError"] and replies[15]["isError"]
+    # 只授權原有查詢時，即使允許查詢同一目錄，也不能取得額外的磁碟配置資訊。
+    command[3] = page_tool
+    restricted = "".join(json.dumps(dict(jsonrpc="2.0", **m)) + "\n"
+                         for m in messages if m.get("id") in (None, 1, 7, 12))
+    data = subprocess.check_output(command, input=restricted, text=True, timeout=30)
+    limited = {r["id"]: r["result"] for r in map(json.loads, data.splitlines())}
+    assert limited[7]["structuredContent"] == page
+    assert limited[12]["isError"] and "structuredContent" not in limited[12]
     return replies[2]["structuredContent"]
 
 
@@ -75,9 +100,41 @@ with tempfile.TemporaryDirectory() as tmp:
     groups = expected["groups"]
     assert [r["copies"] for r in groups] == [5, 2] and len(groups[0]["files"]) == 4
     assert any(f.get("path_hex") == (os.fsencode(child.name) + b"/" + bad).hex() for f in groups[1]["files"])
+    page = dict(baseline, groups=baseline["groups"][1:2], offset=1, next_offset=2)
+    summary = dict(expected, groups=[], summary_only=True)
+    assert json.loads(run(*duplicate, "--offset", "1", "--limit", "1")) == page
+    assert json.loads(run(*disk, "--offset", "1", "--limit", "1", "--json")) == page
+    assert b"#2 " in run(*disk, "--offset", "1", "--limit", "1")
+    assert json.loads(run(*duplicate, "--size", "1KiB..2KiB", "--summary")) == summary
+    assert json.loads(run(*disk, "--summary", "--size", "1KiB..2KiB", "--json")) == summary
+    assert json.loads(run(binary, "--local-tool", page_tool, json.dumps(
+        dict(path=tmp, size="", offset="1", limit="1")))) == page
+    space = json.loads(run(*duplicate, "--private"))
+    assert space == json.loads(run(*disk, "--private", "--json"))
+    assert space["groups_found"] == 3 and space["space"]["linked_files"] == 1
+    assert not any("space" in g for g in baseline["groups"]) and "space" not in baseline
+    assert sum(g["space"]["extra_private_bytes"] for g in space["groups"]) == space["space"]["extra_private_bytes"]
+    for item in [space, *space["groups"]]:
+        usage = item["space"]
+        assert usage["allocated_bytes"] == usage["private_bytes"] + usage["shared_bytes"] + usage["unclassified_bytes"]
+        assert usage["extra_private_bytes"] <= usage["private_bytes"] - usage["linked_private_bytes"]
+    for group in space["groups"]:
+        assert all("space" in f for f in group["files"])
+    assert [g["space"]["extra_private_bytes"] for g in space["groups"]] == sorted(
+        (g["space"]["extra_private_bytes"] for g in space["groups"]), reverse=True)
+    summary_space = dict(space, groups=[], summary_only=True)
+    first_space = dict(space, groups=space["groups"][:1], offset=0, next_offset=1)
+    assert json.loads(run(*duplicate, "--summary", "--private")) == summary_space
+    assert json.loads(run(*disk, "--private", "--offset", "0", "--limit", "1", "--json")) == first_space
+    assert json.loads(run(binary, "--local-tool", space_tool, json.dumps(
+        dict(path=tmp, size="", offset="1", limit="2")))) == dict(space, groups=space["groups"][1:], offset=1)
     for deferred in (False, True):
         assert call(tmp, deferred) == expected
     for command in (duplicate, disk):
+        for invalid in [("--private", "--private"), ("--limit", "0"), ("--limit", "17"), ("--offset", "-1"), ("--offset", "16385"),
+                        ("--summary", "--limit", "1"), ("--offset", "0", "--summary"), ("--summary", "--summary"),
+                        ("--offset", "1", "--offset", "2"), ("--limit", "2", "--limit", "1")]:
+            run(*command, *invalid, ok=False)
         run(*command, "--size", "1.1B", ok=False)
         run(*command, "--size", "2B", "--size", "4B", ok=False)
     stat = root.stat()
@@ -86,7 +143,25 @@ with tempfile.TemporaryDirectory() as tmp:
     assert lines[0] == "D\t3\t6146\t0\t0\t0\t3", lines
     assert len(lines) == 9 and all(len(s.split("\t")) == 6 for s in lines[1:])
     assert run(*disk, "--ui-report", "0:0").strip() == b"E\tchanged"
-    for query, name in [("大型重複檔案", tool), ("duplicate files by size", tool), ("找出重複檔案", original)]:
+    for query, name in [("重複檔案獨占空間", space_tool), ("duplicate files private space", space_tool), ("大型重複檔案", tool), ("duplicate files by size", tool), ("找出重複檔案", original), ("重複檔案摘要", page_tool), ("duplicate files next page", page_tool)]:
         matches = json.loads(run(binary, "--find-tools", query, "--limit", "1", "--json"))["matches"]
         assert matches[0]["tool"]["name"] == name, (query, matches)
-    print("重複檔案分組、唯讀篩選、檔案總管協定、工具搜尋和兩種 MCP 呼叫通過")
+    large = root / "大型"
+    large.mkdir()
+    length = 4 * 1024**2
+    for i, pos in enumerate([None, None, 1024**2, length - 1]):
+        with (large / str(i)).open("wb") as handle:
+            handle.truncate(length)
+            if pos is not None:
+                handle.seek(pos)
+                handle.write(b"X")
+    sample = json.loads(run(binary, "--storage-report", "--duplicates", large))
+    assert sample == json.loads(run(monitor, "disk-duplicates", large, "--json"))
+    assert sample["sampled_out"] == 1 and sample["bytes_hashed"] == 4 * 48 * 1024 + 3 * length
+    assert sample["groups"][0]["files"] == [{"path":"0"}, {"path":"1"}]
+    assert json.loads(run(binary, "--local-tool", page_tool, json.dumps(
+        dict(path=str(large), size=">=4MiB", offset="0", limit="0")))) == dict(sample, groups=[], summary_only=True)
+    sparse = json.loads(run(*duplicate[:3], large, "--private"))
+    assert sparse["space"]["extra_private_bytes"] == sparse["space"]["allocated_bytes"] == 0
+    assert sparse["space"]["unclassified_files"] == 0
+    print("重複檔案獨占與共享區塊、硬連結、稀疏檔、內容分組、取樣與完整比對、篩選、分頁、摘要、檔案總管協定、工具搜尋和兩種 MCP 呼叫通過")

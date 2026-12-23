@@ -54,6 +54,7 @@ final class WebSnapshotUsage: Sendable {
     static let packingThreshold: TimeInterval = 1.5
     struct Counts: Sendable {
         var buffers = 0, bytes = 0, metalBytes = 0
+        var packedCount = 0, packedBytes = 0, originalBytes = 0, reusedBytes = 0
         var metalFrames: UInt64 = 0, metalFailures: UInt64 = 0
         var frames: UInt64 = 0, rowFrames: UInt64 = 0
         var payloadBytes: UInt64 = 0, fullBytes: UInt64 = 0
@@ -71,11 +72,18 @@ final class WebSnapshotUsage: Sendable {
         return (state.counts, aos_gpu_recent(&state.gpu, now))
     }
 
-    func adjust(_ delta: Int, bytes: Int, metal: Bool) {
+    func adjust(_ delta: Int, bytes: Int, metal: Bool, original: Int = 0, reused: Int = 0) {
         totals.withLock {
             $0.counts.buffers += delta
             $0.counts.bytes += delta * bytes
             if metal { $0.counts.metalBytes += delta * bytes }
+            // 依唯讀基準的生命週期計數。共用暫存與傳送中的原圖只計入上方總量。
+            if original > 0 {
+                $0.counts.packedCount += delta
+                $0.counts.packedBytes += delta * bytes
+                $0.counts.originalBytes += delta * original
+                $0.counts.reusedBytes += delta * reused
+            }
         }
     }
 
@@ -794,7 +802,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         let count: Int
         let metal: (any MTLBuffer)?
         private let storage: UnsafeMutableRawPointer
-        private let bytes: Int
+        private let bytes, reusedBytes: Int
         private let usage: WebSnapshotUsage
 
         init?(_ prior: Data, device: (any MTLDevice)?, usage: WebSnapshotUsage) {
@@ -803,7 +811,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
                   prior.count <= AOS_WEB_MAX_PIXELS * 4 else { return nil }
             let pixels = UInt32(prior.count / 4)
             let words = prior.withUnsafeBytes {
-                aos_web_pack_idle($0.bindMemory(to: UInt32.self).baseAddress, pixels, nil, pixels * 3 / 4)
+                aos_web_pack_idle($0.bindMemory(to: UInt32.self).baseAddress, pixels, nil, pixels * 3 / 4, nil)
             }
             guard words > 0 else { return nil }
             let length = Int(words) * 4
@@ -811,9 +819,10 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             // 只有用 CPU 比對的頁面才用一般記憶體，避免讓大視窗失去 GPU 路徑。
             guard device == nil || buffer != nil,
                   let address = buffer?.contents() ?? malloc(length) else { return nil }
+            var reused: UInt32 = 0
             let used = prior.withUnsafeBytes {
                 aos_web_pack_idle($0.bindMemory(to: UInt32.self).baseAddress, pixels,
-                                  address.assumingMemoryBound(to: UInt32.self), words)
+                                  address.assumingMemoryBound(to: UInt32.self), words, &reused)
             }
             guard used == words else {
                 if buffer == nil { free(address) }
@@ -824,12 +833,13 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             count = Int(pixels)
             metal = buffer
             bytes = length
-            usage.adjust(1, bytes: bytes, metal: buffer != nil)
+            reusedBytes = Int(reused) * 16 * MemoryLayout<UInt32>.stride
+            usage.adjust(1, bytes: bytes, metal: buffer != nil, original: prior.count, reused: reusedBytes)
         }
 
         deinit {
             if metal == nil { free(storage) }
-            usage.adjust(-1, bytes: bytes, metal: metal != nil)
+            usage.adjust(-1, bytes: bytes, metal: metal != nil, original: count * 4, reused: reusedBytes)
         }
 
         #if arch(arm64) && !targetEnvironment(simulator)
@@ -1022,6 +1032,30 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
     fileprivate final class IdleSlot: Sendable {
         let group: Int
         let spare = OSAllocatedUnfairLock<SnapshotBitmap?>(uncheckedState: nil)
+        // 每組至多八種容量。登記只隨頁面加入、離開和縮放變動，不等待進行中的像素比對。
+        private let requests = OSAllocatedUnfairLock(initialState: [Int: Int]())
+
+        final class Client: Sendable {
+            let slot: IdleSlot
+            let capacity: Int
+
+            init(_ slot: IdleSlot, capacity: Int) {
+                self.slot = slot
+                self.capacity = capacity
+                slot.requests.withLock { $0[capacity, default: 0] += 1 }
+            }
+
+            deinit {
+                slot.requests.withLock { counts in
+                    counts[capacity, default: 0] -= 1
+                    if counts[capacity] == 0 { counts.removeValue(forKey: capacity) }
+                }
+            }
+
+            var largest: Bool {
+                slot.requests.withLock { $0.keys.max() == capacity }
+            }
+        }
 
         init(group: Int) { self.group = group }
 
@@ -1040,7 +1074,7 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
         private let useMetal: Bool
         private let usage: WebSnapshotUsage
         private let idlePool: IdlePool
-        private var idleSlot: IdleSlot?
+        private var idleSlot: IdleSlot.Client?
         private var triedPacking = false
 
         init(useMetal: Bool = true, usage: WebSnapshotUsage = WebSnapshotUsage(), idlePool: IdlePool = IdlePool()) {
@@ -1093,12 +1127,20 @@ private final class GuestWebView: NSObject, WKURLSchemeHandler, WKNavigationDele
             if !sharing { triedPacking = false }
             if !sharing && idleSlot == nil { return convert() }
             let needed = SnapshotBitmap.capacityFor(width: width, height: height)
-            if idleSlot?.group != IdleSlot.group(for: needed) { idleSlot = nil }
-            if sharing && idleSlot == nil { idleSlot = idlePool.slot(for: needed) }
-            guard let slot = idleSlot else { return convert() }
+            if idleSlot?.slot.group != IdleSlot.group(for: needed) { idleSlot = nil }
+            if sharing && idleSlot?.capacity != needed {
+                idleSlot = IdleSlot.Client(idlePool.slot(for: needed), capacity: needed)
+            }
+            guard let client = idleSlot else { return convert() }
+            let slot = client.slot
             if !sharing { idleSlot = nil }
             // 同步區段內移交唯一的暫存。若另一頁正在使用，直接沿用本頁的配置流程。
             let borrowed = slot.spare.withLockIfAvailableUnchecked { spare -> SnapshotUpdate? in
+                // 等到靜止後才收回縮放前的餘量。只由仍需最大尺寸的頁面縮減一次，
+                // 確保大小頁面交替探測時不會往返配置，也不會回收使用中的畫格。
+                if sharing, pack, let capacity = spare?.capacity, capacity > needed, client.largest {
+                    spare = nil
+                }
                 if snapshotBuffers.count < 2, let buffer = spare, buffer.capacity >= needed {
                     snapshotBuffers.append(buffer)
                     spare = nil

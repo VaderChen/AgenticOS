@@ -1,0 +1,56 @@
+{
+  "batch": {
+    "pointer": "/行程表",
+    "format": "csv",
+    "id": "/行程"
+  },
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "行程",
+      "時間",
+      "時區"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "行程": {
+        "type": "string",
+        "minLength": 1
+      },
+      "時間": {
+        "type": "string",
+        "minLength": 1
+      },
+      "時區": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "calls": [
+    {
+      "name": "timestamp_zoned",
+      "arguments": {
+        "text": {
+          "from": "inputs",
+          "pointer": "/時間"
+        },
+        "from": "rfc3339",
+        "zone": {
+          "from": "inputs",
+          "pointer": "/時區"
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "當地時間": {
+      "from": 0,
+      "pointer": "/local"
+    },
+    "時區": {
+      "from": 0,
+      "pointer": "/zone"
+    }
+  }
+}

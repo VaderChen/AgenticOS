@@ -27,6 +27,21 @@ trap 'rm -rf "$work"' EXIT
         precondition(control.send(up) && control.send(close))
         expected.append(up)
         expected.append(close)
+        // 匯入尚未排空時，連續送出安裝、啟動及輸入，必須依序送達。
+        let text = "麻將\n🍀\n" + String(repeating: "A", count: 5 * 1024 * 1024)
+        let package = Data(text.utf8)
+        let install = Data("[\"app-library\",73,\"example.app\",\"zh-TW\"]\n".utf8)
+        let launch = Data("[\"app-library\",76,\"example.app\",\"zh-TW\"]\n".utf8)
+        precondition(!control.sendPackage("", language: "zh-TW"))
+        precondition(control.sendPackage(text, language: "zh-TW"))
+        expected.append(Data("[\"app-import\",\(package.count),\"zh-TW\"]\n".utf8))
+        expected.append(package)
+        for message in [install, launch, up] {
+            guard control.send(message) else { throw NSError(domain: "大型套件後的控制指令遭拒絕", code: 1) }
+            expected.append(message)
+        }
+        let oversized = Data(repeating: 1, count: 4 * 1024 * 1024 + 1)
+        precondition(!control.send(oversized))
         var received = Data()
         var bytes = [UInt8](repeating:0, count:32768)
         for _ in 0..<2000 {
@@ -36,10 +51,11 @@ trap 'rm -rf "$work"' EXIT
             if received.count == expected.count { break }
         }
         precondition(received == expected)
+        precondition(!control.send(oversized))
         try reader.close()
         precondition(!control.send(up))
         control.close()
-        print("管線塞滿後仍能依序送出拖曳、放開與退出，斷線處理通過")
+        print("管線塞滿後的拖曳、放開、退出、大型套件後續指令、上限與斷線處理通過")
     }
 }
 SWIFT

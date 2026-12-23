@@ -90,6 +90,26 @@ td:last-child{font-weight:600}
  .metrics>div:nth-child(2){border:0;padding:0}
  .legend{gap:5px 10px}
 }
+#mode{font-size:.9rem;color:var(--accent);font-weight:600}
+#mode[aria-pressed=true]{background:var(--aos-background,#edf4fc);color:var(--aos-text,#17416b)}
+#eventFormat{display:block;width:100%;margin:5px 0;padding:8px;border-radius:9px;border:1px solid var(--line);font:inherit;color:inherit;background:var(--paper)}
+#formatHelp{display:block;color:var(--muted);margin-bottom:12px}
+#pickLog{position:relative;display:flex;align-items:center;justify-content:center;gap:8px;color:var(--accent);background:var(--paper);border:1px solid var(--line);padding:9px 8px;border-radius:9px;font-weight:500;overflow:hidden}
+#pickLog:hover{border-color:var(--accent)}
+#pickLog:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+#file{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+#fileName{display:block;overflow-wrap:anywhere;margin-block:5px}
+#fileName:empty{display:none}
+#events{height:98px;margin:6px 0 10px}
+#logStatus{margin:6px 0 0;overflow-wrap:anywhere}
+#progress{width:100%;height:10px;margin-top:10px;accent-color:var(--accent)}
+@supports not (accent-color:auto){
+ #progress{appearance:none;background:var(--line);border:0}
+ #progress::-webkit-progress-bar{background:var(--line)}
+ #progress::-webkit-progress-value{background:var(--accent)}
+ #progress::-moz-progress-bar{background:var(--accent)}
+}
+@media(pointer:coarse){#mode,#importPane button,#pickLog,#eventFormat{min-height:44px;box-sizing:border-box}#events,#eventFormat{font-size:16px}}
 </style></head>
 <body><main>
 <header><h1 id="title"></h1><button id="demo"></button><button id="exampleAudit"></button><button id="reset"></button></header>
@@ -129,7 +149,30 @@ td:last-child{font-weight:600}
 <p id="costNote"></p>
 </div>
 </section>
-<div class="grid"><section><label for="data" id="source"></label><textarea spellcheck="false" id="data" aria-describedby="hint status" placeholder='{"input_tokens":120,"output_tokens":36}'></textarea></section>
+<div class="grid"><section>
+<div class="details"><span id="source"></span><button id="mode" type="button" aria-pressed="false" aria-controls="manual importPane"></button></div>
+<div id="manual"><textarea spellcheck="false" id="data" aria-labelledby="source" aria-describedby="hint status" placeholder='{"input_tokens":120,"output_tokens":36}'></textarea></div>
+<div id="importPane" hidden>
+<label for="eventFormat" id="formatTitle"></label>
+<select id="eventFormat" aria-describedby="formatHelp">
+<option value="mixed"></option>
+<option value="codex_exec"></option>
+<option value="chat_trailer"></option>
+</select>
+<small id="formatHelp"></small>
+<label for="file" id="pickLog">
+<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V5h7l2 3h9v11zM3 11h18"/></svg>
+<span id="fileTitle"></span><input id="file" type="file" aria-describedby="logHint fileName">
+</label>
+<small id="fileName"></small>
+<p id="logHint"></p>
+<label for="events" id="pasteTitle"></label>
+<textarea id="events" spellcheck="false" autocomplete="off" aria-describedby="logStatus" placeholder='data: {&quot;usage&quot;: …}'></textarea>
+<button id="analyze" class="primary" type="button"></button>
+<button id="stop" type="button" hidden></button>
+<progress id="progress" hidden></progress>
+<p id="logStatus" role="status"></p>
+</div></section>
 <section><div class="details"><h2 id="detailTitle"></h2><label id="auditChoice" hidden><input type="checkbox" id="compare" checked> <span id="compareLabel"></span></label><label><input type="checkbox" id="group"> <span id="groupLabel"></span></label></div>
 <p id="audit" hidden></p>
 <div class="scroll" tabindex="0" role="region" aria-labelledby="detailTitle"><table aria-labelledby="detailTitle">

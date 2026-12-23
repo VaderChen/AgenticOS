@@ -37,7 +37,7 @@ def build(app, html):
     run("codesign", "-f", "-s", "-", app)
 
 
-def play(axe, device, story):
+def play(axe, device, story, autoplay):
     log = Path(sim("get_app_container", device, BUNDLE, "data")) / "Documents/state.json"
     state = {}
 
@@ -82,6 +82,22 @@ def play(axe, device, story):
         tap("beginDuel")
     slide("tip")
     assert state["controls"]["tip"][-1] == "教學", "慢按教學失敗"
+    if autoplay:
+        suggestion, reason = state["suggestion"], state["reason"]
+        tap("tip")
+        assert state["controls"]["tip"][-1] == "代打" and "takeOver" in state["controls"]
+        assert suggestion and reason and (suggestion, reason) == (state["suggestion"], state["reason"])
+        tap("explain")
+        assert not state["discarded"] and "backToTable" in state["controls"]
+        time.sleep(5.5)
+        tap("backToTable")
+        assert not state["discarded"]
+        expect("autoplay")
+        assert state["discarded"] == 1 and state["discard"] == suggestion
+        assert state["elapsed"] >= 5400, state["elapsed"]
+        assert 1150 <= state["delay"] < 1750, state["delay"]
+        print("故事模式" if story else "標準模式", "代打詳解", round(state["elapsed"]), "毫秒，手動關閉後", round(state["delay"]), "毫秒打出", suggestion, reason)
+        return
     slide("hand0", "hand1")
     assert not state["selected"], "跨牌誤選"
     # 旋轉後牌頭朝右。從牌頭或取消鍵上方起按，慢慢向內移，避免點到教學詳解。
@@ -108,7 +124,9 @@ def play(axe, device, story):
         assert state["selected"] == "hand0" and not state["discarded"], f"牌縫微移漏選或誤打，沿牌縫移動 {offset*2} 點，起點在內側 {inside} 點"
         tap("deselect")
     edge_press("tip", "sort", 8, 6)
-    assert state["controls"]["tip"][-1] == "提示關", "提示鍵邊緣慢按失敗"
+    assert state["controls"]["tip"][-1] == "代打", "提示鍵邊緣慢按失敗"
+    tap("tip")
+    assert state["controls"]["tip"][-1] == "提示關", "關閉代打失敗"
     assert state["controls"]["sort"][-1] == "理牌・萬", "誤觸理牌"
     slide("hand0")
     assert state["selected"] == "hand0", "關閉提示時慢按失敗"
@@ -139,6 +157,7 @@ def main():
     parser.add_argument("--device", default="iPhone-16")
     parser.add_argument("--runtime", default="18-3")
     parser.add_argument("--story", action="store_true")
+    parser.add_argument("--autoplay", action="store_true", help="核對代打詳解時間、建議與實際出牌")
     args = parser.parse_args()
     axe = shutil.which(os.environ.get("AXE_BIN", "axe"))
     if not axe:
@@ -152,7 +171,7 @@ def main():
             sim("bootstatus", device, "-b")
             sim("install", device, app)
             sim("launch", device, BUNDLE)
-            play(axe, device, args.story)
+            play(axe, device, args.story, args.autoplay)
         finally:
             subprocess.run(["xcrun", "simctl", "shutdown", device], check=False)
             sim("delete", device)

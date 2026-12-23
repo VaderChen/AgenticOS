@@ -100,7 +100,7 @@ function scenarios(){
  await noSelection()
  for(const key of ['Control+a','Meta+a']){await p.keyboard.press(key);await noSelection()}
  await click('pick3');assert(await p.isDisabled('[data-do=start]'));await click('pick5');await click('level2')
- assert.equal(await p.locator('.choose button').count(),4)
+ assert.deepEqual(await p.locator('.choose button').allTextContents(),['入門','標準','高手','大師','巔峰'])
  await click('level3')
  assert.equal(await p.innerText('.choose .chosen'),'大師')
  for(const [width,height] of [[1024,600],[1280,720],[1920,1080]]){
@@ -252,11 +252,12 @@ function scenarios(){
  await p.setViewportSize({width:1920,height:1080})
  assert.equal(await p.evaluate(()=>window.calls()),64)
  await p.evaluate(()=>window.scenario('opponent'))
- await click('atlas')
+ assert.equal(await p.locator('[data-do=atlas]').count(),0)
+ await click('records')
  const before=await p.locator('.center').innerText()
  await p.waitForTimeout(800)
- assert.equal(await p.locator('.center').innerText(),before,'查閱圖鑑時應暫停對手')
- await atlas.locator('button').click()
+ assert.equal(await p.locator('.center').innerText(),before,'查閱牌局紀錄時應暫停對手')
+ await click('close')
  await p.waitForFunction(prev=>document.querySelector('.center').innerText!==prev,before)
  await p.evaluate(()=>window.scenario('full'))
  await click('tip')
@@ -268,7 +269,7 @@ function scenarios(){
    rect('[data-do=pass]').right<=1920&&rect('.lesson').bottom<rect('.actions').top
  }),'右側回應區應容納胡、槓、碰、三組吃與過')
  await shot('full')
- await click('tip');await click('tip')
+ await click('tip');await click('tip');await click('tip')
  for(const mode of ['ready','chi','crowd','rank','discardWin','win']){
   await p.evaluate(m=>window.scenario(m),mode)
   if(mode==='discardWin'){
@@ -283,9 +284,8 @@ function scenarios(){
    await click('hand16');assert.match(await p.innerText('.hints'),/紅中/)
    assert.equal(await p.locator('.river .match').count(),1)
    assert.equal(await p.locator('.recent.match').count(),0)
-   await click('atlas')
-   assert.equal(await zoom.locator('strong').textContent(),'南')
-   await sheet.getByRole('radio',{name:'一索'}).click()
+   await click('rules')
+   await p.waitForSelector('.overlay')
    await p.keyboard.press('Escape')
    assert.equal(await p.locator('.pick').getAttribute('title'),'南')
    await p.keyboard.press('ArrowRight')
@@ -312,6 +312,8 @@ function scenarios(){
    assert(await explain.evaluate(el=>el===document.activeElement))
    assert.equal(await p.locator('.pick').getAttribute('title'),'南')
    await click('tip')
+   assert.equal(await p.innerText('[data-do=tip]'),'代打')
+   await click('tip')
    assert.equal(await p.innerText('.hints'),'')
    await click('tip')
   }
@@ -328,7 +330,7 @@ function scenarios(){
    await click('tip')
    assert.equal(await p.locator('.actions .recommended').count(),1)
    assert.match(await p.innerText('.lesson'),/建議(吃|碰|過)/)
-   await click('tip');await click('tip')
+   await click('tip');await click('tip');await click('tip')
    const options=[['二萬','*四萬','三萬'],['三萬','*四萬','五萬'],['五萬','*四萬','六萬']]
    assert.deepEqual(await tiles('.combo'),options)
    for(const [index,expected] of options.entries()){

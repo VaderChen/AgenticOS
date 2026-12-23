@@ -107,9 +107,20 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def check(executable, root, process, port):
+def check(executable, root, process, port, codex=False):
     def cli():
         return json.loads(subprocess.check_output([executable, "--conversation-usage"], timeout=5))
+
+    def storage(number, **args):
+        result = request(process, number, "tools/call", {
+            "name": "apple_conversation_storage", "arguments": args
+        })["result"]
+        snapshot = result["structuredContent"]
+        assert result["isError"] == bool(args) and json.loads(result["content"][0]["text"]) == snapshot
+        assert all(secret not in str(snapshot) for secret in ("私密", "測試工具", "text_stats", str(root)))
+        if not args:
+            assert snapshot == json.loads(subprocess.check_output([executable, "--conversation-storage"], timeout=5))
+        return snapshot
 
     def turns(number, *, error=False, **args):
         result = request(process, number, "tools/call", {
@@ -131,7 +142,11 @@ def check(executable, root, process, port):
     request(process, 1, "initialize", {"protocolVersion": "2025-06-18"})
     process.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
     items = request(process, 2, "tools/list", {})["result"]["tools"]
-    assert [v["name"] for v in items] == ["apple_conversation_usage", "apple_conversation_turns"]
+    assert [v["name"] for v in items] == ["apple_conversation_usage", "apple_conversation_turns", "apple_conversation_storage"]
+    assert items[2]["inputSchema"] == dict(type="object", properties={}, additionalProperties=False)
+    assert storage(100) == {"available": False}
+    assert "error" in storage(101, path="私密")
+    assert subprocess.run([executable, "--conversation-storage", "私密"], capture_output=True, timeout=5).returncode != 0
     assert all(item["annotations"]["readOnlyHint"] for item in items)
     props = items[1]["inputSchema"]["properties"]
     assert props["filter"]["enum"] == ["all", "tools", "failed", "reused", "incomplete", "retried"]
@@ -164,6 +179,13 @@ def check(executable, root, process, port):
                 time.sleep(0.1)
             snapshot = cli()
             assert snapshot == usage(process, 5), snapshot
+            history, = (root / "Environments").glob("*/conversation.json")
+            original = history.read_bytes()
+            start = storage(102)
+            assert start == dict(available=True, entries=7, file_bytes=len(original),
+                                 allocated_bytes=history.stat().st_blocks * 512, tool_text_bytes=len(tool_text.encode()),
+                                 stored_tool_bytes=start["stored_tool_bytes"], compressed_tools=1)
+            assert 0 < start["stored_tool_bytes"] < start["tool_text_bytes"]
             assert "reply_timing" not in snapshot
             display = json.loads(subprocess.check_output([executable, "--display-status"], timeout=5))
             assert "framebuffer" in display and "latest" not in display and "total" not in display
@@ -209,6 +231,7 @@ def check(executable, root, process, port):
             batch = partial["tool_activity"]["batch"]
             assert batch == dict(total=3, queued=1, completed=1, coalesced=1, failed=1)
             assert turns(32, limit=2) == first
+            assert storage(103) == start
             for snapshot in (live, partial):
                 assert all(secret not in str(snapshot) for secret in ("私密", "text_stats", "calculate", "desktop_open_background", "calculator"))
             (root / "finish").touch()
@@ -269,8 +292,27 @@ def check(executable, root, process, port):
             (root / "tools.json").write_text(json.dumps(dict(live=live["tool_activity"], partial=partial["tool_activity"], done=activity), indent=2))
             assert done["tool_attempt"] == dict(status="completed", planned=3, sent=3, replied=3,
                 failed=1, writes=1, unconfirmed_writes=0, coalesced=1, not_sent=0, unconfirmed=0)
-            history, = (root / "Environments").glob("*/conversation.json")
             saved = history.read_bytes()
+            rows = json.loads(saved)
+            assert rows[:7] == json.loads(original) and rows[5]["text"].encode() == tool_text.encode()
+            current = storage(104)
+            assert current["entries"] == len(rows) and current["file_bytes"] == len(saved)
+            assert current["tool_text_bytes"] == sum(len(row["text"].encode()) for row in rows if row["kind"] == "tool")
+            assert current["compressed_tools"] == 1
+            assert current["allocated_bytes"] == history.stat().st_blocks * 512
+            if current["incremental"]:
+                assert saved.startswith(original[:-1] + b",") and current["last_write_bytes"] == len(saved)-len(original)+1
+            else:
+                assert current["last_write_bytes"] == len(saved)
+            for width in (340,620):
+                assert (root / f"storage-{width}.png").stat().st_size > 4000
+            if codex:
+                import sys
+                sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+                from mcp_codex_interop_smoke import invoke
+                result = invoke(executable, ["--conversation-mcp"], "apple_conversation_storage", {}, restrict=True)
+                assert result["structuredContent"] == current
+            (root / "storage.json").write_text(json.dumps(current, indent=2))
             (root / "review").touch()
             reviews = []
             assert done["tool_reviews"] == [] and done["tool_reviews_saved"]
@@ -317,6 +359,7 @@ def check(executable, root, process, port):
                 assert app.poll() is None and time.monotonic() < deadline
                 time.sleep(0.05)
             restored = cli()
+            assert storage(105) == {k:v for k,v in current.items() if k not in ("incremental","last_write_bytes")}
             assert turns(40) == turn_cli() == all_turns
             turns(41, cursor=cursor, error=True)
             turn_cli("--cursor", cursor, error=True)
@@ -360,11 +403,16 @@ def check(executable, root, process, port):
                 app.wait(timeout=10)
     assert usage(process, 6) == cli() == {"available": False}
     assert turns(43) == turn_cli() == {"available": False}
+    assert storage(106) == {"available": False}
+
+
+tool_text = "".join(f"私密工具/資料/{i}/清單.txt\t資料備註🧾\n" for i in range(2200))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("--codex", action="store_true", help="透過隔離的 Codex App Server 比對儲存統計")
     parser.add_argument("--root", type=Path, required=True, help="已安裝單一環境且沒有對話的專用測試目錄")
     args = parser.parse_args()
     contents = args.app.resolve() / "Contents"
@@ -380,8 +428,9 @@ def main():
     with (folder.parent / "conversation.json").open("x") as out:
         json.dump([entry("user"), entry("assistant"), entry("user"),
                    entry("assistant", usage=[dict(input=300, output=20, cached=150, reasoning=0)]),
-                   entry("user"), entry("tool", tool="私密工具"),
-                   entry("assistant", usage=[dict(input=50, output=10), dict(input=100, output=12, cached=40, reasoning=3)])], out)
+                   entry("user"), dict(entry("tool", tool="私密工具"), text=tool_text),
+                   entry("assistant", usage=[dict(input=50, output=10), dict(input=100, output=12, cached=40, reasoning=3)])], out,
+                  ensure_ascii=False, separators=(",", ":"))
     with subprocess.Popen([contents / "MacOS/AgenticOS", "--conversation-mcp"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as process:
         try:
@@ -389,13 +438,14 @@ def main():
                 server.first_result = None
                 threading.Thread(target=server.serve_forever, daemon=True).start()
                 try:
-                    check(contents / "MacOS/AgenticOS", root, process, server.server_port)
+                    check(contents / "MacOS/AgenticOS", root, process, server.server_port, args.codex)
                 finally:
                     server.shutdown()
         finally:
             process.stdin.close()
             process.wait(timeout=5)
     verify_panels(root)
+    print("對話儲存空間、工具文字還原、追加、重啟、內容隔離、CLI 及唯讀 MCP 通過。")
     print("逐輪用量、寬窄版明細、六種篩選、耗時下限、工具批次等待、重試前後的用量與派送次數、進行中排除、跨新增續頁、重啟後拒絕舊游標、CLI 與 MCP 一致性通過。")
     print("最近回覆、累計、舊對話、執行中工具、排隊、部分完成、重用、耗時、取消、中斷、遲到回覆、強制結束後恢復、逐筆核對、只清除已核對、全部清除、歷史隔離、CLI、唯讀 MCP 與桌面結束後清除讀值通過。")
 

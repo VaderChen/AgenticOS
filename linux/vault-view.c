@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "vault-view.h"
+#include "remote-viewer.h"
 #include "clipboard.h"
 #include "collection.h"
 #include "input-text.h"
@@ -376,6 +377,7 @@ static struct ListView vault_rows(int w,int top,unsigned total) {
 }
 static struct ListView entry_list(int w,int h) {
   int top = ROW_TOP+(*pending ? ROW_HEIGHT+4 : 0);
+  if (!*pending && android_account_available()) top+=ROW_HEIGHT+4;
   int available = h-top-32;
   int row_height = ROW_HEIGHT;
   if (count && available < (int)count*ROW_HEIGHT) {
@@ -400,7 +402,9 @@ void vault_view_draw(int w, int h) {
     window_draw_loading(WIN_VAULT, tr(T_vault_working), hal.millis(), w);
   } else if (mode == LIST) {
     struct ListView list = entry_list(w,h);
-    if (!count) label(16,list.area.y,tr(T_vault_empty),DIM,1,w-16);
+    if (!*pending && android_account_available())
+      control_action(16,ROW_TOP,w-32,IC_ACCOUNT,tr(android_account_label()),false);
+    else if (!count) label(16,list.area.y,tr(T_vault_empty),DIM,1,w-16);
     for (unsigned i = 0; i < count; i++) {
       struct ControlRect row = list_view_row(list,(int)i);
       row.h -= 4;
@@ -487,6 +491,12 @@ static void activate(enum VaultFocus control) {
 }
 
 void vault_view_tap(int x, int y, int w, int h) {
+  if (mode==LIST && !*pending && android_account_available() &&
+      control_contains((struct ControlRect){16,ROW_TOP,w-32,36},x,y)) {
+    window_close(WIN_VAULT);
+    android_account_open();
+    return;
+  }
   if (vault_view_focus_input(x,y,w)) return;
   if (mode == LIST) {
     int row = list_view_hit(entry_list(w,h),x,y);

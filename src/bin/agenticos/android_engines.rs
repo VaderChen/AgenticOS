@@ -7,6 +7,7 @@ pub(super) const SHIRAZ: &str = "/opt/shiraz/src/shiraz/__main__.py";
 pub(super) const A4L_RUN: &str = "/usr/local/bin/a4l";
 const A4L_RUNTIME: &str = "/usr/local/lib/a4l-runtime";
 pub(super) const A4L: &str = "/opt/a4l/tools/run-apk.sh";
+#[cfg(target_os = "linux")]
 const ART_HOME: &str = "/opt/aosp/out/host/linux-x86";
 const PYTHON: &str = "/usr/bin/python3";
 
@@ -27,6 +28,8 @@ pub(super) fn preference() -> &'static str {
     match data.trim() {
         "atl" => "atl",
         "auto" => "auto",
+        "direct" => "direct",
+        "adapter" => "adapter",
         "shiraz" => "shiraz",
         "a4l" => "a4l",
         _ => "invalid",
@@ -179,7 +182,10 @@ pub(super) fn select(name: &str) -> Result<()> {
         "請使用一般桌面帳號設定執行器"
     );
     ensure!(
-        matches!(name, "auto" | "atl" | "shiraz" | "a4l"),
+        matches!(
+            name,
+            "auto" | "direct" | "adapter" | "atl" | "shiraz" | "a4l"
+        ),
         "未知的 Android 執行器"
     );
     let absent = missing(name);
@@ -192,6 +198,7 @@ pub(super) fn select(name: &str) -> Result<()> {
     let dir = path.parent().context("無效的設定目錄")?;
     std::fs::create_dir_all(dir)?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    use std::io::Write;
     writeln!(tmp, "{name}")?;
     tmp.persist(path)?;
     Ok(())
@@ -218,6 +225,7 @@ pub(super) fn shiraz(action: &str, apk: &Path) -> Command {
         .arg(apk);
     cmd
 }
+#[cfg(target_os = "linux")]
 pub(super) fn launch(engine: &str, apk: &Path, private: bool) -> Command {
     match engine {
         SHIRAZ | SHIRAZ_RUN => {

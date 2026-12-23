@@ -23,439 +23,87 @@ use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 
-pub(crate) const APPS: &[&str] = &[
-    "utilities.archive",
-    "development.uart",
-    crate::rea::ID,
-    crate::regex_lab::ID,
-    "development.checksums",
-    "development.uuid",
-    "development.text-diff",
-    "office.text-stats",
-    "development.timestamp",
-    "utilities.units",
-    crate::bill_split::ID,
-    crate::timesheet::ID,
-    crate::workdays::ID,
-    crate::break_even::ID,
-    crate::image_size::FRAME_ID,
-    crate::image_size::ID,
-    crate::subnet::ID,
-    crate::permission_mode::ID,
-    crate::color_contrast::ID,
-    crate::list_compare::ID,
-    crate::weighted_average::ID,
-    crate::recipe::ID,
-    crate::unit_price::ID,
-    crate::cron_preview::ID,
-    crate::trip_cost::ID,
-    crate::table_reports::DISK,
-    crate::table_reports::STOCK,
-    crate::table_reports::PRINT,
-    crate::gantt::ID,
-    crate::frame_report::ID,
-    crate::json_tools::schema::migration::ID,
-    crate::json_tools::schema::ID,
-    eval::ID,
-    crate::reports::RECONCILE,
-    crate::reports::BUDGET,
-    crate::reports::AGING,
-    crate::reports::PROFILE,
-    crate::reports::stack::ID,
-    crate::reports::trace::ID,
-    crate::reports::har::ID,
-    crate::reports::coverage::ID,
-    crate::reports::junit::ID,
-    crate::reports::junit::stability::ID,
-    crate::reports::env_compare::ID,
-    crate::reports::claim::ID,
-    crate::reports::quote::ID,
-    crate::reports::teams::ID,
-    crate::reports::shifts::ID,
-    crate::reports::purchase::ID,
-    crate::reports::subscriptions::ID,
-    crate::reports::CASH,
-    crate::reports::STORAGE,
-    crate::reports::STUDIO,
-    crate::reports::CHECK,
-    crate::mail_merge::ID,
-    crate::table_compare::ID,
-    crate::inference_report::ID,
-    crate::usage_report::ID,
-    crate::tool_profile::ID,
-    WORKFLOWS_APP,
-    crate::log_viewer::ID,
-    crate::version_compare::ID,
-    crate::raid_capacity::ID,
-    crate::batch_plan::MEETING,
-    crate::batch_plan::BACKUP,
-    crate::batch_plan::PACK,
-    crate::batch_plan::CONTEXT,
-    crate::energy_cost::ID,
-    crate::percentage::ID,
-    crate::daily::ID,
-    crate::daily::OFFICE,
-    crate::daily::SYSTEM,
-    crate::daily::IMAGE,
-    crate::url_inspect::ID,
-    crate::xml_inspect::ID,
-    crate::table_mask::ID,
-    crate::world_time::windows::ID,
-    crate::meeting_poll::ID,
-];
+pub(crate) use crate::apps::titles::LOCAL as APPS;
+
 pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
-    if let Some(group) = crate::daily::group(id) { return crate::daily::manifest(group); }
-    if id == "utilities.archive" {
-        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"utilities",
-            "name":{"en":"Archive Manager","zh-TW":"壓縮檔管理員","ja":"アーカイブ管理","ko":"압축 파일 관리자"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/archive/index.html"),
-            "script":include_str!("../apps/archive/app.js")}
-        }).to_string());
+    use crate::apps::{Category, bundled_web, web_app};
+    if let Some(group) = crate::daily::group(id) {
+        return crate::daily::manifest(group);
     }
-    if id == "development.uart" {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
-            "name":{"en":"UART Serial Monitor","zh-TW":"UART 串列埠工具","ja":"UART シリアルモニター","ko":"UART 직렬 모니터"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/uart/index.html"),
-            "script":include_str!("../apps/uart/app.js")}
-        }).to_string());
-    }
-    if id == crate::rea::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
-            "name":{"en":"REA Disassembler","zh-TW":"REA 反組譯工具","ja":"REA 逆アセンブラ","ko":"REA 디스어셈블러"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/rea/index.html"),
-            "script":include_str!("../apps/rea/app.js")}
-        }).to_string());
-    }
-    if id == crate::regex_lab::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":7,"id":id,"category":"development",
-            "name":{"en":"Regex Lab","zh-TW":"正規表示式測試","ja":"正規表現テスト","ko":"정규식 테스트"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/regex/index.html"),
-            "script":include_str!("../apps/regex/app.js")}
-        }).to_string());
-    }
-    if id == "development.checksums" {
-        return crate::apps::parse(&json!({"format":1,"revision":7,"id":id,"category":"development",
-            "name":{"en":"Checksums","zh-TW":"校驗碼工具","ja":"チェックサム","ko":"체크섬"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/checksums/index.html"),
-            "script":concat!(include_str!("../apps/codec/base32.js"), "\n", include_str!("../apps/codec/base58.js"), "\n", include_str!("../apps/codec/base85.js"), "\n", include_str!("../apps/checksums/app.js"))}
-        }).to_string());
-    }
-    if id == crate::cron_preview::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":5,"id":id,"category":"development",
-            "name":{"en":"Cron Preview","zh-TW":"排程預覽","ja":"Cron 実行予定","ko":"Cron 실행 일정"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/cron-preview/index.html"),
-            "script":include_str!("../apps/cron-preview/app.js")}
-        }).to_string());
-    }
-    if id == crate::list_compare::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":4,"id":id,"category":"productivity",
-            "name":{"en":"Compare Lists","zh-TW":"清單核對","ja":"リスト照合","ko":"목록 대조"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/list-compare/index.html"),
-            "script":include_str!("../apps/list-compare/app.js")}
-        }).to_string());
-    }
-    if id == crate::recipe::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":5,"id":id,"category":"utilities",
-            "name":{"en":"Recipe Scaler","zh-TW":"食譜份量換算","ja":"レシピの分量調整","ko":"레시피 분량 조절"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/recipe/index.html"),
-            "script":include_str!("../apps/recipe/app.js")}
-        }).to_string());
-    }
-    if id == crate::percentage::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"productivity",
-            "name":{"en":"Percentage Calculator","zh-TW":"百分比試算","ja":"割合計算","ko":"백분율 계산"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/percentage/index.html"),
-            "script":include_str!("../apps/percentage/app.js")}
-        }).to_string());
-    }
-    if id == crate::weighted_average::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"productivity",
-            "name":{"en":"Weighted Average","zh-TW":"加權平均","ja":"加重平均","ko":"가중 평균"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/weighted-average/index.html"),
-            "script":include_str!("../apps/weighted-average/app.js")}
-        }).to_string());
-    }
-    if id == crate::unit_price::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":5,"id":id,"category":"utilities",
-            "name":{"en":"Unit Price Comparison","zh-TW":"單價比較","ja":"単価比較","ko":"단가 비교"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/unit-price/index.html"),
-            "script":include_str!("../apps/unit-price/app.js")}
-        }).to_string());
-    }
-    if id == crate::trip_cost::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"utilities",
-            "name":{"en":"Trip Cost","zh-TW":"行車費用","ja":"ドライブ費用","ko":"주행 비용"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/trip-cost/index.html"),
-            "script":include_str!("../apps/trip-cost/app.js")}
-        }).to_string());
-    }
-    if matches!(id, crate::table_reports::DISK | crate::table_reports::STOCK) {
-        let disk = id == crate::table_reports::DISK;
-        let (category, name) = if disk {
-            ("utilities", json!({"en":"Disk Allocation","zh-TW":"磁碟空間估算","ja":"ディスク使用量試算","ko":"디스크 할당량"}))
-        } else {
-            ("productivity", json!({"en":"Restock","zh-TW":"整箱補貨","ja":"発注計算","ko":"재고 보충"}))
-        };
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":category,
-            "name":name,"fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/table-reports/index.html"),
-            "script":format!("'use strict'; const disk={disk};\n{}",include_str!("../apps/table-reports/app.js"))}
-        }).to_string());
-    }
-    if id == crate::table_reports::PRINT {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"productivity",
-            "name":{"en":"Print Planner","zh-TW":"列印用紙估算","ja":"印刷用紙の見積もり","ko":"인쇄 용지 계산"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/print-plan/index.html"),
-            "script":include_str!("../apps/print-plan/app.js")}
-        }).to_string());
-    }
-    if id == crate::gantt::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"productivity",
-            "name":{"en":"Project Schedule","zh-TW":"專案甘特圖","ja":"プロジェクト工程表","ko":"프로젝트 일정"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/gantt/index.html"),
-            "script":include_str!("../apps/gantt/app.js")}
-        }).to_string());
-    }
-    if id == crate::frame_report::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
-            "name":{"en":"Frame Timing","zh-TW":"畫格分析","ja":"フレーム分析","ko":"프레임 분석"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/frame-report/index.html"),
-            "script":include_str!("../apps/frame-report/app.js")}
-        }).to_string());
-    }
-    if crate::reports::analysis_view(id) {
-        return crate::reports::manifest(id);
-    }
-    if id == crate::mail_merge::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"productivity",
-            "name":{"en":"Mail Merge","zh-TW":"批次套版","ja":"差し込み作成","ko":"일괄 문서 작성"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/mail-merge/index.html"),
-            "script":include_str!("../apps/mail-merge/app.js")}
-        }).to_string());
-    }
-    if id == crate::table_compare::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"productivity",
-            "name":{"en":"Table Compare","zh-TW":"表格比對","ja":"表の比較","ko":"표 비교"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/table-compare/index.html"),
-            "script":include_str!("../apps/table-compare/app.js")}
-        }).to_string());
-    }
-    if id == crate::inference_report::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
-            "name":{"en":"Inference Performance","zh-TW":"推論效能報表","ja":"推論パフォーマンス","ko":"추론 성능"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/inference-report/index.html"),
-            "script":include_str!("../apps/inference-report/app.js")}
-        }).to_string());
-    }
-    if id == WORKFLOWS_APP {
-        return crate::apps::parse(&json!({"format":1,"revision":12,"id":id,"category":"development",
-            "name":{"en":"Agent Workflows","zh-TW":"Agent 工作範本","ja":"エージェントの作業テンプレート","ko":"에이전트 작업 템플릿"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/agent-workflows/index.html"),
-            "script":include_str!("../apps/agent-workflows/app.js")}
-        }).to_string());
-    }
-    if id == crate::tool_profile::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
-            "name":{"en":"Tool Performance","zh-TW":"工具效能","ja":"ツールの性能","ko":"도구 성능"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/tool-profile/index.html"),
-            "script":include_str!("../apps/tool-profile/app.js")}
-        }).to_string());
-    }
-    if id == crate::usage_report::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
-            "name":{"en":"Token Usage","zh-TW":"模型用量報表","ja":"トークン使用量","ko":"토큰 사용량"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/usage-report/index.html"),
-            "script":include_str!("../apps/usage-report/app.js")}
-        }).to_string());
-    }
-    if id == crate::log_viewer::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
-            "name":{"en":"Log Viewer","zh-TW":"日誌檢視器","ja":"ログビューア","ko":"로그 뷰어"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/log-viewer/index.html"),
-            "script":include_str!("../apps/log-viewer/app.js")}
-        }).to_string());
-    }
-    if id == crate::version_compare::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"development",
-            "name":{"en":"Compare Versions","zh-TW":"版本比較","ja":"バージョン比較","ko":"버전 비교"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/version-compare/index.html"),
-            "script":include_str!("../apps/version-compare/app.js")}
-        }).to_string());
-    }
-    if id == crate::raid_capacity::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":4,"id":id,"category":"utilities",
-            "name":{"en":"RAID Capacity","zh-TW":"磁碟陣列容量","ja":"RAID 容量","ko":"RAID 용량"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/raid-capacity/index.html"),
-            "script":include_str!("../apps/raid-capacity/app.js")}
-        }).to_string());
-    }
-    if matches!(id, crate::batch_plan::MEETING | crate::batch_plan::BACKUP | crate::batch_plan::PACK | crate::batch_plan::CONTEXT) {
-        return crate::batch_plan::manifest(id);
-    }
-    if id == crate::energy_cost::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"utilities",
-            "name":{"en":"Appliance Energy","zh-TW":"家電用電估算","ja":"家電の電気代","ko":"가전 전기 요금"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/energy-cost/index.html"),
-            "script":include_str!("../apps/energy-cost/app.js")}
-        }).to_string());
-    }
-    if id == crate::url_inspect::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
-            "name":{"en":"URL Inspector","zh-TW":"網址檢視器","ja":"URL インスペクター","ko":"URL 검사기"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/url-inspect/index.html"),
-            "script":include_str!("../apps/url-inspect/app.js")}
-        }).to_string());
-    }
-    if id == crate::meeting_poll::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"productivity",
-            "name":{"en":"Meeting Poll","zh-TW":"時段投票","ja":"日程投票","ko":"일정 투표"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/meeting-poll/index.html"),
-            "script":include_str!("../apps/meeting-poll/app.js")}
-        }).to_string());
-    }
-    if id == crate::xml_inspect::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"development",
-            "name":{"en":"XML Inspector","zh-TW":"XML 檢視器","ja":"XML インスペクター","ko":"XML 검사기"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/xml-inspect/index.html"),
-            "script":include_str!("../apps/xml-inspect/app.js")}
-        }).to_string());
-    }
-    if id == crate::bill_split::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"utilities",
-            "name":{"en":"Bill Splitter","zh-TW":"分帳計算機","ja":"割り勘計算","ko":"더치페이 계산기"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/bill-split/index.html"),
-            "script":include_str!("../apps/bill-split/app.js")}
-        }).to_string());
-    }
-    if id == crate::workdays::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":7,"id":id,"category":"productivity",
-            "name":{"en":"Workday Calculator","zh-TW":"工作日計算機","ja":"営業日計算","ko":"영업일 계산기"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/workdays/index.html"),
-            "script":include_str!("../apps/workdays/app.js")}
-        }).to_string());
-    }
-    if id == crate::timesheet::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":7,"id":id,"category":"productivity",
-            "name":{"en":"Timesheet","zh-TW":"工時計算機","ja":"勤務時間計算","ko":"근무 시간 계산기"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/timesheet/index.html"),
-            "script":include_str!("../apps/timesheet/app.js")}
-        }).to_string());
-    }
-    if id == crate::break_even::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":1,"id":id,"category":"productivity",
-            "name":{"en":"Break-even Calculator","zh-TW":"損益兩平試算","ja":"損益分岐点計算","ko":"손익분기점 계산기"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/break-even/index.html"),
-            "script":include_str!("../apps/break-even/app.js")}
-        }).to_string());
-    }
-    if id == crate::image_size::FRAME_ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"development",
-            "name":{"en":"Frame Memory","zh-TW":"畫格記憶體估算器","ja":"フレームメモリ計算","ko":"프레임 메모리 계산기"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/frame-memory/index.html"),
-            "script":include_str!("../apps/frame-memory/app.js")}
-        }).to_string());
-    }
-    if id == crate::image_size::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"utilities",
-            "name":{"en":"Image Size Calculator","zh-TW":"圖片尺寸計算器","ja":"画像サイズ計算機","ko":"이미지 크기 계산기"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/image-size/index.html"),
-            "script":include_str!("../apps/image-size/app.js")}
-        }).to_string());
-    }
-    if id == crate::subnet::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":2,"id":id,"category":"utilities",
-            "name":{"en":"Subnet Calculator","zh-TW":"子網計算器","ja":"サブネット計算機","ko":"서브넷 계산기"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/subnet/index.html"),
-            "script":include_str!("../apps/subnet/app.js")}
-        }).to_string());
-    }
-    if id == crate::permission_mode::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"development",
-            "name":{"en":"File Permissions","zh-TW":"檔案權限計算器","ja":"ファイル権限","ko":"파일 권한"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/permissions/index.html"),
-            "script":include_str!("../apps/permissions/app.js")}
-        }).to_string());
-    }
-    if id == crate::color_contrast::ID {
-        return crate::apps::parse(&json!({"format":1,"revision":3,"id":id,"category":"development",
-            "name":{"en":"Color Contrast","zh-TW":"色彩對比","ja":"色のコントラスト","ko":"색상 대비"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/color-contrast/index.html"),
-            "script":include_str!("../apps/color-contrast/app.js")}
-        }).to_string());
-    }
-    if id == "development.uuid" {
-        return crate::apps::parse(&json!({"format":1,"revision":4,"id":id,"category":"development",
-            "name":{"en":"UUID Tools","zh-TW":"UUID 工具","ja":"UUID ツール","ko":"UUID 도구"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/uuid/index.html"),
-            "script":include_str!("../apps/uuid/app.js")}
-        }).to_string());
-    }
-    if id == "development.text-diff" {
-        return crate::apps::parse(&json!({"format":1,"revision":7,"id":id,"category":"development",
-            "name":{"en":"Text Diff","zh-TW":"文字比對","ja":"テキスト比較","ko":"텍스트 비교"},
-            "fields":[],"actions":[],"view":{"type":"web",
-            "html":include_str!("../apps/text-diff/index.html"),
-            "script":include_str!("../apps/text-diff/app.js")}
-        }).to_string());
-    }
-    let (category, names) = match id {
-        "office.text-stats" => (
-            "productivity",
-            ["Text Statistics", "文字統計", "文字数カウント", "글자 수"],
+    match id {
+        "utilities.archive" => web_app!(id, 3, Utilities, "archive"),
+        "development.uart" => web_app!(id, 2, Development, "uart"),
+        crate::rea::ID => web_app!(id, 2, Development, "rea"),
+        crate::regex_lab::ID => web_app!(id, 7, Development, "regex"),
+        crate::cron_preview::ID => web_app!(id, 5, Development, "cron-preview"),
+        crate::list_compare::ID => web_app!(id, 4, Productivity, "list-compare"),
+        crate::recipe::ID => web_app!(id, 5, Utilities, "recipe"),
+        crate::percentage::ID => web_app!(id, 2, Productivity, "percentage"),
+        crate::weighted_average::ID => web_app!(id, 3, Productivity, "weighted-average"),
+        crate::unit_price::ID => web_app!(id, 5, Utilities, "unit-price"),
+        crate::trip_cost::ID => web_app!(id, 3, Utilities, "trip-cost"),
+        crate::table_reports::PRINT => web_app!(id, 1, Productivity, "print-plan"),
+        crate::gantt::ID => web_app!(id, 1, Productivity, "gantt"),
+        crate::frame_report::ID => web_app!(id, 2, Development, "frame-report"),
+        crate::mail_merge::ID => web_app!(id, 1, Productivity, "mail-merge"),
+        crate::table_compare::ID => web_app!(id, 2, Productivity, "table-compare"),
+        crate::inference_report::ID => web_app!(id, 2, Development, "inference-report"),
+        WORKFLOWS_APP => web_app!(id, 12, Development, "agent-workflows"),
+        crate::tool_profile::ID => web_app!(id, 2, Development, "tool-profile"),
+        crate::usage_report::ID => web_app!(id, 2, Development, "usage-report"),
+        crate::log_viewer::ID => web_app!(id, 2, Development, "log-viewer"),
+        crate::version_compare::ID => web_app!(id, 3, Development, "version-compare"),
+        crate::raid_capacity::ID => web_app!(id, 4, Utilities, "raid-capacity"),
+        crate::energy_cost::ID => web_app!(id, 2, Utilities, "energy-cost"),
+        crate::url_inspect::ID => web_app!(id, 2, Development, "url-inspect"),
+        crate::meeting_poll::ID => web_app!(id, 2, Productivity, "meeting-poll"),
+        crate::xml_inspect::ID => web_app!(id, 1, Development, "xml-inspect"),
+        crate::bill_split::ID => web_app!(id, 3, Utilities, "bill-split"),
+        crate::workdays::ID => web_app!(id, 7, Productivity, "workdays"),
+        crate::timesheet::ID => web_app!(id, 7, Productivity, "timesheet"),
+        crate::break_even::ID => web_app!(id, 1, Productivity, "break-even"),
+        crate::image_size::FRAME_ID => web_app!(id, 2, Development, "frame-memory"),
+        crate::image_size::ID => web_app!(id, 3, Utilities, "image-size"),
+        crate::subnet::ID => web_app!(id, 2, Utilities, "subnet"),
+        crate::permission_mode::ID => web_app!(id, 3, Development, "permissions"),
+        crate::color_contrast::ID => web_app!(id, 3, Development, "color-contrast"),
+        "development.uuid" => web_app!(id, 4, Development, "uuid"),
+        "development.text-diff" => web_app!(id, 7, Development, "text-diff"),
+        "development.checksums" => bundled_web(
+            id,
+            7,
+            Category::Development,
+            include_str!("../apps/checksums/index.html").to_owned(),
+            concat!(
+                include_str!("../apps/codec/base32.js"), "\n",
+                include_str!("../apps/codec/base58.js"), "\n",
+                include_str!("../apps/codec/base85.js"), "\n",
+                include_str!("../apps/checksums/app.js")
+            ).to_owned(),
         ),
-        "development.timestamp" => (
-            "development",
-            [
-                "Timestamp Converter",
-                "時間戳轉換",
-                "タイムスタンプ変換",
-                "타임스탬프 변환",
-            ],
-        ),
-        "utilities.units" => (
-            "utilities",
-            ["Unit Converter", "單位換算", "単位換算", "단위 변환"],
-        ),
+        crate::table_reports::DISK | crate::table_reports::STOCK => {
+            let disk = id == crate::table_reports::DISK;
+            let category = if disk { Category::Utilities } else { Category::Productivity };
+            bundled_web(
+                id,
+                1,
+                category,
+                include_str!("../apps/table-reports/index.html").to_owned(),
+                format!("'use strict'; const disk={disk};\n{}", include_str!("../apps/table-reports/app.js")),
+            )
+        }
+        crate::batch_plan::MEETING | crate::batch_plan::BACKUP | crate::batch_plan::PACK
+        | crate::batch_plan::CONTEXT => crate::batch_plan::manifest(id),
+        _ if crate::reports::analysis_view(id) => crate::reports::manifest(id),
+        "office.text-stats" => shared_tool(id, 8, Category::Productivity),
+        "development.timestamp" => shared_tool(id, 8, Category::Development),
+        "utilities.units" => shared_tool(id, 9, Category::Utilities),
         _ => bail!("未知的本機工具"),
-    };
+    }
+}
+
+fn shared_tool(id: &str, revision: u32, category: crate::apps::Category) -> Result<crate::apps::Manifest> {
+    let names = crate::apps::titles::get(id)?;
     let mut html = include_str!("../apps/local-tools/index.html")
         .replace("@APP@", id)
         .replace("@NAMES@", &serde_json::to_string(&names)?);
@@ -472,10 +120,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
                 .collect::<Result<Vec<_>, _>>()?)?,
         );
     }
-    crate::apps::parse(&json!({"format":1,"revision":if id == "utilities.units" { 9 } else { 8 },"id":id,"category":category,
-        "name":{"en":names[0],"zh-TW":names[1],"ja":names[2],"ko":names[3]},
-        "fields":[],"actions":[],"view":{"type":"web","html":html,"script":include_str!("../apps/local-tools/tools.js")}
-    }).to_string())
+    crate::apps::bundled_web(id, revision, category, html, include_str!("../apps/local-tools/tools.js").to_owned())
 }
 
 pub(super) fn stats(input: &str) -> Value {
@@ -687,7 +332,7 @@ pub(crate) fn apple_tool_reply(request: &str) -> Option<String> {
         "split_bill",
         "board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play", "tide_drop", "tide_hint", "timesheet_total", "subnet_calc", "permission_mode", "permission_compare", "permission_umask", "permission_apply_umask", "workday_calc", "json_rank", "json_pointer_page", "json_set", "text_diff_ranges", "image_size_calc", "image_print_size", "weighted_average", "compare_unit_prices", "compare_lists", "cron_preview", "cron_overlap", "cron_windows", "recipe_scale", "trip_cost", "raid_capacity", "energy_cost", "url_inspect", "json_rank_grouped",
         "data_verify_checksum_entry", "uuid_filter", "timestamp_zoned", "percentage_calc", "table_compare", "frame_memory", "break_even", "mail_merge", "budget_report", "aging_report", "reconcile_report", "output_check", "table_profile", "cashflow_report", "purchase_plan", "subscription_calendar", "storage_report", "output_eval", "batch_plan", "usage_report",
-        "xml_inspect", "meeting_poll", "meeting_windows", "table_mask", "table_stack", "trace_report", "har_report", "coverage_report", "junit_report", "test_stability", "schema_migration", "expense_claim", "sales_quote", "team_plan", "shift_plan", "env_compare", "context_preview",
+        "xml_inspect", "meeting_poll", "meeting_windows", "table_mask", "table_stack", "trace_report", "har_report", "coverage_report", "junit_report", "test_stability", "schema_migration", "expense_claim", "sales_quote", "team_plan", "shift_plan", "env_compare", "context_preview", "decision_matrix",
     ];
     const LIMIT: usize = 16384;
     let (payload, names) = match payload.strip_prefix("workspace\t") {
@@ -895,7 +540,7 @@ static FLOW: std::sync::LazyLock<Tool> = std::sync::LazyLock::new(|| {
     Tool::new(
         "desktop",
         "calculate_flow",
-        r#"多步純計算，將前一步的結果直接交給下一步，減少資料往返。request 是 JSON 字串，例如 {"calls":[{"name":"calculate","arguments":{"expression":"137*2"}},{"name":"text_stats","arguments":{"text":{"from":0,"pointer":"/result"}}}],"outputs":{"digits":{"from":1,"pointer":"/characters"}}}。限 1 至 16 步，僅限本連線允許的 CLI 純計算工具，不讀檔、不開啟程式。from 從 0 起算，pointer 是 JSON Pointer。每步可加 "when":{"from":0,"expect":[{"pointer":"/count","gt":0}],"otherwise":null}，from 可填 "inputs" 或先前步驟。全部符合才呼叫，否則以 otherwise 常值代替，預設 null，成功報告或批次結果列的 skipped 列出略過的索引。可將共用資料放入 inputs 物件，參數或 bindings 用 {"from":"inputs","pointer":"/text"} 讀取，input_schema 可在計算前核對輸入。加 "batch":{"pointer":"/rows","id":"/key"} 可對 inputs.rows 逐筆套用同一流程，每筆物件當作 inputs，id 選填，須指向唯一字串。可在 batch 內加 "shared":"/設定" 及選填 shared_schema。參數、bindings 和 when 可用 "from":"shared" 讀取該共用物件，路徑不可與逐筆陣列重疊。先整批預檢，含續頁總計最多 16 次呼叫。result 依序列出 index、選填 id 和 result，預設出錯即停止且不交付結果，failed_row 從 0 起算。批次可在最外層加 "continue_on_error":true，整批預檢通過後，單筆資料錯誤仍繼續。若有失敗會回傳 ok=false、error=batch_rows_failed、batch.failed 及逐筆 result，失敗列只有 index、error、failed_index 和選用的 stopped。修正失敗資料後保留原陣列，在最外層加 "row_indices":[1,3] 可只重跑原第 2、4 筆。索引從 0 起算且不得重複，全表識別碼仍須唯一。只回傳選中列，依原次序保留原 index。限制或權限錯誤仍停止。可加 "plan_only":true 只檢查流程規格，不執行計算或讀取對話結果。plan 逐步列出 index、tool、depends_on（直接相依索引）、deferred（執行時才可核對的參數數量）及 max_calls 上限。ok 僅表示通過靜態檢查。最外層可加 "timeout_ms":5000 設定整個流程的時限（1 至 600000 毫秒），含整批預檢和續頁。單獨預檢只查格式。工具返回後若已逾時，回報 flow_timeout 且不交付部分結果。可加 "profile":true 取得每步的 elapsed_us 和 calls（含續頁）。陣列可加 each 逐項取值，例如 {"from":0,"pointer":"/changes","each":"/key/0"}，也可用 "each":{"id":"/key/0","kind":"/kind"} 為每列選取 1 至 16 個具名欄位，保留型別。用 "each":["/key/0","/kind"] 依序取 1 至 16 欄成二維陣列，保留型別。三種形式都可用於 collect、outputs、bindings 或加上 format=json 的直接參數。參數可用 {"json":{"text":null},"bindings":{"/text":{"from":0,"pointer":"/text"}}} 組裝 JSON 字串。每步可加 expect 條件，例如 [{"pointer":"/bytes","lte":4096}]，支援數值 lt、lte、gt、gte 及 contains，可加 each 逐列驗證，例如 {"pointer":"/items","each":"/count","gt":0}。分頁工具可在單步加 "collect":{"pointer":"/changes","each":"/key/0","max_pages":3}，自動續查 request.offset 到 next_offset 為 null，合併為 items。collect 可加 "metadata":{"摘要":"/summary"}，指定 1 至 16 個具名 JSON Pointer，逐頁相同才在 metadata 保留一份，缺欄或值不一致即失敗。含續頁最多 16 次計算，超頁失敗。省略 outputs 時只回傳最後結果。可加 output_schema 檢查最終結果，例如 {"type":"object","required":["digits"]}，不符時不回傳資料。失敗時檢查 failed_index 和 error。可加 "failure_context":true，失敗時另回傳 stopped.stage、已完成的步數 completed 和適用時從 1 起算的 page，不含部分結果。"#,
+        r#"多步純計算，將前一步的結果直接交給下一步，減少資料往返。request 是 JSON 字串，例如 {"calls":[{"name":"calculate","arguments":{"expression":"137*2"}},{"name":"text_stats","arguments":{"text":{"from":0,"pointer":"/result"}}}],"outputs":{"digits":{"from":1,"pointer":"/characters"}}}。限 1 至 16 步，僅限本連線允許的 CLI 純計算工具，不讀檔、不開啟程式。from 從 0 起算，pointer 是 JSON Pointer。每步可加 "when":{"from":0,"expect":[{"pointer":"/count","gt":0}],"otherwise":null}，from 可填 "inputs" 或先前步驟。全部符合才呼叫，否則以 otherwise 常值代替，預設 null，成功報告或批次結果列的 skipped 列出略過的索引。可將共用資料放入 inputs 物件，參數或 bindings 用 {"from":"inputs","pointer":"/text"} 讀取，input_schema 可在計算前核對輸入。加 "batch":{"pointer":"/rows","id":"/key"} 可對 inputs.rows 逐筆套用同一流程，每筆物件當作 inputs，id 選填，須指向唯一字串。批次資料也可用含表頭的文字，將 batch.format 設為 csv 或 tsv，讓 batch.pointer 指向該字串。表頭為不重複的欄名，最多 64 欄，資料欄位均為字串。可在 batch 內加 "shared":"/設定" 及選填 shared_schema。參數、bindings 和 when 可用 "from":"shared" 讀取該共用物件，路徑不可與逐筆陣列重疊。先整批預檢，含續頁總計最多 16 次呼叫。result 依序列出 index、選填 id 和 result，預設出錯即停止且不交付結果，failed_row 從 0 起算。批次可在最外層加 "continue_on_error":true，整批預檢通過後，單筆資料錯誤仍繼續。若有失敗會回傳 ok=false、error=batch_rows_failed、batch.failed 及逐筆 result，失敗列只有 index、error、failed_index 和選用的 stopped。最外層可加 "failures_only":true 只回傳失敗列，batch.omitted 為省略的成功筆數，仍逐筆檢查輸出規格。要繼續檢查其他列須另設 continue_on_error。修正失敗資料後保留原陣列，在最外層加 "row_indices":[1,3] 可只重跑原第 2、4 筆。索引從 0 起算且不得重複，全表識別碼仍須唯一。只回傳選中列，依原次序保留原 index。限制或權限錯誤仍停止。可加 "plan_only":true 只檢查流程規格，不執行計算或讀取對話結果。plan 逐步列出 index、tool、depends_on（直接相依索引）、deferred（執行時才可核對的參數數量）及 max_calls 上限。ok 僅表示通過靜態檢查。最外層可加 "timeout_ms":5000 設定整個流程的時限（1 至 600000 毫秒），含整批預檢和續頁。單獨預檢只查格式。工具返回後若已逾時，回報 flow_timeout 且不交付部分結果。可加 "profile":true 取得每步的 elapsed_us 和 calls（含續頁）。陣列可加 each 逐項取值，例如 {"from":0,"pointer":"/changes","each":"/key/0"}，也可用 "each":{"id":"/key/0","kind":"/kind"} 為每列選取 1 至 16 個具名欄位，保留型別。用 "each":["/key/0","/kind"] 依序取 1 至 16 欄成二維陣列，保留型別。三種形式都可用於 collect、outputs、bindings 或加上 format=json 的直接參數。參數可用 {"json":{"text":null},"bindings":{"/text":{"from":0,"pointer":"/text"}}} 組裝 JSON 字串。每步可加 expect 條件，例如 [{"pointer":"/bytes","lte":4096}]，支援數值 lt、lte、gt、gte 及 contains，可加 each 逐列驗證，例如 {"pointer":"/items","each":"/count","gt":0}。分頁工具可在單步加 "collect":{"pointer":"/changes","each":"/key/0","max_pages":3}，自動續查 request.offset 到 next_offset 為 null，合併為 items。collect 可加 "metadata":{"摘要":"/summary"}，指定 1 至 16 個具名 JSON Pointer，逐頁相同才在 metadata 保留一份，缺欄或值不一致即失敗。含續頁最多 16 次計算，超頁失敗。省略 outputs 時只回傳最後結果。可加 output_schema 檢查最終結果，例如 {"type":"object","required":["digits"]}，不符時不回傳資料。失敗時檢查 failed_index 和 error。可加 "failure_context":true，失敗時另回傳 stopped.stage、已完成的步數 completed 和適用時從 1 起算的 page，不含部分結果。"#,
         &["request"],
     )
 });
@@ -1068,7 +713,7 @@ const DESKTOP_TOOLS: &str = concat!(
     "local_ai_tokens,local_image_generate,host_file_present,terminal_open,terminal_tabs,terminal_focus_tab,terminal_place_tab,",
     "file_manager_tabs,file_closed_tabs,terminal_reopen_status,desktop_browser_open,desktop_browser_open_tabs,desktop_browser_status,desktop_browser_wait,desktop_browser_performance,desktop_webview_performance,desktop_render_performance,desktop_frame_report,frame_report,frame_memory,desktop_gpu_clients,",
     "calculate,convert_all_units,estimate_transfer,timestamp_convert,timestamp_zoned,text_stats,data_codec,cron_preview,cron_overlap,cron_windows,log_query,",
-    "compare_lists,json_compare_records,table_compare,mail_merge,budget_report,aging_report,reconcile_report,output_check,output_eval,schema_migration,junit_report,test_stability,table_stack,trace_report,har_report,coverage_report,env_compare,table_profile,cashflow_report,purchase_plan,expense_claim,sales_quote,team_plan,shift_plan,subscription_calendar,storage_report,table_tools,table_query,table_join,print_plan,disk_allocation,break_even,split_bill,recipe_scale,weighted_average,percentage_calc,compare_unit_prices,trip_cost,raid_capacity,energy_cost,batch_plan,usage_report,context_preview,url_inspect,xml_inspect,meeting_poll,meeting_windows,table_mask,workday_calc,timesheet_total"
+    "compare_lists,json_compare_records,table_compare,mail_merge,budget_report,aging_report,reconcile_report,output_check,output_eval,schema_migration,junit_report,test_stability,table_stack,trace_report,har_report,coverage_report,env_compare,table_profile,cashflow_report,purchase_plan,expense_claim,sales_quote,team_plan,decision_matrix,shift_plan,subscription_calendar,storage_report,table_tools,table_query,table_join,print_plan,disk_allocation,break_even,split_bill,recipe_scale,weighted_average,percentage_calc,compare_unit_prices,trip_cost,raid_capacity,energy_cost,batch_plan,usage_report,context_preview,url_inspect,xml_inspect,meeting_poll,meeting_windows,table_mask,workday_calc,timesheet_total"
 );
 
 impl Policy {
@@ -1144,6 +789,8 @@ impl Policy {
                 if namespace != "system" {
                     ensure!(
                         (namespace, tool) == OPEN.id() || (namespace, tool) == FLOW.id()
+                            || (calculations && namespace == "cli" && catalog::calculation_tools()
+                                .binary_search_by_key(&tool, |t| t.name()).is_ok())
                             || known
                                 .get_or_init(|| super::tool_catalog(&[], true, false))
                                 .get(namespace, tool)
@@ -1160,8 +807,7 @@ impl Policy {
         }
         if calculations {
             // 從純計算派送表推導範圍。不能讓空交集退回全部開放。
-            let mut allowed: std::collections::BTreeSet<_> = catalog::tools().iter()
-                .filter(|t| catalog::calculation(t.name()).is_some())
+            let mut allowed: std::collections::BTreeSet<_> = catalog::calculation_tools().iter()
                 .map(name).collect();
             allowed.insert(name(&FLOW));
             if policy.allow.is_empty() {
@@ -1190,13 +836,20 @@ impl Policy {
         if self.allow.is_empty() && self.deny.is_empty() {
             return true;
         }
-        let id = name(t);
-        (self.allow.is_empty() || self.allow.contains(&id)) && !self.deny.contains(&id)
+        let qualified;
+        let id = if t.namespace == "cli" {
+            t.name()
+        } else {
+            qualified = name(t);
+            &qualified
+        };
+        (self.allow.is_empty() || self.allow.contains(id)) && !self.deny.contains(id)
     }
 }
 
 #[derive(Clone, Copy, Default)]
 struct Execution<'a> {
+    flow_view: bool,
     preview: Option<&'a std::cell::OnceCell<String>>,
     office_images: Option<&'a std::cell::Cell<bool>>,
     stop: Option<&'a AtomicBool>,
@@ -1221,6 +874,13 @@ struct Service {
 }
 impl Service {
     fn catalog<'a>(&self, kernel: &'a [Tool]) -> super::ToolCatalog<'a> {
+        if self.policy.calculations_only {
+            return super::ToolCatalog {
+                cli: catalog::calculation_tools(),
+                desktop: vec![&FLOW],
+                system: Vec::new(),
+            };
+        }
         let mut tools = local_catalog(kernel);
         if self.policy.desktop_agent {
             // 在建立目錄時套用桌面限制，讓查詢、參數比對、提示及派送使用同一份規格。
@@ -1410,6 +1070,27 @@ impl Service {
         Ok(json!({"completion":{"values":values,"total":total,"hasMore":total>100}}))
     }
 
+    // CLI 的完整目錄不需保留整頁 JSON。先確認可用工具，再逐份寫出與 MCP 相同的規格。
+    fn write_catalog(&self) -> Result<()> {
+        struct Schemas<'a>(&'a Service, Vec<&'a Tool>);
+        impl serde::Serialize for Schemas<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_seq(self.1.iter().map(|tool| self.0.schema(tool)))
+            }
+        }
+        let kernel = self.kernel()?;
+        let tools = self.visible(&self.catalog(&kernel));
+        let listing = std::collections::BTreeMap::from([("tools", Schemas(self, tools))]);
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        match serde_json::to_writer(&mut out, &listing)
+            .map_err(io::Error::from)
+            .and_then(|_| out.write_all(b"\n"))
+            .and_then(|_| out.flush())
+        {
+            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
     fn list(&self, cursor: Option<&str>) -> Result<Option<Value>> {
         if self.policy.deferred {
             return Ok(cursor.is_none().then(deferred::listing));
@@ -1743,10 +1424,12 @@ const QUEUE_URI: &str = "agenticos://mcp/queue";
 fn respond(
     bridge: &Service,
     state: &mut State,
-    request: Value,
+    mut request: Value,
     run: Execution<'_>,
     queue: Option<transport::QueueResource<'_>>,
 ) -> Option<Value> {
+    // 從信封取出參數，讓工具直接接手原有的 JSON 值，避免複製整份表格或長文。
+    let mut parameters = request.get_mut("params").map(Value::take).unwrap_or(Value::Null);
     let id = &request["id"];
     let method = request["method"].as_str();
     if request["jsonrpc"] != "2.0"
@@ -1761,7 +1444,7 @@ fn respond(
         }
         return None;
     }
-    let params = &request["params"];
+    let params = &parameters;
     if request.get("plan_only").is_some() ||
         (method == Some("tools/call") && params.get("plan_only").is_some()) {
         return Some(error(id, -32602, "plan_only 須放在流程物件內，或改用 agenticos/planFlow"));
@@ -1788,6 +1471,9 @@ fn respond(
                 json!({"executes":false,"maxCalls":preflight::MAX_CHECKS});
             hello["capabilities"]["experimental"]["agenticos/checkTools"] =
                 preflight::capabilities();
+            hello["capabilities"]["experimental"]["agenticos/searchTools"] =
+                json!({"maxQueryChars":4096, "maxLimit":128, "maxNames":preflight::MAX_CHECKS,
+                    "detailPrefixes":["ids:","brief:","options:","schema:"]});
             hello["capabilities"]["experimental"]["agenticos/describeTools"] =
                 json!({"maxNames":preflight::MAX_CHECKS,"detail":["full","schema","options"]});
             if bridge.policy.calculations_only {
@@ -1915,6 +1601,10 @@ fn respond(
                 Err((code, message)) => return Some(error(id, code, message)),
             }
         }
+        "agenticos/searchTools" => match bridge.search_tools(parameters, run) {
+            Ok(value) => value,
+            Err(e) => return Some(error(id, -32602, &e.to_string())),
+        },
         "agenticos/describeTools" => match bridge.describe_batch(params, run) {
             Ok(value) => value,
             Err(e) => return Some(error(id, -32602, &e.to_string())),
@@ -1934,36 +1624,53 @@ fn respond(
             if ["check_only", "expect"].iter().any(|key| request.get(*key).is_some() || params.get(*key).is_some()) {
                 return Some(error(id, -32602, "check_only 和 expect 須放在 agenticos.call 的 arguments 內"));
             }
-            let Some(tool) = params["name"].as_str() else {
+            let arguments = parameters.get_mut("arguments").map(Value::take).unwrap_or_else(|| json!({}));
+            let Some(tool) = parameters["name"].as_str() else {
                 return Some(error(id, -32602, "未知的本機工具"));
             };
             let preview = std::cell::OnceCell::new();
             let office_images = std::cell::Cell::new(false);
             let run = Execution { preview: Some(&preview), office_images: Some(&office_images), ..run };
-            match bridge.invoke_observed(
-                tool,
-                params
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({})),
-                run,
-            ) {
+            match bridge.invoke_observed(tool, arguments, run) {
                 Ok(value) => {
                     let failed = failed_result(&value);
+                    // 將既有 JSON 移入外層，避免工具回傳大型陣列時再複製整棵樹。
                     let mut structured = if value.is_object() {
                         value
                     } else {
-                        json!({"result":value})
+                        let mut object = json!({});
+                        object["result"] = value;
+                        object
                     };
                     let mut content = if !failed && office_images.get() {
                         office_content(&mut structured)
                     } else {
-                        vec![json!({"type":"text","text":structured.to_string()})]
+                        // 工作台只顯示選定輸出，直接產生一次文字並保留長整數精度。
+                        // MCP 用戶端仍取得整份報告的文字和結構化內容。
+                        let text = if run.flow_view && structured["plan_only"] != true &&
+                            (structured["ok"] == true || structured["error"] == "batch_rows_failed") {
+                            let output = &structured["result"];
+                            if crate::tool_result::bounded_json_size(output, 8192).is_some() {
+                                serde_json::to_string_pretty(output).expect("JSON 值可序列化")
+                            } else {
+                                output.to_string()
+                            }
+                        } else {
+                            structured.to_string()
+                        };
+                        let mut part = json!({"type":"text"});
+                        part["text"] = Value::String(text);
+                        vec![part]
                     };
                     if !failed && let Some(data) = preview.into_inner() {
-                        content.push(json!({"type":"image","mimeType":"image/png","data":data}));
+                        let mut image = json!({"type":"image","mimeType":"image/png"});
+                        image["data"] = Value::String(data);
+                        content.push(image);
                     }
-                    json!({"content":content,"structuredContent":structured,"isError":failed})
+                    let mut result = json!({"isError":failed});
+                    result["content"] = Value::Array(content);
+                    result["structuredContent"] = structured;
+                    result
                 }
                 Err(e) => {
                     let mut result = json!({"content":[{"type":"text","text":e.to_string()}],"isError":true});
@@ -1980,7 +1687,9 @@ fn respond(
         }
         _ => return Some(error(id, -32601, "不支援此方法")),
     };
-    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    let mut reply = json!({"jsonrpc":"2.0","id":id});
+    reply["result"] = result;
+    Some(reply)
 }
 // 管線下游取得所需資料後可以提早離開。其他輸出錯誤仍須回報。
 fn cli_output(value: impl std::fmt::Display) -> Result<()> {
@@ -2008,28 +1717,16 @@ fn view_request(bridge: Bridge, policy: Policy, analysis: bool) -> Result<()> {
         }
         ensure!(matches!(method, Some("agenticos/checkTools" | "agenticos/describeTools" | "agenticos/planFlow")) ||
             (method == Some("tools/call") && matches!(request["params"]["name"].as_str(),
-                Some("desktop.calculate_flow" | "table_mask" | "meeting_windows" | "budget_report" | "aging_report" | "reconcile_report" | "output_check" | "output_eval" | "env_compare" | "schema_migration" | "junit_report" | "test_stability" | "table_stack" | "trace_report" | "har_report" | "coverage_report" | "table_profile" | "cashflow_report" | "expense_claim" | "sales_quote" | "team_plan" | "shift_plan" | "purchase_plan" | "subscription_calendar" | "storage_report"))), "只接受預檢、規格、純計算流程與報表方法");
+                Some("desktop.calculate_flow" | "table_mask" | "meeting_windows" | "budget_report" | "aging_report" | "reconcile_report" | "output_check" | "output_eval" | "env_compare" | "schema_migration" | "junit_report" | "test_stability" | "table_stack" | "trace_report" | "har_report" | "coverage_report" | "table_profile" | "cashflow_report" | "expense_claim" | "sales_quote" | "team_plan" | "decision_matrix" | "shift_plan" | "purchase_plan" | "subscription_calendar" | "storage_report"))), "只接受預檢、規格、純計算流程與報表方法");
     } else {
         ensure!(matches!(method, Some("prompts/list" | "prompts/get" | "agenticos/checkPrompt" |
              "agenticos/runPrompt" | "agenticos/findPrompts")), "只接受範本方法");
     }
     let flow_view = analysis && method == Some("tools/call") && request["params"]["name"] == "desktop.calculate_flow";
     let mut state = State::Ready;
-    let mut reply = respond(&Service::new(bridge, policy), &mut state, request,
-                        Execution::default(), None).context("需要視窗請求 ID")?;
-    // 工作台的文字區只顯示指定的輸出。由 Rust 排版，避免 WebView 以浮點數重編長整數。
-    // 工具與 MCP 維持完整的結構化報告，視窗仍能從報告讀取各步大小。
-    if flow_view && (reply["result"]["structuredContent"]["ok"] == true
-        || reply["result"]["structuredContent"]["error"] == "batch_rows_failed")
-        && reply["result"]["structuredContent"]["plan_only"] != true {
-        let output = &reply["result"]["structuredContent"]["result"];
-        let text = if crate::tool_result::bounded_json_size(output, 8192).is_some() {
-            serde_json::to_string_pretty(output)?
-        } else {
-            output.to_string()
-        };
-        reply["result"]["content"][0]["text"] = Value::String(text);
-    }
+    drop(raw);
+    let reply = respond(&Service::new(bridge, policy), &mut state, request,
+                        Execution { flow_view, ..Execution::default() }, None).context("需要視窗請求 ID")?;
     ensure!(crate::tool_result::bounded_json_size(&reply, LIMIT as usize).is_some(), "視窗回應超過 256 KiB");
     cli_output(reply)
 }
@@ -2084,7 +1781,7 @@ fn run_cli(
     args: &[String],
     parse: fn(&[String], bool) -> Result<Policy>,
 ) -> Result<()> {
-    let help = "agenticos --local-tool --prompt-request [--allow 工具清單] [--deny 工具清單]  從標準輸入讀取一筆工作範本 JSON-RPC 請求。\nagenticos --local-tool --complete [--allow 工具清單] [--deny 工具清單]  從標準輸入讀取 MCP completion/complete 參數，查詢工具名稱或範本參數建議。\nagenticos --local-tool --plan-flow [--template 範本.json] [--allow 工具清單] [--deny 工具清單]  只檢查流程規格、引用及權限，不執行工具。\nagenticos --local-tool --calculate-flow --template 範本.json [--allow 工具清單] [--deny 工具清單]  從標準輸入讀取 inputs 物件，範本以 {\"from\":\"inputs\",\"pointer\":\"/欄名\"} 引用，可用 input_schema 檢查。範本和輸入各限 64 KiB。\nagenticos --local-tool --calculate-flow [--allow 工具清單] [--deny 工具清單]  從標準輸入讀取 1 至 16 筆純計算 calls，參數可用 {\"from\":0,\"pointer\":\"/text\"} 引用前一步。JSON 字串參數可用 json 範本與 bindings 將前步結果填入指定的 null 欄位（最多 16 個 JSON Pointer，保留型別）。可用 outputs 物件命名並擷取多步結果（最多 16 欄，各指定 from 和 pointer），省略時回傳最後一步。可用 output_schema 檢查整份結果。失敗即停止且不回傳部分結果。\nagenticos --local-tool --describe-batch [--allow 工具清單] [--deny 工具清單]  從標準輸入讀取 names 陣列，依序索引 1 至 16 個工具規格，可用 detail=schema 省略說明或 detail=options 只查必填參數與選項，不執行工具。\nagenticos --local-tool --check-batch [--strict] [--allow 工具清單] [--deny 工具清單]  從標準輸入批次預檢 calls，限 1 至 16 筆，每筆提供 name、arguments，可選填 steps 預檢轉換。check_values 可啟用純計算試算，各筆可加 expect 陣列以 JSON Pointer 核對結果的 equals、contains、type、length、exists、schema，可加 each 逐列驗證，或數值界限 lt、lte、gt、gte，--strict 在任一要求未通過時回傳非零結束碼。\nagenticos --local-tool --find-prompts 搜尋文字 [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --prompts [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --prompt 範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --check-prompt 唯讀範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --run-prompt 唯讀範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --mcp --desktop-agent  提供官方 Agent 本機查詢、生圖、圖片及 PDF 預覽工具\nagenticos --mcp [--parallel-queries] [--defer-tools] [--allow 工具清單] [--deny 工具清單] [--page-size 1..128]\nagenticos --local-tool --describe 工具名稱 [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --list [--names] [--defer-tools] [--allow 工具清單] [--deny 工具清單]\n--parallel-queries 依負載與積壓量同時執行最多四筆，額外名額限小型純計算，請按 id 配對回覆。\n以 resources/read 讀取 agenticos://mcp/queue 可查看此連線的排隊量與調度預算。可用 resources/subscribe 訂閱變動，resources/unsubscribe 停止訂閱。\n按需模式 --defer-tools 須明列 --allow，只列出 agenticos.search 和 agenticos.call，--page-size 控制搜尋筆數（預設 3）。\n工具名稱以逗號分隔，排除優先。省略清單時使用全部可用工具。\nagenticos --local-tool [--check] 工具名稱 [參數JSON|-]\n--check 只檢查工具可用性、欄位、字串型別與列舉選項，不執行工具。\n省略參數或指定 - 時從標準輸入讀取 JSON 物件。";
+    let help = "agenticos --local-tool --search [--allow 工具清單] [--deny 工具清單]  從標準輸入讀取搜尋 JSON，例如 {\"query\":\"brief: app:表格資料品質\",\"limit\":16}。支援 ids:、brief:、options: 和 schema:，用 next_offset 續查。\nagenticos --local-tool --prompt-request [--allow 工具清單] [--deny 工具清單]  從標準輸入讀取一筆工作範本 JSON-RPC 請求。\nagenticos --local-tool --complete [--allow 工具清單] [--deny 工具清單]  從標準輸入讀取 MCP completion/complete 參數，查詢工具名稱或範本參數建議。\nagenticos --local-tool --plan-flow [--template 範本.json] [--table] [--failures-only] [--allow 工具清單] [--deny 工具清單]  只檢查流程規格、引用及權限，不執行工具。\nagenticos --local-tool --calculate-flow --template 範本.json [--table] [--failures-only] [--allow 工具清單] [--deny 工具清單]  從標準輸入讀取 inputs 物件，範本以 {\"from\":\"inputs\",\"pointer\":\"/欄名\"} 引用，可用 input_schema 檢查。範本和輸入各限 64 KiB。預檢或執行時在 --template 檔名後加 --table 可直接從標準輸入讀取有表頭的 CSV 或 TSV，範本須指定 batch.format 和單一頂層 batch.pointer，不含 shared。\nagenticos --local-tool --calculate-flow [--failures-only] [--allow 工具清單] [--deny 工具清單]  批次可用 --failures-only 只列失敗，出錯後繼續須另設 continue_on_error。從標準輸入讀取 1 至 16 筆純計算 calls，參數可用 {\"from\":0,\"pointer\":\"/text\"} 引用前一步。JSON 字串參數可用 json 範本與 bindings 將前步結果填入指定的 null 欄位（最多 16 個 JSON Pointer，保留型別）。可用 outputs 物件命名並擷取多步結果（最多 16 欄，各指定 from 和 pointer），省略時回傳最後一步。可用 output_schema 檢查整份結果。失敗即停止且不回傳部分結果。\nagenticos --local-tool --describe-batch [--allow 工具清單] [--deny 工具清單]  從標準輸入讀取 names 陣列，依序索引 1 至 16 個工具規格，可用 detail=schema 省略說明或 detail=options 只查必填參數與選項，不執行工具。\nagenticos --local-tool --check-batch [--strict] [--allow 工具清單] [--deny 工具清單]  從標準輸入批次預檢 calls，限 1 至 16 筆，每筆提供 name、arguments，可選填 steps 預檢轉換。check_values 可啟用純計算試算，各筆可加 expect 陣列以 JSON Pointer 核對結果的 equals、contains、type、length、exists、schema，可加 each 逐列驗證，或數值界限 lt、lte、gt、gte，--strict 在任一要求未通過時回傳非零結束碼。\nagenticos --local-tool --find-prompts 搜尋文字 [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --prompts [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --prompt 範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --check-prompt 唯讀範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --run-prompt 唯讀範本名稱 [參數JSON|-] [--allow 工具清單] [--deny 工具清單]\nagenticos --mcp --desktop-agent  提供官方 Agent 本機查詢、生圖、圖片及 PDF 預覽工具\nagenticos --mcp [--parallel-queries] [--defer-tools] [--allow 工具清單] [--deny 工具清單] [--page-size 1..128]\nagenticos --local-tool --describe 工具名稱 [--allow 工具清單] [--deny 工具清單]\nagenticos --local-tool --list [--names] [--defer-tools] [--allow 工具清單] [--deny 工具清單]\n--parallel-queries 依負載與積壓量同時執行最多四筆，額外名額限小型純計算，請按 id 配對回覆。\n以 resources/read 讀取 agenticos://mcp/queue 可查看此連線的排隊量與調度預算。可用 resources/subscribe 訂閱變動，resources/unsubscribe 停止訂閱。\n按需模式 --defer-tools 須明列 --allow，只列出 agenticos.search 和 agenticos.call，--page-size 控制搜尋筆數（預設 3）。\n工具名稱以逗號分隔，排除優先。省略清單時使用全部可用工具。\nagenticos --local-tool [--check] 工具名稱 [參數JSON|-]\n--check 只檢查工具可用性、欄位、字串型別與列舉選項，不執行工具。\n省略參數或指定 - 時從標準輸入讀取 JSON 物件。";
     if args == ["--help"] {
         return cli_output(help);
     }
@@ -2111,18 +1808,20 @@ fn run_cli(
         return cli_output(service.prompt_list());
     }
     let flow_command = matches!(args.first().map(String::as_str), Some("--calculate-flow" | "--plan-flow"));
-    if flow_command || matches!(args.first().map(String::as_str), Some("--complete" | "--check-batch" | "--describe-batch")) {
+    if flow_command || matches!(args.first().map(String::as_str), Some("--complete" | "--check-batch" | "--describe-batch" | "--search")) {
         let strict = args[0] == "--check-batch" && args.get(1).is_some_and(|s| s == "--strict");
         let template = flow_command && args.get(1).is_some_and(|s| s == "--template");
+        let table = template && args.get(3).is_some_and(|s| s == "--table");
         let options = if template {
-            args.get(3..).context("請指定流程範本檔案")?
+            args.get(3 + usize::from(table)..).context("請指定流程範本檔案")?
         } else if strict { &args[2..] } else { &args[1..] };
-        let service = Service::new(bridge, parse(options, false)?);
+        let failures_only = flow_command && options.first().is_some_and(|s| s == "--failures-only");
+        let service = Service::new(bridge, parse(&options[usize::from(failures_only)..], false)?);
         let mut raw = String::new();
         io::stdin().take(LIMIT + 1).read_to_string(&mut raw)?;
         ensure!(raw.len() as u64 <= LIMIT, "參數超過 256 KiB");
-        let params = if template {
-            flow::load_template(&args[2], &raw)?
+        let mut params = if template {
+            flow::load_template(&args[2], &raw, table)?
         } else {
             if flow_command {
                 ensure!(super::argument_json::Format::Flow.issue(&raw).is_none(),
@@ -2130,6 +1829,15 @@ fn run_cli(
             }
             serde_json::from_str(&raw)?
         };
+        drop(raw);
+        if failures_only {
+            ensure!(params.is_object(), "請提供流程物件");
+            ensure!(params.get("failures_only").is_none_or(Value::is_boolean), "failures_only 須為布林值");
+            params["failures_only"] = json!(true);
+        }
+        if args[0] == "--search" {
+            return cli_output(service.search_tools(params, Execution::default())?);
+        }
         if args[0] == "--complete" {
             return cli_output(service.complete(&params)?);
         }
@@ -2169,7 +1877,10 @@ fn run_cli(
             };
             return if keys.is_empty() { Ok(()) } else { cli_output(keys.join("\n")) };
         }
-        return cli_output(service.list(None)?.context("無法讀取工具清單")?);
+        if service.policy.deferred {
+            return cli_output(deferred::listing());
+        }
+        return service.write_catalog();
     }
     let run_prompt = args.first().is_some_and(|arg| arg == "--run-prompt");
     let check_prompt = args.first().is_some_and(|arg| arg == "--check-prompt");

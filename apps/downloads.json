@@ -808,6 +808,18 @@
       "apps/team-plan/index.html"
     ]
   },
+  "office.decision-matrix": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/reports.rs",
+      "src/reports/decision.rs",
+      "src/fixed_decimal.rs",
+      "apps/decision-matrix/README.md",
+      "apps/decision-matrix/app.js",
+      "apps/decision-matrix/index.html",
+      "apps/decision-matrix/model-flow.json"
+    ]
+  },
   "office.shift-plan": {
     "source_files": [
       "src/local_tools.rs",
@@ -983,6 +995,7 @@
     "source_files": [
       "src/local_tools.rs",
       "src/local_tools/flow.rs",
+      "src/local_tools/flow/batch.rs",
       "src/local_tools/expect.rs",
       "src/local_tools/preflight.rs",
       "src/json_tools/schema.rs",

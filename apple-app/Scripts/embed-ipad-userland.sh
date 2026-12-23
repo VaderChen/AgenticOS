@@ -19,13 +19,17 @@ if [[ -f "$SRCROOT/.build/Arm64Userland/linux-release.json" ]]; then
 else
     rsync -a --delete "$kit/guest/" "$app/Arm64Userland/"
 fi
+/usr/bin/python3 -B "$SRCROOT/Scripts/installation_catalog.py" "$app/Arm64Userland"
+work=$(mktemp -d "$TARGET_TEMP_DIR/ipad-userland.XXXXXX")
+trap 'rm -r "$work"' EXIT
+/usr/bin/python3 -B "$SRCROOT/Scripts/embed-browser-runtime.py" "$SRCROOT/.build/BrowserRuntime.tar.gz" "$app/LinuxUserland" "$work"
 rsync -a --delete "$kit/runtime/" "$app/LinuxUserland/"
 cp "$SRCROOT/Userland/"*.py "$app/LinuxUserland/"
 /usr/bin/python3 "$SRCROOT/Scripts/package-guest-ca.py" "$app/LinuxUserland/guest-ca.pem"
 cp "$SRCROOT/../linux/voice/spatial-alsa.conf" "$app/LinuxUserland/"
 # 只在本機明確準備了瀏覽器套件時加入。
-if [ -f "$SRCROOT/.build/BrowserRuntime.tar.gz" ]; then
-    cp "$SRCROOT/.build/BrowserRuntime.tar.gz" "$app/LinuxUserland/"
+if [ -f "$work/BrowserRuntime.tar.gz" ]; then
+    mv "$work"/BrowserRuntime.* "$app/LinuxUserland/"
 fi
 /usr/bin/python3 "$SRCROOT/Scripts/prepare-orb-blitter.py" "$app/Arm64Userland/rootfs.tar.gz" "$app/LinuxUserland/OrbBlitter.json" "$SRCROOT/.build/previous-desktops"
 rsync -a --delete --exclude Headers "$python/ios-arm64/Python.framework/" "$app/Frameworks/Python.framework/"
@@ -37,3 +41,4 @@ done
 install_python "$python"
 
 sh "$SRCROOT/Scripts/embed-mesa-metal.sh" "$app/LinuxUserland"
+/usr/bin/python3 -IB "$SRCROOT/Scripts/runtime_inventory.py" "$app/LinuxUserland"

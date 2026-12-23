@@ -1,6 +1,5 @@
 """Apple 使用者空間的獨立 Linux 瀏覽器工作階段。"""
 from collections import OrderedDict
-import hashlib
 import json
 import mmap
 import os
@@ -9,10 +8,11 @@ import socket
 import struct
 import tempfile
 
-from native_memory import clone_private_mapping
+from browser_archive import preferred, revision
+from native_memory import FileSnapshot, clone_private_mapping, private_segment, snapshot_file
 from network import UnixStream
 
-ARCHIVE = Path(__file__).with_name("BrowserRuntime.tar.gz")
+ARCHIVE = preferred(Path(__file__).with_name("BrowserRuntime.tar.gz"), "BrowserRuntime")
 FILE_IMAGE_LIMIT = 96 * 1024 * 1024
 
 
@@ -51,18 +51,16 @@ def browser_defaults(data):
 def install(profile, unpack):
     root = directory(profile, "Browser")
     # 桌面已持有此環境的排他鎖，只有完整解開後才發布新版本。
-    digest = hashlib.sha256()
-    with ARCHIVE.open("rb") as stream:
-        for block in iter(lambda: stream.read(256 * 1024), b""):
-            digest.update(block)
-    version = digest.hexdigest()
+    version = revision(ARCHIVE)
     system = root / ("runtime-" + version)
     if system.is_symlink():
         raise ValueError("無效的瀏覽器目錄")
     if not system.is_dir():
-        with tempfile.TemporaryDirectory(dir=root) as temporary:
-            unpack(ARCHIVE, temporary)
-            Path(temporary).rename(system)
+        from runtime_files import clone_runtime
+        if not clone_runtime(profile, system, ARCHIVE.parent, version):
+            with tempfile.TemporaryDirectory(dir=root) as temporary:
+                unpack(ARCHIVE, temporary)
+                Path(temporary).rename(system)
     directory(root, "opt")
     for name, target in (("usr", "usr"), ("lib", "usr/lib"), ("bin", "usr/bin"),
                          ("opt/google", "opt/google"), ("etc", "etc")):
@@ -109,18 +107,28 @@ class BrowserSession:
         image = self.file_images.get(key)
         size = min(length, info.st_size - offset)
         if image is not None:
-            copy = clone_private_mapping(image)
+            copy = image.mapping() if isinstance(image, FileSnapshot) else clone_private_mapping(image)
             if copy is not None:
                 self.file_images.move_to_end(key)
                 return copy, size
             return process.map_private_file(file.host, length, offset)
 
-        image, actual = process.map_private_file(file.host, length, offset)
-        if actual != size:
-            return image, actual
-        copy = clone_private_mapping(image)
+        # 大型資源按需載入。小檔、未對齊、尾部留白過長或無法複製時沿用匿名頁。
+        copy = None
+        if length >= 1 << 20 and not offset % mmap.ALLOCATIONGRANULARITY and length - size <= 256 * 1024:
+            snapshot = snapshot_file(process.profile, file.host, info, offset + length)
+            if snapshot is not None:
+                image = FileSnapshot(snapshot, length, offset)
+                copy = image.mapping()
+                if copy is None:
+                    image.close()
         if copy is None:
-            return image, actual
+            image, actual = process.map_private_file(file.host, length, offset)
+            if actual != size:
+                return image, actual
+            copy = clone_private_mapping(image)
+            if copy is None:
+                return image, actual
         while self.file_image_bytes + length > FILE_IMAGE_LIMIT:
             _, oldest = self.file_images.popitem(last=False)
             self.file_image_bytes -= len(oldest)
@@ -136,11 +144,13 @@ class BrowserSession:
                length, displacement, offset, size)
         image = self.images.get(key)
         if image is None:
-            image = mmap.mmap(-1, length, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ | mmap.PROT_WRITE)
-            stream.seek(offset)
-            with memoryview(image)[displacement:displacement + size] as dest:
-                if stream.readinto(dest) != size:
-                    raise ValueError("瀏覽器映像不完整")
+            image = private_segment(process.profile, stream.fileno(), info, length, displacement, offset, size)
+            if image is None:
+                image = mmap.mmap(-1, length, flags=mmap.MAP_PRIVATE, prot=mmap.PROT_READ | mmap.PROT_WRITE)
+                stream.seek(offset)
+                with memoryview(image)[displacement:displacement + size] as dest:
+                    if stream.readinto(dest) != size:
+                        raise ValueError("瀏覽器映像不完整")
             self.images[key] = image
         process.map_backing(left, length, flags, image, owns_mapping=False, readonly_file=True)
 
@@ -209,6 +219,8 @@ class BrowserSession:
         print("apple_browser_loaded", file=server.diagnostics, flush=True)
 
     def close(self):
+        # 仍存在的客體映射各自持有參照，直到最後一個程序解除映射。
+        self.images.clear()
         for image in self.file_images.values():
             image.close()
         self.file_images.clear()

@@ -1,0 +1,89 @@
+--- a/include/system/ramblock.h
++++ b/include/system/ramblock.h
+@@ -33,4 +33,7 @@
+     void (*resized)(const char*, uint64_t length, void *host);
+     uint32_t flags;
++#ifdef __APPLE__
++    bool hvf_allocated;
++#endif
+     /* Protected by the BQL.  */
+     char idstr[256];
+--- a/system/physmem.c
++++ b/system/physmem.c
+@@ -23,4 +23,8 @@
+ 
+ #include "qemu/cutils.h"
++#ifdef __APPLE__
++#include "system/hvf.h"
++#include <Hypervisor/hv_vm_allocate.h>
++#endif
+ #include "qemu/cacheflush.h"
+ #include "qemu/hbitmap.h"
+@@ -2147,4 +2151,44 @@
+ }
+ 
++static void *private_ram_alloc(RAMBlock *block, bool shared, bool noreserve)
++{
++#ifdef __APPLE__
++    if (__builtin_available(macOS 12.1, *)) {
++        size_t guard = qemu_real_host_page_size();
++        size_t size = block->max_length;
++        void *base;
++        if (hvf_enabled() && !shared && !noreserve &&
++            !(block->flags & (RAM_PREALLOC | RAM_RESIZEABLE | RAM_GUEST_MEMFD)) &&
++            size && size <= SIZE_MAX - guard && QEMU_IS_ALIGNED(size, guard) &&
++            hv_vm_allocate(&base, size + guard, HV_ALLOCATE_DEFAULT) == HV_SUCCESS) {
++            if (mprotect((uint8_t *)base + size, guard, PROT_NONE) == 0) {
++                block->mr->align = guard;
++                block->hvf_allocated = true;
++                return base;
++            }
++            hv_vm_deallocate(base, size + guard);
++        }
++    }
++#endif
++    return qemu_anon_ram_alloc(block->max_length, &block->mr->align,
++                               shared, noreserve);
++}
++
++static void private_ram_free(RAMBlock *block)
++{
++#ifdef __APPLE__
++    if (__builtin_available(macOS 12.1, *)) {
++        if (block->hvf_allocated) {
++            if (hv_vm_deallocate(block->host, block->max_length +
++                                 qemu_real_host_page_size()) != HV_SUCCESS) {
++                error_report("hv_vm_deallocate failed");
++            }
++            return;
++        }
++    }
++#endif
++    qemu_anon_ram_free(block->host, block->max_length);
++}
++
+ static void ram_block_add(RAMBlock *new_block, Error **errp)
+ {
+@@ -2170,7 +2214,5 @@
+             }
+         } else {
+-            new_block->host = qemu_anon_ram_alloc(new_block->max_length,
+-                                                  &new_block->mr->align,
+-                                                  shared, noreserve);
++            new_block->host = private_ram_alloc(new_block, shared, noreserve);
+             if (!new_block->host) {
+                 error_setg_errno(errp, errno,
+@@ -2290,5 +2332,5 @@
+ out_free:
+     if (free_on_error) {
+-        qemu_anon_ram_free(new_block->host, new_block->max_length);
++        private_ram_free(new_block);
+         new_block->host = NULL;
+     }
+@@ -2579,5 +2621,5 @@
+ #endif
+     } else {
+-        qemu_anon_ram_free(block->host, block->max_length);
++        private_ram_free(block);
+     }
+ 

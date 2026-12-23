@@ -27,7 +27,7 @@ pub const REQUEST_LIMIT: usize = 512 * 1024;
 const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 const RESPONSE_LIMIT: u64 = 4 * 1024 * 1024 - 2048;
 const INSTALL: &str = include!("../linux/office/install.inc");
-const ENGINE: &str = include_str!("../linux/office/engine.py");
+const ENGINE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/office.pyz"));
 
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -689,15 +689,14 @@ fn cancellation() -> Result<Arc<AtomicBool>> {
 }
 
 fn run_engine(path: &Path, kind: &str, action: &str, request: &impl Serialize, cancelled: &AtomicBool) -> Result<Value> {
-    std::fs::write(path.join("engine.py"), ENGINE)?;
-    std::fs::write(
-        path.join("batch.py"),
-        include_bytes!("../linux/office/batch.py"),
-    )?;
+    // 僅實際呼叫引擎時才建立檔案。預覽快取命中或檔案驗證失敗時完全免寫。
+    let engine = path.join("office.pyz");
+    std::fs::write(&engine, ENGINE)?;
     let mut command = Command::new("/usr/bin/python3");
     command
         .arg("-I")
-        .arg(path.join("engine.py"))
+        .arg("-B")
+        .arg(engine)
         .arg(path)
         .arg(kind)
         .arg(action)
@@ -1068,14 +1067,6 @@ fn execute(
     let cancelled = cancellation()?;
     let work = tempfile::tempdir_in("/tmp")?;
     let path = work.path();
-    std::fs::write(
-        path.join("preserve.py"),
-        include_bytes!("../linux/office/preserve.py"),
-    )?;
-    std::fs::write(
-        path.join("slide_append.py"),
-        include_bytes!("../linux/office/slide_append.py"),
-    )?;
     let revision = if existing {
         let input = path.join(format!("source.{}", kind.extension()));
         let revision = snapshot(source, &input, request.revision.as_deref())?;

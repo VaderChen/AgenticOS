@@ -37,7 +37,12 @@ const samples=[
   ["版本 1\n甲\n乙\n丙\n丁\n舊文\n","版本 2\n甲\n乙\n丙\n丁\n新版 <img src=x>",1],
   ["","🎵\n",0],["abc","",3],["a\nb\na\nb\n","b\na\nb\na\n",0],
   ["x\n","x",3],["a\n".repeat(600),"b\n".repeat(600),20],
-  ["不變","不變",3],["a\r\n","a\n",3]
+  ["不變","不變",3],
+  // 剛好用完編輯預算，並覆蓋只能新增或只能刪除的兩條邊界。
+  ["a\n".repeat(512),"b\n".repeat(512),0],
+  ["x\n","a\n".repeat(512)+"x\n"+"b\n".repeat(512),3],
+  ["a\n".repeat(512)+"x\n"+"b\n".repeat(512),"x\n",3],
+  ["a\r\n","a\n",3]
 ];
 const original="a\nb\nc\nold",modified="insert\na\nc\nnew",partial="insert\na\nb\nc\nnew";
 const changes=[
@@ -510,7 +515,8 @@ try{
         await page.fill("#left","changed");
         assert.ok(await page.isHidden("#selection"));
         assert.ok(await page.isDisabled("#copy"));
-        for(const [left,right,n,result] of samples.slice(0,locale==="zh-TW"?7:1)){
+        // textarea 會正規化 CRLF，該案例只走前面的 CLI 與 MCP 驗證。
+        for(const [left,right,n,result] of samples.slice(0,locale==="zh-TW"?-1:1)){
           await page.fill("#left",left);
           await page.fill("#right",right);
           await page.selectOption("#context",String(n));

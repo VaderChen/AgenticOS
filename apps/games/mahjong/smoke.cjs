@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict')
-const {Table,forms,score,choices,waits,distance,advice,counts,masterMove,replayTable}=Function(require('fs').readFileSync(__dirname+'/rules.js','utf8')+';return {Table,forms,score,choices,waits,distance,advice,counts,masterMove,replayTable}')()
+const {Table,forms,score,choices,waits,distance,advice,counts,masterMove,replayTable,twoDraws,peakLevel}=Function(require('fs').readFileSync(__dirname+'/rules.js','utf8')+';return {Table,forms,score,choices,waits,distance,advice,counts,masterMove,replayTable,twoDraws,peakLevel}')()
 assert.deepEqual(choices([0,1,2,2,2,3,4],2,true,false).map(x=>x[0]),['胡','槓','碰','吃','吃','吃'])
 function check(h,f,expected){
  const a=score(h,[],f,h.at(-1),0,0,true,null)
@@ -157,11 +157,79 @@ for(const t of [30,31]){
 }
 console.log('大師換聽、吃牌、保聽與公開資訊判斷通過')
 
+// 已聽牌但打五萬風險高。紅中四張全在自己手中與牌河，陪局者可以拆刻退聽。
+const guard=fixture()
+guard.h[0]=[0,1,2,9,10,11,18,19,20,31,31,31,30,30,24,25,4]
+guard.r[2]=[31];guard.phase='play';guard.options=[];guard.wall.length=23
+assert.equal(guard.expert(0).discard,4)
+const defensive=guard.expert(0,undefined,true)
+assert.equal(defensive.discard,31)
+assert.equal(defensive.gap,1)
+assert.equal(guard.ai(true),'紅中')
+for(const [last,kind] of [[26,'吃'],[28,'碰']]){
+ const h=hand.slice(0,12).concat(kind==='吃'?[24,25,30,31]:[28,28,30,31])
+ const claim=masterMove(h,0,[last,31,31,31],[],choices(h,last,true,false),true,.5,null,1,0,{defend:true,left:20})
+ assert.equal(claim.option[0],kind)
+ assert.equal(claim.discard,31)
+}
+console.log('陪局者避險退聽與低風險吃碰通過')
+
+// 用完整枚舉核對兩摸之間的最佳棄牌。第一摸和第二摸同牌時須扣掉已摸的一張。
+function checkDraws(h,open,visible){
+ const known=counts([...h,...visible]),gap=distance(h,open)
+ const plan={rest:counts(h),melds:open,move:{gap,improving:[]}}
+ let expected=0
+ for(let t=0;t<34;t++)if(known[t]<4&&distance([...h,t],open)<gap){
+  plan.move.improving.push(t)
+  const next=[...h,t]
+  let best=0
+  for(const cut of new Set(next)){
+   const rest=next.slice();rest.splice(rest.indexOf(cut),1)
+   if(distance(rest,open)!==gap-1)continue
+   let n=0
+   for(let j=0;j<34;j++){
+    const copies=4-known[j]-Number(t===j)
+    if(copies>0&&distance([...rest,j],open)<gap-1)n+=copies
+   }
+   best=Math.max(best,n)
+  }
+  expected+=(4-known[t])*best
+ }
+ assert.ok(expected>0)
+ assert.equal(twoDraws(plan,known,Array(34).fill(0)),expected)
+ assert.deepEqual(plan.rest,counts(h))
+ assert.deepEqual(known,counts([...h,...visible]))
+}
+checkDraws([0,2,3,6,7,10,14],3,[1,1,2,8,10,11,12,13,14])
+checkDraws([0,0,1,1,2,2,11,11,19,19,21,21,27,27,33,30],0,[1,2,3])
+for(let i=0;i<12;i++){
+ const game=new Table([.25,.4,.6,.8],peakLevel,i%4)
+ while(!game.result){
+  const seat=game.phase==='claim'?game.actor:game.turn
+  if(game.phase!=='draw'&&i<3){
+   const before=JSON.stringify(game)
+   const move=game.expert(seat)
+   assert.equal(JSON.stringify(game),before)
+   const hidden=Object.assign(Object.create(Table.prototype),structuredClone(game))
+   hidden.wall.reverse();hidden.initial.reverse()
+   for(let q=0;q<4;q++)if(q!==seat){
+    hidden.h[q].fill(0)
+    for(const m of hidden.m[q])if(m.hidden)m.g.fill(1)
+   }
+   assert.deepEqual(hidden.expert(seat),move)
+  }
+  game.ai()
+ }
+ assert.deepEqual(replayTable(game.styles,peakLevel,game.dealer,0,0,game.initial,game.movesLog),game)
+}
+console.log('巔峰兩摸枚舉、暗牌隔離及整局重播通過')
+
 // 兩人一組，相同牌山交換難度和座位。輸出可重播的對局統計，耗時只供量測。
-if(process.argv.includes('--compare')){
- const stats=[2,3].map(level=>({level,wins:0,lost:0,score:0,ms:[]}))
- const N=300
- for(let i=0;i<N;i++)for(let side=0;side<2;side++){
+const peak=process.argv.includes('--peak')
+if(process.argv.includes('--compare')||peak){
+ const stats=(peak?[3,peakLevel]:[2,3]).map(level=>({level,wins:0,lost:0,score:0,ms:[]}))
+ const N=peak?500:300,first=peak?1000:0
+ for(let i=first;i<first+N;i++)for(let side=0;side<2;side++){
   seed=(i+12)*7919
   const b=new Table([.25,.4,.6,.8],2,i%4)
   const group=p=>stats[(p+side)%2]
@@ -179,7 +247,36 @@ if(process.argv.includes('--compare')){
  }
  for(let {level,wins,lost,score,ms} of stats){
   ms.sort((a,b)=>a-b)
-  console.log(level===3?'大師':'高手',2*N,'局，胡牌',wins,'放槍',lost,'淨點數',score,
+  console.log(level===peakLevel?'巔峰':level===3?'大師':'高手',2*N,'局，胡牌',wins,'放槍',lost,'淨點數',score,
     '決策',ms.length,'次，P95',ms[Math.floor(ms.length*.95)].toFixed(3),'毫秒')
+ }
+}
+
+// 每關 75 種牌山。對照組與防守組使用相同的起手牌、莊家、玩家代打與關主。
+if(process.argv.includes('--guests')){
+ const N=600
+ for(const defend of [false,true]){
+  let wins=0,lost=0,draws=0,chi=0,peng=0
+  for(let i=0;i<N;i++){
+   seed=(i+16)*7817
+   const b=new Table([.5,.5,[.62,.72,.49,.84,.79,.24,.18,.12][i%8],.5],(i%8)>>1,(i>>3)%4)
+   const level=b.level
+   while(!b.result){
+    const p=b.phase==='claim'?b.actor:b.turn
+    b.level=p===0?3:level
+    const move=b.ai(defend&&p%2===1)
+    b.level=level
+    if(p%2===1&&move==='吃')chi++
+    if(p%2===1&&move==='碰')peng++
+   }
+   const {p,from}=b.result
+   if(p<0)draws++
+   else{
+    if(p%2===1)wins++
+    if(p!==from&&from%2===1)lost++
+   }
+   if(i%20===0)assert.deepEqual(replayTable(b.styles,b.level,b.dealer,b.round,b.streak,b.initial,b.movesLog),b)
+  }
+  console.log(defend?'防守陪局':'原陪局',N,'局，胡牌',wins,'放槍',lost,'吃',chi,'碰',peng,'流局',draws)
  }
 }

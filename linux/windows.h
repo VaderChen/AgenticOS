@@ -93,6 +93,7 @@ void window_open_content(const char *app_id);
 void window_close(enum WinId id);
 enum WinId window_focus(void);
 enum WinId window_focus_excluding(enum WinId excluded);
+void window_android_content_size(unsigned width,unsigned height);
 const struct Window *window_get(enum WinId id);
 bool window_can_pin(enum WinId id);
 enum WinId window_at(int x,int y);
@@ -130,6 +131,7 @@ bool windows_press(int x, int y,
 bool windows_title_hold_at(int x,int y);
 enum WindowContext windows_context(int x, int y, bool (*content)(enum WinId, int, int, int, int));
 void windows_title_action(enum WinId id, enum WindowAction action);
+bool windows_translating(void);
 bool windows_move(int x, int y, bool down);
 bool window_resizing(enum WinId id);
 void windows_cancel_move(void);

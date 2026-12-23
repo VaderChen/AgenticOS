@@ -1,6 +1,6 @@
 //! 各組試算共用一個切換選單，沿用原有的子頁與本機工具。
 use crate::agent::local_tools;
-use crate::apps::{AppView, Manifest, Package};
+use crate::apps::{AppView, Category, Manifest, Package};
 use anyhow::{Result, bail};
 use std::sync::OnceLock;
 
@@ -20,34 +20,21 @@ const PAGES: [&str; 6] = [
 pub(crate) struct Group {
     pub id: &'static str,
     pub pages: &'static [&'static str],
-    category: &'static str,
+    category: Category,
     revision: u32,
-    labels: [&'static str; 4],
 }
 
 pub(crate) static GROUPS: &[Group] = &[
     Group {
         id: ID,
         pages: &PAGES,
-        category: "utilities",
+        category: Category::Utilities,
         revision: 7,
-        labels: [
-            "生活試算",
-            "Everyday Calculators",
-            "暮らしの計算",
-            "생활 계산기",
-        ],
     },
     Group {
         id: OFFICE,
-        category: "productivity",
+        category: Category::Productivity,
         revision: 2,
-        labels: [
-            "辦公試算",
-            "Office Calculators",
-            "業務用計算",
-            "업무 계산기",
-        ],
         pages: &[
             crate::workdays::ID,
             crate::timesheet::ID,
@@ -59,14 +46,8 @@ pub(crate) static GROUPS: &[Group] = &[
     },
     Group {
         id: SYSTEM,
-        category: "utilities",
+        category: Category::Utilities,
         revision: 3,
-        labels: [
-            "系統試算",
-            "System Calculators",
-            "システム計算",
-            "시스템 계산기",
-        ],
         pages: &[
             crate::subnet::ID,
             crate::permission_mode::ID,
@@ -76,14 +57,8 @@ pub(crate) static GROUPS: &[Group] = &[
     },
     Group {
         id: IMAGE,
-        category: "development",
+        category: Category::Development,
         revision: 2,
-        labels: [
-            "影像試算",
-            "Graphics Calculators",
-            "画像計算",
-            "이미지 계산기",
-        ],
         pages: &[
             crate::image_size::ID,
             crate::image_size::FRAME_ID,
@@ -116,7 +91,7 @@ pub(crate) fn resolve<'a>(d: &crate::store::Desktop, id: &'a str) -> Result<&'a 
 }
 
 pub(crate) fn manifest(group: &Group) -> Result<Manifest> {
-    let [zh, en, ja, ko] = group.labels;
+    let [en, zh, ja, ko] = crate::apps::titles::get(group.id)?;
     let labels = serde_json::json!({"en":en,"zh-TW":zh,"ja":ja,"ko":ko});
     let mut script = String::from(include_str!("../apps/daily/app.js"));
     script.push_str("\ndailyCalculators([\n");
@@ -139,9 +114,13 @@ pub(crate) fn manifest(group: &Group) -> Result<Manifest> {
         script.push_str("\n}},\n");
     }
     script.push_str(&format!("],{labels});\n"));
-    crate::apps::parse(&serde_json::json!({"format":1,"revision":group.revision,"id":group.id,"category":group.category,
-        "name":labels, "fields":[],"actions":[],"view":{"type":"web","html":include_str!("../apps/daily/index.html").replace("生活試算",zh),"script":script}
-    }).to_string())
+    crate::apps::bundled_web(
+        group.id,
+        group.revision,
+        group.category,
+        include_str!("../apps/daily/index.html").replace("生活試算", zh),
+        script,
+    )
 }
 
 pub(crate) fn matches_alias(id: &str, word: &str) -> bool {
@@ -156,9 +135,13 @@ pub(crate) fn matches_alias(id: &str, word: &str) -> bool {
                 let names = g
                     .pages
                     .iter()
-                    .filter_map(|id| local_tools::manifest(id).ok())
-                    .flat_map(|page| page.name.into_values().chain([page.id]))
-                    .map(|s| s.to_lowercase())
+                    .flat_map(|&id| {
+                        crate::apps::titles::get(id)
+                            .into_iter()
+                            .flatten()
+                            .chain([id])
+                    })
+                    .map(str::to_lowercase)
                     .collect();
                 (g.id, names)
             })

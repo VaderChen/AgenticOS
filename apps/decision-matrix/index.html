@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>方案評比</title>
+<script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);--paper:var(--aos-surface,#fff);--line:var(--aos-border,#d1dfe3);--accent:var(--aos-accent,#126e63);--soft:var(--aos-selection,#e1f2ee);--muted:var(--aos-secondary,#4c6170);--r:var(--aos-radius,.48rem);--danger:var(--aos-danger,#ad352b);--canvas:var(--aos-canvas,#f3f7f8);background:var(--canvas);color:var(--aos-text,#193342);font:1rem/1.42 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}
+body{margin:0;padding:clamp(.6rem,1.7vw,1.25rem);container-type:inline-size}
+h1,h2,h3,p,dl,dd{margin:0}h1{font-size:1.28rem}h2{font-size:1rem}h3,summary{font-size:.95rem}
+button,input,textarea{font:inherit;color:inherit;min-inline-size:0;max-inline-size:100%;background:var(--paper);border:1px solid var(--aos-control-boundary,#8096a1);border-radius:var(--r);padding:.36rem .55rem;min-block-size:2.15rem}
+button,summary{cursor:pointer}button{font-size:.87rem;font-weight:550}
+button:enabled:hover{background:var(--soft);color:inherit;border-color:var(--accent)}
+button:disabled{opacity:.55;cursor:default}button.primary{background:var(--accent);border-color:transparent;color:var(--aos-on-accent,#fff);padding-inline:1.4rem}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+header,.bar,.controls,.actions,.check{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+header{margin-block-end:.85rem}header svg{inline-size:1.65rem;color:var(--accent)}
+h1,h2,.grow{flex:1 1 auto}.check{gap:.3rem}input[type=checkbox]{accent-color:var(--accent);inline-size:1.05rem;margin:0}
+p,.check,.note,label,summary,small{font-size:.85rem;color:var(--muted)}
+main{display:grid;gap:.85rem;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);align-items:start}
+section,details{padding:.85rem;background:var(--paper);border:1px solid var(--line);border-radius:calc(var(--r) + .25rem);min-inline-size:0}
+#settings,aside{display:grid;gap:.75rem;min-inline-size:0}
+.tableBox{container-type:inline-size;min-inline-size:0;margin:.5rem 0}
+.scroll{overflow:auto;max-block-size:19rem}
+table{border-spacing:0;width:100%;font-size:.9rem}
+th,td{padding:.19rem .14rem;text-align:start;vertical-align:middle}
+thead th,tbody th{background:var(--paper);position:sticky;z-index:1}
+thead th{inset-block-start:0;color:var(--muted);font-size:.82rem;font-weight:550;z-index:2;white-space:nowrap;padding-block:.4rem}
+tbody th{inset-inline-start:0;font-weight:500}thead th:first-child{inset-inline-start:0;z-index:3}
+th input,td input{width:100%;min-inline-size:4.3rem;padding:.36rem .38rem}
+tbody th input{min-inline-size:6rem}td input{text-align:end}td:last-child{width:2.3rem}
+.remove{border-color:transparent;color:var(--muted);font-size:1.18rem;line-height:1}
+input[aria-invalid=true],textarea[aria-invalid=true]{border-color:var(--danger);box-shadow:inset 0 0 0 1px var(--danger)}
+input:user-invalid{border-color:var(--danger)}
+.controls{justify-content:space-between}
+#run{margin-inline-start:auto}
+.summary{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.25rem .75rem;margin-block-end:.7rem;align-items:center;border-block-end:1px solid var(--line);padding-block-end:.8rem}
+#leader{font-size:1.37rem;font-weight:650;overflow-wrap:anywhere}
+#best{font-size:1.55rem;font-weight:650;color:var(--accent)}
+#counts{grid-column:1/-1}
+#ranking{display:grid;gap:.35rem;max-block-size:20rem;overflow:auto;padding:.2rem;margin:.38rem -.2rem 0}
+.result{display:grid;grid-template-columns:2rem minmax(0,1fr) auto;align-items:center;gap:.17rem .5rem;text-align:start;padding:.52rem;border-color:var(--line);font-size:.96rem}
+.result[aria-pressed=true]{border-color:var(--accent);background:var(--soft)}
+.result .rank{grid-row:span 2;color:var(--muted);text-align:center}
+.result small{grid-column:2/-1;color:var(--danger);overflow-wrap:anywhere}
+.result .name{overflow-wrap:anywhere}
+.track{height:.37rem;background:var(--line);border-radius:1rem;grid-column:2/-1}
+.fill{display:block;border-radius:inherit;background:var(--accent);height:100%}
+.rejected .fill{background:var(--muted)}
+#detailTitle{overflow-wrap:anywhere}
+#detail div{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.25rem .65rem;padding-block:.58rem;border-block-end:1px solid var(--line);overflow-wrap:anywhere;font-size:.92rem}
+#detail small{grid-column:1/-1}#detail dd{font-weight:600}
+#status{min-height:1.5rem;overflow-wrap:anywhere}.error,#detail small.error{color:var(--danger)}
+.actions{margin-block-start:.8rem}
+.actions button{flex:auto}
+textarea{margin-block:.4rem;inline-size:100%;resize:vertical;display:block}
+#load{margin-block-end:.75rem}#load label{display:block;margin-block-start:.5rem}
+.sr{position:absolute;inline-size:1px;block-size:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+[hidden]{display:none!important}
+@container (width < 55rem){main{grid-template-columns:minmax(0,1fr)}header h1{flex-basis:72%}}
+@container (width < 27rem){
+ table,tbody,tr,td,th{display:block}
+ thead{display:none}
+ tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:.28rem;margin-block-end:.4rem;padding-block-end:.55rem;border-block-end:1px solid var(--line)}
+ tbody th{grid-column:1/-1;inset-block-start:0;padding-inline-end:3rem}
+ td:last-child{grid-row:1;grid-column:2;z-index:1;justify-self:end;position:sticky;inset-block-start:0;background:var(--paper);width:auto}
+ tbody th{grid-row:1}td[data-label]::before{content:attr(data-label);display:block;font-size:.8rem;color:var(--muted);overflow-wrap:anywhere}
+ th input,td input{min-inline-size:0;text-align:start}
+ .scroll{max-block-size:28rem}
+ .scroll.short{max-block-size:none}
+}
+@media (pointer:coarse){button,textarea,input:not([type=checkbox]),.check,summary{min-block-size:48px;min-inline-size:48px}}
+</style>
+</head>
+<body>
+<header>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v16h18M7 16h3M7 11h7M7 6h9m-2 8 2.5 2.5L22 11"/></svg>
+<h1 id="title"></h1>
+<div class="bar" id="samples"></div>
+<button id="import" type="button" aria-expanded="false" aria-controls="load"></button>
+</header>
+<section id="load" hidden>
+<label for="text" id="pasteHint"></label>
+<textarea id="text" name="import" rows="4" spellcheck="false" aria-invalid="false"></textarea>
+<div class="bar"><button type="button" id="apply"></button><p id="loadError" role="alert" class="error"></p></div>
+</section>
+<main>
+<form id="settings" method="post" action="#" aria-labelledby="title">
+<section>
+<div class="bar"><h2 id="rulesTitle"></h2><button type="button" id="addRule"></button></div>
+<div class="tableBox"><div class="scroll" role="region" aria-labelledby="rulesTitle" tabindex="0">
+<table><thead id="ruleHead"></thead><tbody id="criteria"></tbody></table></div></div>
+<p id="hint"></p>
+</section>
+<section>
+<div class="bar"><h2 id="rowsTitle"></h2><button type="button" id="addRow"></button></div>
+<div class="tableBox"><div class="scroll" role="region" aria-labelledby="rowsTitle" tabindex="0">
+<table><thead id="dataHead"></thead><tbody id="rows"></tbody></table></div></div>
+<div class="controls"><span class="check"><input id="eligible" type="checkbox" name="eligible_only"><label for="eligible" id="eligibleLabel"></label></span><button type="submit" class="primary" id="run"></button></div>
+</section>
+</form>
+<aside>
+<section>
+<div id="summary" class="summary" hidden><p id="winner"></p><span></span><div id="leader"></div><div id="best"></div><p id="counts"></p></div>
+<h2 id="rankTitle"></h2>
+<p id="status" role="status" tabindex="-1"></p>
+<div id="ranking"></div>
+<div class="actions" id="actions" hidden><button type="button" id="copy"></button><button type="button" id="save"></button><button type="button" id="export"></button></div>
+</section>
+<section id="explain" hidden><h2 id="detailTitle"></h2><dl id="detail"></dl><p id="rounding"></p></section>
+</aside>
+</main>
+</body></html>

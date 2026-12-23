@@ -2814,7 +2814,7 @@ Linux 原生桌面的使用者帳號可執行 `agenticos --plan-control create '
 
 ## 建置與安裝
 
-獨立 UEFI 核心使用 `rustup target add x86_64-unknown-uefi aarch64-unknown-uefi` 提供的目標。Linux 桌面的建置主機需要 Cargo、cargo-zigbuild、X64 與 ARM64 的 Rust musl target、Zig、FFmpeg、HarfBuzz 的 `hb-subset`、Vulkan 標頭與 `glslangValidator`。建置 P10 的驅動轉接程式時，請將 `ANDROID_NDK_HOME` 指向已安裝的 Android NDK。工具鏈與 WebKit 套件使用 Docker 或 OrbStack 建置。
+獨立 UEFI 核心使用 `rustup target add x86_64-unknown-uefi aarch64-unknown-uefi` 提供的目標。Linux 桌面的建置主機需要 Rust 1.97 以上、Cargo、cargo-zigbuild、X64 與 ARM64 的 Rust musl target、Zig、FFmpeg、HarfBuzz 的 `hb-subset`、Vulkan 標頭與 `glslangValidator`。建置 ARM64 桌面的 Android 原生助手還需要 `rustup target add armv7-unknown-linux-musleabi`。建置 P10 的驅動轉接程式時，請將 `ANDROID_NDK_HOME` 指向已安裝的 Android NDK。工具鏈與 WebKit 套件使用 Docker 或 OrbStack 建置。
 
 ```sh
 ./build.sh --linux ARM64
@@ -3923,7 +3923,7 @@ flowchart TB
 | `.aosapp` | 共用於 ARM64 與 x64 的宣告式 App，支援欄位、動作、WebView 與 Vulkan 視圖 | 在 Apps 匯入，或由 Agent 設計與安裝。同一個 ID 可匯入較高的 `revision` |
 | Alpine `.apk` | 桌面、服務、語音、網路工具、Chrome、WebView 與編譯器 | 由 Alpine 的 `apk` 驗證簽章、解析相依與架構，在本機套件庫安裝、升級與移除 |
 
-Flatpak 與 AppImage 列入後續階段。這裡的 APK 使用 Alpine 套件格式。Android App 需要另外的執行環境。
+Flatpak 與 AppImage 列入後續階段。這裡的系統更新 APK 使用 Alpine 套件格式。Android APK／XAPK 由[內建直接執行路徑](docs/android-direct.md)讀取，兩種格式用途不同。
 
 ### 宣告式 App
 
@@ -3938,6 +3938,8 @@ Flatpak 與 AppImage 列入後續階段。這裡的 APK 使用 Alpine 套件格�
 | `list` | `append`、`pop`、`clear` |
 
 動作以 `target` 引用欄位。值可以是常數，或以 `$input` 取得使用者輸入。C 桌面負責繪圖與編輯，Rust 執行器驗證套件、套用動作並保存結果。操作以安裝狀態為前提。每個套件可定義最多 12 個欄位與 12 個動作，程式庫可翻頁。同一 ID 與版號重複匯入相同內容會沿用原有項目。內容衝突或降版時會拒絕變更。
+
+桌面建立交易快照時，網頁的 `html` 和 `script` 各自共用原有字串。Rust 端建構 `AppView::Web` 時可將既有的 `String` 用 `.into()` 轉成 `Arc<String>`，編輯時以 `Arc::make_mut` 取得可寫入的內容。只會複製仍由其他快照共用且即將被修改的欄位。取消交易時原件不變。`.aosapp`、`desktop.json` 及桌面傳輸仍使用完整字串，不需要轉換舊資料，也不依賴另外的資源檔。
 
 ### 應用程式下載與原始碼
 
@@ -4332,7 +4334,7 @@ apk -X "$index" del agenticos-toolchain
 
 ## 從原始碼建置
 
-建置工具為 Rust 1.90 以上、Cargo、Clang、支援 PE/COFF 的 LLD、NASM 與 FFmpeg。QEMU 及 OVMF/AAVMF 用於開機驗證。FFmpeg 也供語音輸入使用。Linux 主機的套件匯入視窗使用 Zenity，macOS 使用系統檔案選擇器。可透過 `CC`、`LD_LLD` 與 `NASM` 指定工具。
+建置工具為 Rust 1.97 以上、Cargo、Clang、支援 PE/COFF 的 LLD、NASM 與 FFmpeg。QEMU 及 OVMF/AAVMF 用於開機驗證。FFmpeg 也供語音輸入使用。Linux 主機的套件匯入視窗使用 Zenity，macOS 使用系統檔案選擇器。可透過 `CC`、`LD_LLD` 與 `NASM` 指定工具。
 
 ```sh
 ./build.sh

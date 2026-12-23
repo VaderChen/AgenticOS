@@ -431,7 +431,7 @@ fn query_workers(
 fn queued_method(method: &str) -> bool {
     matches!(
         method,
-        "tools/list" | "tools/call" | "agenticos/checkTools" | "agenticos/describeTools"
+        "tools/list" | "tools/call" | "agenticos/searchTools" | "agenticos/checkTools" | "agenticos/describeTools"
             | "agenticos/calculateFlow" | "agenticos/planFlow" | "agenticos/findPrompts" | "agenticos/checkPrompt" | "agenticos/runPrompt"
     )
 }

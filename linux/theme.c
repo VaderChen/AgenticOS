@@ -729,6 +729,7 @@ void theme_app_icon(int x,int y,int size,const char *id,const char *title) {
     {"office.expense-claim",IC_TAG,0x137263},
     {"office.sales-quote",IC_TAG,0x2464aa},
     {"office.team-plan",IC_ACCOUNT,0x316ea2},
+    {"office.decision-matrix",IC_CHECK,0x15766f},
     {"office.shift-plan",IC_CALENDAR,0x147568},
     {"office.purchase-plan",IC_LIST_VIEW,0x16796e},
     {"office.restock",IC_TAG,0x3367ae},

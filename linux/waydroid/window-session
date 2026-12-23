@@ -1,0 +1,68 @@
+# 容器共用的圖形和網路就緒後才啟用專用通道，不開放 ADB 或網路監聽。
+port=
+for portname in /sys/class/virtio-ports/*/name; do
+    [ "$(cat "$portname")" = os.agentic.window ] || continue
+    port=/dev/$(basename "$(dirname "$portname")")
+done
+test -c "$port"
+if [ -f /apps/diagnose ]; then
+    (while sleep 5; do a 'dumpsys window | grep -E "mCurrentFocus=|mFocusedApp=" | head -5' || break; done) &
+    probe_pid=$!
+fi
+cp /apps/window.jar /and/data/local/tmp/aos-window.jar
+chmod 444 /and/data/local/tmp/aos-window.jar
+native=0
+if [ -f /apps/libaosframes.so ]; then
+    cp /apps/libaosframes.so /and/data/local/tmp/libaosframes.so
+    chmod 555 /and/data/local/tmp/libaosframes.so
+    native=1
+fi
+dpi=240
+if [ -f /apps/window-dpi ]; then
+    case "$(cat /apps/window-dpi)" in
+        160) dpi=160 ;;
+        192) dpi=192 ;;
+        480) dpi=480 ;;
+    esac
+fi
+echo "AOS_PORT=$port"
+# 僅以 Android 的 shell 使用者啟動，不把 Linux root 的命令介面交給桌面。
+zygote=$(a 'pidof zygote64' | awk '{print $1}')
+# ART 需要同一個 zygote 的兩份路徑，兩者的 jar 清單可能不同。
+paths=$(a "cat /proc/$zygote/environ" | tr '\000' '\n' | grep -E '^(BOOTCLASSPATH|DEX2OATBOOTCLASSPATH)=')
+boot=$(printf '%s\n' "$paths" | sed -n 's/^BOOTCLASSPATH=//p')
+dexboot=$(printf '%s\n' "$paths" | sed -n 's/^DEX2OATBOOTCLASSPATH=//p')
+test -n "$boot"
+if [ -f /aos-audio-service ]; then test -n "$dexboot"; fi
+# 僅交付這次視窗的像素區給顯示程序。舊版核心缺少可合併寫入的映射時沿用序列埠。
+frame_fd=
+for node in /sys/bus/pci/devices/*; do
+    [ -f "$node/device" ] && [ "$(cat "$node/device")" = 0xa051 ] || continue
+    [ "$(cat "$node/vendor")" = 0x1234 ] && [ -w "$node/resource0_wc" ] || continue
+    echo 1 > "$node/enable" || continue
+    exec 8<>"$node/resource0_wc"
+    frame_fd=8
+    break
+done
+nsenter -t "$android" -m -p -r -w/ -S 2000 -G 2000 -- /system/bin/env \
+    AOS_FRAME_FD="$frame_fd" \
+    AOS_WINDOW_DPI="$dpi" AOS_FRAME_LIB="$native" PATH=/system/bin:/vendor/bin ANDROID_ROOT=/system ANDROID_DATA=/data \
+    ANDROID_RUNTIME_ROOT=/apex/com.android.runtime ANDROID_ART_ROOT=/apex/com.android.art \
+    ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_STORAGE=/storage \
+    ANDROID_TZDATA_ROOT=/apex/com.android.tzdata EXTERNAL_STORAGE=/sdcard \
+    BOOTCLASSPATH="$boot" DEX2OATBOOTCLASSPATH="$dexboot" \
+    CLASSPATH=/data/local/tmp/aos-window.jar /system/bin/app_process -Duser.dir=/ /system/bin os.agentic.waydroid.Window \
+    0<>"$port" 1>&0 || {
+        echo 'AOS_WINDOW_FAIL'
+        if [ -f /aos-audio-service ]; then
+            a 'logcat -b crash -d |grep -E "Fatal signal|Abort message|Cmdline:|FATAL EXCEPTION|android_runtime|app_process" |tail -15 |cut -c1-214
+               logcat -d -s AndroidRuntime:E app_process:E app_process64:E ART:E |tail -12 |cut -c1-210' || :
+        fi
+    }
+if [ -f /aos-mediaserver ]; then
+    a 'echo "MEDIA_FINAL_PID=$(getprop init.svc_debug_pid.media)"' || :
+fi
+if [ -n "${probe_pid:-}" ]; then kill "$probe_pid" || :; fi
+if [ -f /apps/diagnose ]; then
+    a 'logcat -d -s AgenticWindow:I | tail -12 | cut -c1-180' || :
+fi

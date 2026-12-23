@@ -21,7 +21,7 @@ use std::{
     io::{Cursor, Seek, SeekFrom, Write},
     os::unix::{fs::PermissionsExt, net::UnixStream},
     path::Path,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
@@ -66,6 +66,54 @@ fn aosapp_revision_lifecycle() -> Result<()> {
 }
 
 #[test]
+fn web_assets_share_snapshots_and_detach_only_changed_fields() -> Result<()> {
+    let tmp = tempdir()?;
+    let mut store = Store::open(tmp.path())?;
+    let mut app = apps::parse(include_str!("../apps/calculator.aosapp"))?;
+    let id = app.id.clone();
+    let Some(apps::AppView::Web { html, script }) = &mut app.view else {
+        unreachable!()
+    };
+    Arc::make_mut(html).push_str(&" ".repeat(128 * 1024));
+    Arc::make_mut(script).push_str(&" ".repeat(128 * 1024));
+    let (original_html, original_script) = (html.clone(), script.clone());
+    store.update(|d| d.design(app))?;
+    let path = tmp.path().join("desktop.json");
+    let before = fs::read(&path)?;
+    let result: Result<()> = store.update(|d| {
+        let app = &mut d.apps.get_mut(&id).unwrap().manifest;
+        let Some(apps::AppView::Web { html, script }) = &mut app.view else {
+            unreachable!()
+        };
+        assert!(Arc::ptr_eq(html, &original_html) && Arc::ptr_eq(script, &original_script));
+        Arc::make_mut(script).push_str("/* 取消 */");
+        assert!(Arc::ptr_eq(html, &original_html) && !Arc::ptr_eq(script, &original_script));
+        anyhow::bail!("取消交易")
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(&path)?, before);
+    store.update(|d| {
+        let app = &mut d.apps.get_mut(&id).unwrap().manifest;
+        let Some(apps::AppView::Web { html, script }) = &mut app.view else {
+            unreachable!()
+        };
+        assert!(Arc::ptr_eq(script, &original_script));
+        Arc::make_mut(html).push_str("<!-- 更新 -->");
+        assert!(!Arc::ptr_eq(html, &original_html) && Arc::ptr_eq(script, &original_script));
+        Ok(())
+    })?;
+    drop(store);
+    let disk: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let view = &disk["Apps"][&id]["Manifest"]["view"];
+    assert_eq!(view["html"], format!("{original_html}<!-- 更新 -->"));
+    assert_eq!(view["script"], original_script.as_str());
+    let reopened = Store::open(tmp.path())?;
+    let app = &reopened.desktop.apps[&id].manifest;
+    assert!(app.view == Some(serde_json::from_value(view.clone())?));
+    Ok(())
+}
+
+#[test]
 fn bundled_web_style_upgrade_preserves_installed_apps() -> Result<()> {
     let tmp = tempdir()?;
     let mut store = Store::open(tmp.path())?;
@@ -75,7 +123,7 @@ fn bundled_web_style_upgrade_preserves_installed_apps() -> Result<()> {
     };
     let start = html.find("<style>").unwrap() + "<style>".len();
     let end = html.find("</style>").unwrap();
-    html.replace_range(start..end, r##"
+    Arc::make_mut(html).replace_range(start..end, r##"
 *{box-sizing:border-box}body{margin:0;background:#f7f8fa;color:#172330;font:600 18px system-ui,sans-serif}main{max-width:510px;margin:0 auto;padding:12px}output{display:block;padding:8px 12px;text-align:right;font-size:38px;font-variant-numeric:tabular-nums;overflow:hidden}section{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}button{font:inherit;min-height:44px;border:1px solid #d4d9e0;background:white;color:inherit;border-radius:9px}button:focus-visible{outline:3px solid #1566b7}button:active{background:#c8dbf3}button:last-child{background:#1659ad;color:white}button[data-key="0"]{grid-column:span 2}"##);
     let id = old.id.clone();
     store.update(|d| {
@@ -89,7 +137,7 @@ fn bundled_web_style_upgrade_preserves_installed_apps() -> Result<()> {
     store.update(|d| {
         let package = d.apps.get_mut(&id).unwrap();
         if let Some(apps::AppView::Web { script, .. }) = &mut package.manifest.view {
-            script.push_str("/* 自訂 */");
+            Arc::make_mut(script).push_str("/* 自訂 */");
         }
         Ok(())
     })?;

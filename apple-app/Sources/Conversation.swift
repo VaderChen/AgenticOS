@@ -1,3 +1,4 @@
+import Compression
 import Darwin
 import Foundation
 import Observation
@@ -516,13 +517,91 @@ struct ConversationUsage: Codable, Sendable {
 struct TranscriptEntry: Identifiable, Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable { case user, tool, assistant }
 
-    var id = UUID()
+    var id: UUID
     let kind: Kind
-    let text: String
-    var tool: String? = nil
-    var run: ToolRun? = nil
-    var usage: [ModelRound]? = nil
-    var timing: ReplyTiming? = nil
+    var tool: String?
+    var run: ToolRun?
+    var usage: [ModelRound]?
+    var timing: ReplyTiming?
+
+    // 工具輸出往往很長，歷史統計與送給模型的訊息都不會用到它。只壓縮記憶體中的
+    // 大段工具文字，不把壓縮資料交給 JSON 解碼器或改變既有的對話檔格式。
+    private enum Body: Sendable, Equatable {
+        case plain(String)
+        case compressed(Data, Int)
+
+        init(_ text: String, kind: Kind) {
+            guard kind == .tool, text.utf8.count >= 4096 else { self = .plain(text); return }
+            self = text.utf8.withContiguousStorageIfAvailable { source -> Body in
+                // 容量上限確保至少節省四分之一，暫存緩衝不隨紀錄保留。
+                let capacity = source.count - source.count / 4
+                let target = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+                defer { target.deallocate() }
+                let used = compression_encode_buffer(target, capacity, source.baseAddress!, source.count,
+                                                     nil, COMPRESSION_LZ4_RAW)
+                guard used > 0 else { return .plain(text) }
+                return .compressed(Data(bytes: target, count: used), source.count)
+            } ?? .plain(text)
+        }
+
+        var text: String {
+            switch self {
+            case .plain(let value): return value
+            case .compressed(let data, let count):
+                return String(unsafeUninitializedCapacity: count) { bytes in
+                    let n = data.withUnsafeBytes { raw in
+                        compression_decode_buffer(bytes.baseAddress!, count, raw.bindMemory(to: UInt8.self).baseAddress!,
+                                                  data.count, nil, COMPRESSION_LZ4_RAW)
+                    }
+                    precondition(n == count)
+                    return n
+                }
+            }
+        }
+    }
+
+    private let body: Body
+    var text: String { body.text }
+
+    fileprivate var byteCounts: (original: Int, stored: Int) {
+        switch body {
+        case .plain(let value): return (value.utf8.count, value.utf8.count)
+        case .compressed(let data, let count): return (count, data.count)
+        }
+    }
+
+    init(id: UUID = UUID(), kind: Kind, text: String, tool: String? = nil, run: ToolRun? = nil,
+         usage: [ModelRound]? = nil, timing: ReplyTiming? = nil) {
+        self.id = id
+        self.kind = kind
+        self.body = Body(text, kind: kind)
+        self.tool = tool
+        self.run = run
+        self.usage = usage
+        self.timing = timing
+    }
+
+    private enum CodingKeys: CodingKey { case id, kind, text, tool, run, usage, timing }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(id: fields.decode(UUID.self, forKey: .id), kind: fields.decode(Kind.self, forKey: .kind),
+                      text: fields.decode(String.self, forKey: .text), tool: fields.decodeIfPresent(String.self, forKey: .tool),
+                      run: fields.decodeIfPresent(ToolRun.self, forKey: .run),
+                      usage: fields.decodeIfPresent([ModelRound].self, forKey: .usage),
+                      timing: fields.decodeIfPresent(ReplyTiming.self, forKey: .timing))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(id, forKey: .id)
+        try fields.encode(kind, forKey: .kind)
+        try fields.encode(text, forKey: .text)
+        try fields.encodeIfPresent(tool, forKey: .tool)
+        try fields.encodeIfPresent(run, forKey: .run)
+        try fields.encodeIfPresent(usage, forKey: .usage)
+        try fields.encodeIfPresent(timing, forKey: .timing)
+    }
 
     // 工具紀錄保留在磁碟，桌面和本機模型只計入使用者與助理的訊息。
     static func visibleSuffix(_ entries: [Self], limit: Int) -> [Self] {
@@ -532,6 +611,153 @@ struct TranscriptEntry: Identifiable, Codable, Equatable, Sendable {
             visible.append(entry)
         }
         return visible.reversed()
+    }
+}
+
+// 只在載入與成功提交時更新統計。查詢不需要重新讀取內容或展開工具輸出。
+struct ConversationStorage {
+    private(set) var entries = 0
+    private(set) var toolBytes = 0
+    private(set) var storedToolBytes = 0
+    private(set) var compressedTools = 0
+    fileprivate(set) var fileBytes: Int64 = 0
+    fileprivate(set) var allocatedBytes: Int64 = 0
+    fileprivate(set) var lastWriteBytes: Int?
+    fileprivate(set) var incremental = false
+
+    fileprivate mutating func include(_ items: [TranscriptEntry]) {
+        entries += items.count
+        for item in items where item.kind == .tool {
+            let bytes = item.byteCounts
+            toolBytes += bytes.original
+            storedToolBytes += bytes.stored
+            if bytes.stored < bytes.original { compressedTools += 1 }
+        }
+    }
+
+    var fields: [String: Any] {
+        var out: [String: Any] = ["available": true, "entries": entries, "file_bytes": fileBytes,
+                                 "allocated_bytes": allocatedBytes, "tool_text_bytes": toolBytes,
+                                 "stored_tool_bytes": storedToolBytes, "compressed_tools": compressedTools]
+        if let lastWriteBytes {
+            out["last_write_bytes"] = lastWriteBytes
+            out["incremental"] = incremental
+        }
+        return out
+    }
+}
+
+// 同一個 JSON 陣列仍可由舊版直接讀取。支援寫入時複製的磁碟只需改動尾端的區塊。
+// 原檔始終保持完整，暫存檔寫好後才以同目錄的原子更名提交。
+struct ConversationArchive {
+    private struct Version: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let modified: Int
+        let nano: Int
+        let allocated: Int64
+
+        // APFS 會在背景釋放預留的區塊，配置量變更不代表內容被改寫。
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.device == rhs.device && lhs.inode == rhs.inode && lhs.size == rhs.size &&
+                lhs.modified == rhs.modified && lhs.nano == rhs.nano
+        }
+
+        static func read(_ file: URL) throws -> Self? {
+            var info = stat()
+            guard lstat(file.path, &info) == 0 else {
+                if errno == ENOENT { return nil }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnsupportedScheme) }
+            return Self(device: info.st_dev, inode: info.st_ino, size: info.st_size,
+                        modified: info.st_mtimespec.tv_sec, nano: info.st_mtimespec.tv_nsec,
+                        allocated: info.st_blocks * 512)
+        }
+    }
+
+    private var version: Version?
+    private var canAppend = false
+    private(set) var storage = ConversationStorage()
+
+    func snapshot(_ file: URL) -> ConversationStorage {
+        var result = storage
+        if let current = try? Version.read(file), current == version {
+            result.allocatedBytes = current.allocated
+        }
+        return result
+    }
+
+    private func verify(_ file: URL) throws {
+        guard try Version.read(file) == version else { throw CocoaError(.fileWriteFileExists) }
+    }
+
+    mutating func load(_ file: URL) throws -> [TranscriptEntry] {
+        self = Self()
+        guard let record = try Version.read(file) else { return [] }
+        let data = try Data(contentsOf: file, options: .mappedIfSafe)
+        let entries = try JSONDecoder().decode([TranscriptEntry].self, from: data)
+        version = record
+        try verify(file)
+        // 只對已完整解析且有明確 UTF-8 陣列邊界的檔案啟用。舊版縮排、空陣列、
+        // 其他編碼或帶結尾逗號的檔案先經原有的完整編碼流程。
+        canAppend = !entries.isEmpty && data.first == 0x5b && data.suffix(2).elementsEqual("}]".utf8)
+        storage.fileBytes = record.size
+        storage.allocatedBytes = record.allocated
+        storage.include(entries)
+        return entries
+    }
+
+    private func stageTail(_ turn: [TranscriptEntry], encoder: JSONEncoder, file: URL, target: URL) throws -> Int? {
+        guard canAppend, let version, version.size >= 65536 else { return nil }
+        let fd = Darwin.open(file.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        // 先取得同一檔案的快照。無法複製時仍可採用完整原子儲存。
+        guard fclonefileat(fd, AT_FDCWD, target.path, 0) == 0 else { return nil }
+        var tail = try encoder.encode(turn)
+        tail[0] = 0x2c  // [新的一輪] → ,新的一輪]
+        #if os(iOS)
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                                              ofItemAtPath: target.path)
+        #endif
+        let output = try FileHandle(forWritingTo: target)
+        try output.seek(toOffset: UInt64(version.size - 1))
+        try output.write(contentsOf: tail)
+        try output.close()
+        return tail.count
+    }
+
+    mutating func append(_ turn: [TranscriptEntry], after entries: [TranscriptEntry], to file: URL) throws {
+        guard !turn.isEmpty, storage.entries == entries.count else { throw CocoaError(.fileWriteUnknown) }
+        try verify(file)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let target = file.deletingLastPathComponent().appending(path: ".conversation-\(UUID()).tmp")
+        var committed = false
+        defer { if !committed { try? FileManager.default.removeItem(at: target) } }
+        let tail = try stageTail(turn, encoder: encoder, file: file, target: target)
+        if tail == nil {
+            try encoder.encode(entries + turn).write(to: target, options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+        guard let record = try Version.read(target) else { throw CocoaError(.fileWriteUnknown) }
+        if let tail, let version, record.size != version.size - 1 + Int64(tail) {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try verify(file)
+        try Task.checkCancellation()
+        guard rename(target.path, file.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        committed = true
+        version = record
+        canAppend = true
+        storage.fileBytes = record.size
+        storage.allocatedBytes = record.allocated
+        storage.lastWriteBytes = tail ?? Int(record.size)
+        storage.incremental = tail != nil
+        storage.include(turn)
     }
 }
 
@@ -827,6 +1053,8 @@ final class Conversation {
 
     private(set) var usage = ConversationUsage()
     private var turns = ConversationTurns()
+    private var archive = ConversationArchive()
+    var storage: ConversationStorage { archive.snapshot(file) }
 
     func turnPage(filter: ConversationTurns.Filter?, cursor: String?, limit: Int,
                   minimumMS: UInt32? = nil) -> ConversationTurns.Page? {
@@ -880,15 +1108,13 @@ final class Conversation {
 
     private func reload() {
         do {
-            entries = try JSONDecoder().decode([TranscriptEntry].self, from: Data(contentsOf: file))
+            entries = try archive.load(file)
             turns.append(entries, updating: &usage)
             if let data = try? Data(contentsOf: contextFile),
                let saved = try? JSONDecoder().decode(ConversationContext.self, from: data),
                saved.checkpoint?.matches(entries) != false {
                 applyContext(saved)
             }
-            storageAvailable = true
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             storageAvailable = true
         } catch {
             storageAvailable = false
@@ -987,11 +1213,10 @@ final class Conversation {
             var turn = try await answer(prompt, clock)
             try Task.checkCancellation()
             if let last = turn.indices.last, turn[last].kind == .assistant { turn[last].timing = clock.finish() }
-            let updated = entries + turn
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try JSONEncoder().encode(updated).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try archive.append(turn, after: entries, to: file)
             turns.append(turn, updating: &usage)
-            entries = updated
+            entries.append(contentsOf: turn)
             finishAttempt(.completed)
             return true
         } catch {

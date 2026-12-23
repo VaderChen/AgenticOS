@@ -21,6 +21,7 @@ enum { AOS_PANEL_MAX_EDGE = 4096, AOS_PANEL_MAX_PIXELS = 4096 * 2160 };
 int aos_desktop_start(const char *volume);
 bool aos_desktop_pointer(int x, int y, bool down);
 bool aos_desktop_key(unsigned key);
+uint8_t aos_desktop_key_character(unsigned key, bool shift);
 bool aos_desktop_text(const char *text);
 bool aos_desktop_scroll(int lines);
 bool aos_desktop_message(char type, const char *text);
@@ -36,6 +37,7 @@ uint64_t aos_desktop_sync_pixels(uint32_t *destination, uint64_t after, size_t *
 uint64_t aos_desktop_sync_frame(uint32_t *destination, uint64_t stored, uint64_t displayed,
                                 size_t *top, size_t *bottom);
 uint64_t aos_desktop_pixels(uint32_t *destination, uint64_t after);
+bool aos_desktop_copy_rgb(void *destination, size_t capacity);
 
 int aos_ipad_unpack(const char *home, const char *modules, const char *engine, const char *archive, const char *destination);
 typedef struct AOSMetalFrames AOSMetalFrames;
@@ -53,14 +55,22 @@ void aos_wallpaper_end(void *mailbox, uint32_t stream);
 enum { AOS_METAL_FRAME_SLOTS = 2 };
 AOSMetalFrames *aos_metal_frames_create(void *first, void *second,
                                      unsigned width, unsigned height, size_t pitch);
-void aos_metal_frames_bind_buffers(AOSMetalFrames *frames, void *first, void *second);
-void aos_metal_frames_set_update(AOSMetalFrames *frames, AOSMetalFrameUpdate update, void *context);
+// 先持有一份共享畫格，只有讀寫重疊或排隊時才建立第二份。
+AOSMetalFrames *aos_metal_frames_create_display(void *pixels, void *buffer, void *texture,
+                                               unsigned width, unsigned height, size_t pitch);
+// 只在成功取得畫格後取用，貼圖保留至該畫格釋放。
+void *aos_metal_frame_texture(AOSMetalFrames *frames, int slot);
+bool aos_metal_frames_trim(AOSMetalFrames *frames);
+bool aos_metal_frames_trim_idle(AOSMetalFrames *frames);
+void aos_metal_frames_set_update(AOSMetalFrames *frames, AOSMetalFrameUpdate update,
+                                 AOSMetalFrameUpdate expanded, void *context);
 void aos_metal_frames_destroy(AOSMetalFrames *frames);
 typedef struct {
     uint64_t published, presented, published_1s, presented_1s;
     uint64_t metal_snapshots, cpu_snapshots, fifo_presented, fifo_waits;
     uint64_t direct_panel_regions, direct_panel_bytes;
     uint64_t direct_panel_batches, direct_panel_batch_bytes;
+    uint64_t framebuffer_active_bytes, framebuffer_trims, framebuffer_expansions;
     unsigned fifo_depth, fifo_peak;
     double p95_ms, longest_ms;
     uint64_t gpu_failures;
@@ -69,6 +79,7 @@ typedef struct {
 AOSFrameStats aos_metal_frame_stats(AOSMetalFrames *frames);
 bool aos_metal_frame_available(AOSMetalFrames *frames, uint64_t after);
 bool aos_metal_copy_pixels(AOSMetalFrames *frames, void *destination, size_t capacity);
+bool aos_metal_copy_rgb(AOSMetalFrames *frames, void *destination, size_t capacity);
 int aos_metal_frame_acquire(AOSMetalFrames *frames, uint64_t after, uint64_t *sequence);
 // 送出前以同一把鎖確認最新畫格與呈現方式。回傳目前持有的槽，負值表示未持有。
 int aos_metal_frame_prepare(AOSMetalFrames *frames, int held, uint64_t *sequence, bool *fifo);

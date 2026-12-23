@@ -29,6 +29,27 @@ fragment half4 desktop_downsample(DesktopVertex in [[stage_in]], texture2d<half>
     return half4((a + b) * 0.25h, 1);
 }
 
+// 畫面合成及差異偵測本來就使用運算管線，縮放也能直接寫入可繪製表面。
+kernel void desktop_present(texture2d<half> source [[texture(0)]],
+                            texture2d<half, access::write> output [[texture(1)]],
+                            sampler filter [[sampler(0)]], constant uint &downsample [[buffer(0)]],
+                            uint2 pixel [[thread_position_in_grid]]) {
+    const uint2 size(output.get_width(), output.get_height());
+    if (any(pixel >= size)) return;
+    const float2 uv = (float2(pixel) + 0.5f) / float2(size);
+    half3 rgb;
+    if (downsample) {
+        const float2 step = 0.25f / float2(size);
+        const float2 other = float2(step.x, -step.y);
+        const half3 a = source.sample(filter, uv - step).rgb + source.sample(filter, uv + step).rgb;
+        const half3 b = source.sample(filter, uv - other).rgb + source.sample(filter, uv + other).rgb;
+        rgb = (a + b) * 0.25h;
+    } else {
+        rgb = source.sample(filter, uv).rgb;
+    }
+    output.write(half4(rgb, 1), pixel);
+}
+
 // 影片桌布已縮放為緊密排列的 BGRA，每個執行緒跨步比對一組像素。
 // 同一 SIMD 群組發現任一差異即可停止，CPU 只讀取一個旗標。
 kernel void wallpaper_changed(device const uint *current [[buffer(0)]],

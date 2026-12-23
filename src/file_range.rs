@@ -1,4 +1,5 @@
 //! 檔案搜尋與容量報表共用的含端點範圍和精確位元組換算。
+use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate};
 use std::io::{self, ErrorKind};
 
 pub struct Bounds<T> {
@@ -91,6 +92,110 @@ fn parse_size(token: &str) -> io::Result<u64> {
     (u128::from(whole) * multiplier + fractional_bytes)
         .try_into()
         .map_err(|_| ErrorKind::InvalidInput.into())
+}
+
+pub fn parse_day(token: &str) -> io::Result<NaiveDate> {
+    if token.len() != 10
+        || !token.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 4 | 7) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    NaiveDate::parse_from_str(token, "%Y-%m-%d").map_err(|_| ErrorKind::InvalidInput.into())
+}
+
+// 同一個搜尋只取一次當地日期，以日曆日為單位，跨越夏令時間仍包含完整日期。
+pub fn calendar_days(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate>> {
+    // 比較一段期間時，早於取起日之前，晚於取迄日之後。
+    for op in [">=", "<=", ">", "<", "="] {
+        if let Some(raw) = value.strip_prefix(op) {
+            if raw.contains("..") {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            let period = calendar_period(raw, today)?;
+            let start = period.low.ok_or(ErrorKind::InvalidInput)?;
+            let end = period.high.ok_or(ErrorKind::InvalidInput)?;
+            let (low, high) = match op {
+                ">=" => (Some(start), None),
+                "<=" => (None, Some(end)),
+                ">" => (Some(end.succ_opt().ok_or(ErrorKind::InvalidInput)?), None),
+                "<" => (None, Some(start.pred_opt().ok_or(ErrorKind::InvalidInput)?)),
+                _ => return Ok(period),
+            };
+            return Ok(Bounds { low, high });
+        }
+    }
+    calendar_period(value, today)
+}
+
+pub fn calendar_period(value: &str, today: NaiveDate) -> io::Result<Bounds<NaiveDate>> {
+    // 以週期的第一天為基準，避免月底扣月截短及跨年誤差。
+    let period = match value {
+        "thisweek" | "lastweek" => {
+            let monday = Days::new(u64::from(today.weekday().num_days_from_monday()));
+            let first = today
+                .checked_sub_days(monday)
+                .ok_or(ErrorKind::InvalidInput)?;
+            Some((first, first.checked_sub_days(Days::new(7))))
+        }
+        "thismonth" | "lastmonth" | "thisquarter" | "lastquarter" | "thisyear" | "lastyear" => {
+            let months = if value.ends_with("year") {
+                12
+            } else if value.ends_with("quarter") {
+                3
+            } else {
+                1
+            };
+            let start_month = today.month0() / months * months + 1;
+            let first = NaiveDate::from_ymd_opt(today.year(), start_month, 1)
+                .ok_or(ErrorKind::InvalidInput)?;
+            Some((first, first.checked_sub_months(Months::new(months))))
+        }
+        _ => None,
+    };
+    if let Some((first, previous)) = period {
+        let (low, high) = if value.starts_with("last") {
+            (previous, first.pred_opt())
+        } else {
+            (Some(first), Some(today))
+        };
+        return Ok(Bounds {
+            low: Some(low.ok_or(ErrorKind::InvalidInput)?),
+            high: Some(high.ok_or(ErrorKind::InvalidInput)?),
+        });
+    }
+    if let Some(days) = value.strip_prefix("last").and_then(|v| v.strip_suffix('d')) {
+        let n = days.parse::<u32>().map_err(|_| ErrorKind::InvalidInput)?;
+        if !(1..=36500).contains(&n) || !days.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let first = today
+            .checked_sub_days(chrono::Days::new(u64::from(n - 1)))
+            .ok_or(ErrorKind::InvalidInput)?;
+        return Ok(Bounds {
+            low: Some(first),
+            high: Some(today),
+        });
+    }
+    Bounds::parse(value, |token| match token {
+        "today" => Ok(today),
+        "yesterday" => today
+            .pred_opt()
+            .ok_or_else(|| ErrorKind::InvalidInput.into()),
+        _ => parse_day(token),
+    })
+}
+
+impl Bounds<NaiveDate> {
+    pub fn contains_local_timestamp(&self, seconds: i64) -> bool {
+        DateTime::from_timestamp(seconds, 0)
+            .is_some_and(|time| self.contains(time.with_timezone(&Local).date_naive()))
+    }
 }
 
 #[cfg(test)]

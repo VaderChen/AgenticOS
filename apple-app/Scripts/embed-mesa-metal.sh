@@ -12,7 +12,12 @@ fi
 # 舊安裝也可能已有同名封存檔，先依鎖定版本與修補內容核對快取。
 python3 "$SRCROOT/Dependencies/MesaMetal/guest_runtime.py" "$kit"
 mkdir -p "$modules" "$frameworks"
-cp "$kit/mesa-runtime.tgz" "$kit/mesa-runtime.sha256" "$modules/"
+if [ "$platform" = macosx ] && [ "$#" -ge 2 ]; then
+    /usr/bin/python3 -B "$SRCROOT/Scripts/pack_runtime.py" "$kit" "$2" "$modules" \
+        "$SRCROOT/.build/Arm64Userland/extractor/libzstd.1.dylib"
+else
+    cp "$kit/mesa-runtime.tgz" "$kit/mesa-runtime.sha256" "$modules/"
+fi
 ditto "$kit/licenses" "$modules/mesa-licenses"
 for name in MoltenVK Venus; do
     rsync -a --delete --exclude Headers --exclude Modules "$kit/$platform/Frameworks/$name.framework/" "$frameworks/$name.framework/"

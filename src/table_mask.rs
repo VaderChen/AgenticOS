@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     io::{self, Read},
 };
@@ -68,19 +69,19 @@ fn validate_name(s: &str) -> bool {
             .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }
 
-fn parse(data: &str, format: &str) -> Result<Vec<Vec<String>>> {
+fn parse(data: &str, format: &str) -> Result<table_tools::ReadTable> {
     ensure!(
         table_tools::FORMATS.contains(&format),
         "來源格式須為 csv、tsv、json、records 或 jsonl"
     );
     // 不讓 JSON 解碼器把無法解析的原值帶進錯誤訊息。
-    let rows = table_tools::parse_rows(data, format).map_err(|e| match format {
+    let rows = table_tools::ReadTable::parse(data, format).map_err(|e| match format {
         "csv" | "tsv" => e,
         _ => anyhow::anyhow!("請確認 JSON 格式、重複欄名與表格大小"),
     })?;
     let mut seen = HashSet::new();
-    ensure!(rows[0].len() <= MAX_COLUMNS, "表格最多 128 欄");
-    for (i, name) in rows[0].iter().enumerate() {
+    ensure!(rows.width() <= MAX_COLUMNS, "表格最多 128 欄");
+    for (i, name) in rows.row(0).enumerate() {
         ensure!(
             validate_name(name),
             "第 {} 欄須有 1 至 128 位元組的欄名，請移除首尾空白與控制字元",
@@ -88,18 +89,15 @@ fn parse(data: &str, format: &str) -> Result<Vec<Vec<String>>> {
         );
         ensure!(seen.insert(name), "第 {} 欄的欄名重複", i + 1);
     }
-    ensure!(
-        !rows.iter().flatten().any(|v| v.contains('\0')),
-        "表格不可含空字元"
-    );
+    ensure!(!rows.contains_nul(), "表格不可含空字元");
     Ok(rows)
 }
 
 fn inspect(data: &str, format: &str, to: &str) -> Result<Value> {
     ensure!(matches!(to, "csv" | "tsv"), "輸出格式須為 csv 或 tsv");
     let rows = parse(data, format)?;
-    let columns = rows[0]
-        .iter()
+    let columns = rows
+        .row(0)
         .map(|name| json!({"name":name,"action":"mask"}))
         .collect::<Vec<_>>();
     Ok(json!({"format":format,"to":to,"columns":columns}))
@@ -158,12 +156,11 @@ impl Policy {
     fn run(&self, data: &str, preview: bool) -> Result<Output> {
         self.validate()?;
         let rows = parse(data, &self.format)?;
-        let header = &rows[0];
         let mut selected = Vec::new();
         for (i, rule) in self.columns.iter().enumerate() {
-            let index = header
-                .iter()
-                .position(|n| n == &rule.name)
+            let index = rows
+                .row(0)
+                .position(|n| n == rule.name)
                 .with_context(|| format!("找不到第 {} 筆規則指定的欄位，請重新讀取欄名", i + 1))?;
             if rule.action != Action::Drop {
                 selected.push((index, rule.action));
@@ -174,7 +171,7 @@ impl Policy {
             fields: Vec::new(),
             sample: Vec::new(),
             rows: rows.len() - 1,
-            removed: header.len() - selected.len(),
+            removed: rows.width() - selected.len(),
             masked: 0,
             aliases: 0,
             guarded: 0,
@@ -186,8 +183,8 @@ impl Policy {
         let mut used_tags = HashSet::new();
         for &(index, action) in &selected {
             if action == Action::Alias {
-                for src in &rows[1..] {
-                    if let Some((tag, _)) = src[index].split_once('-') {
+                for src in 1..rows.len() {
+                    if let Some((tag, _)) = rows.value(src, index).split_once('-') {
                         used_tags.insert(tag);
                     }
                 }
@@ -207,20 +204,20 @@ impl Policy {
         }
         drop(used_tags);
         let mut row = Vec::with_capacity(selected.len());
-        for (r, source) in rows.iter().enumerate() {
+        for r in 0..rows.len() {
             row.clear();
             for (c, &(index, action)) in selected.iter().enumerate() {
-                let value = source[index].as_str();
+                let value = rows.value(r, index);
                 let cell = if r == 0 || action == Action::Keep || value.is_empty() {
                     if guard(value) {
                         output.guarded += 1;
-                        format!("'{value}")
+                        Cow::Owned(format!("'{value}"))
                     } else {
-                        value.to_owned()
+                        Cow::Borrowed(value)
                     }
                 } else if action == Action::Mask {
                     output.masked += 1;
-                    "•••".to_owned()
+                    Cow::Borrowed("•••")
                 } else {
                     let map = &mut maps[c];
                     let next = map.len() + 1;
@@ -228,7 +225,7 @@ impl Policy {
                         output.aliases += 1;
                         next
                     });
-                    format!("{}-{id:03}", row_tags[c])
+                    Cow::Owned(format!("{}-{id:03}", row_tags[c]))
                 };
                 row.push(cell);
             }
@@ -237,14 +234,16 @@ impl Policy {
                     row.iter().collect::<HashSet<_>>().len() == row.len(),
                     "加上文字前綴後的欄名重複"
                 );
-                output.fields = row.clone()
+                output.fields = row.iter().map(ToString::to_string).collect()
             } else {
                 output.text.push('\n');
                 if preview && r <= 12 {
-                    output.sample.push(row.clone());
+                    output
+                        .sample
+                        .push(row.iter().map(ToString::to_string).collect());
                 }
             }
-            write_delimited_row(&mut output.text, sep, row.iter().map(String::as_str));
+            write_delimited_row(&mut output.text, sep, row.iter().map(AsRef::as_ref));
             ensure!(
                 output.text.len() <= table_tools::MAX_BYTES,
                 "遮蔽結果超過 256 KiB，請減少資料列"

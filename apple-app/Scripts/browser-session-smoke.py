@@ -17,6 +17,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("archive", type=Path, nargs="?", help="搭配工作區 Python 模組的瀏覽器封裝")
 parser.add_argument("--app", type=Path, help="直接測試指定 Mac App 內的模組、引擎與瀏覽器封裝")
 parser.add_argument("--tabs", action="store_true", help="用完整 Chrome 驗證兩個分頁的互動與畫面")
+parser.add_argument("--shared-runtime", action="store_true", help="在支援 APFS 複製的 Mac，以第二套獨立環境開啟 Chrome")
 parser.add_argument("--incremental", action="store_true", help="依桌面的 RFB 增量更新通知量測，搭配 --tabs")
 parser.add_argument("--full-frame", choices=("desktop", "raw"), nargs="?", const="desktop",
                     help="接收 960×520 視窗的增量更新，預設使用桌面像素編碼，指定 raw 則只用原始像素")
@@ -27,6 +28,8 @@ parser.add_argument("--trace-child", action="store_true", help=argparse.SUPPRESS
 args = parser.parse_args()
 if bool(args.app) == bool(args.archive):
     parser.error("請指定 --app 或瀏覽器封裝路徑，兩者擇一")
+if args.shared_runtime and not args.app:
+    parser.error("--shared-runtime 需要指定 --app")
 if (args.incremental or args.full_frame) and not args.tabs:
     parser.error("--incremental 或 --full-frame 需搭配 --tabs")
 if not 1 <= args.rounds <= 30 or (not args.tabs and args.rounds != 1):
@@ -65,7 +68,9 @@ if args.gpu_probe and not args.trace_child:
 if args.app:
     runtime = (args.app / "Contents/Resources/Arm64Userland").resolve(strict=True)
     engine = runtime / "unicorn/lib/libunicorn.2.dylib"
-    args.archive = runtime / "BrowserRuntime.tar.gz"
+    args.archive = runtime / "BrowserRuntime.tar.zst"
+    if not args.archive.is_file():
+        args.archive = runtime / "BrowserRuntime.tar.gz"
     for item in (engine, args.archive, runtime / "browser_session.py", runtime / "linuxarm64.py"):
         if not item.is_file():
             parser.error(f"App 缺少測試所需檔案 {item}")
@@ -174,10 +179,13 @@ def check(folder):
             child.uc.mem_write(0x60000000, b"ok")
             assert child.uc.mem_read(0x60000000, 2) == b"ok"
             print("共用唯讀映像位元組", sum(len(image) for image in session.images.values()))
+            print("私人檔案快照位元組", sum(len(image) for image in session.images.values()
+                                           if isinstance(image, memoryview)))
             assert session.cookie.is_file()
             server.status = 0
             leader.retire(server)
             assert session.cookie is None and leader.processes[session.chrome_pid].status == 0
+            assert not session.images and not session.file_images
     finally:
         leader.shutdown()
 
@@ -302,6 +310,15 @@ document.onkeydown = e => {
 browser_session.ARCHIVE = args.archive.resolve(strict=True)
 with tempfile.TemporaryDirectory() as temp:
     profile = Path(temp).resolve()
+    if args.shared_runtime:
+        from unittest.mock import patch
+        from uuid import uuid4
+        source = profile / str(uuid4())
+        source.mkdir()
+        check(source)
+        (source / "Browser/home/browser/Profile/first-only").write_bytes(b"private")
+        profile = profile / str(uuid4())
+        profile.mkdir()
     (profile / "Browser").symlink_to(profile)
     try:
         browser_session.install(profile, unpack_embedded)
@@ -310,7 +327,13 @@ with tempfile.TemporaryDirectory() as temp:
     else:
         raise AssertionError("不可跟隨瀏覽器根目錄連結")
     (profile / "Browser").unlink()
-    check(profile)
+    if args.shared_runtime:
+        with patch("runtime_archive.open_tar", side_effect=AssertionError("第二套執行環境不應重新解包")):
+            check(profile)
+        assert not (profile / "Browser/home/browser/Profile/first-only").exists()
+        print("已在獨立的第二套環境啟動共享區塊的瀏覽器及 Mesa，偏好設定未共用")
+    else:
+        check(profile)
     marker = profile / "Browser/home/browser/Profile/check"
     marker.write_bytes(b"test")
     check(profile)

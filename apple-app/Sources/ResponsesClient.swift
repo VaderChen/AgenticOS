@@ -29,47 +29,80 @@ struct ProviderSettings: Sendable {
     }
 }
 
-// 只在收到事件分隔空行後解碼，網路分段可以落在 UTF-8 字元或 CRLF 之間。
+// 網路分段可能落在欄位名稱、UTF-8 字元、BOM 或 CRLF 之間。
+// 逐行只辨識 data: 前綴，後面的資料直接累積到該事件，註解和其他欄位不留副本。
 private struct ResponseEvents {
-    private var line = [UInt8]()
+    private enum Field { case prefix, space, value, ignored }
+    private var field = Field.prefix
+    private var prefix = [UInt8]()
     private var data = Data()
     private var afterCR = false
     private var first = true
 
-    mutating func consume(_ byte: UInt8) throws -> [String: Any]? {
-        if afterCR {
-            afterCR = false
-            if byte == 10 { return nil }
-        }
-        if byte != 10 && byte != 13 {
-            line.append(byte)
-            return nil
-        }
-        afterCR = byte == 13
-        defer { line.removeAll(keepingCapacity: true) }
-        if first {
+    mutating func consume<Result>(_ bytes: UnsafeRawBufferPointer,
+                                  event: ([String: Any]) throws -> Result?) throws -> Result? {
+        guard let base = bytes.baseAddress else { return nil }
+        var offset = 0
+        var lf = -1
+        while offset < bytes.count {
+            if afterCR {
+                afterCR = false
+                if bytes[offset] == 10 { offset += 1; continue }
+            }
+            // 記住下一個 LF，在只使用 CR 的輸入中也只掃描一次。
+            if lf < offset {
+                lf = memchr(base + offset, 10, bytes.count - offset).map { UnsafeRawPointer($0) - base } ?? bytes.count
+            }
+            let end = memchr(base + offset, 13, lf - offset).map { UnsafeRawPointer($0) - base } ?? lf
+            if offset < end {
+                append(UnsafeRawBufferPointer(rebasing: bytes[offset..<end]))
+            }
+            if end == bytes.count { break }
+            offset = end + 1
+            afterCR = bytes[end] == 13
             first = false
-            if line.starts(with: [0xef, 0xbb, 0xbf]) { line.removeFirst(3) }
+            let empty = field == .prefix && prefix.isEmpty
+            field = .prefix
+            prefix.removeAll(keepingCapacity: true)
+            if empty && !data.isEmpty {
+                if data.elementsEqual("[DONE]".utf8) { throw ProviderError.unfinishedResponse }
+                guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw ProviderError.invalidResponse
+                }
+                data.removeAll(keepingCapacity: data.count <= 65536)
+                if let result = try event(object) { return result }
+            }
         }
-        if !line.isEmpty {
-            guard line.starts(with: "data:".utf8) else { return nil }
-            if !data.isEmpty { data.append(10) }
-            let value = line.dropFirst(5)
-            data.append(contentsOf: value.dropFirst(value.first == 32 ? 1 : 0))
-            return nil
+        return nil
+    }
+
+    private mutating func append(_ bytes: UnsafeRawBufferPointer) {
+        var offset = 0
+        while field == .prefix && offset < bytes.count {
+            prefix.append(bytes[offset])
+            offset += 1
+            if first && prefix.count == 3 && prefix == [0xef, 0xbb, 0xbf] {
+                first = false
+                prefix.removeAll(keepingCapacity: true)
+            } else if prefix.count == 5 {
+                guard prefix.elementsEqual("data:".utf8) else { field = .ignored; return }
+                if !data.isEmpty { data.append(10) }
+                field = .space
+            }
         }
-        guard !data.isEmpty else { return nil }
-        defer { data.removeAll(keepingCapacity: true) }
-        if data.elementsEqual("[DONE]".utf8) { throw ProviderError.unfinishedResponse }
-        guard let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw ProviderError.invalidResponse
+        if field == .space && offset < bytes.count {
+            if bytes[offset] == 32 { offset += 1 }
+            field = .value
         }
-        return event
+        if field == .value && offset < bytes.count {
+            data.append(bytes.baseAddress!.advanced(by: offset).assumingMemoryBound(to: UInt8.self),
+                        count: bytes.count - offset)
+        }
     }
 }
 
 // 工具串流只用於核對。即使收到參數結束事件，也必須等整輪完成才允許執行。
-private struct ResponseToolHint: Hashable {
+private struct ResponseToolHint: Equatable {
     let index: Int?
     let itemID, callID, name: String?
     let arguments: Data?
@@ -80,12 +113,23 @@ private struct ResponseToolHint: Hashable {
             guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                   let index, index >= 0 else { throw ProviderError.invalidResponse }
         }
-        itemID = (item["id"] ?? event["item_id"]) as? String
-        callID = (item["call_id"] ?? event["call_id"]) as? String
-        name = (item["name"] ?? event["name"]) as? String
+        func field(_ key: String, eventKey: String? = nil) throws -> String? {
+            var result: String?
+            for raw in [item[key], event[eventKey ?? key]] {
+                guard let raw, !(raw is NSNull) else { continue }
+                guard let text = raw as? String, result == nil || result?.utf8.elementsEqual(text.utf8) == true else {
+                    throw ProviderError.invalidResponse
+                }
+                result = text
+            }
+            return result
+        }
+        itemID = try field("id", eventKey: "item_id")
+        callID = try field("call_id")
+        name = try field("name")
         let done = (event["type"] as? String)?.hasSuffix(".done") == true
-        if done, let raw = item["arguments"] ?? event["arguments"] {
-            guard let value = raw as? String else { throw ProviderError.invalidResponse }
+        if done, item["arguments"] != nil || event["arguments"] != nil {
+            guard let value = try field("arguments") else { throw ProviderError.invalidResponse }
             arguments = Data(value.utf8)
         } else {
             arguments = nil
@@ -98,16 +142,23 @@ private struct ResponseToolHint: Hashable {
         }
     }
 
-    func confirmed(by output: [[String: Any]]) -> Bool {
+    func match(in output: [[String: Any]]) -> Int? {
         func matches(_ item: [String: Any]) -> Bool {
-            item["type"] as? String == "function_call" &&
+            if let arguments {
+                guard let value = item["arguments"] as? String, value.utf8.elementsEqual(arguments) else { return false }
+            }
+            return item["type"] as? String == "function_call" &&
                 (itemID == nil || itemID == item["id"] as? String) &&
                 (callID == nil || callID == item["call_id"] as? String) &&
-                (name == nil || name == item["name"] as? String) &&
-                (arguments == nil || arguments == (item["arguments"] as? String).map { Data($0.utf8) })
+                (name == nil || name == item["name"] as? String)
         }
-        if let index { return output.indices.contains(index) && matches(output[index]) }
-        return output.contains(where: matches)
+        if let index { return output.indices.contains(index) && matches(output[index]) ? index : nil }
+        var found: Int?
+        for i in output.indices where matches(output[i]) {
+            guard found == nil else { return nil }
+            found = i
+        }
+        return found
     }
 }
 
@@ -188,28 +239,15 @@ private struct RetryableResponse: Error {
     }
 
     // 429 必須附等候指示，過大的錯誤本文或無法判讀的額度狀態一律停止。
-    static func check(_ response: URLResponse, bytes: URLSession.AsyncBytes) async throws {
-        guard let http = response as? HTTPURLResponse else { throw ProviderError.invalidResponse }
-        let status = http.statusCode
-        if (200..<300).contains(status) { return }
-        let after = http.value(forHTTPHeaderField: "Retry-After")
-        guard ModelRetry.statuses.contains(status) else { throw ProviderError.http(status) }
-        if status == 429 {
-            guard after != nil, ModelRetry.delay(after, minimum: 0) != nil else { throw ProviderError.http(status) }
-            var data = Data()
-            for try await byte in bytes {
-                guard data.count < 65536 else { throw ProviderError.http(status) }
-                data.append(byte)
-            }
-            if !data.isEmpty {
-                guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      !hasOutput(body), !quota(body) else { throw ProviderError.http(status) }
-                if let error = body["error"], !(error is NSNull) {
-                    guard let details = error as? [String: Any], !quota(details) else { throw ProviderError.http(status) }
-                }
+    static func rateLimit(_ data: Data, after: String?) throws -> Never {
+        if !data.isEmpty {
+            guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  !hasOutput(body), !quota(body) else { throw ProviderError.http(429) }
+            if let error = body["error"], !(error is NSNull) {
+                guard let details = error as? [String: Any], !quota(details) else { throw ProviderError.http(429) }
             }
         }
-        throw RetryableResponse(status: status, after: after)
+        throw Self(status: 429, after: after)
     }
 
     static func hasOutput(_ event: [String: Any]) -> Bool {
@@ -229,11 +267,129 @@ private struct RetryableResponse: Error {
     }
 }
 
-final class RejectRedirect: NSObject, URLSessionTaskDelegate {
+private let previewInterval = Duration.milliseconds(80)
+
+// 回覆、模型清單和限流訊息共用接收流程。每個請求有自己的解析器及容量限制。
+protocol ProviderBody {
+    associatedtype Output
+    mutating func begin(_ response: HTTPURLResponse) throws
+    mutating func consume(_ data: Data, preview: (String) -> Void) throws -> Output?
+    mutating func finish() throws -> Output
+}
+
+// URLSession 在預設的序列委派佇列呼叫下列方法。可變的解析狀態只在此佇列存取。
+// 取消只接觸 URLSessionTask，不從另一個執行緒釋放解析器或送出結果。
+private final class ProviderTransfer<Body: ProviderBody>: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    enum Update {
+        case preview(String)
+        case complete(Body.Output)
+    }
+
+    private var body: Body
+    private var started = false
+    private var ended = false
+    private let updates: AsyncThrowingStream<Update, Error>.Continuation
+
+    init(_ body: Body, updates: AsyncThrowingStream<Update, Error>.Continuation) {
+        self.body = body
+        self.updates = updates
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, willCacheResponse response: CachedURLResponse,
+                    completionHandler: @escaping (CachedURLResponse?) -> Void) {
+        // 模型輸入與結果只由對話存檔管理，避免 URL 快取再保存一份。
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        do {
+            guard !started, !ended, let http = response as? HTTPURLResponse else { throw ProviderError.invalidResponse }
+            try body.begin(http)
+            started = true
+            completionHandler(.allow)
+        } catch {
+            end(.failure(error))
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !ended else { return }
+        do {
+            guard started else { throw ProviderError.invalidResponse }
+            guard let output = try body.consume(data, preview: { [updates] in
+                updates.yield(.preview($0))
+            }) else { return }
+            end(.success(output))
+        } catch {
+            end(.failure(error))
+        }
+        // 收到完成事件就結束，毋須等待供應商關閉持續連線。
+        dataTask.cancel()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard !ended else { return }
+        do {
+            if let error { throw error }
+            guard started else { throw ProviderError.invalidResponse }
+            let result = try body.finish()
+            end(.success(result))
+        } catch {
+            end(.failure(error))
+        }
+    }
+
+    private func end(_ result: Result<Body.Output, Error>) {
+        guard !ended else { return }
+        ended = true
+        switch result {
+        case .success(let output):
+            updates.yield(.complete(output))
+            updates.finish()
+        case .failure(let error):
+            updates.finish(throwing: error)
+        }
+    }
+}
+
+extension ProviderBody {
+    func read(_ request: URLRequest, in session: URLSession,
+              onPreview: (@MainActor @Sendable (String) -> Void)? = nil) async throws -> Output {
+        try Task.checkCancellation()
+        let task = session.dataTask(with: request)
+        // 主執行緒繁忙時只暫存最近的更新，保留最後一則預覽與完成通知所需的空間。
+        let (stream, updates) = AsyncThrowingStream<ProviderTransfer<Self>.Update, Error>
+            .makeStream(bufferingPolicy: .bufferingNewest(2))
+        task.delegate = ProviderTransfer(self, updates: updates)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            task.resume()
+            defer { task.cancel() }
+            var nextDisplay = ContinuousClock.now
+            for try await update in stream {
+                try Task.checkCancellation()
+                switch update {
+                case .preview(let text):
+                    // 主執行緒長時間繁忙後，略過已經堆在佇列的密集更新。
+                    guard ContinuousClock.now >= nextDisplay else { continue }
+                    await onPreview?(text)
+                    nextDisplay = .now.advanced(by: previewInterval)
+                case .complete(let result): return result
+                }
+            }
+            try Task.checkCancellation()
+            throw ProviderError.invalidResponse
+        } onCancel: {
+            task.cancel()
+        }
     }
 }
 
@@ -466,7 +622,7 @@ struct ResponsesClient {
          toolCapacity: @escaping @Sendable () -> Int = { Int(InferenceBudget.current(maximum: 1).threads) }) {
         self.cpuSample = cpuSample
         self.toolCapacity = toolCapacity
-        session = URLSession(configuration: configuration, delegate: RejectRedirect(), delegateQueue: nil)
+        session = URLSession(configuration: configuration)
     }
 
     func summarize(_ text: String, settings: ProviderSettings, onRetry: ModelRetry.Observer? = nil) async throws -> TranscriptEntry {
@@ -808,7 +964,8 @@ struct ResponsesClient {
         while true {
             try Task.checkCancellation()
             do {
-                var result = try await fetch(request, streaming: settings.stream, onPreview: onPreview)
+                var result = try await ReplyBody(streaming: settings.stream, previews: onPreview != nil)
+                    .read(request, in: session, onPreview: onPreview)
                 if count > 0 {
                     result.usage.retries = UInt8(count)
                     result.usage.retryDelayMS = UInt16(delayMS)
@@ -824,7 +981,7 @@ struct ResponsesClient {
         }
     }
 
-    private func completed(_ value: Any?) throws -> Completed {
+    private static func completed(_ value: Any?) throws -> Completed {
         guard let body = value as? [String: Any] else { throw ProviderError.invalidResponse }
         guard body["status"] == nil || body["status"] as? String == "completed",
               body["error"] == nil || body["error"] is NSNull else { throw ProviderError.unfinishedResponse }
@@ -837,36 +994,72 @@ struct ResponsesClient {
         return Completed(output: output, usage: ModelRound(usage: body["usage"]))
     }
 
-    private func fetch(_ request: URLRequest, streaming: Bool, onPreview: (@MainActor @Sendable (String) -> Void)?) async throws -> Completed {
-        let (bytes, response) = try await session.bytes(for: request)
-        let task = bytes.task
-        defer { task.cancel() }
-        return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            try await RetryableResponse.check(response, bytes: bytes)
-            let events = streaming && response.mimeType?.lowercased() == "text/event-stream"
-            let after = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
-            return try await receive(bytes, events: events, after: after, onPreview: onPreview)
-        } onCancel: {
-            task.cancel()
+    private struct ReplyBody: ProviderBody {
+        let streaming: Bool
+        let previews: Bool
+        var remaining = 8 * 1024 * 1024
+        var parser = ResponseEvents()
+        var state = StreamState()
+        var json = Data()
+        var events = false
+        var limited = false
+        var after: String?
+
+        mutating func begin(_ response: HTTPURLResponse) throws {
+            after = response.value(forHTTPHeaderField: "Retry-After")
+            let status = response.statusCode
+            if !(200..<300).contains(status) {
+                guard ModelRetry.statuses.contains(status) else { throw ProviderError.http(status) }
+                guard status == 429 else { throw RetryableResponse(status: status, after: after) }
+                guard let after, ModelRetry.delay(after, minimum: 0) != nil else { throw ProviderError.http(status) }
+                limited = true
+                remaining = 65536
+            }
+            events = !limited && streaming && response.mimeType?.lowercased() == "text/event-stream"
+            let length = response.expectedContentLength
+            if !events && length > 0 && length <= remaining {
+                json.reserveCapacity(Int(length))
+            }
+        }
+
+        mutating func consume(_ data: Data, preview: (String) -> Void) throws -> Completed? {
+            if !events {
+                guard data.count <= remaining else {
+                    throw limited ? ProviderError.http(429) : ProviderError.invalidResponse
+                }
+                remaining -= data.count
+                json.append(data)
+                return nil
+            }
+            // 完成事件與其後的心跳可能落在同一個網路區塊。只解析上限以內的資料。
+            let count = min(remaining, data.count)
+            remaining -= count
+            let reply = try data.withUnsafeBytes { [after, previews] (raw: UnsafeRawBufferPointer) -> Completed? in
+                try parser.consume(UnsafeRawBufferPointer(rebasing: raw[..<count])) { event in
+                    try state.accept(event, after: after, previews: previews, preview: preview)
+                }
+            }
+            if reply == nil && count != data.count { throw ProviderError.invalidResponse }
+            return reply
+        }
+
+        func finish() throws -> Completed {
+            if limited { try RetryableResponse.rateLimit(json, after: after) }
+            // 一般回覆和相容服務的串流回退都在同一次請求解碼 JSON。
+            guard !events else { throw ProviderError.unfinishedResponse }
+            return try ResponsesClient.completed(JSONSerialization.jsonObject(with: json))
         }
     }
 
-    private func receive(_ bytes: URLSession.AsyncBytes, events: Bool, after: String?,
-                         onPreview: (@MainActor @Sendable (String) -> Void)?) async throws -> Completed {
-        var parser = ResponseEvents()
-        var json = Data()
-        var hints = Set<ResponseToolHint>()
+    private struct StreamState {
+        var hints = [ResponseToolHint]()
+        var fragments = [(hint: Int, bytes: Data)]()
         var draft = ""
         var nextPreview = ContinuousClock.now
         var observed = false
-        var remaining = 8 * 1024 * 1024
-        for try await byte in bytes {
-            guard remaining > 0 else { throw ProviderError.invalidResponse }
-            remaining -= 1
-            if !events { json.append(byte); continue }
-            guard let event = try parser.consume(byte) else { continue }
-            try Task.checkCancellation()
+
+        mutating func accept(_ event: [String: Any], after: String?, previews: Bool,
+                             preview: (String) -> Void) throws -> Completed? {
             guard let type = event["type"] as? String else { throw ProviderError.invalidResponse }
             // 首個非起始事件後就不可重試，包含尚未顯示的推理和工具參數。
             if !observed {
@@ -880,37 +1073,61 @@ struct ResponsesClient {
             switch type {
             case "response.output_text.delta", "response.refusal.delta":
                 guard let delta = event["delta"] as? String else { throw ProviderError.invalidResponse }
-                guard !delta.isEmpty else { continue }
+                guard !delta.isEmpty else { return nil }
                 draft += delta
-                if let onPreview, ContinuousClock.now >= nextPreview {
-                    await onPreview(draft)
-                    nextPreview = .now.advanced(by: .milliseconds(80))
+                if previews && ContinuousClock.now >= nextPreview {
+                    preview(draft)
+                    nextPreview = .now.advanced(by: previewInterval)
                 }
             case "response.output_item.added", "response.output_item.done",
                  "response.function_call_arguments.delta", "response.function_call_arguments.done":
                 let item = event["item"] as? [String: Any] ?? [:]
                 if type.hasPrefix("response.output_item.") {
                     guard let kind = item["type"] as? String else { throw ProviderError.invalidResponse }
-                    if kind != "function_call" { continue }
+                    if kind != "function_call" { return nil }
                 }
-                hints.insert(try ResponseToolHint(event, item: item))
-                guard hints.count <= 32 else { throw ProviderError.toolLimit }
+                let hint = try ResponseToolHint(event, item: item)
+                let slot = hints.firstIndex(of: hint) ?? hints.count
+                if slot == hints.count {
+                    guard hints.count < 32 else { throw ProviderError.toolLimit }
+                    hints.append(hint)
+                }
+                if type == "response.function_call_arguments.delta" {
+                    guard let delta = event["delta"] as? String else { throw ProviderError.invalidResponse }
+                    if !delta.isEmpty {
+                        if fragments.last?.hint != slot { fragments.append((slot, Data())) }
+                        fragments[fragments.count - 1].bytes.append(contentsOf: delta.utf8)
+                    }
+                }
             case "response.completed":
-                let response = try completed(event["response"])
+                let response = try ResponsesClient.completed(event["response"])
                 let output = response.output
-                guard hints.allSatisfy({ $0.confirmed(by: output) }),
-                      draft.isEmpty || Self.visibleParts(output).joined().utf8.starts(with: draft.utf8) else {
+                guard confirmTools(output),
+                      draft.isEmpty || ResponsesClient.visibleParts(output).joined().utf8.starts(with: draft.utf8) else {
                     throw ProviderError.unfinishedResponse
                 }
                 return response
             case "response.failed", "response.incomplete", "response.cancelled", "response.error", "error":
                 throw ProviderError.unfinishedResponse
-            default: continue
+            default: break
             }
+            return nil
         }
-        try Task.checkCancellation()
-        // 一般回覆和相容服務的串流回退都在同一次請求解碼 JSON。
-        guard !events else { throw ProviderError.unfinishedResponse }
-        return try completed(JSONSerialization.jsonObject(with: json))
+
+        // 同一個呼叫的不同片段可能分別帶索引或識別碼，完成後才知道它們對應哪一筆。
+        // 依接收順序逐段比對，避免另拼一份完整的參數，也不把不同呼叫的參數混在一起。
+        private func confirmTools(_ output: [[String: Any]]) -> Bool {
+            let indices = hints.compactMap { $0.match(in: output) }
+            guard indices.count == hints.count else { return false }
+            var remaining = [Int: Substring.UTF8View]()
+            for (hint, bytes) in fragments {
+                let index = indices[hint]
+                guard let arguments = output[index]["arguments"] as? String else { return false }
+                let rest = remaining[index] ?? arguments[...].utf8
+                guard rest.starts(with: bytes) else { return false }
+                remaining[index] = rest.dropFirst(bytes.count)
+            }
+            return remaining.values.allSatisfy(\.isEmpty)
+        }
     }
 }

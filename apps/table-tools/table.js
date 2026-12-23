@@ -129,6 +129,14 @@
   );
   caption("pivotTotalsLabel",totalLabels[0]);
   $("pivotOption").title=totalLabels[1];
+  const footerLabels=localized(
+    "每欄總計|每頁表尾依篩選後的全部明細計算。勾選兩種總計可同時查看全表統計。|分組鍵與總計標籤 total 重複，請先調整分組值。",
+    "Column totals|Each page ends with totals for all filtered records. Select both totals to include the grand total.|A group already uses the total label. Rename it first.",
+    "列の総計|各ページの末尾に絞り込み後の全明細から計算した列の総計を表示します。行の総計と併用すると全体も集計します。|グループ名 total を変更してください。",
+    "열 총계|필터를 통과한 모든 행의 통계를 각 페이지 끝에 표시합니다. 행 총계도 선택하면 전체 통계도 표시됩니다.|그룹 이름 total을 먼저 변경하세요."
+  );
+  caption("pivotColumnTotalsLabel",footerLabels[0]);
+  $("columnOption").title=footerLabels[1];
   const sumLabels={
     zh:["加總欄","請檢查十進位數字，欄號 "],
     en:["Sum columns","Check decimal values in column "],
@@ -200,7 +208,7 @@
   }
   function queryMode(){
     const active=action.value==="query";
-    $("pivotOption").hidden=!$("pivot").value.trim();
+    $("columnOption").hidden=$("pivotOption").hidden=!$("pivot").value.trim();
     const records=recordHeader();
     const heading=$("heading");
     heading.disabled=records;
@@ -424,6 +432,7 @@
   function readForm(){
     const spec={header:$("heading").checked};
     if($("pivot").value.trim()&&$("pivotTotals").checked)spec.pivot_totals=true;
+    if($("pivot").value.trim()&&$("pivotColumnTotals").checked)spec.pivot_column_totals=true;
     if(!windowRows.validity.valid)fail(runningLabels[7]);
     if(windowRows.value!=="")spec.window=windowRows.valueAsNumber;
     for(const id of paging){
@@ -478,6 +487,7 @@
   function setForm(spec){
     setDedup(spec.dedup);
     $("pivotTotals").checked=!!spec.pivot_totals;
+    $("pivotColumnTotals").checked=!!spec.pivot_column_totals;
     windowRows.value=spec.window??"";
     for(const id of paging)$(id).value=spec[id]??"";
     for(const id of lists)listInput(id).value=(spec[id]||[]).join(", ");
@@ -521,12 +531,13 @@
       check(v&&typeof v==="object"&&!isArray(v)&&fieldNames(v).every(k=>keys.includes(k)));
     }
     const string=v=>typeof v==="string"&&!/[\r\n\uD800-\uDFFF]/u.test(v);
-    object(spec,["header","pivot_totals","filter","filter_mode","sort","dedup","window",...paging,...lists]);
+    object(spec,["header","pivot_totals","pivot_column_totals","filter","filter_mode","sort","dedup","window",...paging,...lists]);
     if("dedup" in spec){
       object(spec.dedup,["columns","keep"]);
       check(isArray(spec.dedup.columns)&&spec.dedup.columns.length>0);
       check(!("keep" in spec.dedup)||keepModes.includes(spec.dedup.keep));
     }
+    check(spec.pivot_column_totals===undefined||typeof spec.pivot_column_totals==="boolean");
     check(spec.pivot_totals===undefined||typeof spec.pivot_totals==="boolean");
     check(spec.header===undefined||typeof spec.header==="boolean");
     check(spec.filter_mode===undefined||["all","any"].includes(spec.filter_mode));
@@ -551,7 +562,7 @@
 
     return spec;
   }
-  const queryError=message=>runningLabels.includes(message)||unfold.includes(message)||pivotLabels.includes(message)||message.startsWith(totals[1])||message.startsWith(q[13]);
+  const queryError=message=>runningLabels.includes(message)||unfold.includes(message)||pivotLabels.includes(message)||message===footerLabels[2]||message.startsWith(totals[1])||message.startsWith(q[13]);
   function query(data,width,spec=readForm()){
     for(const id of paging)if(id in spec&&(!Number.isInteger(spec[id])||spec[id]<0||spec[id]>32768))fail(pageLabels[3]);
     const invalid=()=>{fail(q[13]+width);};
@@ -622,31 +633,52 @@
       }else width=32768;
     }
     const pivot=indices("pivot");
-    if(spec.pivot_totals&&!pivot)fail(pivotLabels[1]);
+    if((spec.pivot_totals||spec.pivot_column_totals)&&!pivot)fail(pivotLabels[1]);
     if(pivot){
       if(!(spec.header||recordHeader())||!keys.length||
          pivot.length!==1||keys.includes(pivot[0]))fail(pivotLabels[1]);
       keys.push(pivot[0]);
     }
     function aggregate(keys){
-      const groups=new Map(), project=row=>keys.map(i=>row[i]);
-      const fieldsToRead=Array.from(specs.values());
-      function group(fields){
-        const key=stringify(fields);
-        if(!groups.has(key))groups.set(key,{fields,count:0,values:fieldsToRead.map(newStats)});
-        return groups.get(key);
-      }
-      if(!keys.length)group([]);
-      for(const row of data){
-        const item=group(project(row));
-        item.count++;
-        fieldsToRead.forEach((spec,i)=>accumulate(item.values[i],row[spec.col],spec));
-      }
+      const groups=new Map(), fieldsToRead=Array.from(specs.values());
+      const next=fieldsToRead.length&&keys.length?new Uint32Array(data.length):null;
       const groupWidth=keys.length+1+plan.length;
+      // 只保留每組起訖列與筆數。索引加一，零表示此組沒有下一筆。
+      if(!keys.length)groups.set("",{fields:[],first:0,count:data.length});
+      else for(let i=0;i<data.length;i++){
+        const fields=keys.map(k=>data[i][k]);
+        const key=keys.length===1?fields[0]:stringify(fields);
+        let group=groups.get(key);
+        if(!group){
+          group={fields,first:i,last:i,count:0};
+          groups.set(key,group);
+        }else if(next)next[group.last]=i+1;
+        group.last=i;
+        group.count++;
+      }
       if((groups.size+Number(!!header))*groupWidth>32768)fail(t[14]);
-      return Array.from(groups.values(),({fields,count,values})=>[...fields,String(count),...plan.map(({op,index})=>metricText(values[index],op,count))]);
+      return Array.from(groups.values(),({fields,first,count})=>{
+        const values=fieldsToRead.map(newStats);
+        if(values.length){
+          let row=first;
+          for(let n=0;n<count;n++){
+            for(let i=0;i<values.length;i++){
+              const spec=fieldsToRead[i];
+              accumulate(values[i],data[row][spec.col],spec);
+            }
+            row=next?next[row]-1:row+1;
+          }
+        }
+        return [...fields,String(count),...plan.map(({op,index})=>metricText(values[index],op,count))];
+      });
     }
     // 先依原始明細計算跨類別統計，避免把各分類的平均或相異值數直接相加。
+    const footer=spec.pivot_column_totals&&data.length?["total",...Array(keys.length-2).fill("")]:null;
+    if(footer){
+      const span=Math.max(1,plan.length);
+      for(const row of aggregate(pivot))footer.push(...row.slice(-span));
+      if(spec.pivot_totals)footer.push(...aggregate([])[0].slice(-span));
+    }
     const totalsByKey=spec.pivot_totals?aggregate(keys.slice(0,-1)):null;
     if(keys.length||plan.length){
       data=aggregate(keys);
@@ -677,7 +709,8 @@
       if(totalsByKey)names.push(...suffixes.map(name=>"total_"+name));
       if(names.some(name=>!name.trim())||new Set(names).size!==names.length)fail(pivotLabels[2]);
       width=names.length;
-      if((positions.size+1)*width>32768)fail(t[14]);
+      if(footer&&positions.has(stringify(footer.slice(0,n))))fail(footerLabels[2]);
+      if((positions.size+1+Number(!!footer))*width>32768)fail(t[14]);
       const matrix=[];
       for(const row of data){
         const fields=row.slice(0,n), index=positions.get(stringify(fields));
@@ -728,7 +761,7 @@
     if(!extra&&parts.length)fail(runningLabels[5]);
     if(extra){
       width+=extra;
-      if((data.length+Number(!!header))*width>32768)fail(t[14]);
+      if((data.length+Number(!!header)+Number(!!footer))*width>32768)fail(t[14]);
       if(header){
         const names=new Set(header);
         for(const [prefix,fields] of calculations){
@@ -904,6 +937,7 @@
     const selected=indices("columns");
     const start=spec.offset??0;
     if(start||spec.limit!==undefined)data=data.slice(start,start+(spec.limit??data.length));
+    if(footer&&data.length)data.push(footer.concat(Array(extra).fill("")));
     if(header)data.unshift(header);
     return selected?data.map(row=>selected.map(i=>row[i])):data;
   }
@@ -1467,7 +1501,7 @@
     for(const id of [...metrics,...paging,...running])$(id).value="";
     original=source.value=$("unpivot").value=$("pivot").value=$("group").value=$("columns").value=$("term").value=$("upper").value="";
     savedHeading=null;
-    $("pivotTotals").checked=$("heading").checked=false;
+    $("pivotColumnTotals").checked=$("pivotTotals").checked=$("heading").checked=false;
     $("match").selectedIndex=$("direction").selectedIndex=0;
     $("field").value=$("order").value="1";
     reset();source.focus();

@@ -39,9 +39,9 @@ final class NativeDesktopSmoke {
         let environment = ProcessInfo.processInfo.environment
         guard let folder = environment["AGENTICOS_NATIVE_SMOKE_ROOT"],
               let phase = environment["AGENTICOS_NATIVE_SMOKE_PHASE"],
-              ["write-a", "write-b", "read-a", "read-b", "return-a", "apple-services-a",
+              ["waydroid-a", "write-a", "write-b", "read-a", "read-b", "return-a", "apple-services-a",
                "desktop-folder-a", "daily-workspace-a", "assistant-workspace-a", "theme-components-a", "theme-widgets-restore-a", "themes-a", "theme-restore-a", "theme-effects-a", "wallpaper-video-a", "wallpaper-glass-a",
-               "wallpaper-themes-a", "theme-workbench-a", "window-locker-a", "display-monitor-a","web-visibility-a","conversation-context-a","conversation-usage-a", "daybook-a","matter-a","habits-a","shopping-a","packing-a","occasions-a","lending-a","inventory-a","tasks-batch-a","contacts-merge-a","expense-claim-a","sales-quote-a","team-plan-a","shift-plan-a","purchase-plan-a","subscriptions-a","env-compare-a","junit-report-a","trace-report-a","test-stability-a","har-report-a","table-stack-a","sheet-special-a","sheet-split-a","sheet-distinct-a","coverage-report-a","schema-migration-a","workspace-order-a","file-tab-pins-a","file-ownership-a","file-refine-a","window-swap-a","process-views-a","web-idle-a","web-rectangles-a","calendar-import-a","flow-retry-a","flow-conditions-a","context-compare-a","directory-space-a","scene-idle-a","mahjong-a","mahjong-preview-a","timer-presets-a","clipboard-pause-a","focus-cycle-a"].contains(phase) else { return nil }
+               "wallpaper-themes-a", "theme-workbench-a", "window-locker-a", "display-monitor-a","web-visibility-a","conversation-context-a","conversation-usage-a", "daybook-a","matter-a","habits-a","shopping-a","packing-a","occasions-a","lending-a","inventory-a","tasks-batch-a","contacts-merge-a","expense-claim-a","sales-quote-a","team-plan-a","shift-plan-a","purchase-plan-a","subscriptions-a","env-compare-a","junit-report-a","trace-report-a","test-stability-a","har-report-a","table-stack-a","sheet-special-a","sheet-split-a","sheet-distinct-a","coverage-report-a","schema-migration-a","workspace-order-a","file-tab-pins-a","file-ownership-a","file-refine-a","window-swap-a","process-views-a","web-idle-a","web-rectangles-a","calendar-import-a","flow-retry-a","flow-conditions-a","context-compare-a","directory-space-a","scene-idle-a","app-preview-a","mahjong-a","mahjong-preview-a","timer-presets-a","clipboard-pause-a","focus-cycle-a"].contains(phase) else { return nil }
         root = URL(filePath: folder, directoryHint: .isDirectory)
         self.phase = phase
     }
@@ -53,7 +53,7 @@ final class NativeDesktopSmoke {
             await state.install()
             await state.install()
         }
-        let standalone = ["theme-components-a","assistant-workspace-a","daily-workspace-a","display-monitor-a","web-visibility-a","conversation-context-a","conversation-usage-a","daybook-a","matter-a","habits-a","shopping-a","packing-a","occasions-a","lending-a","inventory-a","tasks-batch-a","contacts-merge-a","expense-claim-a","sales-quote-a","team-plan-a","shift-plan-a","purchase-plan-a","subscriptions-a","env-compare-a","junit-report-a","trace-report-a","test-stability-a","har-report-a","table-stack-a","sheet-special-a","sheet-split-a","sheet-distinct-a","coverage-report-a","schema-migration-a","workspace-order-a","file-tab-pins-a","file-ownership-a","file-refine-a","window-swap-a","process-views-a","web-idle-a","web-rectangles-a","calendar-import-a","flow-retry-a","flow-conditions-a","context-compare-a","directory-space-a","scene-idle-a","mahjong-a","mahjong-preview-a","timer-presets-a","clipboard-pause-a","focus-cycle-a"].contains(phase)
+        let standalone = ["waydroid-a","theme-components-a","assistant-workspace-a","daily-workspace-a","display-monitor-a","web-visibility-a","conversation-context-a","conversation-usage-a","daybook-a","matter-a","habits-a","shopping-a","packing-a","occasions-a","lending-a","inventory-a","tasks-batch-a","contacts-merge-a","expense-claim-a","sales-quote-a","team-plan-a","shift-plan-a","purchase-plan-a","subscriptions-a","env-compare-a","junit-report-a","trace-report-a","test-stability-a","har-report-a","table-stack-a","sheet-special-a","sheet-split-a","sheet-distinct-a","coverage-report-a","schema-migration-a","workspace-order-a","file-tab-pins-a","file-ownership-a","file-refine-a","window-swap-a","process-views-a","web-idle-a","web-rectangles-a","calendar-import-a","flow-retry-a","flow-conditions-a","context-compare-a","directory-space-a","scene-idle-a","app-preview-a","mahjong-a","mahjong-preview-a","timer-presets-a","clipboard-pause-a","focus-cycle-a"].contains(phase)
         if standalone, state.environments.isEmpty {
             await state.install()
         }
@@ -72,6 +72,19 @@ final class NativeDesktopSmoke {
         if standalone {
             let marker = state.environments[index].installation.guestRoot.appending(path: "etc/agenticos/wifi-onboarded")
             try? Data().write(to: marker)
+        }
+        if phase == "waydroid-a" {
+            let folder = state.environments[index].installation.guestRoot.appending(path: "home/agenticos/Desktop")
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                for source in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                    where ["apk", "xapk", "android"].contains(source.pathExtension.lowercased()) {
+                    try FileManager.default.copyItem(at: source, to: folder.appending(path: source.lastPathComponent))
+                }
+            } catch {
+                writeReport(state, error: "無法準備桌面測試檔案。")
+                return
+            }
         }
         if phase == "focus-cycle-a" {
             // 固定隔離客體的卡片大小與相對位置，保留原有工作環境。
@@ -95,8 +108,11 @@ final class NativeDesktopSmoke {
             }
         }
         // 主控台最小寬度為 590，窄螢幕自動解析度不一定容得下兩個等寬視窗。
-        let fixedPair = phase == "focus-cycle-a" || phase == "file-ownership-a" || phase == "file-refine-a" || phase == "file-tab-pins-a" || phase == "workspace-order-a" || phase == "window-swap-a" || phase == "process-views-a"
+        let fixedPair = phase == "waydroid-a" || phase == "focus-cycle-a" || phase == "file-ownership-a" || phase == "file-refine-a" || phase == "file-tab-pins-a" || phase == "workspace-order-a" || phase == "window-swap-a" || phase == "process-views-a"
         var mode = fixedPair ? DesktopDisplayMode(width: 1280, height: 720) : displayMode
+        if phase == "waydroid-a" && ProcessInfo.processInfo.environment["AGENTICOS_WAYDROID_FHD"] == "1" {
+            mode = DesktopDisplayMode(width: 1920, height: 1080)
+        }
         // 隔離客體若有直立面板，交換實體長寬以維持相同的邏輯桌面。
         if phase == "mahjong-preview-a" {
             let config = state.environments[index].installation.guestRoot.appending(path: "etc/tablet-rotation")
@@ -131,9 +147,9 @@ final class NativeDesktopSmoke {
             stage = "等候桌面啟動"
             try await wait { state.ready }
             stage = "等候視窗顯示"
-            let daily = ["daily-workspace-a", "daybook-a","matter-a","habits-a","shopping-a","packing-a","occasions-a","lending-a","inventory-a","tasks-batch-a","contacts-merge-a", "expense-claim-a","sales-quote-a","team-plan-a","shift-plan-a","purchase-plan-a","subscriptions-a", "env-compare-a","junit-report-a","trace-report-a","test-stability-a","har-report-a","table-stack-a","sheet-special-a","sheet-split-a","sheet-distinct-a","coverage-report-a","schema-migration-a", "web-idle-a", "web-rectangles-a", "calendar-import-a", "flow-retry-a","flow-conditions-a","context-compare-a","directory-space-a","scene-idle-a","mahjong-a","mahjong-preview-a","timer-presets-a","clipboard-pause-a","focus-cycle-a"].contains(phase)
+            let daily = ["daily-workspace-a", "daybook-a","matter-a","habits-a","shopping-a","packing-a","occasions-a","lending-a","inventory-a","tasks-batch-a","contacts-merge-a", "expense-claim-a","sales-quote-a","team-plan-a","shift-plan-a","purchase-plan-a","subscriptions-a", "env-compare-a","junit-report-a","trace-report-a","test-stability-a","har-report-a","table-stack-a","sheet-special-a","sheet-split-a","sheet-distinct-a","coverage-report-a","schema-migration-a", "web-idle-a", "web-rectangles-a", "calendar-import-a", "flow-retry-a","flow-conditions-a","context-compare-a","directory-space-a","scene-idle-a","app-preview-a","mahjong-a","mahjong-preview-a","timer-presets-a","clipboard-pause-a","focus-cycle-a"].contains(phase)
             let animatedWallpaper = phase == "wallpaper-video-a" || phase == "wallpaper-glass-a"
-            if daily || animatedWallpaper || phase == "file-ownership-a" || phase == "file-refine-a" || phase == "file-tab-pins-a" || phase == "workspace-order-a" || phase == "process-views-a" || phase == "window-swap-a" || phase == "web-visibility-a" || phase == "assistant-workspace-a" || phase == "conversation-usage-a" || phase == "conversation-context-a" {
+            if phase == "waydroid-a" || daily || animatedWallpaper || phase == "file-ownership-a" || phase == "file-refine-a" || phase == "file-tab-pins-a" || phase == "workspace-order-a" || phase == "process-views-a" || phase == "window-swap-a" || phase == "web-visibility-a" || phase == "assistant-workspace-a" || phase == "conversation-usage-a" || phase == "conversation-context-a" {
                 // 這些測試直接讀取客體畫格或 WebKit 快照。測試視窗被遮住時仍需更新客體。
                 try await wait { window.isVisible && !window.isMiniaturized }
                 state.linuxDesktop?.setDisplayVisible(true)
@@ -142,6 +158,60 @@ final class NativeDesktopSmoke {
             }
             stage = "操作桌面"
             try await Task.sleep(for: .milliseconds(300))
+            if phase == "waydroid-a" {
+                guard window.makeFirstResponder(canvas) else { throw SmokeError.event }
+                state.post(71, "zh-TW")
+                state.post(64, "desktop")
+                let control = root.appending(path: "input")
+                let trace = ProcessInfo.processInfo.environment["AGENTICOS_VIDEO_TRACE"] == "1"
+                for _ in 0..<1200 {
+                    try await Task.sleep(for: .milliseconds(200))
+                    // 只在隔離測試取樣整個桌面的 Metal 計數，與客體的視窗送幀分開。
+                    if trace, let desktop = state.linuxDesktop {
+                        let sample = desktop.frameSample()
+                        let line = "AOS_PANEL t_ns=\(DispatchTime.now().uptimeNanoseconds)" +
+                            " published=\(sample.published) presented=\(sample.presented)" +
+                            " failures=\(sample.gpu_failures ?? 0)\n"
+                        FileHandle.standardError.write(Data(line.utf8))
+                    }
+                    guard let raw = try? String(contentsOf: control, encoding: .utf8) else { continue }
+                    try FileManager.default.removeItem(at: control)
+                    let parts = raw.split(whereSeparator: { $0.isWhitespace })
+                    if parts.count == 2, let x = Int(parts[0]), let y = Int(parts[1]) {
+                        try click(CGFloat(x), CGFloat(y), canvas: canvas, window: window)
+                    } else if parts.count == 2, parts[0] == "key", let code = UInt16(parts[1]) {
+                        try key("", code: code, window: window)
+                    } else if parts.count == 3, parts[0] == "motion",
+                              let x = Int(parts[1]), let y = Int(parts[2]),
+                              let desktop = state.linuxDesktop {
+                        try await measureMotion(x, y, canvas: canvas, window: window, desktop: desktop)
+                    } else if parts.count == 6, parts[0] == "swipe",
+                              let x = Int(parts[1]), let y = Int(parts[2]),
+                              let endX = Int(parts[3]), let endY = Int(parts[4]), let ms = Int(parts[5]),
+                              let desktop = state.linuxDesktop {
+                        try await measureMotion(x, y, canvas: canvas, window: window, desktop: desktop,
+                                                swipe: (endX, endY, ms))
+                    } else if raw == "remote-keyboard" {
+                        // 僅在隔離桌面重現共用虛擬鍵碼的遠端鍵盤，固定使用無帳號資料的樣本。
+                        for text in ["a", "Z", "9", "+", "@", "b._-", "!", "x"] {
+                            try key(text, code: 0, window: window)
+                        }
+                        try key("", code: 51, window: window)
+                    } else if parts.count == 1, let i = Int(parts[0]) {
+                        var bitmap: NSBitmapImageRep?
+                        try await wait {
+                            bitmap = screenshot(state)
+                            return bitmap != nil
+                        }
+                        guard let png = bitmap?.representation(using: .png, properties: [:]) else { throw SmokeError.noWindow }
+                        try png.write(to: root.appending(path: "desktop-\(i).png"), options: .atomic)
+                    } else if raw.hasPrefix("end") {
+                        writeReport(state, error: nil)
+                        return
+                    } else { throw SmokeError.event }
+                }
+                throw SmokeError.event
+            }
             if phase == "process-views-a" {
                 stage = "檢查活動監視器的程序欄位切換"
                 try await verifyProcessViews(state: state, window: window, canvas: canvas)
@@ -289,7 +359,8 @@ final class NativeDesktopSmoke {
                 }
                 func capture(_ name: String) async throws -> Data {
                     try await Task.sleep(for: .milliseconds(750))
-                    guard let bytes = screenshot(state)?.representation(using: .png, properties: [:]) else {
+                    // 發布中的 Metal 畫格可能正被寫入。沿用桌面截圖的一秒等待與同一份像素緩衝。
+                    guard let video = state.linuxDesktop?.video, let bytes = try await DesktopScreenshot(video: video)?.png else {
                         throw SmokeError.noWindow
                     }
                     try bytes.write(to: root.appending(path: name + ".png"), options: .atomic)
@@ -392,6 +463,17 @@ final class NativeDesktopSmoke {
                           page.items[0].toolCalls == 4, page.items[1].tools.untracked == 1,
                           page.items[1].usage?.input.detailBase == 100, page.items[3].usage == nil
                     else { throw SmokeError.event }
+                    for width in [340, 620] {
+                        let panel = DesktopConversationStorage(storage: conversation.storage, expanded: .constant(true))
+                            .environment(\.locale, Locale(identifier: "zh-Hant")).environment(\.colorScheme, .light)
+                            .padding().frame(width: CGFloat(width)).foregroundStyle(.black).background(Color.white)
+                        let renderer = ImageRenderer(content: panel)
+                        renderer.scale = 2
+                        guard let image = renderer.cgImage,
+                              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+                        else { throw SmokeError.noWindow }
+                        try png.write(to: root.appending(path: "storage-\(width).png"), options: .atomic)
+                    }
                     for width in [360, 660] {
                         let list = DesktopTurnList(page: page, expanded: .constant(width == 360 ? 4 : 3))
                             .environment(\.locale, Locale(identifier: "zh-Hant")).frame(width: CGFloat(width))
@@ -612,8 +694,13 @@ final class NativeDesktopSmoke {
         try await sample("active", buffers: 4)
         // 先記錄共用暫存，等兩個視窗都進入靜止狀態後再量一次。
         try await sample("shared", buffers: 3)
-        try await Task.sleep(for: .seconds(3))
+        var points = [DesktopFramePoint]()
+        for _ in 0..<12 {
+            try await Task.sleep(for: .milliseconds(250))
+            points.append(DesktopFramePoint(time: ProcessInfo.processInfo.systemUptime, sample: desktop.frameSample()))
+        }
         try await sample("idle", buffers: 3)
+        try await renderMonitor(desktop: desktop, points: points)
         guard let frame = screenshot(state), let png = frame.representation(using: .png, properties: [:])
         else { throw SmokeError.noWindow }
         try png.write(to: root.appending(path: "web-idle.png"))
@@ -932,10 +1019,16 @@ final class NativeDesktopSmoke {
 
     private func captureMonitor(desktop: LinuxDesktopProcess, window: NSWindow) async throws {
         let counter = desktop.frameCounter
+        try await renderMonitor(desktop: desktop, points: counter.points)
+        try key("f", code: 3, modifiers: [.control, .option, .shift], window: window)
+        try await wait { !counter.visible && counter.points.isEmpty }
+    }
+
+    private func renderMonitor(desktop: LinuxDesktopProcess, points: [DesktopFramePoint]) async throws {
         let result = await desktop.agentTools.call(AppleDisplayTools.read, arguments: "{}")
         guard let result else { throw SmokeError.event }
         try Data(result.utf8).write(to: root.appending(path: "display-chat.json"), options: .atomic)
-        let panel = DesktopFramePanel(points: counter.points)
+        let panel = DesktopFramePanel(points: points)
             .environment(\.locale, Locale(identifier: "zh-Hant")).padding().background(Color.white)
         let renderer = ImageRenderer(content: panel)
         renderer.scale = 2
@@ -944,8 +1037,6 @@ final class NativeDesktopSmoke {
             throw SmokeError.noWindow
         }
         try png.write(to: root.appending(path: "display-monitor.png"), options: .atomic)
-        try key("f", code: 3, modifiers: [.control, .option, .shift], window: window)
-        try await wait { !counter.visible && counter.points.isEmpty }
     }
 
     private func verifyDisplayMonitor(state: DesktopWorkspaceState, window: NSWindow) async throws {
@@ -1190,7 +1281,18 @@ final class NativeDesktopSmoke {
         func launch(_ id: String) throws {
             guard state.linuxDesktop?.send(["app-library",76,id,"zh-TW"]) == true else { throw SmokeError.event }
         }
-        if phase == "directory-space-a" {
+
+        // 選檔器按名稱排序，測試以 End 選取最後一筆。只在本次隔離環境建立樣本。
+        func pickerSample(_ filename: String, contents: String) throws -> URL {
+            let home = guest.appending(path: "home/agenticos").resolvingSymlinksInPath()
+            guard home.path.hasPrefix(root.resolvingSymlinksInPath().path + "/") else { throw SmokeError.event }
+            let source = home.appending(path: "zz-" + filename)
+            try Data(contents.utf8).write(to: source, options: .withoutOverwriting)
+            return source
+        }
+
+        // 各情境分開編譯，避免建立跨越所有應用程式等待點的單一非同步函式。
+        func checkDirectorySpace() async throws {
             let id = "development.agent-workflows"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1219,9 +1321,9 @@ final class NativeDesktopSmoke {
                 })()
                 """) as? Bool == true else { throw SmokeError.event }
             try await capture(web, "directory-space")
-            return
         }
-        if phase == "context-compare-a" {
+
+        func checkContextCompare() async throws {
             let id = "development.agent-workflows"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1243,9 +1345,9 @@ final class NativeDesktopSmoke {
                 })()
                 """) as? Bool == true else { throw SmokeError.event }
             try await capture(web, "context-compare")
-            return
         }
-        if phase == "scene-idle-a" {
+
+        func checkSceneIdle() async throws {
             // 只比對模型三個面的取樣點，略過桌布、時鐘與其他桌面元件。
             func model(_ frame: NSBitmapImageRep?) -> Set<Int> {
                 guard let frame else { return [] }
@@ -1286,12 +1388,32 @@ final class NativeDesktopSmoke {
             try key("", code: 123, window: window)
             try await wait { model(screenshot(state)) == before }
             guard try captureModel("restored") == before else { throw SmokeError.event }
-            return
         }
-        if phase == "mahjong-a" || phase == "mahjong-preview-a" {
-            let id = "games.mahjong"
-            guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
+
+        func checkAppOrMahjong() async throws {
+            let generic = phase == "app-preview-a"
+            let id = generic ? ProcessInfo.processInfo.environment["AGENTICOS_SMOKE_APP_ID"] ?? "" : "games.mahjong"
+            guard !id.isEmpty, let desktop = state.linuxDesktop else { throw SmokeError.event }
+            // 透過正式匯入、安裝及啟動訊框連續送出，保留發行套件與客體的原始檔案。
+            let environment = ProcessInfo.processInfo.environment
+            if let path = environment["AGENTICOS_SMOKE_PACKAGE_PATH"] {
+                guard let digest = environment["AGENTICOS_SMOKE_PACKAGE_SHA256"], path.hasPrefix("/") else {
+                    throw SmokeError.package("缺少套件檔案或檢查摘要。")
+                }
+                // 預檢、匯入、比對客體套件庫均以同一份內容為準，無需複製到暫存目錄。
+                let raw = try LinuxDesktopProcess.readPackage(URL(filePath: path), expectedSHA256: digest)
+                guard desktop.send(["app-library", 15, raw, "zh-TW"]) else { throw SmokeError.package("無法送出套件匯入指令。") }
+            }
+            guard desktop.send(["app-library", 73, id, "zh-TW"]) else { throw SmokeError.package("無法送出安裝指令。") }
             try launch(id)
+            if generic {
+                let web = try await waitFor("""
+                    document.readyState === 'complete' && innerWidth > 0 && innerHeight > 0 &&
+                    !!document.body && (document.body.childElementCount > 0 || document.body.innerText.trim().length > 0)
+                    """, "等候 \(id) 顯示網頁")
+                try await capture(web, "app-preview")
+                return
+            }
             let web = try await waitFor("!!document.querySelector('[data-do=start]')", "開啟麻將")
             if phase == "mahjong-preview-a" {
                 // 只取預覽，不強制改寫 WebKit 的可見狀態或觸發遊戲輸入。
@@ -1400,9 +1522,9 @@ final class NativeDesktopSmoke {
                         !document.querySelector('[data-do=atlas]') && !!document.querySelector('[data-do=records]')
                 })()
                 """) as? Bool == true else { throw SmokeError.event }
-            return
         }
-        if phase == "flow-retry-a" || phase == "flow-conditions-a" {
+
+        func checkFlowExecution() async throws {
             let id = "development.flow-studio"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1478,11 +1600,10 @@ final class NativeDesktopSmoke {
             _ = try await web.evaluateJavaScript("document.getElementById('status').scrollIntoView({block:'end'})")
             _ = try await waitFor("document.getElementById('timeout').getBoundingClientRect().top >= 0 && document.getElementById('status').getBoundingClientRect().bottom <= innerHeight + 1", "核對時限欄位與執行摘要")
             try await capture(web, "flow-limit")
-            return
         }
-        if phase == "calendar-import-a" {
-            let source = guest.appending(path: "home/agenticos/zz-calendar.ics")
-            try """
+
+        func checkCalendarImport() async throws {
+            let source = try pickerSample("calendar.ics", contents: """
                 BEGIN:VCALENDAR
                 VERSION:2.0
                 BEGIN:VEVENT
@@ -1505,7 +1626,7 @@ final class NativeDesktopSmoke {
                 DTSTART;VALUE=DATE:20280301
                 END:VEVENT
                 END:VCALENDAR
-                """.write(to: source, atomically: true, encoding: .utf8)
+                """)
             defer { try? FileManager.default.removeItem(at: source) }
             try launch("office.calendar")
             let web = try await waitFor("document.querySelector('#import-open')?.hidden===false", "日曆匯入入口")
@@ -1543,9 +1664,9 @@ final class NativeDesktopSmoke {
                 !document.querySelector('#grid').textContent.includes('文件校對')
                 """, "確認只匯入勾選的兩筆")
             try await capture(web, "calendar-result")
-            return
         }
-        if phase == "web-rectangles-a" {
+
+        func checkWebRectangles() async throws {
             guard let desktop = state.linuxDesktop else { throw SmokeError.noWindow }
             try launch("office.calendar")
             let web = try await waitFor("document.querySelector('#grid .cell') != null", "開啟日曆")
@@ -1617,9 +1738,9 @@ final class NativeDesktopSmoke {
             } else {
                 try await Task.sleep(for: .seconds(3))
             }
-            return
         }
-        if phase == "env-compare-a" {
+
+        func checkEnvCompare() async throws {
             let id = "development.env-compare"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1642,15 +1763,16 @@ final class NativeDesktopSmoke {
                 document.querySelector('[data-filter=all]').getAttribute('aria-pressed')==='true' &&
                 document.querySelector('tr[data-key=REGION]')?.dataset.state==='extra'
                 """, "檢查對調後的環境差異")
-            return
         }
-        if phase == "web-idle-a" {
+
+        func openCalendarAlongside() async throws {
             try launch("office.calendar")
             _ = try await waitFor("document.querySelector('#grid .cell') != null", "開啟日曆")
             try key("", code: 123, modifiers: [.control, .command], window: window)
             try await Task.sleep(for: .milliseconds(300))
         }
-        if phase == "sheet-distinct-a" {
+
+        func checkSheetDistinct() async throws {
             let id = "office.spreadsheet"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1688,9 +1810,9 @@ final class NativeDesktopSmoke {
             _ = try await waitFor(ready + quantity + "===''", "整批復原不重複清單")
             _ = try await web.evaluateJavaScript("document.querySelector('#redo').click()")
             _ = try await waitFor(ready + quantity + "==='48'", "重做不重複清單")
-            return
         }
-        if phase == "sheet-split-a" {
+
+        func checkSheetSplit() async throws {
             let id = "office.spreadsheet"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1723,9 +1845,9 @@ final class NativeDesktopSmoke {
             _ = try await waitFor(ready + first + "===''", "復原整批分欄")
             _ = try await web.evaluateJavaScript("document.querySelector('#redo').click()")
             _ = try await waitFor(ready + first + "==='001'", "重做整批分欄")
-            return
         }
-        if phase == "sheet-special-a" {
+
+        func checkSheetSpecial() async throws {
             let id = "office.spreadsheet"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1769,9 +1891,9 @@ final class NativeDesktopSmoke {
             _ = try await waitFor(ready + total + "==='1400'", "整批復原")
             _ = try await web.evaluateJavaScript("document.querySelector('#redo').click()")
             _ = try await waitFor(ready + total + "==='1470'", "整批重做")
-            return
         }
-        if phase == "table-stack-a" {
+
+        func checkTableStack() async throws {
             let id = "office.table-stack"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1815,9 +1937,13 @@ final class NativeDesktopSmoke {
                 document.getElementById('data').value.includes('008')
                 """, "透過系統選檔器重開彙整的八筆資料")
             try await capture(web, "reopened")
-            return
         }
-        if phase == "test-stability-a" {
+
+        func checkTestStability() async throws {
+            let source = try pickerSample("stability.xml", contents: """
+                <testsuite name="smoke"><testcase name="sample-from-picker"/></testsuite>
+                """)
+            defer { try? FileManager.default.removeItem(at: source) }
             let id = "development.test-stability"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1840,9 +1966,9 @@ final class NativeDesktopSmoke {
             try await capture(web, "picked")
             _ = try await web.evaluateJavaScript("document.querySelector('#cancel').click();document.querySelector('[data-filter=streak]').click()")
             _ = try await waitFor(ready + "document.querySelectorAll('tbody tr').length===1 && document.querySelector('tbody').textContent.includes('refund')", "核對連續失敗")
-            return
         }
-        if phase == "trace-report-a" {
+
+        func checkTraceReport() async throws {
             let id = "development.trace-report"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1857,9 +1983,9 @@ final class NativeDesktopSmoke {
             _ = try await web.evaluateJavaScript("document.querySelector('#threads').click()")
             _ = try await waitFor(ready + "document.querySelectorAll('tbody tr').length===3", "依執行緒統計")
             try await capture(web, "trace-threads")
-            return
         }
-        if phase == "har-report-a" {
+
+        func checkHarReport() async throws {
             let id = "development.har-report"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1878,9 +2004,9 @@ final class NativeDesktopSmoke {
             try await capture(web, "har-compare")
             _ = try await web.evaluateJavaScript("document.querySelector('tbody button').click()")
             _ = try await waitFor(ready + "document.querySelectorAll('tbody tr').length===2 && !document.querySelector('#scope').hidden", "深入端點的兩次請求")
-            return
         }
-        if phase == "coverage-report-a" {
+
+        func checkCoverageReport() async throws {
             let id = "development.coverage-report"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1900,9 +2026,9 @@ final class NativeDesktopSmoke {
             try await capture(web, "coverage-line")
             _ = try await web.evaluateJavaScript("document.querySelector('#swap').click()")
             _ = try await waitFor("document.querySelector('#score')?.textContent==='77.78%' && document.querySelectorAll('tbody tr').length===10 && !document.querySelector('#next').disabled", "對調基準與本次")
-            return
         }
-        if phase == "junit-report-a" {
+
+        func checkJunitReport() async throws {
             let id = "development.junit-report"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1927,9 +2053,9 @@ final class NativeDesktopSmoke {
                 document.querySelector('tbody tr[data-change=regressed] button')?.textContent === 'cart'
                 """, "對調兩份報告")
             try await capture(web, "junit-swapped")
-            return
         }
-        if phase == "schema-migration-a" || phase == "web-idle-a" {
+
+        func checkSchemaMigration() async throws {
             let id = "development.schema-migration"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -1960,9 +2086,9 @@ final class NativeDesktopSmoke {
                 document.querySelectorAll('tbody tr').length === 6 &&
                 document.querySelector('tbody tr:nth-child(2) [data-state=accepted]') !== null
                 """, "檢查對調後的遷移結果")
-            return
         }
-        if phase == "expense-claim-a" || phase == "sales-quote-a" {
+
+        func checkExpenseOrQuote() async throws {
             let claim = phase == "expense-claim-a"
             let id = claim ? "office.expense-claim" : "office.sales-quote"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
@@ -2009,9 +2135,9 @@ final class NativeDesktopSmoke {
                 try await capture(web, "quote-included")
             }
             try await verifyTableSave(web)
-            return
         }
-        if phase == "team-plan-a" {
+
+        func checkTeamPlan() async throws {
             let id = "office.team-plan"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -2051,9 +2177,9 @@ final class NativeDesktopSmoke {
                 """, "依姓名尋找整組")
             try await capture(web, "team-search")
             try await verifyTableSave(web)
-            return
         }
-        if phase == "shift-plan-a" {
+
+        func checkShiftPlan() async throws {
             let id = "office.shift-plan"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -2090,9 +2216,9 @@ final class NativeDesktopSmoke {
             try await Task.sleep(for: .milliseconds(200))
             try await capture(web, "shift-filled")
             try await verifyTableSave(web)
-            return
         }
-        if phase == "purchase-plan-a" {
+
+        func checkPurchasePlan() async throws {
             let id = "office.purchase-plan"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -2123,9 +2249,9 @@ final class NativeDesktopSmoke {
                 _ = try await waitFor("document.getElementById('status')?.textContent.includes('.\(ext)')",
                                       "驗證採購清單另存 \(ext)")
             }
-            return
         }
-        if phase == "subscriptions-a" {
+
+        func checkSubscriptions() async throws {
             let id = "utilities.subscriptions"
             guard state.linuxDesktop?.send(["app-library", 73, id, "zh-TW"]) == true else { throw SmokeError.event }
             try launch(id)
@@ -2149,9 +2275,9 @@ final class NativeDesktopSmoke {
                 Array.from(document.querySelectorAll('#events time'), t=>t.textContent).join() === '2028-02-29,2028-02-29'
                 """, "核對閏年二月的訂閱明細")
             try await capture(web, "subscriptions-month")
-            return
         }
-        if phase == "daybook-a" {
+
+        func checkDaybook() async throws {
             try launch("office.daybook")
             let ready = "!!document.querySelector('main:not([aria-busy]) #today[datetime]') && "
             let web = try await waitFor(ready + "!!document.querySelector('#empty:not([hidden])')", "開啟今日總覽")
@@ -2193,9 +2319,9 @@ final class NativeDesktopSmoke {
             try await capture(web, "daybook-date")
             _ = try await web.evaluateJavaScript("document.querySelector('#items .open').click()")
             _ = try await waitFor("!!document.querySelector('#add:enabled') && !!document.querySelector('#items li') && document.body.innerText.includes('濾掛咖啡')", "從總覽開啟物品庫存")
-            return
         }
-        if phase == "matter-a" {
+
+        func checkMatter() async throws {
             guard let home = Self.matterTestHome else { throw SmokeError.wallpaper("找不到獨立的 Matter 測試環境") }
             let code = try String(contentsOf: home.appending(path: "fixture"), encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2236,9 +2362,9 @@ final class NativeDesktopSmoke {
             try await capture(web, "matter-remove")
             _ = try await web.evaluateJavaScript("document.getElementById('removeButton').click()")
             _ = try await waitFor(ready + "document.querySelector('#add:enabled') && !document.getElementById('empty').hidden && !document.querySelector('#devices article')","解除虛擬燈具配對")
-            return
         }
-        if phase == "shopping-a" {
+
+        func checkShopping() async throws {
             try launch("office.shopping")
             let ready = "!!document.querySelector('main:not([aria-busy])') && "
             let web = try await waitFor(ready + "!!document.querySelector('#first:not([hidden]):enabled')", "開啟採買清單")
@@ -2287,9 +2413,9 @@ final class NativeDesktopSmoke {
             })()
             """)
             _ = try await waitFor(ready + "document.querySelector('#lists').length===2 && document.querySelector('#progress').value===0 && document.querySelector('#projected').textContent.includes('348.00')", "確認複製後重設實付且保留估價")
-            return
         }
-        if phase == "packing-a" {
+
+        func checkPacking() async throws {
             try launch("office.packing")
             let ready = "!!document.querySelector('main:not([aria-busy])') && "
             let web = try await waitFor(ready + "!!document.querySelector('#first:not([hidden]):enabled')", "開啟行李清單")
@@ -2339,9 +2465,9 @@ final class NativeDesktopSmoke {
             (()=>{const s=document.querySelector('#trips');s.selectedIndex=1;s.dispatchEvent(new Event('change'))})()
             """)
             _ = try await waitFor(ready + "document.querySelector('#progress').value===2", "確認原旅程進度")
-            return
         }
-        if phase == "occasions-a" {
+
+        func checkOccasions() async throws {
             try launch("office.occasions")
             let ready = "!!document.querySelector('main:not([aria-busy])') && "
             let web = try await waitFor(ready + "!!document.querySelector('#leap') && !!document.querySelector('#empty:not([hidden])')", "開啟紀念日與倒數")
@@ -2381,9 +2507,9 @@ final class NativeDesktopSmoke {
             _ = try await waitFor(ready + "!!document.querySelector('#items .birthday') && !document.querySelector('#items .birthday .meta svg') && !document.querySelector('#editor[open]')", "關閉生日分享")
             try launch("office.daybook")
             _ = try await waitFor(ready + "document.querySelectorAll('[data-source=occasions]').length===1 && document.querySelector('[data-source=occasions]').innerText.includes('搬進新家')", "關閉分享後再查總覽")
-            return
         }
-        if phase == "habits-a" {
+
+        func checkHabits() async throws {
             try launch("office.habits")
             let ready = "!!document.querySelector('main:not([aria-busy])') && "
             let web = try await waitFor(ready + "!!document.querySelector('#add:enabled') && !document.getElementById('empty').hidden", "開啟習慣追蹤")
@@ -2435,9 +2561,9 @@ final class NativeDesktopSmoke {
             _ = try await waitFor(ready + "document.querySelectorAll('#items .current .done').length===3", "完成總覽內的習慣")
             try launch("office.daybook")
             _ = try await waitFor(ready + "document.querySelectorAll('[data-source=habits]').length===6", "確認今日打卡後總覽只剩接下來六天")
-            return
         }
-        if phase == "lending-a" {
+
+        func checkLending() async throws {
             try launch("office.lending")
             let ready = "!!document.querySelector('main:not([aria-busy])') && "
             let web = try await waitFor(ready + "!!document.querySelector('#add:enabled') && !document.getElementById('empty').hidden", "開啟物品借還")
@@ -2472,9 +2598,9 @@ final class NativeDesktopSmoke {
             _ = try await web.evaluateJavaScript("document.querySelector('#items td button').click();document.getElementById('record').click()")
             _ = try await waitFor(ready + "document.querySelectorAll('#items tr').length===1 && document.querySelector('#items tr').innerText.includes('0 / 3')", "全部歸還後確認已還清分類")
             try await capture(web, "lending-closed")
-            return
         }
-        if phase == "inventory-a" {
+
+        func checkInventory() async throws {
             guard state.linuxDesktop?.send(["app-library", 73, "office.inventory", "zh-TW"]) == true else { throw SmokeError.event }
             try launch("office.inventory")
             let ready = "document.querySelector('main:not([aria-busy])') !== null && "
@@ -2525,9 +2651,9 @@ final class NativeDesktopSmoke {
             _ = try await web.evaluateJavaScript("document.getElementById('countApply').click()")
             _ = try await waitFor(ready + "!document.querySelector('dialog[open]') && Array.from(document.querySelectorAll('#items .quantity'),q=>q.innerText).join(',')==='1 包,3 包,4 包,10 包'", "核對盤點後批次排序與數量")
             try await capture(web, "inventory-counted")
-            return
         }
-        if phase == "contacts-merge-a" {
+
+        func checkContactsMerge() async throws {
             try launch("office.contacts")
             let ready = "document.querySelector('main:not([aria-busy])') !== null && "
             let web = try await waitFor(ready + "!!document.getElementById('noRows')", "開啟空白通訊錄")
@@ -2567,9 +2693,9 @@ final class NativeDesktopSmoke {
                 ['Sunny','平日下午','週五遠端','sunny@example.test'].every(t=>document.getElementById('fields').textContent.includes(t))
                 """, "確認合併後只留一筆並保留兩筆內容")
             try await capture(web, "contacts-merged")
-            return
         }
-        if phase == "tasks-batch-a" {
+
+        func checkTasksBatch() async throws {
             try launch("office.tasks")
             let ready = "document.querySelector('main:not([aria-busy])') !== null && "
             let tasks = try await waitFor(ready + "document.querySelector('#add:enabled') && !document.getElementById('empty').hidden", "開啟空白待辦清單")
@@ -2625,7 +2751,46 @@ final class NativeDesktopSmoke {
             _ = try await tasks.evaluateJavaScript("document.querySelector('[data-view=all]').click()")
             _ = try await waitFor(ready + "document.querySelectorAll('#items li.finished').length===2 && document.querySelectorAll('#items li:not(.finished)').length===1", "每個已完成日期各留一筆紀錄")
             try await capture(tasks, "tasks-series")
-            return
+        }
+
+        switch phase {
+        case "directory-space-a": return try await checkDirectorySpace()
+        case "context-compare-a": return try await checkContextCompare()
+        case "scene-idle-a": return try await checkSceneIdle()
+        case "app-preview-a", "mahjong-a", "mahjong-preview-a": return try await checkAppOrMahjong()
+        case "flow-retry-a", "flow-conditions-a": return try await checkFlowExecution()
+        case "calendar-import-a": return try await checkCalendarImport()
+        case "web-rectangles-a": return try await checkWebRectangles()
+        case "env-compare-a": return try await checkEnvCompare()
+        case "web-idle-a":
+            try await openCalendarAlongside()
+            return try await checkSchemaMigration()
+        case "sheet-distinct-a": return try await checkSheetDistinct()
+        case "sheet-split-a": return try await checkSheetSplit()
+        case "sheet-special-a": return try await checkSheetSpecial()
+        case "table-stack-a": return try await checkTableStack()
+        case "test-stability-a": return try await checkTestStability()
+        case "trace-report-a": return try await checkTraceReport()
+        case "har-report-a": return try await checkHarReport()
+        case "coverage-report-a": return try await checkCoverageReport()
+        case "junit-report-a": return try await checkJunitReport()
+        case "schema-migration-a": return try await checkSchemaMigration()
+        case "expense-claim-a", "sales-quote-a": return try await checkExpenseOrQuote()
+        case "team-plan-a": return try await checkTeamPlan()
+        case "shift-plan-a": return try await checkShiftPlan()
+        case "purchase-plan-a": return try await checkPurchasePlan()
+        case "subscriptions-a": return try await checkSubscriptions()
+        case "daybook-a": return try await checkDaybook()
+        case "matter-a": return try await checkMatter()
+        case "shopping-a": return try await checkShopping()
+        case "packing-a": return try await checkPacking()
+        case "occasions-a": return try await checkOccasions()
+        case "habits-a": return try await checkHabits()
+        case "lending-a": return try await checkLending()
+        case "inventory-a": return try await checkInventory()
+        case "contacts-merge-a": return try await checkContactsMerge()
+        case "tasks-batch-a": return try await checkTasksBatch()
+        default: break
         }
         try launch("office.calendar")
         let calendar = try await waitFor("document.querySelector('#grid .cell') != null && document.getElementById('status').textContent === t[24]", "開啟本機日曆")
@@ -3055,14 +3220,13 @@ final class NativeDesktopSmoke {
 
     private func screenshot(_ state: DesktopWorkspaceState) -> NSBitmapImageRep? {
         guard let video = state.linuxDesktop?.video else { return nil }
-        let texture = video.textures[0]
-        let stride = texture.width * 4
-        var pixels = Data(count: stride * texture.height)
+        let stride = video.width * 4
+        var pixels = Data(count: stride * video.height)
         guard pixels.withUnsafeMutableBytes({ aos_metal_copy_pixels(video.queue, $0.baseAddress, $0.count) })
         else { return nil }
         let bitmap = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue
         guard let provider = CGDataProvider(data: pixels as CFData),
-              let image = CGImage(width: texture.width, height: texture.height, bitsPerComponent: 8,
+              let image = CGImage(width: video.width, height: video.height, bitsPerComponent: 8,
                                   bitsPerPixel: 32, bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGBitmapInfo(rawValue: bitmap), provider: provider, decode: nil,
                                   shouldInterpolate: false, intent: .defaultIntent) else { return nil }
@@ -3499,6 +3663,77 @@ final class NativeDesktopSmoke {
         try await verifyCovered("restored")
     }
 
+    // 限隔離測試。依單調時鐘注入事件，不補發已過期的移動，使用同一時間基準對照主機記帳。
+    private func measureMotion(_ x: Int, _ y: Int, canvas: DesktopCanvas, window: NSWindow,
+                               desktop: LinuxDesktopProcess, swipe: (x: Int, y: Int, ms: Int)? = nil) async throws {
+        let logical = desktop.displayMode.logicalSize
+        let area = canvas.panelRect
+        if let swipe {
+            guard (16...2000).contains(swipe.ms), min(x, swipe.x) >= 0, min(y, swipe.y) >= 0,
+                  CGFloat(max(x, swipe.x)) < logical.width, CGFloat(max(y, swipe.y)) < logical.height
+            else { throw SmokeError.event }
+        } else {
+            guard x >= 280, CGFloat(x) + 280 < logical.width, y >= 0, CGFloat(y) + 52 < logical.height
+            else { throw SmokeError.event }
+        }
+        func mouse(_ type: NSEvent.EventType, _ progress: Double) throws {
+            let dx = swipe.map { Double($0.x-x) * progress } ?? 280 * sin(progress * .pi)
+            let dy = swipe.map { Double($0.y-y) * progress } ?? 26 * (1 - cos(progress * .pi))
+            let target = canvas.convert(CGPoint(x: area.minX + area.width * (CGFloat(x) + dx) / logical.width,
+                                                y: area.minY + area.height * (CGFloat(y) + dy) / logical.height), to: nil)
+            guard let event = NSEvent.mouseEvent(with: type, location: target, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
+            else { throw SmokeError.event }
+            window.sendEvent(event)
+        }
+        struct Point: Encodable {
+            let time: UInt64
+            let events: Int
+            let sample: DesktopFrameSample
+        }
+        var points = [Point]()
+        var events = 0
+        func sample() {
+            points.append(Point(time: DispatchTime.now().uptimeNanoseconds, events: events,
+                                sample: desktop.frameSample()))
+        }
+        let clock = ContinuousClock()
+        let start = clock.now
+        sample()
+        try mouse(.leftMouseDown, 0)
+        var held = true
+        defer { if held { try? mouse(.leftMouseUp, swipe == nil ? 10 : 1) } }
+        // 讓測試手勢經過 Mac 視窗與桌面的座標換算，和使用者拖曳相同。
+        if let swipe {
+            let steps = max(2, (swipe.ms * 60 + 999) / 1000)
+            for step in 1...steps {
+                let deadline = start + .nanoseconds(Int64(swipe.ms * 1_000_000 * step / steps))
+                try await clock.sleep(until: deadline, tolerance: .microseconds(200))
+                if step == steps || clock.now < deadline + .milliseconds(16) {
+                    try mouse(.leftMouseDragged, Double(step) / Double(steps))
+                }
+            }
+            try mouse(.leftMouseUp, 1)
+            held = false
+            return
+        }
+        // 以 60 Hz 往返五次，最後半秒保留位移，讓擷取的結果可核對拖曳確實生效。
+        for frame in 1...630 {
+            let deadline = start + .nanoseconds(Int64(frame) * 1_000_000_000 / 60)
+            try await clock.sleep(until: deadline, tolerance: .microseconds(200))
+            if clock.now < deadline + .milliseconds(16) {
+                try mouse(.leftMouseDragged, Double(frame) / 60)
+                events += 1
+            }
+            if frame % 12 == 0 { sample() }
+        }
+        sample()
+        try mouse(.leftMouseUp, 10.5)
+        held = false
+        try JSONEncoder().encode(points).write(to: root.appending(path: "motion.json"), options: .atomic)
+    }
+
     private func click(_ x: CGFloat, _ y: CGFloat, canvas: DesktopCanvas, window: NSWindow,
                        secondary: Bool = false) throws {
         let area = canvas.panelRect
@@ -3556,7 +3791,7 @@ final class NativeDesktopSmoke {
     }
 
     private enum SmokeError: LocalizedError {
-        case noWindow, event, consoleOutput, timeout(Int), wallpaper(String)
+        case noWindow, event, consoleOutput, timeout(Int), wallpaper(String), package(String)
 
         var errorDescription: String? {
             switch self {
@@ -3564,7 +3799,7 @@ final class NativeDesktopSmoke {
             case .event: "無法建立 AppKit 輸入事件。"
             case .consoleOutput: "原生主控台結果與預期不符。"
             case .timeout(let line): "等候原生桌面或主控台回報逾時（測試第 \(line) 行）。"
-            case .wallpaper(let message): message
+            case .wallpaper(let message), .package(let message): message
             }
         }
     }

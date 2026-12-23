@@ -1,5 +1,6 @@
 #define PY_SSIZE_T_CLEAN
 #include "DesktopBridge.h"
+#include "DesktopPixels.h"
 #include "PresentationTiming.h"
 #include "FrameSync.h"
 #include <TargetConditionals.h>
@@ -38,9 +39,15 @@ bool aos_snapshot_submit(void *context, unsigned latest, unsigned slot, bool fir
 void aos_snapshot_destroy(void *context);
 void aos_snapshot_invalidate(void *context);
 void *aos_snapshot_source(void *context);
+void aos_snapshot_bind_views(void *context, void *first, void *second);
+void *aos_snapshot_view(void *context, unsigned slot);
+void aos_snapshot_trim(void *context, unsigned slot);
+void *aos_snapshot_restore(void *context, unsigned slot);
 
 struct AOSMetalFrames {
     pthread_mutex_t lock;
+    pthread_cond_t released;
+    bool waiting_for_release;
     void *slots[AOS_METAL_FRAME_SLOTS];
     bool initialized[AOS_METAL_FRAME_SLOTS];
     unsigned width, height;
@@ -55,6 +62,7 @@ struct AOSMetalFrames {
     uint64_t gpu_failures;
     uint64_t copied_bytes, snapshots, cpu_snapshots, async_snapshots, transfers, transfer_ns, transfer_cpu_ns;
     uint64_t shared_snapshots, shared_published;
+    uint64_t slot_trims, slot_expansions, last_overlap_ns;
     uint64_t direct_panel_regions, direct_panel_bytes;
     uint64_t direct_panel_batches, direct_panel_batch_bytes;
     uint64_t fifo_sequence[AOS_METAL_FRAME_SLOTS], fifo_attempt[AOS_METAL_FRAME_SLOTS];
@@ -72,19 +80,24 @@ struct AOSMetalFrames {
     int completion[2];
     int fifo_event[2];
     bool fifo_waiting;
-    AOSMetalFrameUpdate update;
+    AOSMetalFrameUpdate update, expanded;
     void *update_context;
     int pacing_log;
 };
 
-AOSMetalFrames *aos_metal_frames_create(void *first, void *second,
-                                     unsigned width, unsigned height, size_t pitch) {
-    if (!first || !second || first == second || !width || !height ||
+static AOSMetalFrames *frame_queue(void *first, void *second,
+                                   unsigned width, unsigned height, size_t pitch) {
+    if (!first || first == second || !width || !height ||
         width > AOS_PANEL_MAX_EDGE || height > AOS_PANEL_MAX_EDGE ||
         (uint64_t)width * height > AOS_PANEL_MAX_PIXELS || pitch < width * sizeof(uint32_t)) return NULL;
     AOSMetalFrames *frames = calloc(1, sizeof *frames);
     if (!frames) return NULL;
     if (pthread_mutex_init(&frames->lock, NULL)) {
+        free(frames);
+        return NULL;
+    }
+    if (pthread_cond_init(&frames->released, NULL)) {
+        pthread_mutex_destroy(&frames->lock);
         free(frames);
         return NULL;
     }
@@ -102,6 +115,11 @@ AOSMetalFrames *aos_metal_frames_create(void *first, void *second,
     return frames;
 }
 
+AOSMetalFrames *aos_metal_frames_create(void *first, void *second,
+                                       unsigned width, unsigned height, size_t pitch) {
+    return second ? frame_queue(first, second, width, height, pitch) : NULL;
+}
+
 static bool open_event(int descriptors[2]) {
     int ends[2];
     if (pipe(ends) != 0) return false;
@@ -115,21 +133,66 @@ static bool open_event(int descriptors[2]) {
     return true;
 }
 
-void aos_metal_frames_bind_buffers(AOSMetalFrames *frames, void *first, void *second) {
-    frames->snapshot = aos_snapshot_create(first, second, NULL, frames->width, frames->height,
-                                            frames->pitch, &frames->surface);
+AOSMetalFrames *aos_metal_frames_create_display(void *pixels, void *buffer, void *texture,
+                                               unsigned width, unsigned height, size_t pitch) {
+    if (!buffer || !texture) return NULL;
+    AOSMetalFrames *frames = frame_queue(pixels, NULL, width, height, pitch);
+    if (!frames) return NULL;
+    frames->snapshot = aos_snapshot_create(buffer, NULL, NULL, width, height, pitch, &frames->surface);
+    if (!frames->snapshot) {
+        aos_metal_frames_destroy(frames);
+        return NULL;
+    }
+    aos_snapshot_bind_views(frames->snapshot, texture, NULL);
     const char *cpu = getenv("AGENTICOS_CPU_FRAME_SYNC");
-    frames->use_gpu = frames->snapshot && !(cpu && !strcmp(cpu, "1"));
+    frames->use_gpu = !(cpu && !strcmp(cpu, "1"));
     const char *sync = getenv("AGENTICOS_SYNC_FRAME_SNAPSHOT");
     if (frames->use_gpu) {
         open_event(frames->fifo_event);
         if (frames->pending_snapshots && !(sync && !strcmp(sync, "1")))
             frames->allow_overlap = open_event(frames->completion);
     }
+    return frames;
 }
 
-void aos_metal_frames_set_update(AOSMetalFrames *frames, AOSMetalFrameUpdate update, void *context) {
+void *aos_metal_frame_texture(AOSMetalFrames *frames, int slot) {
+    if ((unsigned)slot >= AOS_METAL_FRAME_SLOTS || !frames->snapshot) return NULL;
+    // 呼叫端從 prepare 到 completed 之間持有這個槽。另一槽可同時由寫入端重建。
+    return aos_snapshot_view(frames->snapshot, (unsigned)slot);
+}
+
+static bool trim_frames(AOSMetalFrames *frames, uint64_t quiet_ns) {
+    pthread_mutex_lock(&frames->lock);
+    const unsigned spare = (frames->latest + 1) % AOS_METAL_FRAME_SLOTS;
+    if (!frames->snapshot || !frames->slots[spare]) {
+        pthread_mutex_unlock(&frames->lock);
+        return true;
+    }
+    // 讀取中的舊畫格、非同步快照及尚未確認上屏的 FIFO 都必須先完成。
+    const bool idle = frames->writing < 0 && frames->rendering < 0 && !frames->fifo_count &&
+        (!quiet_ns || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - frames->last_overlap_ns >= quiet_ns);
+    if (idle) {
+        aos_snapshot_trim(frames->snapshot, spare);
+        frames->slots[spare] = NULL;
+        frames->initialized[spare] = false;
+        frames->slot_trims++;
+    }
+    pthread_mutex_unlock(&frames->lock);
+    return idle;
+}
+
+bool aos_metal_frames_trim(AOSMetalFrames *frames) {
+    return trim_frames(frames, 0);
+}
+
+bool aos_metal_frames_trim_idle(AOSMetalFrames *frames) {
+    return trim_frames(frames, 3 * NSEC_PER_SEC);
+}
+
+void aos_metal_frames_set_update(AOSMetalFrames *frames, AOSMetalFrameUpdate update,
+                                 AOSMetalFrameUpdate expanded, void *context) {
     frames->update = update;
+    frames->expanded = expanded;
     frames->update_context = context;
 }
 
@@ -145,6 +208,7 @@ void aos_metal_frames_destroy(AOSMetalFrames *frames) {
     if (frames->pending_snapshots) dispatch_release(frames->pending_snapshots);
     boot_splash_destroy(frames->splash);
     aos_snapshot_destroy(frames->snapshot);
+    pthread_cond_destroy(&frames->released);
     pthread_mutex_destroy(&frames->lock);
     free(frames);
 }
@@ -176,19 +240,30 @@ bool aos_metal_frame_available(AOSMetalFrames *frames, uint64_t after) {
     return available;
 }
 
-bool aos_metal_copy_pixels(AOSMetalFrames *frames, void *destination, size_t capacity) {
-    if (!destination || capacity < frames->row_bytes * frames->height) return false;
+static bool copy_frame(AOSMetalFrames *frames, void *destination, size_t capacity, bool rgb) {
+    size_t row = rgb ? (size_t)frames->width * 3 : frames->row_bytes;
+    if (!destination || capacity < row * frames->height) return false;
     pthread_mutex_lock(&frames->lock);
     // 只複製已發布的完整畫格。呈現器可以同時讀取，寫入端須等到複製結束。
     bool available = frames->sequence && frames->writing != (int)frames->latest;
     if (available) {
         const uint8_t *source = frames->slots[frames->latest];
         uint8_t *target = destination;
-        for (unsigned y = 0; y < frames->height; ++y)
-            memcpy(target + y * frames->row_bytes, source + y * frames->pitch, frames->row_bytes);
+        for (unsigned y = 0; y < frames->height; ++y) {
+            if (rgb) aos_pack_rgb(target + y * row, source + y * frames->pitch, frames->width);
+            else memcpy(target + y * row, source + y * frames->pitch, row);
+        }
     }
     pthread_mutex_unlock(&frames->lock);
     return available;
+}
+
+bool aos_metal_copy_pixels(AOSMetalFrames *frames, void *destination, size_t capacity) {
+    return copy_frame(frames, destination, capacity, false);
+}
+
+bool aos_metal_copy_rgb(AOSMetalFrames *frames, void *destination, size_t capacity) {
+    return copy_frame(frames, destination, capacity, true);
 }
 
 // 最多一位呈現器讀取。等候 drawable 期間可以直接換槽，兩個動作共用同一把鎖，
@@ -242,6 +317,7 @@ static void release_frame(AOSMetalFrames *frames, int slot, bool failed, uint32_
         if (failed) ++frames->gpu_failures;
         if (gpu_us) aos_gpu_mark(&frames->gpu_history, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), gpu_us);
         frames->rendering = -1;
+        if (frames->waiting_for_release) pthread_cond_signal(&frames->released);
         retry = frames->retry_release;
         frames->retry_release = false;
         if (!frames->fifo_sequence[slot]) wake_fifo(frames);
@@ -270,6 +346,8 @@ AOSFrameStats aos_metal_frame_stats(AOSMetalFrames *frames) {
     AOSFrameHistory published = frames->published_history, presented = frames->presented_history;
     AOSGPUHistory gpu = frames->gpu_history;
     AOSFrameStats stats = {.gpu_failures = frames->gpu_failures, .published = frames->sequence, .presented = frames->presentations,
+        .framebuffer_trims = frames->slot_trims, .framebuffer_expansions = frames->slot_expansions,
+        .framebuffer_active_bytes = frames->pitch * frames->height * (frames->slots[0] && frames->slots[1] ? 2u : 1u),
         .metal_snapshots = frames->snapshots + frames->shared_snapshots,
         .direct_panel_regions = frames->direct_panel_regions, .direct_panel_bytes = frames->direct_panel_bytes,
         .direct_panel_batches = frames->direct_panel_batches, .direct_panel_batch_bytes = frames->direct_panel_batch_bytes,
@@ -350,7 +428,24 @@ struct FrameTransfer {
     bool first, profile, gpu, asynchronous, shared, fifo;
 };
 
+// 記憶體不足而無法擴充時，普通翻頁沒有 FIFO 的重試機制。等呈現器放手後
+// 可以原位更新最後一張，避免桌面停在舊畫面。只有配置失敗才等，且限制等待上限。
+static bool wait_for_current_frame(AOSMetalFrames *frames, unsigned latest) {
+    if (frames->waiting_for_release) return false;
+    frames->waiting_for_release = true;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const uint64_t deadline = now + 100 * NSEC_PER_MSEC;
+    while (frames->rendering == (int)latest && now < deadline) {
+        const struct timespec timeout = {.tv_nsec = (long)(deadline - now)};
+        if (pthread_cond_timedwait_relative_np(&frames->released, &frames->lock, &timeout)) break;
+        now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    }
+    frames->waiting_for_release = false;
+    return frames->latest == latest && frames->rendering < 0;
+}
+
 static bool reserve_frame(AOSMetalFrames *frames, struct FrameTransfer *transfer) {
+    bool expanded = false;
     pthread_mutex_lock(&frames->lock);
     const unsigned latest = frames->latest;
     unsigned slot = latest;
@@ -359,6 +454,23 @@ static bool reserve_frame(AOSMetalFrames *frames, struct FrameTransfer *transfer
              (frames->rendering == (int)slot || frames->fifo_sequence[slot]); ++slot) {}
     } else if (frames->rendering == (int)latest) {
         slot = (latest + 1) % AOS_METAL_FRAME_SLOTS;
+    }
+    // 復原後仍能直接使用目前畫格。只在讀寫重疊、或 FIFO 需要另一槽時才配置。
+    if (slot < AOS_METAL_FRAME_SLOTS && !frames->slots[slot] && frames->writing < 0 &&
+        (transfer->fifo || !frames->fifo_count)) {
+        if (transfer->fifo && frames->rendering != (int)latest && !frames->fifo_sequence[latest]) {
+            slot = latest;
+        } else {
+            frames->slots[slot] = aos_snapshot_restore(frames->snapshot, slot);
+            if (frames->slots[slot]) {
+                frames->slot_expansions++;
+                expanded = true;
+            } else if (!transfer->shared && !transfer->fifo && wait_for_current_frame(frames, latest)) {
+                slot = latest;
+            } else {
+                slot = AOS_METAL_FRAME_SLOTS;
+            }
+        }
     }
     if (slot == AOS_METAL_FRAME_SLOTS || frames->writing >= 0 ||
         (!transfer->fifo && frames->fifo_count > 0)) {
@@ -372,11 +484,14 @@ static bool reserve_frame(AOSMetalFrames *frames, struct FrameTransfer *transfer
         return false;
     }
     frames->writing = (int)slot;
+    if (slot != latest || frames->fifo_count)
+        frames->last_overlap_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     transfer->latest = latest;
     transfer->slot = slot;
     transfer->first = transfer->fifo || !frames->sequence;
     transfer->gpu = frames->use_gpu && transfer->source == frames->surface;
     pthread_mutex_unlock(&frames->lock);
+    if (expanded && frames->expanded) frames->expanded(frames->update_context);
     return true;
 }
 
@@ -487,13 +602,16 @@ static bool begin_snapshot(struct FrameTransfer transfer, uint64_t cpu_start) {
 // /proc/agenticos-framebuffer 一次開檔只讀一份數字。列距與解析度在佇列存續期間固定。
 static PyObject *frame_statistics(AOSMetalFrames *frames) {
     AOSFrameStats s = aos_metal_frame_stats(frames);
-    return Py_BuildValue("{s:K,s:K,s:K,s:K,s:d,s:d,s:I,s:K,s:K,s:K,s:K,s:I,s:I,s:K,s:K,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K}",
+    return Py_BuildValue("{s:K,s:K,s:K,s:K,s:d,s:d,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:I,s:I,s:K,s:K,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K}",
         "published", (unsigned long long)s.published, "presented", (unsigned long long)s.presented,
         "published_1s", (unsigned long long)s.published_1s, "presented_1s", (unsigned long long)s.presented_1s,
         "p95_ms", s.p95_ms, "longest_ms", s.longest_ms,
         "framebuffer_slots", (unsigned)AOS_METAL_FRAME_SLOTS,
         "framebuffer_row_bytes", (unsigned long long)frames->pitch,
         "framebuffer_bytes", (unsigned long long)frames->pitch * frames->height * AOS_METAL_FRAME_SLOTS,
+        "framebuffer_active_bytes", (unsigned long long)s.framebuffer_active_bytes,
+        "framebuffer_trims", (unsigned long long)s.framebuffer_trims,
+        "framebuffer_expansions", (unsigned long long)s.framebuffer_expansions,
         "metal_snapshots", (unsigned long long)s.metal_snapshots,
         "cpu_snapshots", (unsigned long long)s.cpu_snapshots,
         "fifo_depth", s.fifo_depth, "fifo_peak", s.fifo_peak,

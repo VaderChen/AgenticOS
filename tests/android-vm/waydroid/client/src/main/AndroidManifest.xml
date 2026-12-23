@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="com.google.android.gms"/>
+        <package android:name="com.android.vending"/>
+    </queries>
+    <application android:label="Play 服務測試">
+        <activity android:name=".Main" android:exported="true"/>
+    </application>
+</manifest>

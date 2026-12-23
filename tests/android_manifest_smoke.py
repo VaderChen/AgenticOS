@@ -40,7 +40,7 @@ if __name__ == "__main__":
         results = [json.loads(line) for line in sys.stdin]
         assert len(results) == 4
         assert all(item["executed"] is False for item in results)
-        expected = {"package": "org.example.test", "version_name": "測試版"}
+        expected = {"package": "org.example.test", "version_name": "測試版", "activities": []}
         assert [item["manifest"] for item in results] == [expected, expected, None, None]
         print("UTF-8、UTF-16、無效字串偏移與零長度區塊通過")
         sys.exit(0)

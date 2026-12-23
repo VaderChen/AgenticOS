@@ -77,8 +77,8 @@ impl Game {
         let (id, game, names) = self.data();
         let mut view = if self == Self::Tide {
             AppView::Web {
-                html: include_str!("../apps/games/tide.html").replace("__SHAPES__", tide::SHAPES),
-                script: include_str!("../apps/games/tide.js").into(),
+                html: include_str!("../apps/games/tide.html").replace("__SHAPES__", tide::SHAPES).into(),
+                script: String::from(include_str!("../apps/games/tide.js")).into(),
             }
         } else {
             self.board_view(game)?
@@ -92,7 +92,7 @@ impl Game {
             Self::Sample => unreachable!(),
         };
         if let AppView::Web { html, .. } = &mut view {
-            *html = html.replacen("__SCENE__", &STANDARD.encode(scene), 1);
+            *html = html.replacen("__SCENE__", &STANDARD.encode(scene), 1).into();
         }
         view.validate()?;
         Ok(Manifest {
@@ -162,8 +162,8 @@ impl Game {
                     } else {
                         ""
                     },
-                ),
-            script: [GRID, rules, controller].concat(),
+                ).into(),
+            script: [GRID, rules, controller].concat().into(),
         };
         Ok(view)
     }
@@ -181,9 +181,17 @@ impl Game {
     }
 }
 
+const BUNDLED: [Game; 5] = [Game::Gomoku, Game::Go, Game::Mines, Game::Starlight, Game::Tide];
+
+pub(crate) fn titles() -> impl Iterator<Item = (&'static str, apps::titles::Names)> {
+    BUNDLED.into_iter().map(|game| {
+        let (id, _, names) = game.data();
+        (id, names)
+    })
+}
+
 pub(crate) fn bundled() -> anyhow::Result<Vec<Manifest>> {
-    [Game::Gomoku, Game::Go, Game::Mines, Game::Starlight, Game::Tide]
-        .into_iter()
+    BUNDLED.into_iter()
         .map(Game::manifest)
         .collect()
 }

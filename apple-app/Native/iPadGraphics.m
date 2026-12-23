@@ -43,11 +43,15 @@ static id<MTLComputePipelineState> desktop_compute_pipeline(id<MTLDevice> device
     }
 }
 
-@interface AOSFrameSnapshot : NSObject
+@interface AOSFrameSnapshot : NSObject {
+@public
+    // 快照測試也使用第三個目標，呈現器只使用兩個。
+    id<MTLBuffer> slots[3];
+    id<MTLTexture> views[AOS_METAL_FRAME_SLOTS];
+}
 @property(nonatomic, strong) id<MTLCommandQueue> queue;
 @property(nonatomic, strong) id<MTLComputePipelineState> pipeline;
 @property(nonatomic, strong) id<MTLBuffer> source, changes;
-@property(nonatomic, copy) NSArray<id<MTLBuffer>> *slots;
 @property(nonatomic) NSUInteger width, height, stride, groups;
 @property(nonatomic) MTLSize threads;
 @end
@@ -58,12 +62,12 @@ void *aos_snapshot_create(void *first, void *second, void *third, unsigned width
                           unsigned height, size_t pitch, void **pixels) {
     @autoreleasepool {
         // 顯示佇列使用雙緩衝，底層同步遮罩也支援三個目標。
-        NSArray *slots = third ? @[(__bridge id)first, (__bridge id)second, (__bridge id)third]
-                               : @[(__bridge id)first, (__bridge id)second];
-        id<MTLBuffer> buffer = slots[0];
+        id<MTLBuffer> buffer = (__bridge id)first;
         id<MTLDevice> device = buffer.device;
         AOSFrameSnapshot *snapshot = [AOSFrameSnapshot new];
-        snapshot.slots = slots;
+        snapshot->slots[0] = buffer;
+        snapshot->slots[1] = (__bridge id)second;
+        snapshot->slots[2] = (__bridge id)third;
         snapshot.width = width;
         snapshot.height = height;
         snapshot.stride = pitch / sizeof(uint32_t);
@@ -96,6 +100,44 @@ void aos_snapshot_invalidate(void *context) {
     memset(snapshot.changes.contents, 0, count);
 }
 
+void aos_snapshot_bind_views(void *context, void *first, void *second) {
+    AOSFrameSnapshot *snapshot = (__bridge AOSFrameSnapshot *)context;
+    snapshot->views[0] = (__bridge id)first;
+    snapshot->views[1] = (__bridge id)second;
+}
+
+void *aos_snapshot_view(void *context, unsigned slot) {
+    AOSFrameSnapshot *snapshot = (__bridge AOSFrameSnapshot *)context;
+    return (__bridge void *)snapshot->views[slot];
+}
+
+// 由佇列鎖保護。丟棄舊貼圖時一併清除同步遮罩，避免新緩衝區沿用舊像素的有效位元。
+void aos_snapshot_trim(void *context, unsigned slot) {
+    AOSFrameSnapshot *snapshot = (__bridge AOSFrameSnapshot *)context;
+    aos_snapshot_invalidate(context);
+    snapshot->views[slot] = nil;
+    snapshot->slots[slot] = nil;
+}
+
+void *aos_snapshot_restore(void *context, unsigned slot) {
+    @autoreleasepool {
+        AOSFrameSnapshot *snapshot = (__bridge AOSFrameSnapshot *)context;
+        const NSUInteger pitch = snapshot.stride * sizeof(uint32_t);
+        id<MTLBuffer> buffer = [snapshot.queue.device newBufferWithLength:pitch * snapshot.height
+                                                                options:MTLResourceStorageModeShared];
+        if (!buffer) return NULL;
+        MTLTextureDescriptor *format = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+            width:snapshot.width height:snapshot.height mipmapped:NO];
+        format.storageMode = MTLStorageModeShared;
+        format.usage = MTLTextureUsageShaderRead;
+        id<MTLTexture> texture = [buffer newTextureWithDescriptor:format offset:0 bytesPerRow:pitch];
+        if (!texture || !buffer.contents) return NULL;
+        snapshot->slots[slot] = buffer;
+        snapshot->views[slot] = texture;
+        return buffer.contents;
+    }
+}
+
 void *aos_snapshot_source(void *context) {
     AOSFrameSnapshot *snapshot = (__bridge AOSFrameSnapshot *)context;
     return (__bridge void *)snapshot.source;
@@ -114,12 +156,12 @@ static id<MTLCommandBuffer> encode_snapshot(AOSFrameSnapshot *snapshot, unsigned
     // 首張與 FIFO 一定發布。兩端列距都等於可見寬度時，整張只需一次連續複製。
     if (first && snapshot.stride == snapshot.width && pitch == snapshot.width * sizeof(uint32_t)) {
         NSUInteger bytes = pitch * snapshot.height;
-        if (offset > source.length || bytes > source.length - offset || bytes > snapshot.slots[slot].length)
+        if (offset > source.length || bytes > source.length - offset || bytes > snapshot->slots[slot].length)
             return nil;
         id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
         if (!blit) return nil;
         command.label = @"AgenticOS full frame snapshot";
-        [blit copyFromBuffer:source sourceOffset:offset toBuffer:snapshot.slots[slot] destinationOffset:0 size:bytes];
+        [blit copyFromBuffer:source sourceOffset:offset toBuffer:snapshot->slots[slot] destinationOffset:0 size:bytes];
         // 兩半僅當前槽有效，同時清除變動和取樣有效位。對齊可能涵蓋已失效的取樣。
         NSUInteger blocks = snapshot.groups * snapshot.height;
         NSUInteger end = (blocks + 3) & ~(NSUInteger)3;
@@ -132,8 +174,8 @@ static id<MTLCommandBuffer> encode_snapshot(AOSFrameSnapshot *snapshot, unsigned
     command.label = @"AgenticOS fbdev snapshot";
     [encoder setComputePipelineState:snapshot.pipeline];
     [encoder setBuffer:source offset:offset atIndex:0];
-    [encoder setBuffer:snapshot.slots[latest] offset:0 atIndex:1];
-    [encoder setBuffer:snapshot.slots[slot] offset:0 atIndex:2];
+    [encoder setBuffer:snapshot->slots[latest] offset:0 atIndex:1];
+    [encoder setBuffer:snapshot->slots[slot] offset:0 atIndex:2];
     [encoder setBuffer:snapshot.changes offset:0 atIndex:3];
     const uint32_t layout[] = {(uint32_t)snapshot.width, (uint32_t)snapshot.stride,
                                (uint32_t)snapshot.groups, first ? 2u : (unsigned)(latest != slot),

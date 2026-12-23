@@ -121,6 +121,7 @@ pub(crate) fn local_file_inspection(name: &str) -> bool {
                 | "host_file_compare"
                 | "host_text_diff"
                 | "host_directory_compare"
+                | "host_directory_compare_page"
                 | "host_archive_volume_plan"
                 | "host_archive_list"
                 | "host_archive_preview"

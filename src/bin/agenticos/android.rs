@@ -1,10 +1,15 @@
-//! Android APK 啟動入口。只把原始路徑交給已安裝的執行器，不在桌面解壓縮。
+//! Android APK 啟動入口。桌面只接收畫面，APK 由獨立工作程序讀取。
+#[path = "android_direct/mod.rs"]
+mod direct;
+#[cfg(target_os = "linux")]
 #[path = "android_wayland.rs"]
 mod display_info;
 #[path = "android_engines.rs"]
 mod engines;
 #[path = "android_manifest.rs"]
 mod manifest_info;
+#[path = "android_package.rs"]
+mod package;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -12,12 +17,15 @@ use std::{
     ffi::OsString,
     fs::File,
     io::Read,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::{
+        fd::BorrowedFd,
+        unix::{fs::PermissionsExt, net::UnixStream, process::CommandExt},
+    },
     path::Path,
     process::Command,
 };
 
-const HELP: &str = "用法  agenticos --android [--check] 檔案.apk\n      agenticos --android --set-engine auto|atl|shiraz|a4l\n      agenticos --android --shiraz-inspect 檔案.apk\n      agenticos --android --apklayer 檔案.apk\n      agenticos --android --status [--json]\n      agenticos --android --check 檔案.apk --json\n      agenticos --android --desktop 檔案.apk --json";
+const HELP: &str = "用法  agenticos --android [--check] 檔案.apk|檔案.xapk\n      agenticos --android --direct 檔案 --application-only [--locale 語言-地區] --verify-sdk 目錄 [--with-apk 檔案 | --with-code-apk 檔案]... --json\n      agenticos --android --direct 檔案 [--portrait] [--locale 語言-地區] [--preferences 偏好檔] [--verify-sdk 建置工具目錄 [--with-apk 其他套件 | --with-code-apk 信任套件]... [--https-host 網域 | --https-path 固定主機/路徑 | --https-endpoint 主機樣式/路徑]...] [--frame-png 新檔] [--tap X Y | --long-press X Y | --swipe X Y X Y | --text 文字 | --back | --next-frame | --wait-ms 毫秒 | --wait-view 資源ID或editor | --wait-video 累積畫格數]... --json\n      agenticos --android --set-engine auto|direct|adapter|atl|shiraz|a4l\n      agenticos --android --shiraz-inspect 檔案.apk\n      agenticos --android --apklayer 檔案.apk\n      agenticos --android --status [--json]\n      agenticos --android --check 檔案.apk --json\n      agenticos --android --desktop 檔案.apk --json";
 const ADAPTER: &str = "/usr/local/libexec/agenticos-android";
 fn apklayer() -> Option<&'static str> {
     ["/usr/local/bin/apklayer", "/usr/bin/apklayer"]
@@ -39,8 +47,9 @@ fn runtime() -> Option<&'static str> {
 }
 fn runtime_for(name: &str) -> Option<&'static str> {
     match name {
-        "auto" if executable(&ADAPTER) => Some(ADAPTER),
-        "atl" | "auto" => [
+        "auto" | "direct" => Some("direct"),
+        "adapter" if executable(&ADAPTER) => Some(ADAPTER),
+        "atl" => [
             "/usr/local/bin/android-translation-layer",
             "/usr/bin/android-translation-layer",
         ]
@@ -54,6 +63,7 @@ fn requires_wayland(engine: &str) -> bool {
 }
 // ATL 會先正規化路徑，再比對 17 位元組的尾碼。短路徑改用私有暫存目錄，
 // 保留檔名，避免影響依檔名選取的應用程式資料目錄。
+#[cfg(target_os = "linux")]
 fn engine_path(
     engine: &str,
     path: &Path,
@@ -91,104 +101,26 @@ fn elf_abi(header: &[u8; 20]) -> &'static str {
     }
 }
 fn inspect(path: &Path) -> Result<Value> {
-    ensure!(
-        path.is_file()
-            && path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("apk")),
-        "請指定一般 APK 檔案"
-    );
-    let mut archive =
-        zip::ZipArchive::new(File::open(path)?).context("不是 Android APK 或檔案已損毀")?;
-    let mut manifest = archive
-        .by_name("AndroidManifest.xml")
-        .context("缺少 AndroidManifest.xml")?;
-    let mut header = [0u8; 8];
-    manifest.read_exact(&mut header)?;
-    ensure!(
-        header[..4] == [3, 0, 8, 0]
-            && u32::from_le_bytes(header[4..].try_into()?) as u64 == manifest.size()
-            && manifest.size() > 8,
-        "無效的 Android 二進位清單"
-    );
-    let manifest_bytes = manifest.size();
-    // 附加資訊限制在 4 MiB，避免對大型清單或壓縮異常的檔案無限配置。
-    let metadata = if manifest_bytes <= 4 * 1024 * 1024 {
-        let mut data = header.to_vec();
-        (&mut manifest)
-            .take(manifest_bytes - 7)
-            .read_to_end(&mut data)?;
-        ensure!(data.len() as u64 == manifest_bytes, "清單長度錯誤");
-        manifest_info::metadata(&data)
-    } else {
-        None
-    };
-    drop(manifest);
-    let mut abis = std::collections::BTreeMap::new();
-    let mut dex = 0;
-    let mut libraries = 0;
-    let mut mismatches = std::collections::BTreeMap::new();
-    let mut examples = Vec::new();
-    for i in 0..archive.len() {
-        let name = archive.name_for_index(i).context("APK 索引無效")?;
-        if let Some(index) = name
-            .strip_prefix("classes")
-            .and_then(|v| v.strip_suffix(".dex"))
-            && (index.is_empty() || index.parse::<u32>().is_ok_and(|i| i >= 2))
-        {
-            dex += 1;
-        }
-        if let Some((abi, file)) = name.strip_prefix("lib/").and_then(|s| s.split_once('/'))
-            && !file.contains('/')
-            && file.ends_with(".so")
-            && file.len() > 3
-            && (1..=32).contains(&abi.len())
-            && abi
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            libraries += 1;
-            ensure!(abis.len() < 32 || abis.contains_key(abi), "APK 架構數過多");
-            ensure!(libraries <= 4096, "APK 函式庫過多");
-            let abi = abi.to_owned();
-            let short = file.len() <= 96
-                && file
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b));
-            let label = if short {
-                file.to_owned()
-            } else {
-                format!("#{i}")
-            };
-            *abis.entry(abi.clone()).or_insert(0usize) += 1;
-            let mut header = [0; 20];
-            let actual = match archive.by_index(i) {
-                Ok(mut so) if so.size() >= 20 => {
-                    if so.read_exact(&mut header).is_ok() {
-                        elf_abi(&header)
-                    } else {
-                        "unreadable"
-                    }
-                }
-                _ => "unreadable",
-            };
-            let expected = if abi == "armeabi" {
-                "armeabi-v7a"
-            } else {
-                abi.as_str()
-            };
-            if actual != expected || matches!(actual, "unknown" | "invalid" | "unreadable") {
-                if examples.len() < 8 {
-                    examples.push(json!({"abi":abi,"file":label,"actual":actual}));
-                }
-                *mismatches.entry(abi).or_insert(0usize) += 1;
-            }
-        }
-    }
+    let mut pkg = package::Package::open(path)?;
+    let package::Inventory {
+        abis,
+        dex,
+        libraries,
+        mismatches,
+        examples,
+    } = pkg.inventory(true)?;
+    let selected = package::select(&abis, &mismatches, host_abi(), package::arm32());
+    let split_ids = pkg
+        .splits
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>();
+    let metadata = pkg.metadata;
+    let manifest_bytes = pkg.manifest_bytes;
     let native_match = (!abis.is_empty())
         .then(|| abis.contains_key(host_abi()) && !mismatches.contains_key(host_abi()));
     Ok(
-        json!({"manifest_bytes":manifest_bytes,"manifest":metadata,"dex_files":dex,"native_libraries":libraries,
+        json!({"selected_native_abi":selected,"split_apks":split_ids,"manifest_bytes":manifest_bytes,"manifest":metadata,"dex_files":dex,"native_libraries":libraries,
         "elf_issues_by_abi":mismatches,"elf_issue_examples":examples,"native_abis":abis.keys().collect::<Vec<_>>(),"libraries_by_abi":abis,"environment":status(false),"host_abi":host_abi(),"native_abi_matches":native_match,
         "signature_verified":false,"executed":false}),
     )
@@ -205,6 +137,16 @@ fn host_abi() -> &'static str {
 const DISPLAY_BRIDGE: &str = "/usr/local/libexec/agenticos-android-display";
 // Shiraz 0.372.1 的 go-wasm/manifest.go 僅接受 minSdk 不高於 27。
 fn check_engine_sdk(engine: &str, details: &Value) -> Result<()> {
+    if engine == "direct" {
+        ensure!(
+            details["manifest"]["launcher_activity"].is_string(),
+            "沒有可啟動的 MAIN／LAUNCHER Activity"
+        );
+        ensure!(
+            details["native_libraries"] == 0 || details["selected_native_abi"].is_string(),
+            "沒有此主機可使用的原生 ABI"
+        );
+    }
     if engine == engines::SHIRAZ_RUN {
         let min = &details["manifest"]["min_sdk"];
         if let Some(api) = min.as_u64().or_else(|| min.as_str()?.parse().ok()) {
@@ -218,10 +160,15 @@ fn check_engine_sdk(engine: &str, details: &Value) -> Result<()> {
 }
 
 fn private_wayland(engine: &str) -> bool {
-    engine != ADAPTER && executable(&DISPLAY_BRIDGE)
+    engine != "direct" && engine != ADAPTER && executable(&DISPLAY_BRIDGE)
 }
 
 // 桌面只提供摘要。未解鎖、舊版或離線時不推測 APK 是否正在執行。
+#[cfg(not(target_os = "linux"))]
+fn desktop_session() -> Value {
+    json!({"state":"unavailable"})
+}
+#[cfg(target_os = "linux")]
 fn desktop_session() -> Value {
     let unavailable = json!({"state":"unavailable"});
     let Ok(channel) = super::open::desktop_channel(0x1d, b"status") else {
@@ -234,12 +181,32 @@ fn desktop_session() -> Value {
     let Ok(value) = serde_json::from_slice::<Value>(&data) else {
         return unavailable;
     };
-    if !matches!(value["state"].as_str(), Some("idle" | "starting" | "streaming" |
-        "closed" | "exited" | "failed" | "incompatible" | "crashed")) {
+    if !matches!(
+        value["state"].as_str(),
+        Some(
+            "idle"
+                | "starting"
+                | "streaming"
+                | "closed"
+                | "exited"
+                | "failed"
+                | "incompatible"
+                | "crashed"
+        )
+    ) {
         return unavailable;
     }
-    let reason = value["end_reason"].as_str().filter(|r| matches!(*r,
-        "window_closed" | "channel_closed" | "process_exit" | "system_exit" | "runtime_abort" | "incompatible"));
+    let reason = value["end_reason"].as_str().filter(|r| {
+        matches!(
+            *r,
+            "window_closed"
+                | "channel_closed"
+                | "process_exit"
+                | "system_exit"
+                | "runtime_abort"
+                | "incompatible"
+        )
+    });
     json!({"state":value["state"], "end_reason":reason, "frames":value["frames"].as_u64(),
         "width":value["width"].as_u64(), "height":value["height"].as_u64(),
         "black_frame":value["black_frame"].as_bool(), "elapsed_ms":value["elapsed_ms"].as_u64()})
@@ -252,8 +219,11 @@ fn status(probe_display: bool) -> Value {
     let engine = runtime();
     let direct = engine.is_some_and(private_wayland);
     let mut info = json!({"preference":engines::preference(),"optional_engines":engines::inventory(),"private_wayland":direct,"runtime":engine,"apklayer_path":apklayer(),"wayland_environment":wayland(),"host_abi":host_abi(),"xvnc_installed":server,
-        "desktop_components_present":direct || server && engine.is_some_and(|e| !requires_wayland(e))});
-    if probe_display { info["session"] = desktop_session(); }
+        "direct_backend":std::env::consts::ARCH,"arm32_native":package::arm32(),"native_priority":package::candidates(host_abi(),package::arm32()),"native_helper_present":package::native_present(),"desktop_components_present":cfg!(target_os="linux") && (engine==Some("direct") || direct || server && engine.is_some_and(|e| !requires_wayland(e)))});
+    if probe_display {
+        info["session"] = desktop_session();
+    }
+    #[cfg(target_os = "linux")]
     if probe_display && engine.is_some_and(requires_wayland) {
         info["a4l_external_display"] = match display_info::registry() {
             Ok(r) => r.info(),
@@ -282,12 +252,31 @@ fn report(args: &[OsString]) -> Result<Value> {
                 "缺少 Android 執行器或桌面顯示介面"
             );
             check_engine_sdk(runtime().context("尚未安裝 Android 執行器")?, &details)?;
-            Ok(super::open::android_request(&path))
+            #[cfg(target_os = "linux")]
+            return Ok(super::open::android_request(&path));
+            #[cfg(not(target_os = "linux"))]
+            bail!("此平台請使用 --direct")
         }
         _ => bail!("{HELP}"),
     }
 }
 pub(super) fn run(args: Vec<OsString>) -> Result<()> {
+    if let [flag, file, events @ .., json] = args.as_slice()
+        && flag == "--direct"
+        && json == "--json"
+    {
+        let result = direct::report(Path::new(file), events);
+        match result {
+            Ok(data) => {
+                println!("{data}");
+                return Ok(());
+            }
+            Err(error) => {
+                println!("{}", direct::error_report(&error));
+                return Err(error);
+            }
+        }
+    }
     if let Some((flag, rest)) = args.split_last()
         && flag == "--json"
     {
@@ -329,6 +318,28 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
         _ => bail!("{HELP}"),
     };
     let path = Path::new(file).canonicalize().context("無法讀取 APK")?;
+    if !check && !layer && runtime() == Some("direct") {
+        ensure!(
+            unsafe { libc::geteuid() } != 0,
+            "請使用一般桌面帳號開啟 APK"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            ensure!(
+                path.is_file()
+                    && path.extension().is_some_and(
+                        |x| x.eq_ignore_ascii_case("apk") || x.eq_ignore_ascii_case("xapk")
+                    ),
+                "請指定 APK 或 XAPK"
+            );
+            return super::open::android(&path);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            println!("{}", direct::report(&path, &[])?);
+            return Ok(());
+        }
+    }
     let details = inspect(&path)?;
     if check {
         println!(
@@ -345,6 +356,14 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
         }
         if !details["manifest"].is_null() {
             println!("套件資訊 {}", details["manifest"]);
+            if details["native_libraries"] != 0 {
+                println!(
+                    "選定原生 ABI  {}",
+                    details["selected_native_abi"]
+                        .as_str()
+                        .unwrap_or("無相容架構")
+                );
+            }
         }
         println!("已辨識 Android APK，未執行");
         return Ok(());
@@ -353,6 +372,15 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
         unsafe { libc::geteuid() } != 0,
         "請使用一般桌面帳號開啟 APK"
     );
+    #[cfg(not(target_os = "linux"))]
+    bail!("此平台請使用 --direct");
+    #[cfg(target_os = "linux")]
+    external(path, layer, details)
+}
+
+#[cfg(target_os = "linux")]
+fn external(path: std::path::PathBuf, layer: bool, details: Value) -> Result<()> {
+    ensure!(details["split_apks"] == json!([]), "XAPK 請使用 direct");
     // apklayer 需要 Wayland，不可將它送往只提供 X11 的桌面工作程序。
     if layer {
         let bin = apklayer().context("未安裝 apklayer")?;
@@ -390,15 +418,17 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
     Err(engines::launch(engine, &file, false).exec()).context("Android 執行器啟動失敗")
 }
 
+#[cfg(target_os = "linux")]
 use std::{
     io::{BufRead, BufReader, Write},
-    os::{fd::BorrowedFd, unix::net::UnixStream},
     process::{Child, Stdio},
     time::Duration,
 };
 const XVNC: &str = "/usr/bin/Xvnc";
 
+#[cfg(target_os = "linux")]
 struct Process(Child);
+#[cfg(target_os = "linux")]
 impl Process {
     fn start(cmd: &mut Command) -> Result<Self> {
         Self::with_input(cmd, Stdio::null())
@@ -419,6 +449,7 @@ impl Process {
         Ok(Self(cmd.spawn()?))
     }
 }
+#[cfg(target_os = "linux")]
 impl Drop for Process {
     fn drop(&mut self) {
         if self.0.try_wait().ok().flatten().is_none() {
@@ -447,7 +478,21 @@ pub(super) fn worker(file: OsString) -> Result<()> {
     control.peer_addr()?;
     let path = Path::new(&file).canonicalize()?;
     let engine = runtime().context("尚未安裝 Android 執行器")?;
-    check_engine_sdk(engine, &inspect(&path)?)?;
+    let options: Vec<_> = std::env::args_os().skip(3).collect();
+    if engine == "direct" {
+        return direct::worker(control, &path, &options);
+    }
+    ensure!(options.is_empty(), "只有 direct 支援工作階段選項");
+    #[cfg(not(target_os = "linux"))]
+    bail!("此平台請使用 direct");
+    #[cfg(target_os = "linux")]
+    external_worker(control, engine, path)
+}
+#[cfg(target_os = "linux")]
+fn external_worker(control: UnixStream, engine: &str, path: std::path::PathBuf) -> Result<()> {
+    let details = inspect(&path)?;
+    ensure!(details["split_apks"] == json!([]), "XAPK 請使用 direct");
+    check_engine_sdk(engine, &details)?;
     let home = env::var_os("HOME").context("缺少使用者家目錄")?;
     ensure!(Path::new(&home).is_absolute(), "無效的家目錄");
     std::fs::create_dir_all(Path::new(&home).join(".local/share"))?;
@@ -516,18 +561,22 @@ pub(super) fn worker(file: OsString) -> Result<()> {
     super::vnc_viewer::local_display(control, rfb, &mut app.0, &rx)
 }
 
+#[cfg(target_os = "linux")]
 pub(super) struct Diagnostics {
     fatal: std::sync::mpsc::Receiver<u32>,
     system_exit: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+#[cfg(target_os = "linux")]
 impl Diagnostics {
     // 兩個顯示後端共用封包。單靠日誌不能認定程序已結束。
     pub(super) fn poll(&self, app: &mut Child) -> std::io::Result<Option<[u32; 5]>> {
         if let Ok(code) = self.fatal.try_recv() {
             return Ok(Some([7, code, 0, 0, 0]));
         }
-        let Some(status) = app.try_wait()? else { return Ok(None) };
+        let Some(status) = app.try_wait()? else {
+            return Ok(None);
+        };
         // 等待 stderr 排空，避免錯過程序結束前的最後一筆訊息。
         let code = self.fatal.recv_timeout(Duration::from_millis(50)).ok();
         if let Some(reason) = code {
@@ -536,10 +585,15 @@ impl Diagnostics {
         if status.code().is_some() && self.system_exit.load(std::sync::atomic::Ordering::Acquire) {
             return Ok(Some([8, 1, 0, 0, 0]));
         }
-        Ok(Some(if status.success() { [8, 0, 0, 0, 0] } else { [7, 1, 0, 0, 0] }))
+        Ok(Some(if status.success() {
+            [8, 0, 0, 0, 0]
+        } else {
+            [7, 1, 0, 0, 0]
+        }))
     }
 }
 
+#[cfg(target_os = "linux")]
 fn diagnostics(app: &mut Child) -> Result<Diagnostics> {
     let system_exit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed = system_exit.clone();
@@ -579,10 +633,14 @@ fn diagnostics(app: &mut Child) -> Result<Diagnostics> {
                 block.copy_within(end - carry..end, 0);
             }
         })?;
-    Ok(Diagnostics { fatal: rx, system_exit })
+    Ok(Diagnostics {
+        fatal: rx,
+        system_exit,
+    })
 }
 
 // 先綁定私有 socket 再啟動應用，避免冷啟動時第一個連線早於顯示程序。
+#[cfg(target_os = "linux")]
 fn wayland_worker(mut control: UnixStream, engine: &str, path: &Path, dir: &Path) -> Result<()> {
     use std::os::unix::{io::OwnedFd, net::UnixListener};
     let (file, _staging) = engine_path(engine, path)?;

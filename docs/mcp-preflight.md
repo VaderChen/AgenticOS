@@ -522,6 +522,30 @@ JSON
 - 預設在某筆失敗時立即停止。回覆的 `failed_row` 及步驟錯誤的 `failed_index` 都從 0 起算。`batch.phase` 為 `preflight` 或 `execute`，不會回傳先前的結果或識別碼。
 - 每批 1 至 16 筆，含預留續頁最多 16 次工具呼叫。整份輸入和最終結果陣列各限 64 KiB，所有步驟共用 256 KiB 的結果額度。可將資料拆批並重用同一份 `--template`。
 
+### 使用含表頭的 CSV 與 TSV
+
+省略 `batch.format` 或指定 `json` 時，`batch.pointer` 仍指向物件陣列。指定 `csv` 或 `tsv` 時，指標改為選取一個表格字串。解析後每筆是以表頭為鍵的物件。欄值一律保留為文字，空值為空字串。欄名含斜線或波浪號時，在 JSON Pointer 內要分別寫成 `~1` 或 `~0`。
+
+下方是 `agenticos/planFlow` 或 `agenticos/calculateFlow` 的參數。也可將整份物件序列化為 `desktop.calculate_flow` 的 `arguments.request`。標準工具或按需模式都要授權流程入口及子工具，本例為 `--mcp --allow desktop.calculate_flow,timestamp_zoned`。
+
+```json
+{
+  "batch": {"pointer": "/資料", "format": "csv", "id": "/編號"},
+  "inputs": {"資料": "編號,時間,城市\n001,2026-04-02T15:30:00Z,東京"},
+  "calls": [{"name": "timestamp_zoned", "arguments": {
+    "from": "rfc3339", "text": {"from": "inputs", "pointer": "/時間"},
+    "zone": {"from": "inputs", "pointer": "/城市"}
+  }}],
+  "outputs": {"當地時間": {"from": 0, "pointer": "/local"}}
+}
+```
+
+成功時 `result[0].id` 是 `"001"`，`result[0].result.當地時間` 是 `2026-04-03T00:30:00.000+09:00`。回覆的 `batch.format` 和 `batch.columns` 可核對表格格式與欄數。初始化回覆可查詢 `capabilities.experimental["agenticos/calculateFlow"].batch.format`。
+
+- 表格使用 UTF-8，可含開頭的 BOM。第一列須有 1 至 64 個唯一欄名，各最多 64 位元組，不可全為空白或包含控制字元。資料限 1 至 16 筆，各筆欄數須與表頭相同。欄值含分隔符號、引號或換行時，用雙引號包住，內部雙引號寫兩次。
+- 預檢先核對表格結構與全體識別碼，再對選中的各筆套用 `input_schema` 和授權檢查。共用設定、條件、逾時、錯誤處理和呼叫上限沿用陣列模式。表頭不占用 `row_indices`，第一筆索引為 0。
+- 在命令列的 `--template 範本.json` 後加 `--table`，可直接把表格送到標準輸入。範本須指定單一頂層表格欄位，且不含 `batch.shared`。範本、表格原文及組成的緊湊 `inputs` 各限 64 KiB。使用共用設定或較深的指標時，省略 `--table` 並傳入完整的輸入物件。MCP 一律傳內容，沒有讀取試算表路徑的權限。
+
 ### 批次共用設定
 
 需要讓整批商品使用同一個稅率時，將 `batch.shared` 指向 `inputs` 內的獨立物件。下例的 `/a` 讀取當筆金額，`/b` 讀取共用百分比。兩筆各加計 8%，依序得到 `108.00` 和 `270.00`。
@@ -579,6 +603,34 @@ JSON
 - `ok` 只有全部成功才是 `true`。`batch.completed` 為成功筆數，`batch.failed` 為失敗筆數。頂層 `completed`、`result_bytes` 和 `profile` 只統計完整成功的資料。全部失敗時沒有計時資料。
 - 算式無效、預期值不符、執行期間找不到引用或最終輸出不符規格等單筆錯誤，不會阻止下一筆。失敗列不含識別碼、輸入內容或部分輸出。啟用 `failure_context` 後，每個失敗列另有 `stopped`，說明失敗階段、通過的步驟數和適用的頁碼。
 - 權限不足、整批預檢失敗、重複識別碼、取消及超過呼叫、頁數或容量限制時，整批停止且不交付任何結果列。失敗列先前讀取的歷史資料和分頁內容仍計入共用額度。
+
+### 只列失敗
+
+完整結果陣列預設上限 64 KiB。若只需檢查整批資料，可在流程最外層加上 `"failures_only":true`。成功列通過檢查後隨即釋放，只把實際回傳列計入該陣列上限。輸入、單一步驟、單筆選取輸出、共用 256 KiB 結果額度、時限和呼叫次數都維持原限制。此模式仍會執行工具和 `expect`、`outputs` 與 `output_schema` 檢查。若只想檢查規格和授權，請改用 `--plan-flow`。
+
+在上一例同時指定 `"failures_only":true` 和 `"continue_on_error":true`，可取得下列欄位。標準 MCP 的 `isError` 仍為 `true`，CLI 仍以非零狀態結束。
+
+```json
+{
+  "batch":{"rows":3,"completed":2,"failed":1,"omitted":2,"failures_only":true,"continue_on_error":true},
+  "result":[{"index":1,"error":"invalid_input","failed_index":0}]
+}
+```
+
+- `batch.omitted` 為本次省略的成功列數。全部成功時 `result` 為空陣列，`batch.failed` 為 0。若成功列中有條件未成立的步驟，`batch.skipped_by_step` 依步驟順序列出略過次數。`result_bytes` 仍是成功列各步產生的資料量。若有啟用計時，`profile` 仍會累計。
+- 預設遇錯即停。此時報告只指出第一筆錯誤的 `failed_row`，不會提供 `result`。權限或額度等整批錯誤仍立即停止。只列失敗不會改變這些規則。
+- 使用 `row_indices` 時，清單沿用原始索引。表格標題不算一筆。成功結果未保存，若要取回需再次計算。
+- CLI 的 `--failures-only` 可直接啟用這個選項，放在 `--template`、`--table` 之後和 `--allow`、`--deny` 之前。只限批次，提供的 `failures_only` 欄位仍須是布林值。預檢只標示模式，不產生失敗清單。
+- 標準工具 `desktop.calculate_flow` 和按需工具 `agenticos.call` 都把選項寫在序列化前的流程物件。擴充方法 `agenticos/calculateFlow` 和 `agenticos/planFlow` 在 `params` 直接使用該欄位。檢查 `capabilities.experimental["agenticos/calculateFlow"].batch.failuresOnly` 可確認支援情形。參考[本機 Codex 與 LocalAI 的 stdio 設定](../apps/flow-studio/README.md#本機-agent-與-mcp)。
+
+從專案根目錄檢查三份範本。以下資料均能全數通過。
+
+```sh
+folder=apps/flow-studio/examples
+agenticos --local-tool --calculate-flow --template "$folder/prices.json" --table --failures-only --allow percentage_calc < "$folder/prices.tsv"
+agenticos --local-tool --calculate-flow --template "$folder/itinerary.json" --table --failures-only --allow timestamp_zoned < "$folder/itinerary.csv"
+agenticos --local-tool --calculate-flow --template "$folder/log-times.json" --table --failures-only --allow timestamp_convert < "$folder/log-times.csv"
+```
 
 ### 只重跑指定列
 

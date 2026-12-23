@@ -61,6 +61,9 @@ void linux_image_blit_region(int x,int y,int w,int h,const uint32_t *pixels,
 void linux_image_blit_clipped(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh,
                               int left,int top,int width_px,int height_px,bool retain);
 void linux_image_blit_scaled(int x,int y,int w,int h,const uint32_t *pixels,unsigned sw,unsigned sh);
+struct RgbaSprite;
+bool linux_draw_rgba_sprite(int x,int y,unsigned w,unsigned h,const uint8_t *pixels,
+                            unsigned sw,unsigned sh,struct RgbaSprite **cache);
 bool linux_image_blit_dma(int x,int y,int w,int h,unsigned sw,unsigned sh);
 bool linux_refresh_dma_layer(unsigned pixels);
 bool linux_layer_dma(void);

@@ -6,6 +6,7 @@
 #endif
 #ifdef AGENTICOS_LINUX
 #include "../linux/controls.h"
+#include "../linux/remote-viewer.h"
 #include "../linux/installer/view.h"
 #include <time.h>
 #include "../linux/theme-runtime.h"
@@ -1572,6 +1573,8 @@ void linux_blend(int x,int y,unsigned rgb,uint8_t alpha){
     if(slot)*slot=0;
     *pixel=blend_surface(*pixel,color(rgb),alpha);
 }
+
+#include "../linux/rgba-sprite.inc"
 
 static int backdrop_inset(int y,int h,int radius) {
     int edge = y < h-1-y ? y : h-1-y;
@@ -4902,6 +4905,79 @@ static void draw_official_agent(int w,int h) {
     if (link) control_icon_action(agent_tool(w,AGENT_RESTART),terminal_agent_copied() ? IC_CHECK : IC_COPY,T_clipboard_copy,false);
     if (!running) control_icon_action(agent_tool(w,AGENT_RESTART),IC_RELOAD,T_hardware_refresh,false);
 }
+
+/* 移動標題列不改變桌面佈局。只快取 GPU 桌布上方的圖示與小工具，
+   保留圖層索引及其輸入，桌布與每扇視窗仍可逐幀更新。 */
+static struct {
+    uint32_t *pixels;
+    size_t capacity, hints;
+    int w, h;
+    unsigned layer_pixels, words, outputs, count, glass;
+    struct GraphicsVideoEffect items[GFX_VIDEO_EFFECT_MAX];
+    struct DamageRegions areas;
+    uint64_t created;
+    bool valid;
+} drag_background;
+
+static void discard_drag_background(void) {
+    free(drag_background.pixels);
+    drag_background.pixels = NULL;
+    drag_background.capacity = 0;
+    drag_background.valid = false;
+}
+
+static void draw_desktop_contents(bool moving) {
+    const size_t size = (size_t)width*height;
+    const size_t limit = 3*1024*1024; /* 暫存上限 12 MiB，較大畫布沿用直接繪製。 */
+    bool eligible = moving && size <= limit && average_coverage && !edge_count &&
+                    video_layer_effects() && !dma_needs_pixels && !video_effects.count &&
+                    !control_hint_count && !video_effects.previews;
+    uint64_t now = eligible ? hal.millis() : 0;
+    if (eligible && drag_background.valid && drag_background.w == width && drag_background.h == height &&
+        drag_background.layer_pixels == layer_count && now-drag_background.created < 250 &&
+        drag_background.words <= video_effects.capacity && drag_background.hints <= control_hint_capacity) {
+        memcpy(canvas,drag_background.pixels,size*sizeof *canvas);
+        video_effects.count = drag_background.count;
+        video_effects.glass = drag_background.glass;
+        video_effects.words = drag_background.words;
+        video_effects.outputs = drag_background.outputs;
+        memcpy(video_effects.items,drag_background.items,video_effects.count*sizeof *video_effects.items);
+        if (video_effects.words)
+            memcpy(video_effects.input,drag_background.pixels+size,video_effects.words*sizeof *video_effects.input);
+        dma_layer_areas = drag_background.areas;
+        /* 桌面提示位於陣列開頭，後續視窗從上一輪的相同位置接續寫入。 */
+        control_hint_count = drag_background.hints;
+        return;
+    }
+    drag_background.valid = false;
+    shell_draw_desktop(width,height);
+    if (!eligible || !video_layer_effects() || dma_needs_pixels || video_effects.previews ||
+        video_effects.words > limit-size || edge_count || layer_blended) {
+        if (drag_background.pixels) discard_drag_background();
+        return;
+    }
+    if (size+video_effects.words > drag_background.capacity) {
+        uint32_t *next = realloc(drag_background.pixels,(size+video_effects.words)*sizeof *canvas);
+        if (!next) return;
+        drag_background.pixels = next;
+        drag_background.capacity = size+video_effects.words;
+    }
+    memcpy(drag_background.pixels,canvas,size*sizeof *canvas);
+    if (video_effects.words)
+        memcpy(drag_background.pixels+size,video_effects.input,video_effects.words*sizeof *video_effects.input);
+    memcpy(drag_background.items,video_effects.items,video_effects.count*sizeof *video_effects.items);
+    drag_background.areas = dma_layer_areas;
+    drag_background.hints = control_hint_count;
+    drag_background.layer_pixels = layer_count;
+    drag_background.w = width;
+    drag_background.h = height;
+    drag_background.words = video_effects.words;
+    drag_background.outputs = video_effects.outputs;
+    drag_background.count = video_effects.count;
+    drag_background.glass = video_effects.glass;
+    drag_background.created = now;
+    drag_background.valid = true;
+}
 #endif
 static void draw(void) {
     uint32_t *destination = desktop_pixels;
@@ -4942,6 +5018,9 @@ static void draw(void) {
     gpu_orb=(struct OrbSpec){0};
     bool desktop_available = !fullscreen && !power_waiting() && !screen_guard_active();
     bool show_desktop = desktop_available && (home_mode == HOME_DESKTOP || windows_desktop_showing());
+    bool translating = show_desktop && home_mode == HOME_DESKTOP && windows_translating() &&
+                       !screen_saver_wallpaper();
+    if (!translating && drag_background.pixels) discard_drag_background();
     bool preview_wallpaper = desktop_available && linux_wallpaper_settings_visible();
     wallpaper_prepare(width,height,show_desktop,preview_wallpaper);
     /* 共享的動態桌布仍會透過玻璃顯示，跨越半屏時保留同一個合成圖層。 */
@@ -4950,7 +5029,7 @@ static void draw(void) {
     bool visible_wallpaper = (show_desktop && (live_glass || !windows_cover_half(width,height))) ||
                              (preview_wallpaper && wallpaper_has_video());
     bool aquarium=screen_saver_wallpaper();
-    wallpaper_set_active(!aquarium && visible_wallpaper && wallpaper_motion_requested(),width,height);
+    wallpaper_set_active(!aquarium && visible_wallpaper,width,height);
     if (fullscreen) {
         height += LINUX_STATUS_HEIGHT;
         if (canvas == desktop_pixels) canvas = display->pixels;
@@ -4973,7 +5052,7 @@ static void draw(void) {
         if(aquarium)screen_saver_draw(width,height,false,visible_wallpaper && wallpaper_animation_enabled());
         else wallpaper_draw(width,height);
         capture_status_backdrop();
-        if (home_mode == HOME_DESKTOP) shell_draw_desktop(width,height);
+        if (home_mode == HOME_DESKTOP) draw_desktop_contents(translating);
         goto present;
     }
 #endif
@@ -7110,7 +7189,7 @@ static void submit(void) {
         action('Q', draft);
 }
 #ifdef AGENTICOS_LINUX
-void desktop_invalidate(void) { dirty = true; }
+void desktop_invalidate(void) { drag_background.valid = false; dirty = true; }
 char *desktop_editor(void) { return editor(); }
 const char *desktop_conversation_draft(void) { return draft; }
 void desktop_workbench_draw_input(int x,int y,int right,bool focused) {
@@ -8942,6 +9021,10 @@ void on_frame(char type, const char *text) {
         else if (same(text,"advanced") || same(text,"agent")) mode = HOME_AGENT;
 #ifdef AGENTICOS_LINUX
         else if (same(text,"desktop")) mode = HOME_DESKTOP;
+        else if (same(text,"account-google")) {
+            if (home_mode==HOME_DESKTOP && !screen_guard_active()) android_account_open();
+            break;
+        }
 #endif
         else break;
         mode_menu=false;

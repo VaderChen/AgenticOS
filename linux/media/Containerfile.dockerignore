@@ -3,6 +3,7 @@
 !linux/audio-spatial.h
 !linux/media/
 !linux/media/engine.c
+!linux/media/android-codec.c
 !linux/media/audio-route.h
 !linux/media/protocol.h
 !linux/media/video-decode.c

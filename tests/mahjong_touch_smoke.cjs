@@ -5,6 +5,49 @@ const {pathToFileURL}=require('node:url')
 const pw=require('playwright-core')
 const url=pathToFileURL(process.argv[2]||'build/mahjong/全民打麻將.html').href
 const key='agenticos.mahjong.table.v9'
+// 外部檢視器能在頁面可見前擷取預覽。只提供尺寸，不送出前景通知。
+async function checkPreview(browser,game){
+ const page=await browser.newPage({isMobile:true,hasTouch:true,viewport:{width:796,height:510}})
+ await page.addInitScript(([key,game])=>{
+  Object.defineProperty(document,'hidden',{configurable:true,value:true})
+  if(game)sessionStorage.setItem(key,JSON.stringify(game))
+ },[key,game])
+ try{
+  await page.goto(url)
+  const check=async()=>assert(await page.evaluate(()=>{
+   const r=document.querySelector('#mj').getBoundingClientRect()
+   return document.hidden&&Math.abs(r.left*2+r.width-innerWidth)<1&&Math.abs(r.top*2+r.height-innerHeight)<1&&
+    r.left>=-.5&&r.top>=-.5&&(Math.abs(r.width-innerWidth)<1||Math.abs(r.height-innerHeight)<1)
+  }),'背景預覽應完整顯示，且至少一邊貼齊可用範圍')
+  await check()
+  if(game){
+   assert.equal(await page.locator('.hand > .tile').count(),17)
+   assert(await page.evaluate(()=>{
+    const text=document.createRange()
+    const leave=document.querySelector('[data-do=leave]')
+    text.selectNodeContents(leave)
+    text.setStart(leave.firstChild,'‹ '.length)
+    const note=document.querySelector('.actionNote').getBoundingClientRect()
+    return Math.abs(note.top-text.getBoundingClientRect().top)<1
+   }),'旋轉 90° 復原後，訊息開頭應與「選角」的首字對齊')
+   const before=await page.locator('#mj').getAttribute('style')
+   await page.setViewportSize({width:393,height:852})
+   await page.evaluate(()=>window.dispatchEvent(new Event('resize')))
+   assert.equal(await page.locator('#mj').getAttribute('style'),before,'隱藏時保留原牌桌')
+  }else{
+   await page.locator('[data-do=start]').evaluate(el=>el.click())
+   assert.equal(await page.locator('.hand').count(),0,'隱藏時不可開桌')
+  }
+  await page.evaluate(()=>{
+   delete document.hidden
+   document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.waitForFunction(()=>{
+   const r=document.querySelector('#mj').getBoundingClientRect()
+   return Math.abs(r.width-innerWidth)<1
+  },null,{timeout:5000})
+ }finally{await page.close()}
+}
 async function run(engine){
  const browser=await pw[engine].launch(engine==='webkit'?{executablePath:process.env.GAMES_WEBKIT_BIN}:{})
  try{
@@ -31,9 +74,11 @@ async function run(engine){
   await p.goto(url)
   assert.deepEqual(await p.evaluate(()=>[document.documentElement,document.body].map(el=>getComputedStyle(el).backgroundColor)),
    ['rgb(3, 31, 27)','rgb(3, 31, 27)'])
+  await checkPreview(browser,null)
   await tap('rotate');await tap('start')
   // 畫面一進牌桌就應該能點手牌，不等待電腦出牌的計時器。
   assert.equal(await control('hand16').count(),1)
+  await checkPreview(browser,await saved())
   assert.equal(await control('tip').textContent(),'提示開')
   await tap('tip')
   assert.equal(await control('tip').textContent(),'教學')
@@ -89,6 +134,8 @@ async function run(engine){
   await details.waitFor({state:'detached'})
   assert.equal(await p.locator('.pick').getAttribute('title'),wrongFace)
   assert.deepEqual((await saved()).moves,[-2])
+  await tap('tip')
+  assert.equal(await control('tip').textContent(),'代打')
   await tap('tip')
   assert.equal(await control('tip').textContent(),'提示關')
   assert.equal(await p.locator('.coached,.lesson,.ready').count(),0)
@@ -189,13 +236,15 @@ async function run(engine){
   // 接觸點從內側 6 點滑到外側 2 點。總共移動 8 點，但放開時僅略過邊界。
   assert.deepEqual(await alongEdge('hand0','hand1',6),['hand0','hand1',true,...picked,0])
   await tap('deselect')
-  assert.deepEqual(await alongEdge('tip','sort',6),['tip','sort',true,'','提示關','理牌・筒',0])
+  assert.deepEqual(await alongEdge('tip','sort',6),['tip','sort',true,'','代打','理牌・筒',0])
+  await tap('tip')
   assert.deepEqual(await alongEdge('hand0','hand1',6),['hand0','hand1',true,'hand0','提示關','理牌・筒',0])
   await tap('deselect');await tap('tip');await tap('tip')
   assert.deepEqual(await slowPress('hand0',22,0,900),[initial,picked])
   assert.deepEqual(await slowPress('sort',0,20,0,'touch'),[picked,['','教學','理牌・索']])
   await tap('sort');await tap('sort')
-  assert.deepEqual(await slowPress('tip',0,20,0,'pointer'),[initial,['','提示關','理牌・筒']])
+  assert.deepEqual(await slowPress('tip',0,20,0,'pointer'),[initial,['','代打','理牌・筒']])
+  await tap('tip')
   await tap('tip');await tap('tip')
   assert.deepEqual(await slowPress('hand0',18,0,0,'cancelPointer'),[initial,picked])
   await tap('deselect')
@@ -439,7 +488,7 @@ async function run(engine){
     el.dispatchEvent(event)
    }
    const result=[]
-   for(const pair of [['touchstart','touchend'],['pointerdown','pointerup'],['pointerdown','touchstart','pointerup','touchend']]){
+   for(const pair of [['touchstart','touchend'],['pointerdown','pointerup'],['pointerdown','touchstart','pointerup','touchend'],['touchstart','touchend']]){
     const el=find('tip')
     for(const type of pair)send(el,type)
     send(find('tip'),'click')
@@ -452,7 +501,7 @@ async function run(engine){
    result.push(document.querySelector('.pick')?.dataset.do,document.querySelectorAll('.river .tile').length)
    find('deselect').click()
    return result
-  }),['提示關','提示開','教學',false,'hand2',0])
+  }),['代打','提示關','提示開','教學',false,'hand2',0])
   await p.evaluate(()=>{
    window.held=[]
    document.addEventListener('pointerdown',()=>window.held.push([document.querySelector('.pick')?.dataset.do||'',document.querySelectorAll('.river .tile').length]),{passive:true})

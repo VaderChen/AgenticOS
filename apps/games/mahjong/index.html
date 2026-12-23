@@ -39,7 +39,8 @@ html,body,#mj,#mj *{-webkit-user-select:none;user-select:none;-webkit-touch-call
 #mj small{color:#e3ceb0;font-size:23px}
 #mj .choose{border-block:1px solid #ddbd7755;padding:24px 0;display:grid;gap:16px}
 #mj .choose .row{gap:10px}
-#mj .choose button{flex:1;padding:14px 10px}
+#mj .choose button{flex:1;padding:14px 4px;white-space:nowrap}
+#mj .choose [data-do=level4]:not(.chosen){color:#ffdf88;border-color:#d5ad5a}
 #mj .choose small{line-height:1.45;min-height:2.9em}
 #mj .setup .start{font-size:36px;padding:17px}
 #mj .guides button{flex:1;padding-inline:8px}
@@ -189,6 +190,7 @@ html,body,#mj,#mj *{-webkit-user-select:none;user-select:none;-webkit-touch-call
 #mj .person.north{padding:9px}
 #mj .north .portrait{width:94px;height:94px}
 #mj .north .extra{margin-top:4px}
+#mj .countdown{font-variant-numeric:tabular-nums}
 #mj .overlay article{max-height:1020px;overflow:auto}
 #mj .meld{display:inline-block;margin-right:10px;line-height:1}
 #mj .myMelds:empty{display:none}
@@ -212,6 +214,8 @@ html,body,#mj,#mj *{-webkit-user-select:none;user-select:none;-webkit-touch-call
 #mj .outs{display:flex;gap:5px;flex-wrap:wrap;justify-content:center;margin-top:8px}
 #mj .outs span{background:#00271cd9;border-radius:9px;padding:3px 6px;font-size:19px;color:#fff}
 #mj .tipOn{color:#ffdc81}
+#mj .handTools .autoPlay{background:#81efd1;color:#043e36;border-color:#d7fff4;font-weight:800}
+#mj .analysis header span{font-size:.92em;line-height:1.25}
 #mj .ready:after{content:"聽";position:absolute;font:700 20px/30px sans-serif;background:#d64a25;color:#fff;text-align:center;width:30px;border-radius:50%;right:-2px;top:-13px}
 #mj .hints.lesson{width:314px;background:#042b26ec;border:2px solid #e6bd6d90;border-radius:18px;padding:6px 2px;font-size:24px;line-height:35px;color:#fff3cc}
 #mj .lesson strong{color:#ffdb7a;font-size:29px}
@@ -253,7 +257,7 @@ html,body,#mj,#mj *{-webkit-user-select:none;user-select:none;-webkit-touch-call
 #mj .hand .tile[data-do].pick{transform:translateY(calc(-1 * var(--lift)))}
 #mj .at.hand{bottom:64px}
 #mj [inert]{height:100%;pointer-events:none}
-#mj .actionNote{position:absolute;top:112px;left:70px;color:#ffde94;max-width:390px;font-size:23px}
+#mj .actionNote{color:#ffde94;max-width:390px;font-size:23px}
 #mj .resumeNote{width:390px;text-align:left;font-size:23px;color:#ffde94}
 #mj .hand .tile.match,#mj .river .tile.match{background:#ffdb7d}
 #mj .river .tile.recent{outline:4px solid #ffbc42;transform:none;box-shadow:0 0 17px #ffb944;background:#fff3b3}

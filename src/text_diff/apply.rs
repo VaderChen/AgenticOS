@@ -101,7 +101,9 @@ pub(crate) fn apply(text: &str, patch: &str, reverse: bool) -> Result<Value> {
         output.iter().rev().skip(1).all(|s| s.ends_with('\n')),
         "檔尾標記後仍有資料"
     );
-    Ok(json!({"text":output.concat(),"hunks":hunks,"added":added,"removed":removed}))
+    let mut result = json!({"hunks":hunks,"added":added,"removed":removed});
+    result["text"] = Value::String(output.concat());
+    Ok(result)
 }
 
 #[cfg(test)]

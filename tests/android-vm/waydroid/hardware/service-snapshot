@@ -1,0 +1,38 @@
+# 在隔離的 Android 中只取程序名稱、計數器與服務狀態。不保存命令參數、環境或帳號。
+(
+    for delay in 17 54; do
+        sleep "$delay"
+        a 'echo "AOS_SAMPLE $(cut -d. -f1 /proc/uptime)"
+            getprop | grep "^.init.svc[.]" | sed "s/^/AOS_STATE /"
+            for dir in /vendor/etc/init /system/etc/init /system_ext/etc/init /product/etc/init; do
+                for rc in "$dir"/*.rc; do
+                    [ -r "$rc" ] || continue
+                    while read -r key name bin rest; do
+                        if [ "$key" = service ]; then echo "AOS_DEF $name $bin $rc"; fi
+                    done < "$rc"
+                done
+            done
+            ps -A -o PID,NAME | while read -r pid name; do
+                case "$pid" in *[!0-9]*|"") continue ;; esac
+                dir=/proc/$pid
+                [ -r "$dir/stat" ] && read -r stat < "$dir/stat" || continue
+                set -- ${stat##*) }
+                ticks=$((${12} + ${13}))
+                pss=0
+                swap=0
+                dirty=0
+                if [ -r "$dir/smaps_rollup" ]; then
+                    while read -r what k unit; do
+                        case "$what" in
+                          Pss:) pss="$k" ;;
+                          SwapPss:) swap="$k" ;;
+                          Private_Dirty:) dirty="$k" ;;
+                        esac
+                    done < "$dir/smaps_rollup"
+                fi
+                echo "AOS_TASK $pid ${20} $ticks $pss $swap $dirty $name"
+            done
+            dumpsys activity services |sed -n "s/^ *[*] ServiceRecord{[^ ]* u[0-9]* \\([^ }]*\\).*/AOS_SERVICE \\1/p"
+            echo AOS_SAMPLE_END' || exit 0
+    done
+) &

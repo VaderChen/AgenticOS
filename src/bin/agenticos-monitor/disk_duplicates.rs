@@ -2,7 +2,7 @@
 use agenticos::{
     file_range::size_bounds,
     monitor::process_location::hex_path,
-    reports::duplicates::{Report, report},
+    reports::duplicates::{Page, Report, report, report_page},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -12,8 +12,7 @@ use std::{
     time::Duration,
 };
 
-const USAGE: &str =
-    "用法  agenticos-monitor disk-duplicates 絕對目錄 [--size 條件] [--json] [--progress]";
+const USAGE: &str = "用法  agenticos-monitor disk-duplicates 絕對目錄 [--private] [--size 條件] [--summary | --offset 起點 --limit 筆數] [--json] [--progress]";
 
 fn ui(report: &Report, out: &mut impl Write) -> io::Result<()> {
     writeln!(
@@ -91,6 +90,7 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     }
     let (mut json, mut progress, mut agent) = (false, false, false);
     let mut size = None;
+    let mut page = Page::default();
     let mut flags = mode.into_iter().chain(args);
     while let Some(flag) = flags.next() {
         match flag.to_str() {
@@ -101,6 +101,11 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
                         .context("檔案大小條件無效")?,
                 );
             }
+            Some(name @ ("--summary" | "--private")) => page.option(name, None)?,
+            Some(name @ ("--offset" | "--limit")) => {
+                let value = flags.next().context(USAGE)?;
+                page.option(name, value.to_str())?;
+            }
             Some("--json") if !json => json = true,
             Some("--progress") if !progress => progress = true,
             Some("--agent") if !agent => agent = true,
@@ -108,10 +113,11 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         }
     }
     let (limit, seconds) = if agent { (3, 12) } else { (16, 100) };
-    let result = report(
+    let result = report_page(
         &path,
         None,
         size.as_ref(),
+        &page,
         limit,
         Duration::from_secs(seconds),
         &mut |result| {
@@ -136,16 +142,31 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
             result.read_errors,
             result.skipped_mounts
         );
+        if let Some(space) = &result.space {
+            println!(
+                "額外獨占 {} B · 共享 {} B · 未判定 {} 份 · 多重硬連結 {} 份",
+                space.extra_private_bytes,
+                space.shared_bytes,
+                space.unclassified_files,
+                space.linked_files
+            );
+        }
         if result.limited {
             println!("掃描達到上限，結果只涵蓋已檢查部分");
         }
         for (index, group) in result.groups.iter().enumerate() {
             println!(
                 "#{} · {} 份 · 每份 {} B",
-                index + 1,
+                result.offset.unwrap_or(0) + index + 1,
                 group.copies,
                 group.file_bytes
             );
+            if let Some(space) = &group.space {
+                println!(
+                    "  額外獨占 {} B · 共享 {} B",
+                    space.extra_private_bytes, space.shared_bytes
+                );
+            }
             for file in &group.files {
                 println!("  {}", file.path.escape_debug());
                 if let Some(hex) = &file.path_hex {

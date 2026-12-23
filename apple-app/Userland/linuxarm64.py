@@ -28,6 +28,7 @@ import sys
 import time
 from collections import deque
 from dataclasses import dataclass, field, replace
+from contextlib import ExitStack
 from functools import lru_cache, partial
 from itertools import count
 from pathlib import Path
@@ -43,7 +44,7 @@ from graphics_service import FRAME_REQUEST, GraphicsSocket, GraphicsTransfer, Or
 from native_memory import (DIRECT_IO_MIN, HOST_PAGE_SIZE, NativeMemory, RegisterBatch, accelerated_executable,
                            borrow_guest_buffers, copy_image_segment, enable_linux_clocks, linux_clock_calls, ram_view,
                            discard_private_pages, map_unlinked_shared_file, memory_regions, private_residency,
-                           snapshot_private_pages)
+                           FileSnapshot, private_segment, snapshot_file, snapshot_private_pages)
 from network import PairStream, UnixStream, unix_name_for_path, InterfaceSocket, LinuxNetwork, RouteSocket, PacketBudget, SeqPacket, SocketState, SocketWait, host_poller, linux_errno, poll_host
 from audio_routes import SPATIAL_CONFIG, SpatialSnapshot
 from sound import CONTROL, PcmStream, SoundCard, SoundControl
@@ -313,6 +314,7 @@ class Backing:
 class DesktopInput:
     def __init__(self):
         self.messages = bytearray()
+        self.locale = ''
         self.consumed = 0
         self.enter_after = deque()
         self.generation = 0
@@ -490,6 +492,7 @@ class LinuxProcess:
         self.executable_path = parent.executable_path if parent else ""
         self.app_library = None
         self.app_library_input = bytearray()
+        self.app_library_package_end = 0
         self.app_library_output = bytearray()
         self.app_library_language = None
         self.open_webview = parent.open_webview if parent else None
@@ -557,6 +560,7 @@ class LinuxProcess:
         self.volumes = parent.volumes if parent else ExternalVolumes()
         self.poll_generation = 0
         self.control_input = bytearray()
+        self.control_package = None
         self.status = None
         self.exit_signal = 0
         self.threads = [Thread(pid, filters=parent.thread.filters if parent else ())]
@@ -601,6 +605,17 @@ class LinuxProcess:
         if parent is None:
             self.processes[pid] = self
 
+    def map_program_segment(self, stream, left, length, flags, displacement, offset, size):
+        image = private_segment(self.profile, stream.fileno(), os.fstat(stream.fileno()),
+                                length, displacement, offset, size, frozen=True)
+        if image is None:
+            return False
+        with image:
+            location = ctypes.addressof(ctypes.c_ubyte.from_buffer(image))
+            mapping = image.obj
+        self.map_backing(left, length, flags, mapping, location, shared_on_fork=False)
+        return True
+
     def load(self, binary, arguments, environment=None, executable=None):
         if executable is None:
             try:
@@ -612,12 +627,20 @@ class LinuxProcess:
         borrow_memory = borrow_guest_buffers if ram_view is not None else None
         desktop = (self.pid == LEADER_PID and executable == "/opt/agenticos/agenticos-desktop"
                    and arguments[0] == executable)
-        with binary.open("rb") as stream:
-            data, acceleration = accelerated_executable(stream, desktop=desktop)
-            if data is None:
-                share = None
-                if self.browser_session and executable == "/opt/google/chrome/chrome":
-                    share = partial(self.browser_session.map_segment, self)
+        with binary.open("rb") as stream, ExitStack() as stack:
+            share = frozen = None
+            if self.browser_session and executable == "/opt/google/chrome/chrome":
+                share = partial(self.browser_session.map_segment, self)
+            else:
+                info = os.fstat(stream.fileno())
+                if info.st_size >= 8 << 20 and stat.S_ISREG(info.st_mode):
+                    frozen = snapshot_file(self.profile, stream.fileno(), info, info.st_size)
+                    if frozen is not None:
+                        stream = stack.enter_context(frozen)
+                        share = self.map_program_segment
+            data, acceleration = accelerated_executable(stream, desktop=desktop, frozen=frozen is not None)
+            if data is None or frozen is not None:
+                del data
                 image = map_file(self.uc, stream, 0x10000000, 0x40000000, borrow_memory, share)
             else:
                 image = map_image(self.uc, data, 0x10000000, 0x40000000, copy_image_segment)
@@ -2363,8 +2386,25 @@ class LinuxProcess:
         self.break_end = address
         return address
 
-    def map_private_file(self, host, length, offset):
-        # 使用匿名記憶體保留客體的私有副本。宿主檔案截短時不會讓 App 收到 SIGBUS。
+    def map_private_file(self, host, length, offset, *, font=None):
+        # 大型檔案保留已解除連結的快照，原檔被截短也不影響尚未讀取的頁面。
+        if length >= 1 << 20 and not offset % host_mmap.ALLOCATIONGRANULARITY:
+            info = os.fstat(host)
+            size = min(length, info.st_size - offset)
+            if info.st_nlink and size > 0 and length - size < PAGE and stat.S_ISREG(info.st_mode):
+                snapshot = snapshot_file(self.profile, host, info, offset + length)
+                if snapshot is not None:
+                    with snapshot:
+                        image = FileSnapshot(snapshot, length, offset)
+                        mapping = image.mapping()
+                        if mapping is not None:
+                            if font:
+                                # 原生字型引擎只可讀取驗證過的快照，不可指向客體能重新映射的頁面。
+                                mirror = image.mapping()
+                                data = memoryview(mirror)[:size] if mirror is not None else mapping[:size]
+                                self.native_memory.register_font(*font, data)
+                            return mapping, size
+        # 無法製作快照時使用匿名頁。
         memory = host_mmap.mmap(-1, length, flags=host_mmap.MAP_PRIVATE,
                                 prot=host_mmap.PROT_READ | host_mmap.PROT_WRITE)
         try:
@@ -2375,6 +2415,8 @@ class LinuxProcess:
                     data = os.pread(host, length, offset)
                     size = len(data)
                     output[:size] = data
+            if font:
+                self.native_memory.register_font(*font, memory[:size])
         except BaseException:
             memory.close()
             raise
@@ -2490,8 +2532,8 @@ class LinuxProcess:
         if file and file.host >= 0 and not shared and pcm is None and region is None:
             font = offset == 0 and protection == UC_PROT_READ and file.path in self.native_memory.approved_fonts
             read_view = flags & 3 == 1 and protection == UC_PROT_READ
-            direct = (flags & 3 == 2 and length >= DIRECT_IO_MIN and not font
-                      and hasattr(os, "preadv") and os.getenv("AGENTICOS_COPIED_FILE_MAPPING") != "1")
+            direct = (flags & 3 == 2 and length >= DIRECT_IO_MIN
+                      and (hasattr(os, "preadv") or length >= 1 << 20) and os.getenv("AGENTICOS_COPIED_FILE_MAPPING") != "1")
             if ((read_view or direct) and file.device is None
                     and stat.S_ISREG((info := os.fstat(file.host)).st_mode)):
                 if read_view:
@@ -2499,7 +2541,8 @@ class LinuxProcess:
                 if self.browser_session:
                     memory, size = self.browser_session.map_runtime_file(self, file, info, length, offset)
                 else:
-                    memory, size = self.map_private_file(file.host, length, offset)
+                    approved = (file.path, address) if font and flags & 2 else None
+                    memory, size = self.map_private_file(file.host, length, offset, font=approved)
             else:
                 data = os.pread(file.host, length, offset)
         if overlaps:
@@ -3460,6 +3503,21 @@ class LinuxProcess:
         environment, _ = self.exec_strings(env, bytes_left)
         if path == "/proc/self/exe" and self.executable_path:
             path = self.executable_path
+        if (sys.platform == "darwin" and path == "/opt/agenticos/agenticos"
+                and self.ppid == LEADER_PID and self.executable_path == "/opt/agenticos/agenticos-desktop"
+                and not self.sealed_root and not self.browser_session
+                and len(arguments) == 3 and arguments[1] == "--android-worker"):
+            endpoint = self.descriptor(0)
+            if not isinstance(endpoint.device, SocketState) or (endpoint.device.family, endpoint.device.kind) != (1, 1):
+                return -errno.ENOTSOCK
+            try:
+                import waydroid
+                waydroid.launch(self, endpoint.host, arguments[2])
+                print("apple_waydroid_window_open", file=self.diagnostics, flush=True)
+            except Exception as exc:
+                print("apple_waydroid_error", exc, file=self.diagnostics, flush=True)
+                return self.exit_group(1)
+            return self.exit_group(0)
         if (path == "/usr/local/bin/agenticos-monitor" and self.ppid == LEADER_PID
                 and self.executable_path == "/opt/agenticos/agenticos-desktop"
                 and not self.sealed_root and not self.browser_session
@@ -3535,6 +3593,7 @@ class LinuxProcess:
             self.processes[process.pid] = process
         else:
             process.control_input = self.control_input
+            process.control_package = self.control_package
             process.start_ticks = self.start_ticks
             process.cpu_ns = self.cpu_ns
             self.processes[process.pid] = process
@@ -3906,22 +3965,36 @@ class LinuxProcess:
     APP_LIMIT = 64 * 1024 * 1024
 
     def post_app_library(self, kind, text, language):
-        payload = text.encode()
+        payload = text if kind == 15 and isinstance(text, bytearray) else text.encode()
         if len(payload) > (self.APP_LIMIT if kind == 15 else 16384):
             return
         try:
             if self.app_library is None:
                 self.start_app_library()
-            if len(self.app_library_input) + len(payload) > 131072 + (self.APP_LIMIT if kind == 15 else 0):
-                raise OSError("application library queue full")
+            # 套件傳輸尚未完成時，保留一般操作的排隊空間。先計入語言與訊框標頭，
+            # 再一次接受整筆訊息，避免只寫入部分指令或超過原本的總上限。
+            language_frame = b""
             if kind != APPLE_TOOL_FRAME and self.app_library_language != language:
                 encoded = language.encode()
-                self.app_library_input.extend(struct.pack("<2sBH", b"\xa5\x5a", ord("G"), len(encoded)) + encoded)
+                language_frame = struct.pack("<2sBH", b"\xa5\x5a", ord("G"), len(encoded)) + encoded
+            size = len(language_frame) + (9 if len(payload) >= 65535 else 5) + len(payload)
+            extra = self.APP_LIMIT if kind == 15 else min(self.app_library_package_end, self.APP_LIMIT)
+            if len(self.app_library_input) + size > 131072 + extra:
+                raise OSError("application library queue full")
+            if language_frame:
+                self.app_library_input.extend(language_frame)
                 self.app_library_language = language
             self.app_library_input.extend(struct.pack("<2sBH", b"\xa5\x5a", kind, min(len(payload), 65535)))
             if len(payload) >= 65535:
                 self.app_library_input.extend(struct.pack("<I", len(payload)))
-            self.app_library_input.extend(payload)
+            if isinstance(payload, bytearray) and len(self.app_library_input) < len(payload):
+                # 完整套件的緩衝區已交由佇列持有，不再複製一份正文。
+                payload[:0] = self.app_library_input
+                self.app_library_input = payload
+            else:
+                self.app_library_input.extend(payload)
+            if kind == 15:
+                self.app_library_package_end = len(self.app_library_input)
         except (OSError, UcError, ValueError) as error:
             print(f"app library: {error}", file=self.diagnostics, flush=True)
             if kind == APPLE_TOOL_FRAME:
@@ -3938,6 +4011,7 @@ class LinuxProcess:
                 try:
                     written = self.app_library.send(self.app_library_input)
                     del self.app_library_input[:written]
+                    self.app_library_package_end = max(0, self.app_library_package_end - written)
                 except BlockingIOError:
                     pass
             try:
@@ -3965,7 +4039,8 @@ class LinuxProcess:
                         # 回覆直接交給原生對話，避免工具輸出混入桌面鍵盤佇列。
                         self.display_message(kind, self.app_library_output[5:end].decode())
                     else:
-                        self.desktop_input.messages.extend(self.app_library_output[:end])
+                        with memoryview(self.app_library_output)[:end] as frame:
+                            self.desktop_input.messages.extend(frame)
                         self.desktop_input.generation += 1
                     del self.app_library_output[:end]
             if reply == b"":
@@ -3975,7 +4050,41 @@ class LinuxProcess:
             self.app_library.close()
             self.app_library = None
             self.app_library_input.clear()
+            self.app_library_package_end = 0
             self.app_library_output.clear()
+
+    def control_messages(self, data):
+        """一般訊息仍逐行解析，套件正文只依 UTF-8 位元組數切分。"""
+        start = 0
+        while start < len(data):
+            if self.control_package is not None:
+                size, language = self.control_package
+                end = min(len(data), start + size - len(self.control_input))
+                self.control_input.extend(data[start:end])
+                if len(self.control_input) < size:
+                    return
+                self.control_package = None
+                payload, self.control_input = self.control_input, bytearray()
+                yield "app-library", 15, payload, language
+                start = end
+                continue
+            end = data.find(b"\n", start)
+            if end < 0:
+                self.control_input.extend(data[start:])
+                return
+            line = data[start:end]
+            if self.control_input:
+                self.control_input.extend(line)
+                line, self.control_input = self.control_input, bytearray()
+            start = end + 1
+            message = json.loads(line)
+            if message[0] == "app-import":
+                _, size, language = message
+                if type(size) is not int or not 0 < size <= self.APP_LIMIT or not isinstance(language, str):
+                    raise ValueError("套件傳輸標頭不正確")
+                self.control_package = size, language
+            else:
+                yield message
 
     def read_control(self):
         try:
@@ -3985,15 +4094,8 @@ class LinuxProcess:
         if not data:
             self.poweroff()
             return
-        self.control_input.extend(data)
-        if b"\n" not in data:
-            return
-        lines = self.control_input.split(b"\n")
-        self.control_input = lines.pop()
         interactive = False
-        for line in lines:
-            message = json.loads(line)
-            kind, *values = message
+        for kind, *values in self.control_messages(data):
             if kind in ("pointer", "pointer-unit", "key", "scroll", "text-enter", "display-mode"):
                 interactive = True
                 self.desktop_input.generation += 1
@@ -4039,6 +4141,8 @@ class LinuxProcess:
             elif kind in ("frame", "frames", "text-enter"):
                 frames = values[0] if kind == "frames" else [values if kind == "frame" else ("V", values[0])]
                 for frame_type, text in frames:
+                    if frame_type == "G":
+                        self.desktop_input.locale = text
                     payload = text.encode()
                     if len(frame_type) == 1 and ord(frame_type) <= 255 and len(payload) <= 16384:
                         self.desktop_input.messages.extend(struct.pack("<2sBH", b"\xa5\x5a", ord(frame_type), len(payload)))
@@ -4200,6 +4304,8 @@ class LinuxProcess:
         observed = {}
         control_ready = True
         previous_background_threads = 0
+        # 啟動時解壓、驗章與載入字型留下的大型空閒區，只在首次閒置時回收一次。
+        relief = getattr(ctypes.CDLL(None), "malloc_zone_pressure_relief", None) if sys.platform == "darwin" else None
         while True:
             leader = self.processes[LEADER_PID]
             if leader.stopped:
@@ -4264,6 +4370,13 @@ class LinuxProcess:
                 if wait_host != registered:
                     poller = host_poller(wait_host)
                     registered = wait_host
+                if relief and (timeout < 0 or timeout >= 50):
+                    relief.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+                    relief.restype = ctypes.c_size_t
+                    relief(None, 0)
+                    relief = None
+                    if timeout > 0:
+                        timeout = max(0, int((wake_at - time.monotonic()) * 1000 + 0.999))
                 observed = dict(poller.poll(timeout))
                 control_ready = self.control in observed
             else:
@@ -4392,6 +4505,12 @@ def run_embedded(root, profile, control, wire, log, present, graphics, width, he
             process.open_webview = open_webview
             process.zone_env = device_time_zone(native=native_zone)
             prepare_guest(process.root, diagnostics)
+            if sys.platform == "darwin" and os.environ.get("AGENTICOS_WAYDROID_HOME"):
+                import waydroid
+                try:
+                    waydroid.prepare_desktop(process.root, width, height)
+                except OSError as error:
+                    print(f"保留客體字型與視窗設定 {error}", file=diagnostics)
             install_shell(process, Path(__file__).with_name("GuestShell"))
             print(f"display_framebuffer width={width} height={height}", file=diagnostics)
             entry = "/opt/agenticos/agenticos-desktop"
@@ -4421,13 +4540,14 @@ def unpack_embedded(archive, target):
             member.linkname = posixpath.join(prefix, member.linkname.lstrip("/"))
         return member
 
-    with tarfile.open(archive, "r:gz") as release:
+    from runtime_archive import open_tar, members
+    with open_tar(archive) as release:
         if hasattr(tarfile, "data_filter"):
             release.extractall(root, filter=lambda item, dest: tarfile.data_filter(guest_member(item), dest))
             return 0
         # Xcode 內嵌的 Python 3.9 沒有解包過濾器。只在新目錄中逐筆建立套件所需
         # 的檔案、目錄和符號連結，檢查實際父目錄，禁止覆寫、外部連結及特殊裝置。
-        for item in release:
+        for item in members(release):
             member = guest_member(item)
             relative = Path(member.name.lstrip("/"))
             if ".." in relative.parts or not relative.parts and not member.isdir():
@@ -4445,7 +4565,7 @@ def unpack_embedded(archive, target):
                 path.symlink_to(member.linkname)
             elif member.isfile():
                 with release.extractfile(member) as source, path.open("xb") as output:
-                    shutil.copyfileobj(source, output, 256 * 1024)
+                    shutil.copyfileobj(source, output, 64 * 1024)
                     os.fchmod(output.fileno(), 0o600 | (member.mode & 0o755))
             else:
                 raise ValueError("套件含未支援的檔案類型")

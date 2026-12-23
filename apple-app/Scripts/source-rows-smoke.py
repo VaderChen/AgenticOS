@@ -16,6 +16,7 @@ from unicorn import Uc, UC_ARCH_ARM64, UC_HOOK_MEM_READ, UC_MODE_ARM, UC_PROT_EX
 from unicorn import arm64_const as arm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Userland"))
+from desktop_profiles import lookup
 from native_memory import NativeMemory
 
 
@@ -171,8 +172,7 @@ if __name__ == "__main__":
     binary = args.desktop.read_bytes()
     profile = json.loads(args.profile.read_text())
     digest = hashlib.sha256(binary).hexdigest()
-    if digest != profile["desktopSHA256"]:
-        profile = profile["previous"][digest]
+    profile = lookup(args.profile, profile, digest)
     total = sum(check(binary, profile, stage) for stage in (stage_rows, stage_blocks))
     if args.native:
         with tempfile.TemporaryDirectory() as directory:

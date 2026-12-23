@@ -128,6 +128,7 @@ fn rule(key: &[u8], area: Rect) -> Rule {
                 b"app.office.expense-claim" => (1000, 720),
                 b"app.office.sales-quote" => (1000, 720),
                 b"app.office.team-plan" | b"app.office.table-stack" => (1024, 720),
+                b"app.office.decision-matrix" => (1080, 760),
                 b"app.office.shift-plan" => (1000, 720),
                 b"app.office.purchase-plan" => (968, 700),
                 b"app.office.restock" => (840, 620),
@@ -205,7 +206,11 @@ fn rule(key: &[u8], area: Rect) -> Rule {
         b"vnc-share" => panel(560, 275).minimum(456, 260),
         b"yourdesk-sharing" => dialog(700, 580).minimum(520, 350),
         b"yourdesk" => panel(952, 632).minimum(620, 340),
-        b"android" => panel(972, 588).minimum(320, 220),
+        b"android" => {
+            // 新視窗的初始顯示器為 540 × 960。扣除標題列及邊框後等比縮放。
+            let units = ((area.h - 40) / 16).min((area.w - 4) / 9).clamp(1, 60);
+            dialog(9 * units + 4, 16 * units + 40).minimum(184, 360)
+        }
         b"vnc-viewer" => panel(768, 540).minimum(400, 240),
         b"quick-launch" => inset(592, 426).minimum(430, 300).anchor(Center, Some(12)),
         b"notifications" => inset(480, 580)
@@ -238,6 +243,15 @@ pub unsafe extern "C" fn desktop_window_geometry(key: *const c_char, area: Rect)
 mod tests {
     use super::*;
     #[test]
+    fn android_content_fits_portrait() {
+        for (w,h) in [(1280,608),(600,960),(320,420),(1920,1080)] {
+            let area = Rect {x:0,y:0,w,h};
+            let frame = rule(b"android",area).fit(area).frame;
+            assert_eq!((frame.w-4)*16,(frame.h-40)*9);
+            assert!(frame.w <= w && frame.h <= h);
+        }
+    }
+    #[test]
     fn web_content_uses_centered_app_defaults() {
         for (key, width, height) in [
             ("app.system.calculator", 396, 520),
@@ -261,6 +275,7 @@ mod tests {
             ("app.office.sales-quote", 1000, 720),
             ("app.office.table-stack", 1024, 720),
             ("app.office.team-plan", 1024, 720),
+            ("app.office.decision-matrix", 1080, 760),
             ("app.office.shift-plan", 1000, 720),
             ("app.office.purchase-plan", 968, 700),
             ("app.office.restock", 840, 620),

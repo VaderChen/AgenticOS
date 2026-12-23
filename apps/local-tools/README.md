@@ -538,6 +538,10 @@ agenticos --local-tool text_patch '{"text":"old\n","patch":"--- a/text\n+++ b/te
 
 螢幕鍵盤查詢回傳 `shown`、`frame` 與 `input_method`。隱藏時 `frame` 為 `null`。格位與鍵盤座標以狀態列下方的工作區左上角為原點。查詢不回傳輸入文字、卡片內容或剪貼簿資料。操作逾時或中斷後，先重新查詢狀態。若只需要讀取版面，可使用 `agenticos --mcp --allow desktop_widgets,desktop_onscreen_keyboard`。
 
+## 比較兩個資料夾
+
+在 Mac「檔案容量分布」按「比較資料夾」，可核對交付資料夾和備份。Mac 與 Linux 的 `--storage-report --compare-folders` 會依相對路徑比對檔案內容，`--summary` 可只看件數。Linux 的 MCP 工具 `host_directory_compare_page` 可依分類翻頁。詳見[操作與查詢範例](../../docs/directory-storage.md#比較兩個資料夾的內容)。
+
 ## 找出各類型或期間的大型檔案
 
 檔案管理員的資料夾用量排行可切換「檔案類型」或「修改時間」。點選有箭頭的列或按 Enter 可查看該組前八筆，按 Esc 返回。點選檔案所在位置或複製路徑時，不需要重新掃描目錄。
@@ -980,6 +984,35 @@ agenticos --mcp --allow table_query,table_tools,text_stats,desktop.find_tools,de
 - `--allow` 限定可列出、搜尋及呼叫的名稱。省略時包含全部可用工具。`--deny` 明確排除工具，兩者同時指定時排除優先。每個選項可重複使用或以逗號列出多個完整名稱，不接受萬用字元。CLI 名稱可用 `text_stats` 或 `cli.text_stats`，兩者套用相同限制。
 - `--page-size` 可指定每頁 1 至 128 項，省略時維持一次列出全部。用戶端將 `tools/list` 回覆的 `nextCursor` 原樣傳入下一次的 `params.cursor`，直到回覆沒有 `nextCursor`。連線或可見目錄變動時，若收到 `-32602`，請從第一頁重查。分頁只改變單次傳輸量，若要縮小模型收到的工具集請使用 `--allow`。
 - 設定只適用於這個服務行程。其他行程及獨立啟動的 CLI 各自取得可用工具。每個工具仍擁有原本的操作能力，例如允許開啟應用程式就能開啟多種已安裝程式。請按工作需求選擇工具並保留用戶端操作確認。
+
+### 在本機搜尋目前可用的工具
+
+`agenticos --local-tool --search` 從標準輸入讀取一份 JSON。它只查目前的工具目錄，不執行命中的工具。可使用和調用時相同的 `--allow` 與 `--deny`。使用者、桌面連線或執行環境變更後，請從第一頁重新查詢。
+
+```sh
+printf '%s\n' '{"query":"ids: app:表格資料品質","limit":16}' |
+  agenticos --local-tool --search --allow table_profile,text_stats
+printf '%s\n' '{"query":"options: param:to=csv"}' |
+  agenticos --local-tool --search --allow table_query,table_tools,table_join
+```
+
+第一個查詢的 `tools` 為 `["cli.table_profile"]`。第二個查詢列出可選 CSV 的工具與參數選項。使用 `name` 呼叫工具，`id` 保留名稱空間。用 `app:office.*` 尋找辦公應用程式，用 `name:table_*` 篩選工具名稱。應用程式也可以使用中、英、日、韓文的完整顯示名稱。
+
+| 查詢前綴 | 回傳內容 |
+| --- | --- |
+| `ids:` | 只回傳完整識別碼 |
+| `brief:` | 名稱和參數名稱 |
+| `options:` | 名稱、參數與可選值。空陣列表示未列舉選項 |
+| `schema:` | 輸入規格與可用的註記，省略工具說明 |
+| 省略前綴 | 完整的工具規格和說明 |
+
+一般 MCP 和按需 MCP 皆可從初始化結果的 `capabilities.experimental` 確認是否支援 `agenticos/searchTools`。這個擴充方法的 `params`、CLI 的 JSON 輸入及按需工具 `agenticos.search` 的 `arguments` 採用同一格式。
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"agenticos/searchTools","params":{"query":"brief: name:table_*","offset":0,"limit":16}}
+```
+
+`query` 最多 4,096 個字元。分頁從 0 開始，將 `next_offset` 傳回相同查詢的 `offset`，直至收到 null。每頁預設 3 筆，`ids:` 和 `brief:` 可指定 `limit` 為 1 到 128。其他檢視預設最多 3 筆。若 MCP 連線設有 `--page-size`，它同時決定預設值和上限。工具清單的 `nextCursor` 只適用於標準 `tools/list`。
 
 ### 按需搜尋與調用
 

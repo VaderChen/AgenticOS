@@ -70,7 +70,7 @@ int main() { return agenticos_present(R"({"type":"web","html":"<p>SDK WebView</p
     native_apps::run(&mut desktop, "smoke.cpp-web", "")?;
     ensure!(
         matches!(&desktop.apps["smoke.cpp-web"].rendered_view,
-        Some(agenticos::apps::AppView::Web{html,..}) if html=="<p>SDK WebView</p>"),
+        Some(agenticos::apps::AppView::Web{html,..}) if html.as_str()=="<p>SDK WebView</p>"),
         "App SDK 未產生 WebView"
     );
     println!("C++ SDK 已交付 WebView");

@@ -3712,6 +3712,7 @@ timer_restart_finished	Restart all finished timers	重新開始所有已到期�
 timer_clear_finished	Clear finished timers	清除已到期	終了したタイマーを消去	완료된 타이머 지우기
 app_window_limit	Close one of the four app windows before opening another.	已開啟四個應用程式視窗，請先關閉其中一個。	アプリのウィンドウを1つ閉じてから開いてください。	앱 창 네 개 중 하나를 닫고 다시 열어 주세요.
 day_cycle	Old town · 24 hours	古城一日 · 24 小時	旧市街の一日 · 24時間	구시가지의 하루 · 24시간
+android_rotate	Switch portrait or landscape	切換直式與橫式	縦横を切り替える	세로 및 가로 전환
 android_start	Opening Android app	正在啟動 Android 應用程式	Android アプリを起動中	Android 앱 시작 중
 android_failed	Check the APK, runtime and display service	無法啟動，請檢查 APK、執行器與顯示服務	APK、実行環境、表示サービスを確認してください	APK, 실행 환경 및 디스플레이 서비스를 확인하세요
 android_done	Android app closed	Android 應用程式已結束	Android アプリが終了しました	Android 앱이 종료되었습니다
@@ -3968,3 +3969,6 @@ widget_focus_long	Long break	長休息	長い休憩	긴 휴식
 widget_focus_skip	Skip break	跳過休息	休憩をスキップ	휴식 건너뛰기
 widget_focus_complete	4 rounds	四輪專注	集中4セット	집중 4회
 widget_focus_four	×4	四輪	4回	4회
+google_key_open	Google account · Android Keystore	Google 帳號 · Android 金鑰	Google アカウント · Android Keystore	Google 계정 · Android Keystore
+google_key_link	Google · Account saved in Android Keystore	Google · 帳號已用 Android 金鑰保存	Google · Android 鍵でアカウントを保存済み	Google · Android 키로 계정 저장됨
+google_key_token	Google · Access token saved in Android Keystore	Google · 存取權杖已用 Android 金鑰保存	Google · Android 鍵でトークンを保存済み	Google · Android 키로 토큰 저장됨

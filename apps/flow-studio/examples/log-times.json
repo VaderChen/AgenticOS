@@ -1,0 +1,24 @@
+{
+  "batch": {"pointer": "/紀錄", "format": "csv", "id": "/事件"},
+  "input_schema": {
+    "type": "object",
+    "required": ["事件", "格式", "時間"],
+    "additionalProperties": false,
+    "properties": {
+      "事件": {"type": "string", "minLength": 1},
+      "格式": {"type": "string", "enum": ["s", "ms", "us", "ns", "rfc3339"]},
+      "時間": {"type": "string", "minLength": 1}
+    }
+  },
+  "calls": [{
+    "name": "timestamp_convert",
+    "arguments": {
+      "from": {"from": "inputs", "pointer": "/格式"},
+      "text": {"from": "inputs", "pointer": "/時間"}
+    }
+  }],
+  "outputs": {
+    "UTC": {"from": 0, "pointer": "/utc"},
+    "ISO 週日期": {"from": 0, "pointer": "/iso_week"}
+  }
+}

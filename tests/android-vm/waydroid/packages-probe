@@ -1,0 +1,95 @@
+# 使用 Android 套件管理員的單一工作階段，各分包不拆開安裝。
+install_parts() {
+    set -- /apps/"$key"-*.apk
+    if [ "$#" -eq 1 ]; then
+        a "pm install -S $size" <"$1"
+        return
+    fi
+    created=$(a "pm install-create -S $size") || return 1
+    session=$(printf '%s\n' "$created" | sed -n 's/^Success: .*\[\([0-9]*\)\]$/\1/p')
+    if [ -z "$session" ]; then echo "$created"; return 1; fi
+    for file in "$@"; do
+        bytes=$(stat -c %s "$file")
+        if ! a "pm install-write -S $bytes $session ${file##*/} -" <"$file"; then
+            a "pm install-abandon $session" || :
+            return 1
+        fi
+    done
+    a "pm install-commit $session"
+}
+
+launch_app() {
+    a "pm path $package; dumpsys package $package | grep -E 'versionCode=|primaryCpuAbi=' | head -4"
+    echo "LAUNCH=$key"
+    # 讓 PackageManager 決定啟用中的啟動器別名，不要求額外的 DEFAULT 類別。
+    a "pkg=$package; "'component=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" | tail -1)
+       case "$component" in
+           "$pkg"/*) am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$component" ;;
+           *) echo "Error: 無可用的啟動器入口 $component" ;;
+       esac' || :
+    if [ "$size" -ge 30000000 ]; then
+        sleep 12
+        # ART 直譯模式下第一次繪製可能超過 am start -W 的等候時間。
+        a 'for i in $(seq 1 12); do
+               focus=$(dumpsys window | grep mCurrentFocus)
+               case "$focus" in *Window*) break ;; esac
+               sleep 2
+           done' || :
+    else
+        sleep 2
+    fi
+    if [ -f /aos-audio-service ];then
+        sleep 3
+        if [ -f /aos-mediaserver ]; then
+            sleep 8
+            a 'echo "MEDIA_FINAL_PID=$(getprop init.svc_debug_pid.media)"
+               logcat -b crash -d | grep -E "Fatal signal|Cmdline|Abort message" |tail -8' || :
+        fi
+    fi
+    a 'dumpsys window | grep mCurrentFocus | head
+       dumpsys activity activities | grep -i resumed | sed -n "1,2p"' || :
+    if [ -f /libGLES_agentic.so ]; then
+        a 'logcat -d -s AOSProbe:I AOSCodec:E AOSGL:I AOSAlloc:E | tail -24' || :
+    fi
+    capture "$key"
+    a 'logcat -b crash -d | head -32
+       logcat -b events -d | grep -E "am_crash|am_anr|wm_activity_launch_time" | tail -6' || :
+    a "am force-stop $package" || :
+}
+
+echo "NETMODE=$AOS_NETMODE"
+media_status() {
+    a 'getprop | grep -Ei "init.svc.*(audio|media|codec)|stagefright|vndk.version"
+       ps -A | grep -E "media|codec|audio|omx"
+       service list | grep -E "media\.|audio"
+       logcat -d -t 4500 | grep -Ei "media.codec|Codec2|CCodec|mediacodec|audioserver|audio-hal|media.player|media.extractor" | grep -Ei "fail|denied|timed out|not found|could not|unavailable|waiting|fatal" | tail -20 | cut -c1-200' || :
+}
+media_status
+while read -r key package size <&3; do
+    echo "BEGIN=$key PACKAGE=$package"
+    if a "pm path $package" 2>/dev/null | grep -q '^package:'; then
+        echo "PREINSTALLED=$key"
+    else
+        a 'logcat -b crash -c; logcat -b events -c' || :
+        if install_parts; then
+            echo "INSTALLED=$key"
+            launch_app
+            echo "CLEANUP=$key"
+            a "pm uninstall $package" || :
+        else
+            echo "REJECTED=$key"
+        fi
+    fi
+    echo "END=$key"
+done 3</apps/packages.tsv
+media_status
+for trace in /and/data/anr/anr_*; do
+    [ -f "$trace" ] || continue
+    # 只收集本次空白測試機中無回應程序的主執行緒與持鎖者堆疊。
+    awk '/^Cmd line: / {print} /^"main" / {show=1}
+        /^"/ && owner && index($0," tid=" owner " ") {show=1; n=0; owner=0}
+        show && /held by thread [0-9]+/ {owner=$NF}
+        show {print; if (++n==32 || NF==0) {show=0; if (!owner) exit}}' "$trace"
+done
+camera_state CAMERA_RECHECK_DONE
+echo RUN_DONE

@@ -54,10 +54,13 @@ textarea:user-invalid,textarea[aria-invalid=true]{border-color:var(--error)}
 #timeout:is(:user-invalid,[aria-invalid=true]){border-color:var(--error)}
 #timeoutError{color:var(--error)}
 @media(pointer:coarse){#timeout,.cells input,.cells button{min-height:48px}}
-#rowPolicy label{display:flex;align-items:center;gap:7px;cursor:pointer;min-height:32px;color:inherit}
+#rowPolicy{padding:0;margin:0;border:0}
+#rowPolicy .policyChoices{display:flex;flex-wrap:wrap;column-gap:1rem}
+#rowPolicy label{display:flex;align-items:center;gap:7px;cursor:pointer;min-block-size:48px;color:inherit}
+#rowPolicy label:has(:disabled){cursor:not-allowed;opacity:.7}
 #retryScope{padding:6px 10px;margin-block:6px;background:var(--tint);border-radius:8px;overflow-wrap:anywhere}
-#retryScope label{min-block-size:44px;font-weight:600}
-#rowPolicy input[type=checkbox]{margin:0;width:17px;height:17px;accent-color:var(--accent);flex:none}
+#retryScope label{font-weight:600}
+#rowPolicy input[type=checkbox]{margin:0;inline-size:1.2rem;block-size:1.2rem;accent-color:var(--accent);flex:none}
 #batchTable tr[data-error=true] td{color:var(--error);text-align:start;white-space:normal;overflow-wrap:anywhere}
 #batchTable button{font-size:.86rem;min-height:30px;padding:2px 8px;margin-inline-start:8px}
 #addRow{align-self:flex-start;color:var(--accent)}
@@ -88,6 +91,8 @@ summary:hover{color:var(--accent)}
 @media(min-width:781px){.grid>section{align-self:start;position:sticky;inset-block-start:12px}}
 #output{margin-top:8px;padding-top:12px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
 #metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(108px,100%),1fr));gap:8px;margin:0;background:var(--tint);border-radius:10px;padding:10px 12px;overflow-wrap:anywhere}
+#metrics.audit{grid-template-columns:repeat(3,minmax(0,1fr))}
+#metrics.audit ~ #batchTable th{text-align:start}
 dt{color:var(--muted);font-size:.86rem}
 dd{font-size:1.16rem;font-weight:650;margin:2px 0 0}
 #json{border-radius:8px;max-height:clamp(152px,30vh,360px);min-height:9rem}
@@ -108,17 +113,19 @@ dd{font-size:1.16rem;font-weight:650;margin:2px 0 0}
 }
 #resultNote{padding:20px 12px;min-height:9rem;display:grid;align-content:center;background:var(--canvas);border-radius:8px;text-align:center;overflow-wrap:anywhere}
 #resultNote[data-error=true]{color:var(--error)}
+#metrics.audit ~ #resultNote{min-height:0;padding:0;text-align:start;background:none;font-size:.9rem;color:var(--muted)}
 #status{margin-inline-end:auto;overflow-wrap:anywhere}
 footer{padding-top:7px}
 @media(max-width:780px){.grid{grid-template-columns:1fr}main{padding:10px}form,section{padding:12px}#steps{max-height:55vh}h1{min-width:calc(100% - 36px)}}
 @media(pointer:coarse){#batchTable button,#rowPolicy label,button,select,.segments button,summary{min-height:48px}textarea,select{font-size:16px}}
+textarea[data-table]{min-height:10rem;tab-size:12;white-space:pre;overflow:auto}
 </style></head>
 <body><main>
 <header>
 <svg viewBox="0 0 28 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="8" height="7" rx="2"/><rect x="18" y="3" width="8" height="7" rx="2"/><path d="M6 10v4h16v-4M14 14v4"/><rect x="10" y="18" width="8" height="7" rx="2"/></svg>
 <h1>Agent 流程工作台</h1>
 <label for="example">範例</label><select id="example" name="example">
-<option value="compare">表格版本比對</option><option value="quotes">批次報價</option><option value="mask">按代號彙總</option><option value="inventory">跨頁盤點</option><option value="ledger">雙表對帳</option><option value="trace">首筆差異追查</option><option value="usage">模型用量</option><option value="calc">計算與字數</option>
+<option value="compare">表格版本比對</option><option value="itinerary">跨時區行程表 · CSV</option><option value="prices">試算表調價 · TSV</option><option value="quotes">批次報價</option><option value="mask">按代號彙總</option><option value="inventory">跨頁盤點</option><option value="ledger">雙表對帳</option><option value="trace">首筆差異追查</option><option value="usage">模型用量</option><option value="calc">計算與字數</option>
 </select>
 <button type="button" id="load">載入範例</button><button type="button" id="clear">清除</button>
 </header>
@@ -143,14 +150,18 @@ footer{padding-top:7px}
 <small id="timeoutHint">留空不限時，整批共用。</small>
 <small id="timeoutError" hidden>請填入 1 至 600000 的整數，或留空。</small>
 </div>
-<div id="rowPolicy" hidden>
-<label><input type="checkbox" id="continueRows" aria-describedby="rowHint">單筆出錯時繼續，保留成功結果</label>
+<fieldset id="rowPolicy" hidden>
+<legend class="visuallyHidden">批次處理方式</legend>
+<div class="policyChoices">
+<label for="continueRows"><input type="checkbox" id="continueRows" name="continue_on_error" aria-describedby="rowHint">單筆出錯時繼續</label>
+<label for="failuresOnly"><input type="checkbox" id="failuresOnly" name="failures_only" aria-describedby="rowHint">只列失敗</label>
+</div>
 <small id="rowHint"></small>
 <div id="retryScope" hidden>
 <label for="retryRows"><input type="checkbox" id="retryRows" name="retryRows" aria-describedby="retryHint"><span id="retryLabel"></span></label>
-<small id="retryHint">只預檢、執行和輸出所選列。複製請求仍包含全部輸入。</small>
+<small id="retryHint">請先核對筆次。只預檢、執行和輸出所選列。複製請求仍包含全部輸入。</small>
 </div>
-</div>
+</fieldset>
 <div class="row"><button type="button" id="copyPlan">複製範本</button><button type="button" id="copyRequest">複製請求</button><button type="button" id="check">預檢流程</button><button type="submit" id="run">執行流程</button></div>
 </form>
 <section aria-labelledby="stage">
@@ -158,7 +169,7 @@ footer{padding-top:7px}
 <ol id="steps" aria-label="本機計算步驟"></ol>
 <p id="empty" hidden>請貼上流程範本，或載入範例。</p>
 <div id="output">
-<div class="row"><h2 id="heading">輸出結果</h2><button type="button" id="viewBatch" aria-controls="batchTable json" hidden>查看 JSON</button><button type="button" id="copy" disabled>複製結果</button></div>
+<div class="row"><h2 id="heading">輸出結果</h2><button type="button" id="viewBatch" aria-controls="batchTable json" hidden>查看 JSON</button><button type="button" id="copyTable" hidden>複製表格</button><button type="button" id="copy" disabled>複製結果</button></div>
 <dl id="metrics" hidden></dl>
 <div id="batchTable" tabindex="0" role="region" aria-labelledby="heading" hidden></div>
 <p id="resultNote"></p>

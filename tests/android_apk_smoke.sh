@@ -13,6 +13,7 @@ cleanup() {
 trap cleanup EXIT
 export HOME="$tmp" XDG_RUNTIME_DIR="$tmp" GDK_BACKEND=x11 GSK_RENDERER=cairo
 cp "$sample" "$tmp/Android Sample.APK"
+"$bin" --android --set-engine atl
 "$bin" --android --status
 "$bin" --android --check "$tmp/Android Sample.APK"
 printf 'ADB.' > "$tmp/linux.apk"

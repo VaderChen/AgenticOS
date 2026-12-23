@@ -494,6 +494,81 @@ async function verify(browser,id) {
     await page.click('#clear');
     assert(await page.isDisabled('#copy'));
     assert.equal(await page.inputValue('#source'),'');
+    for(const [key,format] of [['itinerary','csv'],['prices','tsv']]){
+      await page.selectOption('#example',key);
+      await click('load');
+      const data=page.locator('textarea[data-table]');
+      assert.equal(await data.getAttribute('data-table'),format);
+      const prefix='apps/flow-studio/examples/'+key+'.';
+      const input=fs.readFileSync(prefix+format,'utf8').trimEnd();
+      assert.equal(await data.inputValue(),input);
+      await click('copyPlan');
+      assert.deepEqual(JSON.parse(clip),{...JSON.parse(fs.readFileSync(prefix+'json','utf8')),profile:true});
+      await click('check');
+      assert.match(await page.textContent('#resultNote'),/整批 3 筆/);
+      assert(await page.isHidden('#copyTable'));
+      await click('run');
+      const reference=JSON.parse(execFileSync(bin,['--local-tool','--calculate-flow','--template',prefix+'json','--table'],{input}));
+      assert.deepEqual(await read(),reference.result);
+      await click('copyTable');
+      const lines=clip.split('\n');
+      assert.equal(lines.length,4);
+      if(key==='itinerary'){
+        assert.match(lines[2],/02:30:00\.000\+01:00/);
+        assert.match(lines[3],/2026-04-03T00:30/);
+        for(const width of [360,980]){
+          await page.setViewportSize({width,height:790});
+          assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+          if(dir)await page.screenshot({path:dir+'/'+browser.browserType().name()+'-itinerary-'+width+'.png',fullPage:true});
+        }
+      }else{
+        assert.equal(lines[1],'001\t1080.00');
+        await page.check('#continueRows');
+        await data.fill(input.replace('450','錯誤').replace('001','=2+2'));
+        const initial=requests;
+        const compact=page.getByRole('checkbox',{name:'只列失敗'});
+        await compact.focus();
+        await page.keyboard.press('Space');
+        assert(await compact.isChecked()&&requests===initial);
+        await click('copyPlan');
+        assert(JSON.parse(clip).failures_only&&JSON.parse(clip).continue_on_error);
+        await click('check');
+        assert.match(await page.textContent('#status'),/只列失敗/);
+        await click('run');
+        assert(await page.isHidden('#copyTable'));
+        assert.equal(await page.locator('#batchTable tr[data-error=true]').count(),1);
+        assert.equal(await page.locator('#batchTable tbody tr').count(),1);
+        assert.deepEqual(await page.locator('#metrics dd').allTextContents(),['3','2','1']);
+        await click('copy');
+        assert.deepEqual(JSON.parse(clip).map(r=>r.index),[1]);
+        assert(!clip.includes('1080.00')&&!clip.includes('=2+2'));
+        for(const width of [320,1024]){
+          await page.setViewportSize({width,height:810});
+          assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+          if(dir)await page.screenshot({path:dir+'/'+browser.browserType().name()+'-failures-'+width+'.png',fullPage:true});
+        }
+        await page.check('#retryRows');
+        await data.fill(input.replace('001','=2+2'));
+        assert(!await page.isChecked('#retryRows'));
+        await page.check('#retryRows');
+        await click('run');
+        assert.deepEqual(await read(),[]);
+        assert.match(await page.textContent('#resultNote'),/全部通過/);
+        assert.deepEqual(await page.locator('#metrics dd').allTextContents(),['1','1','0']);
+        await compact.uncheck();
+        assert(await page.isChecked('#retryRows'));
+        await click('run');
+        assert.deepEqual((await read()).map(r=>r.index),[1]);
+        await page.uncheck('#retryRows');
+        await click('run');
+        await click('copyTable');
+        assert.equal(clip.split('\n')[1],"'=2+2\t1080.00");
+        await data.fill(input.replace('原價','編號'));
+        await click('run');
+        assert(await page.isHidden('#copyTable')&&await page.isDisabled('#copy'));
+      }
+      await click('clear');
+    }
     assert.deepEqual(errors,[]);
     await page.close();
     console.log(browser.browserType().name(),id,'範本與資料分離、共用設定、條件執行、批次略過、重跑、鍵盤、錯誤、剪貼簿與版面通過');
@@ -748,11 +823,47 @@ async function verify(browser,id) {
     assert(await page.isDisabled('#next'));
     await click('prev');
     assert.equal((await read()).offset,0);
+    await page.selectOption('#view','ranges');
+    await page.fill('#integer','1');
+    await type('內部欄名,備註\n'+Array.from({length:27},(_,i)=> (i%2 ? '1' : '錯')+',私人內容').join('\n'));
+    await page.locator('#run').press('Enter');
+    await wait();
+    const report=await read();
+    assert.equal(report.range_count,14);
+    assert.equal(report.next_offset,12);
+    assert.equal(report.summary.invalid_rows,14);
+    assert(!JSON.stringify(report).includes('內部欄名'));
+    await click('next');
+    assert.deepEqual((await read()).items.map(i=>i.first_row),[25,27]);
+    await click('describe');
+    assert.equal((await read()).view,'issues');
+    await click('describe');
+    assert.equal((await read()).offset,12);
+    await click('tsv');
+    assert(!clip.includes('內部欄名')&&!clip.includes('私人內容'));
+    for(const width of [320,960]){
+      await page.setViewportSize({width,height:680});
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    }
+    await page.selectOption('#view','summary');
+    assert(await page.isHidden('#results'));
+    await click('run');
+    assert.deepEqual(await read(),{view:'summary',summary:report.summary,valid:false,issue_count:14});
+    assert(await page.isHidden('#describe')&&await page.isHidden('#nav'));
+    await click('copy');
+    assert(!clip.includes('內部欄名')&&!clip.includes('私人內容'));
+    await page.fill('#integer','');
+    await click('run');
+    assert.equal((await read()).valid,null);
+    assert.match(await page.innerText('#summary'),/未檢查/);
     await page.fill('#unique','0');
     const before=requests;
     await click('run');
     assert.equal(before,requests);
     assert.equal(await page.getAttribute('#status','data-error'),'true');
+    assert.equal(await page.getAttribute('#unique','aria-invalid'),'true');
+    await page.fill('#unique','1');
+    assert.equal(await page.getAttribute('#unique','aria-invalid'),null);
   } else if (id==='office.reconcile') {
     const data=await read();
     assert.equal(data.summary.difference,'0.00');

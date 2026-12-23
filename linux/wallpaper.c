@@ -70,6 +70,7 @@ static struct {
   unsigned gpu_w,gpu_h,tried,effects;
   char render[DISPLAY_GPU_RENDER_PATH],pci[DISPLAY_GPU_PCI_SIZE];
   enum VideoPath backend;
+  enum ThemePreset style;
   bool wanted,failed,header_read,owns_dma,webview,preview,requires_pixels,graphics_ready;
   bool patch_protocol,keyframe_received,holds_frames,procedural;
 } video = {.fd=-1,.gpu_fd=-1};
@@ -77,9 +78,6 @@ static struct {
 static bool video_mode(enum Mode mode) { return mode == VIDEO_FILL || mode == VIDEO_FIT; }
 bool wallpaper_animation_enabled(void){return !view.motion_loaded || view.motion;}
 bool wallpaper_has_video(void) { return video_mode(current.mode); }
-bool wallpaper_motion_requested(void) {
-  return view.motion_loaded && view.motion && (current.mode == DEFAULT || wallpaper_has_video());
-}
 static bool native_video(void) {
   return getenv("AGENTICOS_NATIVE_WALLPAPER") != NULL;
 }
@@ -256,22 +254,23 @@ static bool update_apple_wallpaper(unsigned pixels,bool patch) {
   ++video.frames;
   return linux_refresh_dma_layer(pixels);
 }
-static bool refresh_theme(uint64_t now) {
-  if (!theme_share_wallpaper(video.w,video.h,now,&video.gpu_w,&video.gpu_h)) {
+static bool refresh_theme(uint64_t now,bool animate) {
+  if (!theme_share_wallpaper(video.w,video.h,animate ? now : 0,&video.gpu_w,&video.gpu_h)) {
     stop_video(false);
     video.requires_pixels = true;
-    theme_wallpaper_active(true,now);
+    theme_wallpaper_active(animate,now);
     return false;
   }
   video.owns_dma = true;
+  video.style = theme_assets();
   ++video.frames;
-  video.deadline = linux_ui_next_frame(now);
+  video.deadline = animate ? linux_ui_next_frame(now) : 0;
   return true;
 }
 void wallpaper_video_poll(short events,uint64_t now,bool input_ready) {
   theme_wallpaper_poll(now,input_ready);
-  if (video.procedural && now >= video.deadline) {
-    if (!refresh_theme(now) || !linux_refresh_dma_layer(video.gpu_w*video.gpu_h)) desktop_invalidate();
+  if (video.procedural && video.deadline && now >= video.deadline) {
+    if (!refresh_theme(now,true) || !linux_refresh_dma_layer(video.gpu_w*video.gpu_h)) desktop_invalidate();
   }
   if (video.fd < 0) {
     if (video.child > 0) {
@@ -388,8 +387,9 @@ failed:
   stop_video(true);
   desktop_invalidate();
 }
-void wallpaper_set_active(bool active,int width,int height) {
+void wallpaper_set_active(bool visible,int width,int height) {
   uint64_t now = hal.millis();
+  bool active = visible && view.motion_loaded && view.motion && (current.mode == DEFAULT || wallpaper_has_video());
   bool animate = active && current.mode == DEFAULT;
   int w = width, h = height;
   if (w > MEDIA_WIDTH) { h = h*MEDIA_WIDTH/w; w = MEDIA_WIDTH; }
@@ -410,7 +410,9 @@ void wallpaper_set_active(bool active,int width,int height) {
         (!video.preview || graphics_supports_video_effects()) &&
         graphics && (*video.render || apple)) stop_video(true);
   }
-  bool procedural = animate && graphics_supports_theme_share() && !video.webview &&
+  /* 靜態桌布也可保留共享圖層。只有動畫需要排程，避免前景每次更新都重畫背景。 */
+  bool procedural = visible && view.motion_loaded && current.mode == DEFAULT &&
+                    graphics_supports_theme_share() && !video.webview &&
                     !video.requires_pixels && (video.procedural || !graphics_dma_active());
   theme_wallpaper_active(animate && !procedural,now);
   if (procedural) {
@@ -421,7 +423,9 @@ void wallpaper_set_active(bool active,int width,int height) {
       video.backend = VIDEO_APPLE;
       video.w = width;
       video.h = height;
-      refresh_theme(now);
+      refresh_theme(now,animate);
+    } else if (video.style != theme_assets() || animate != (video.deadline != 0)) {
+      refresh_theme(now,animate);
     }
     return;
   }

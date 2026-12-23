@@ -2424,8 +2424,12 @@ static void window_content(enum WinId id, int w, int h) {
     if (focused && !local_accounts_focused) control_focus_outline(mail);
     control_action(mail.x,mail.y,mail.w,IC_ACCOUNT,tr(T_mail_account_settings),false);
     control_card(12,213,w-24,64);
-    label(23,224,"Google · Microsoft · Apple",INK,1,w-20);
-    label(23,250,tr(T_account_provider_pending),DIM,1,w-20);
+    if (android_account_available()) {
+      control_action(22,227,w-44,IC_ACCOUNT,tr(android_account_label()),false);
+    } else {
+      label(23,224,"Google · Microsoft · Apple",INK,1,w-20);
+      label(23,250,tr(T_account_provider_pending),DIM,1,w-20);
+    }
   } else if (id == WIN_USAGE) {
     draw_usage(w);
   } else if (id == WIN_APPS || id == WIN_CONSOLE) {
@@ -2591,6 +2595,8 @@ static void window_hit(enum WinId id, int x, int y, int w, int h) {
   if (id == WIN_ACCOUNT) {
     if (control_contains(local_accounts_button(w),x,y)) monitor_open_local_accounts();
     else if (control_contains(mail_account_button(w),x,y)) app_view_open_mail_settings();
+    else if (android_account_available() && control_contains((struct ControlRect){22,227,w-44,36},x,y))
+      android_account_open();
     return;
   }
   if (id == WIN_DEVELOPMENT) { development_tap(x,y,w,h); return; }

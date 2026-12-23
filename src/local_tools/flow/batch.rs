@@ -3,7 +3,65 @@ use super::{Budget, Execution, MAX_BYTES, MAX_CHECKS, Row, valid_name, valid_poi
 use crate::json_tools::schema::Schema;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
+
+pub(super) const MAX_COLUMNS: usize = 64;
+
+// 表頭只作為欄位名稱，內容一律是文字。沒有表格的請求直接借用原本的陣列。
+fn records<'a>(source: &'a Value, format: &str) -> Result<Cow<'a, [Value]>> {
+    let separator = match format {
+        "json" => {
+            return Ok(Cow::Borrowed(
+                source
+                    .as_array()
+                    .context("batch.pointer 須指向 inputs 內的陣列")?,
+            ));
+        }
+        "csv" => ',',
+        "tsv" => '\t',
+        _ => anyhow::bail!("batch.format 只接受 json、csv 或 tsv"),
+    };
+    let text = source
+        .as_str()
+        .context("batch.pointer 須指向含表頭的表格文字")?;
+    let mut table = crate::table_tools::delimited_limited(
+        text.strip_prefix('\u{feff}').unwrap_or(text),
+        separator,
+        MAX_CHECKS + 1,
+        MAX_COLUMNS,
+    )?
+    .into_iter();
+    let header = table.next().context("請提供表頭與至少一筆資料")?;
+    ensure!(table.len() > 0, "表頭下方須有至少一筆資料");
+    let mut seen = BTreeSet::new();
+    for (i, key) in header.iter().enumerate() {
+        ensure!(
+            valid_name(key),
+            "第 {} 欄的欄名無效，請填寫不含控制字元的 1 至 64 位元組文字",
+            i + 1
+        );
+        ensure!(seen.insert(key), "第 {} 欄的欄名重複", i + 1);
+    }
+    let mut rows = Vec::with_capacity(table.len());
+    for (i, cells) in table.enumerate() {
+        ensure!(
+            cells.len() == header.len(),
+            "第 {} 筆資料有 {} 欄，表頭有 {} 欄",
+            i + 1,
+            cells.len(),
+            header.len()
+        );
+        rows.push(Value::Object(
+            header
+                .iter()
+                .cloned()
+                .zip(cells.into_iter().map(Value::String))
+                .collect(),
+        ));
+    }
+    Ok(Cow::Owned(rows))
+}
 
 // 只容許資料相依的錯誤。未知狀態、預檢、權限、取消、時間與容量限制一律停止整批。
 fn recoverable(reason: &Value) -> bool {
@@ -42,13 +100,18 @@ pub(super) fn execute(
     run: Execution<'_>,
     mut row: impl FnMut(Row<'_>, bool, Execution<'_>) -> Result<Value>,
 ) -> Result<Value> {
+    let failures_only = match params.get("failures_only") {
+        None => false,
+        Some(flag) => flag.as_bool().context("failures_only 須為布林值")?,
+    };
     let spec = &params["batch"];
     let config = spec.as_object().context("batch 須為物件")?;
     ensure!(
-        config
-            .keys()
-            .all(|k| matches!(k.as_str(), "pointer" | "id" | "shared" | "shared_schema")),
-        "batch 只接受 pointer、id、shared 和 shared_schema"
+        config.keys().all(|k| matches!(
+            k.as_str(),
+            "pointer" | "id" | "shared" | "shared_schema" | "format"
+        )),
+        "batch 只接受 pointer、id、shared、shared_schema 和 format"
     );
     let pointer = |v: &Value| {
         v.as_str()
@@ -71,10 +134,15 @@ pub(super) fn execute(
         shared_path.is_some() || !config.contains_key("shared_schema"),
         "batch.shared_schema 需要 batch.shared"
     );
-    let rows = input
+    let source = input
         .and_then(|v| v.pointer(rows_path))
-        .and_then(Value::as_array)
-        .context("batch.pointer 須指向 inputs 內的陣列")?;
+        .context("找不到 batch.pointer 指定的輸入")?;
+    let format = config
+        .get("format")
+        .map(|v| v.as_str().context("batch.format 須為字串"))
+        .transpose()?
+        .unwrap_or("json");
+    let rows = records(source, format)?;
     ensure!(
         (1..=MAX_CHECKS).contains(&rows.len()),
         "批次限 1 至 {MAX_CHECKS} 筆"
@@ -102,6 +170,13 @@ pub(super) fn execute(
     let count = indices.len();
     let summary = |completed: usize| {
         let mut batch = json!({"rows":count,"completed":completed});
+        if failures_only {
+            batch["failures_only"] = json!(true);
+        }
+        if format != "json" {
+            batch["format"] = json!(format);
+            batch["columns"] = json!(rows[0].as_object().unwrap().len());
+        }
         if shared_path.is_some() {
             batch["shared"] = json!(true);
         }
@@ -183,7 +258,8 @@ pub(super) fn execute(
         steps: total - 1,
         ..run
     };
-    let mut results = Vec::with_capacity(count);
+    let mut results = Vec::with_capacity(if failures_only { 0 } else { count });
+    let mut skipped = [0_u64; MAX_CHECKS];
     let mut failed = 0usize;
     let mut sizes = vec![0_u64; steps];
     let mut times = vec![(0_u64, 0_u64); steps];
@@ -257,26 +333,47 @@ pub(super) fn execute(
                 }
                 continue;
             }
-            let mut item = json!({"index":index});
-            if succeeded {
-                if let Some(key) = id_of(index) {
-                    item["id"] = json!(key);
+            // 單筆已通過工具、輸出規格與共用用量檢查。成功列只累計統計，不存入回傳陣列。
+            if succeeded && failures_only {
+                if let Some(indices) = report["skipped"].as_array() {
+                    for i in indices {
+                        skipped[i.as_u64().unwrap() as usize] += 1;
+                    }
                 }
-                item["result"] = report["result"].take();
-                if let Some(indices) = report.get_mut("skipped") {
-                    item["skipped"] = indices.take();
-                }
+                drop(report["result"].take());
             } else {
-                // 錯誤列不帶識別碼、參數、診斷、計時或部分輸出。索引可對回原始資料。
-                item["error"] = report["error"].take();
-                item["failed_index"] = report["failed_index"].take();
-                if let Some(position) = report.get_mut("stopped") {
-                    item["stopped"] = position.take();
+                let mut item = json!({"index":index});
+                if succeeded {
+                    if let Some(key) = id_of(index) {
+                        item["id"] = json!(key);
+                    }
+                    item["result"] = report["result"].take();
+                    if let Some(indices) = report.get_mut("skipped") {
+                        item["skipped"] = indices.take();
+                    }
+                } else {
+                    // 錯誤列不帶識別碼、參數、診斷、計時或部分輸出。索引可對回原始資料。
+                    item["error"] = report["error"].take();
+                    item["failed_index"] = report["failed_index"].take();
+                    if let Some(position) = report.get_mut("stopped") {
+                        item["stopped"] = position.take();
+                    }
                 }
+                // 精簡輸出無法預知下一筆是否要保留，只在加入第二筆以後計入分隔逗號。
+                let separator = usize::from(if failures_only {
+                    !results.is_empty()
+                } else {
+                    position + 1 < count
+                });
+                let Some(bytes) = room
+                    .checked_sub(separator)
+                    .and_then(|limit| crate::tool_result::bounded_json_size(&item, limit))
+                else {
+                    return Ok(stop(json!({"error":"batch_output_too_large"})));
+                };
+                room -= bytes + separator;
+                results.push(item);
             }
-            let Some(bytes) = crate::tool_result::bounded_json_size(&item, room) else {
-                return Ok(stop(json!({"error":"batch_output_too_large"})));
-            };
             // 單筆可復原的錯誤仍須服從整批時限，最後一筆也不能例外。
             if budget.expired() {
                 let mut timeout = json!({"error":"flow_timeout","failed_index":steps-1});
@@ -285,14 +382,6 @@ pub(super) fn execute(
                 }
                 return Ok(stop(timeout));
             }
-            room -= bytes;
-            if position + 1 < count {
-                if room == 0 {
-                    return Ok(stop(json!({"error":"batch_output_too_large"})));
-                }
-                room -= 1;
-            }
-            results.push(item);
             if !succeeded {
                 failed += 1;
                 continue;
@@ -323,6 +412,13 @@ pub(super) fn execute(
     if keep_going {
         report["batch"]["continue_on_error"] = json!(true);
         report["batch"]["failed"] = json!(failed);
+    }
+    if failures_only {
+        report["batch"]["omitted"] = json!(completed);
+        report["batch"]["failed"] = json!(failed);
+        if skipped[..steps].iter().any(|&n| n > 0) {
+            report["batch"]["skipped_by_step"] = json!(&skipped[..steps]);
+        }
     }
     if failed > 0 {
         report["error"] = json!("batch_rows_failed");

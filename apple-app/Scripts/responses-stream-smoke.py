@@ -123,6 +123,11 @@ class LocalModel(BaseHTTPRequestHandler):
         assert any(t["name"] == "linux_uname" for t in req["tools"])
         if mode in retry_cases:
             return self.retry(mode, state, raw)
+        if mode == "redirect":
+            self.send_response(307)
+            self.send_header("Location", "/unexpected/responses")
+            self.end_headers()
+            return
         self.send_response(200)
         plain = mode in ("buffered", "fallback")
         self.send_header("Content-Type", "application/json" if plain else "text/event-stream; charset=utf-8")
@@ -135,6 +140,25 @@ class LocalModel(BaseHTTPRequestHandler):
             self.wfile.write(encoded({"status": "completed", "output": [message("直接回覆")], "usage": counts}))
             return
         tool = dict(type="function_call", id="fc1", call_id="call1", name="linux_uname", arguments="{}", status="completed")
+        if mode in ("interleaved", "swapped-deltas"):
+            other = dict(tool, id="fc2", call_id="call2", arguments="{ }")
+            if state["requests"] == 1:
+                # 同一項呼叫的不同片段交錯使用索引、項目識別碼與呼叫識別碼。
+                delta = "function_call_arguments.delta"
+                body = (event(delta, output_index=1, item_id="fc2", delta="{") +
+                        event(delta, item_id="fc1", delta="{") +
+                        event(delta, call_id="call2" if mode == "interleaved" else "call1", delta=" ") +
+                        event(delta, output_index=0, delta="}") +
+                        event(delta, item_id="fc2", delta="}") +
+                        event("function_call_arguments.done", item_id="fc2", arguments="{ }"))
+                self.wfile.write(body + complete(tool, other))
+                return
+            assert mode == "interleaved" and state["requests"] == 2
+            assert req["input"][1:3] == [tool, other]
+            assert req["input"][3:] == [dict(type="function_call_output", call_id=key, output="Linux aarch64")
+                                       for key in ("call1", "call2")]
+            self.wfile.write(complete(message("兩個呼叫均已核對")))
+            return
         if mode == "tools" and state["requests"] == 1:
             self.wfile.write(b"\xef\xbb\xbf: keepalive\r\n\r\n")
             self.wfile.write(event("output_item.added", output_index=0, item=dict(tool, status="in_progress", arguments="")))
@@ -152,6 +176,14 @@ class LocalModel(BaseHTTPRequestHandler):
             "mismatch": event("output_item.added", output_index=1, item=tool) + complete(tool),
             "changed-name": event("output_item.done", output_index=0, item=dict(tool, name="another")) + complete(tool),
             "changed-args": event("function_call_arguments.done", item_id="fc1", arguments='{"x":1}') + complete(tool),
+            "changed-delta": event("function_call_arguments.delta", output_index=0, delta='{"x":1}') + complete(tool),
+            "cut-delta": event("function_call_arguments.delta", item_id="fc1", delta="{") + complete(tool),
+            "invalid-delta": event("function_call_arguments.delta", item_id="fc1", delta={}) + complete(tool),
+            "ambiguous-id": event("function_call_arguments.delta", item_id="fc1", delta="{}") +
+                            complete(tool, dict(tool, call_id="call2")),
+            "bad-item-id": event("function_call_arguments.delta", output_index=0, item_id=1, delta="{}") + complete(tool),
+            "conflicting-id": event("output_item.done", output_index=0, item_id="other", item=tool) + complete(tool),
+            "conflicting-args": event("output_item.done", item=tool, arguments="{ }") + complete(tool),
             "bad-batch": complete(tool, dict(tool, id="fc2", call_id="call2", arguments="{")),
             "unfinished-tool": complete(dict(tool, status="in_progress")),
         }
@@ -216,6 +248,13 @@ def verify(executable, server, mode, folder):
     assert server.done.wait(5), mode
     if server.errors:
         raise server.errors[0]
+    if mode == "interleaved":
+        assert report["cleared"] and report["success"] and state["requests"] == 2
+        assert report["tools"] == ["linux_uname"] * 2 and report["previews"] == 0
+        assert report["entries"][-1]["text"] == "兩個呼叫均已核對"
+        assert launch("restore")["entries"] == report["entries"]
+        print("Mac App 兩組交錯參數、工具順序及還原通過", flush=True)
+        return
     if mode in retry_cases:
         delays = successful.get(mode)
         assert report["cleared"] and not report["tools"], report
@@ -281,6 +320,8 @@ def main():
         thread.start()
         try:
             for mode in ("tools", "cancel", "cut", "incomplete", "failed", "done", "changed-text",
+                         "interleaved", "swapped-deltas", "changed-delta", "cut-delta", "invalid-delta",
+                         "ambiguous-id", "bad-item-id", "conflicting-id", "conflicting-args", "redirect",
                          "mismatch", "changed-name", "changed-args", "bad-batch", "unfinished-tool", "fallback", "buffered", *retry_cases):
                 verify(contents / "MacOS/AgenticOS", server, mode, Path(folder))
         finally:

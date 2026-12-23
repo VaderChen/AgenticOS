@@ -252,7 +252,7 @@ const char *window_title(enum WinId id) {
   case WIN_VNC_SHARE: return tr(T_vnc_share_title);
   case WIN_YOURDESK: return tr(T_yourdesk_title);
   case WIN_YOURDESK_HOST: return tr(T_yd_settings_title);
-  case WIN_ANDROID: return "Android";
+  case WIN_ANDROID: return android_window_title();
   case WIN_VNC_VIEWER: return tr(T_vnc_view_title);
   case WIN_QUICK_LAUNCH: return tr(quick_launch_title());
   case WIN_DESKTOP_NAME: return tr(T_virtual_desktop_rename);
@@ -484,7 +484,48 @@ static struct RectBounds restore_bounds(const struct Window *p) {
   return (struct RectBounds){p->old_x,p->old_y,p->old_x+p->old_w,p->old_y+p->old_h};
 }
 
+// Android 傳來的尺寸只描述內容。標題列和框線固定佔 4 × 40 像素。
+static int android_width=540,android_height=960;
+static struct RectBounds android_fit(struct RectBounds box,unsigned edges) {
+  int w=box.right-box.left-4,h=box.bottom-box.top-40;
+  if (w<1 || h<1) return box;
+  if (w*android_height>h*android_width) w=(h*android_width+android_height/2)/android_height;
+  else h=(w*android_height+android_width/2)/android_width;
+  int spare_x=box.right-box.left-w-4,spare_y=box.bottom-box.top-h-40;
+  box.left+=edges&EDGE_LEFT ? spare_x : edges&EDGE_RIGHT ? 0 : spare_x/2;
+  box.top+=edges&EDGE_TOP ? spare_y : edges&EDGE_BOTTOM ? 0 : spare_y/2;
+  box.right=box.left+w+4; box.bottom=box.top+h+40;
+  return box;
+}
+void window_android_content_size(unsigned width,unsigned height) {
+  if (!width || !height || width>4096 || height>2160) return;
+  bool rotated=(android_width>android_height)!=(width>height);
+  android_width=(int)width; android_height=(int)height;
+  struct Window *p=&windows[WIN_ANDROID];
+  if (!p->open) return;
+  struct RectBounds box=window_bounds(p);
+  if (rotated) {
+    int w=p->h-40+4, h=p->w-4+40;
+    if (p->placement==WINDOW_MAXIMIZED) { w=workspace.w; h=workspace.h; }
+    w=bound(w,1,workspace.w); h=bound(h,1,workspace.h);
+    box.left=bound(p->x+(p->w-w)/2,workspace.x,workspace.x+workspace.w-w);
+    box.top=bound(p->y+(p->h-h)/2,workspace.y,workspace.y+workspace.h-h);
+    box.right=box.left+w; box.bottom=box.top+h;
+    if (p->placement!=WINDOW_MAXIMIZED) p->placement=WINDOW_FLOATING;
+    else {
+      int old=p->old_w;
+      p->old_w=p->old_h-36; p->old_h=old+36;
+    }
+  }
+  p->min_w=width>height ? 324:184;
+  p->min_h=width>height ? 220:360;
+  struct RectBounds r=android_fit(box,0);
+  p->x=r.left; p->y=r.top; p->w=r.right-r.left; p->h=r.bottom-r.top;
+  desktop_invalidate();
+}
+
 static void set_window_bounds(struct Window *p, struct RectBounds rect) {
+  if (p==&windows[WIN_ANDROID]) rect=android_fit(rect,0);
   p->x = rect.left;
   p->y = rect.top;
   p->w = rect.right-rect.left;
@@ -494,6 +535,7 @@ static void set_window_bounds(struct Window *p, struct RectBounds rect) {
 static void fit_workspace(struct Window *p) {
   p->w = bound(p->w,bound(p->min_w,1,workspace.w),workspace.w);
   p->h = bound(p->h,bound(p->min_h,1,workspace.h),workspace.h);
+  if (p==&windows[WIN_ANDROID]) set_window_bounds(p,window_bounds(p));
   p->x = bound(p->x,workspace.x,workspace.x+workspace.w-p->w);
   p->y = bound(p->y,workspace.y,workspace.y+workspace.h-p->h);
 }
@@ -890,6 +932,8 @@ static size_t replay_layout(enum WinId id,bool redo,char *reply,size_t capacity)
 
 static void reset_window_layout(enum WinId id) {
   struct Window *p = &windows[id];
+  // 每個新通道從直式開始，不能沿用上一個 App 關閉時的顯示器方向。
+  if (id==WIN_ANDROID) { android_width=540; android_height=960; }
   struct ControlRect area = {workspace.x,workspace.y,workspace.w,workspace.h};
   struct DesktopWindowGeometry g = desktop_window_geometry(layout_key(id),area);
   p->x = g.frame.x; p->y = g.frame.y;
@@ -905,6 +949,12 @@ static void reset_window_layout(enum WinId id) {
   enum WindowPlacement mode = WINDOW_FLOATING;
   while (mode < WINDOW_PLACEMENTS && strcmp(placement,placement_keys[mode])) ++mode;
   if (mode == WINDOW_PLACEMENTS) return;
+  if (id==WIN_ANDROID && w-4>h-40 && h>40) {
+    // 已儲存的橫式浮動範圍轉回直式，保留內容尺寸和中心。
+    long new_w=h-40+4, new_h=w-4+40;
+    x+=(w-new_w)/2; y+=(h-new_h)/2;
+    w=new_w; h=new_h;
+  }
   p->x = (int)x; p->y = (int)y; p->w = (int)w; p->h = (int)h;
   /* 貼齊使用當前工作區，還原則使用設定檔原有的浮動範圍。 */
   struct RectBounds floating = window_bounds(p);
@@ -2449,6 +2499,9 @@ static void cover_window_image(const enum WinId *layers,int index,int x,int y,in
     linux_image_add_occlusion(cover.left,cover.top,cover.right,cover.bottom);
   }
 }
+static struct ControlRect rotate_button(const struct Window *p) {
+  return (struct ControlRect){p->w-(p->w<232 ? 150:187),4,32,27};
+}
 static struct ControlRect pin_button(const struct Window *p) {
   return (struct ControlRect){p->w-150,4,32,27};
 }
@@ -2510,13 +2563,19 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
   enum ThemePreset style = theme_drawing();
   bool modal_child = file_picker_belongs_to(id);
   bool pin_icon = controls && window_can_pin(id) && !modal_child;
-  int title_inset = pin_icon ? 154 : !controls ? 14 : modal_child ? 48 : 120;
+  bool rotate=controls && id==WIN_ANDROID && !modal_child && p->w>=154;
+  if (rotate && p->w<232) pin_icon=false;
+  int title_inset = rotate ? p->w-rotate_button(p).x+4 : pin_icon ? 154 : !controls ? 14 : modal_child ? 48 : 120;
   const char *title = window_title(id);
+  bool icon=id==WIN_ANDROID && p->w-title_inset>=60 && android_window_icon(p->x+14,p->y+6,22);
   if (style == THEME_STUDIO && p->w-2*title_inset >= text_width(title)+12)
     row_label(p->x+title_inset,p->y,p->w-2*title_inset,34,title,INK,1,true);
   else {
     int left = style == THEME_MIDNIGHT ? 22 : style == THEME_WORKBENCH ? 18 : 14;
-    row_label(p->x+left,p->y,p->w-title_inset-left,34,title,INK,1,false);
+    if (icon) left=40;
+    int available=p->w-title_inset-left;
+    if (icon && text_width(title)>available) row_label_pixels(p->x+left,p->y,available,34,title,INK,13,false);
+    else row_label(p->x+left,p->y,available,34,title,INK,1,false);
   }
   if (style == THEME_WORKBENCH && id == window_focus()) {
     rect(p->x+WINDOW_RADIUS,p->y,p->w-2*WINDOW_RADIUS,2,ACCENT);
@@ -2527,6 +2586,13 @@ static void draw_frame(enum WinId id, const struct Window *p, unsigned title_fil
     rect(p->x+2,p->y+35,p->w-4,1,WINDOW_CONTROL);
   }
   if (!controls) return;
+  if (rotate) {
+    struct ControlRect button=rotate_button(p);
+    button.x+=p->x; button.y+=p->y;
+    rounded(button.x,button.y,button.w,button.h,8,WINDOW_CONTROL);
+    linux_icon(android_width>android_height ? IC_TURN_LEFT:IC_TURN_RIGHT,button.x+6,button.y+3,20,ACCENT,0);
+    control_hint(button,T_android_rotate);
+  }
   if (pin_icon) {
     struct ControlRect button = pin_button(p);
     int x = p->x+button.x, y = p->y+button.y;
@@ -2595,6 +2661,7 @@ struct LockerList {
 };
 static enum Icon switcher_icon(enum WinId id);
 static void window_app_icon(enum WinId id,int x,int y,int size) {
+  if (id==WIN_ANDROID && android_window_icon(x,y,size)) return;
   const char *app = shell_window_app_id(id);
   if (*app) theme_app_icon(x,y,size,app,window_title(id));
   else theme_symbol_icon(x,y,size,switcher_icon(id),0x426981);
@@ -2959,7 +3026,8 @@ enum CursorShape windows_cursor_shape(int x,int y) {
   const struct Window *p=&windows[id];
   x-=p->x;
   y-=p->y;
-  if ((window_can_pin(id) && control_contains(pin_button(p),x,y)) ||
+  if ((id==WIN_ANDROID && p->w>=154 && control_contains(rotate_button(p),x,y)) ||
+      (window_can_pin(id) && control_contains(pin_button(p),x,y)) ||
       control_contains(title_button(p,WINDOW_ACTION_CLOSE),x,y) ||
       control_contains(title_button(p,WINDOW_ACTION_MINIMIZE),x,y) ||
       control_contains(title_button(p,WINDOW_ACTION_ZOOM),x,y)) return POINTER_HAND;
@@ -2990,6 +3058,10 @@ bool windows_press(int x, int y,
       return true;
     }
     raise_window(id);
+    if (id==WIN_ANDROID && p->w>=154 && control_contains(rotate_button(p),xx,yy)) {
+      android_rotate();
+      return true;
+    }
     if (window_can_pin(id) && control_contains(pin_button(p),xx,yy)) {
       windows_title_action(id,WINDOW_ACTION_PIN);
       return true;
@@ -3202,6 +3274,10 @@ bool windows_split_key(unsigned key,bool down,bool fine) {
   return true;
 }
 
+bool windows_translating(void) {
+  return drag != WIN_NONE && title_dragged && !resize_edges && !chat_drag;
+}
+
 bool windows_move(int x, int y, bool down) {
   if (windows_splitting()) {
     enum SplitAxis axis = split_drag.axis;
@@ -3242,7 +3318,16 @@ bool windows_move(int x, int y, bool down) {
     struct RectBounds current = window_bounds(p);
     if (left != current.left || top != current.top || right != current.right || bottom != current.bottom) {
       p->placement = WINDOW_FLOATING;
-      set_window_bounds(p,(struct RectBounds){left,top,right,bottom});
+      struct RectBounds rect={left,top,right,bottom};
+      if (p==&windows[WIN_ANDROID]) {
+        if (!(resize_edges&(EDGE_TOP|EDGE_BOTTOM))) {
+          rect.bottom=bound(top+40+(right-left-4)*android_height/android_width,top+1,workspace.y+workspace.h);
+        } else if (!(resize_edges&(EDGE_LEFT|EDGE_RIGHT))) {
+          rect.right=bound(left+4+(bottom-top-40)*android_width/android_height,left+1,workspace.x+workspace.w);
+        }
+        rect=android_fit(rect,resize_edges);
+      }
+      set_window_bounds(p,rect);
     }
   } else if (down) {
     if (abs(delta_x) >= DRAG_THRESHOLD || abs(delta_y) >= DRAG_THRESHOLD) title_dragged = true;

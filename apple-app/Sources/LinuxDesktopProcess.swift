@@ -1,4 +1,5 @@
 #if os(macOS) || (os(iOS) && !targetEnvironment(simulator))
+import CryptoKit
 import Darwin
 import Foundation
 import Metal
@@ -206,6 +207,8 @@ struct DesktopDisplayMode: Equatable {
 final class DesktopControlPipe {
     let pipe = Pipe()
     private var pending = Data()
+    // 從佇列開頭到最後一筆套件結尾的剩餘長度。後續控制訊息另有固定預算。
+    private var packageEnd = 0
     private var retry: Task<Void, Never>?
     private var closed = false
 
@@ -224,13 +227,27 @@ final class DesktopControlPipe {
         retry?.cancel()
         retry = nil
         pending = Data()
+        packageEnd = 0
         try? pipe.fileHandleForWriting.close()
     }
 
+    // 套件本身就是 UTF-8。只編碼短標頭，正文可以包含換行及任意 JSON 字串。
+    func sendPackage(_ text: String, language: String) -> Bool {
+        let size = text.utf8.count
+        guard size > 0, size <= LinuxDesktopProcess.packageLimit,
+              var frame = try? JSONSerialization.data(withJSONObject: ["app-import", size, language]) else { return false }
+        frame.reserveCapacity(frame.count + 1 + size)
+        frame.append(10)
+        frame.append(contentsOf: text.utf8)
+        return send(frame, package: true)
+    }
+
     func send(_ data: Data, package: Bool = false) -> Bool {
-        let limit = 4 * 1024 * 1024 + (package ? 2 * LinuxDesktopProcess.packageLimit : 0)
+        let extra = LinuxDesktopProcess.packageLimit
+        let limit = 4 * 1024 * 1024 + (package ? extra : min(packageEnd, extra))
         guard !closed, pending.count + data.count <= limit else { return false }
         if pending.isEmpty { pending = data } else { pending.append(data) }
+        if package { packageEnd = pending.count }
         return retry != nil || flush()
     }
 
@@ -238,7 +255,11 @@ final class DesktopControlPipe {
         let fd = pipe.fileHandleForWriting.fileDescriptor
         while !pending.isEmpty {
             let n = pending.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-            if n > 0 { pending.removeFirst(n); continue }
+            if n > 0 {
+                pending.removeFirst(n)
+                packageEnd = max(0, packageEnd - n)
+                continue
+            }
             if n < 0 && errno == EINTR { continue }
             guard n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) else {
                 close()
@@ -277,6 +298,7 @@ struct DesktopFrameSample: Codable {
     let drawable_trims: UInt64?
     // 舊版即時查詢沒有列距、槽數及同步路徑，保留其原有欄位。
     let framebuffer_slots, framebuffer_row_bytes: Int?
+    let framebuffer_active_bytes, framebuffer_trims, framebuffer_expansions: UInt64?
     let metal_snapshots, cpu_snapshots, fifo_presented, fifo_waits: UInt64?
     let direct_panel_regions, direct_panel_bytes: UInt64?
     let direct_panel_batches, direct_panel_batch_bytes: UInt64?
@@ -284,6 +306,7 @@ struct DesktopFrameSample: Codable {
     let app_footprint_bytes: UInt64?
     // 舊版桌面沒有快照統計，查詢時仍可解碼原有的畫格資料。
     let webview_buffers, webview_buffer_bytes, webview_metal_bytes: Int?
+    let webview_packed_count, webview_packed_bytes, webview_original_bytes, webview_reused_bytes: Int?
     let webview_metal_frames: UInt64?
     let webview_gpu_samples_1s, webview_gpu_p95_us, webview_gpu_max_us: UInt32?
     let webview_gpu_failures: UInt64?
@@ -378,7 +401,9 @@ final class LinuxDesktopProcess {
                                   framebuffer_bytes: video.storageBytes, metal_allocated_bytes: video.device.currentAllocatedSize,
                                   drawable_width: output.map { Int($0.width) }, drawable_height: output.map { Int($0.height) },
                                   drawable_trims: presenter?.drawableTrims,
-                                  framebuffer_slots: video.textures.count, framebuffer_row_bytes: video.rowBytes,
+                                  framebuffer_slots: Int(AOS_METAL_FRAME_SLOTS), framebuffer_row_bytes: video.rowBytes,
+                                  framebuffer_active_bytes: stats.framebuffer_active_bytes,
+                                  framebuffer_trims: stats.framebuffer_trims, framebuffer_expansions: stats.framebuffer_expansions,
                                   metal_snapshots: stats.metal_snapshots, cpu_snapshots: stats.cpu_snapshots,
                                   fifo_presented: stats.fifo_presented, fifo_waits: stats.fifo_waits,
                                   direct_panel_regions: stats.direct_panel_regions, direct_panel_bytes: stats.direct_panel_bytes,
@@ -386,7 +411,10 @@ final class LinuxDesktopProcess {
                                   fifo_depth: stats.fifo_depth, fifo_peak: stats.fifo_peak,
                                   app_footprint_bytes: DesktopFrameSample.footprint(),
                                   webview_buffers: web.buffers, webview_buffer_bytes: web.bytes,
-                                  webview_metal_bytes: web.metalBytes, webview_metal_frames: web.metalFrames,
+                                  webview_metal_bytes: web.metalBytes,
+                                  webview_packed_count: web.packedCount, webview_packed_bytes: web.packedBytes,
+                                  webview_original_bytes: web.originalBytes, webview_reused_bytes: web.reusedBytes,
+                                  webview_metal_frames: web.metalFrames,
                                   webview_gpu_samples_1s: webGPU.count, webview_gpu_p95_us: webGPU.p95_us,
                                   webview_gpu_max_us: webGPU.max_us, webview_gpu_failures: web.metalFailures,
                                   webview_frames: web.frames, webview_row_frames: web.rowFrames,
@@ -511,11 +539,33 @@ final class LinuxDesktopProcess {
 
     nonisolated static let packageLimit = 64 * 1024 * 1024
 
+    // 由桌面檔案選擇器與本機測試共用。讀到上限後再多檢查一個位元組。
+    nonisolated static func readPackage(_ url: URL, expectedSHA256: String? = nil) throws -> String {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard let bytes = try file.read(upToCount: packageLimit + 1), bytes.count <= packageLimit else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        if let expectedSHA256 {
+            let actual = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            guard actual == expectedSHA256 else { throw CocoaError(.fileReadCorruptFile) }
+        }
+        guard let manifest = String(data: bytes, encoding: .utf8) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return manifest
+    }
+
     @discardableResult
     func send(_ values: [Any]) -> Bool {
-        guard exitStatus == nil, var data = try? JSONSerialization.data(withJSONObject: values) else { return false }
+        guard exitStatus == nil else { return false }
+        if values.count == 4, values[0] as? String == "app-library", values[1] as? Int == 15,
+           let text = values[2] as? String, let language = values[3] as? String {
+            return control.sendPackage(text, language: language)
+        }
+        guard var data = try? JSONSerialization.data(withJSONObject: values) else { return false }
         data.append(10)
-        return control.send(data, package: values.count == 4 && values[0] as? String == "app-library" && values[1] as? Int == 15)
+        return control.send(data)
     }
 
     func setDisplayVisible(_ visible: Bool) {

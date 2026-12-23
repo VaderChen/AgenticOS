@@ -4,6 +4,7 @@ from functools import cache
 from itertools import islice
 import hashlib
 import importlib.util
+from zipimport import zipimporter
 import json
 from pathlib import Path
 import re
@@ -213,7 +214,8 @@ def body_count(doc):
 
 
 def stage_module(stage, name):
-    spec = importlib.util.spec_from_file_location("office_" + name, stage / (name + ".py"))
+    # 只從本次作業的內建封裝載入，不加入文件所在目錄或使用者模組路徑。
+    spec = zipimporter(str(stage / "office.pyz")).find_spec("office_" + name)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -952,7 +954,8 @@ def run(stage, kind, command, request):
         # 工作引擎與 Python 程式均來自已編譯的執行檔，只使用本次呼叫的新設定檔。
         script_dir = stage / "profile/user/Scripts/python"
         script_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(stage / "batch.py", script_dir / "AgenticOfficeBatch.py")
+        with ZipFile(stage / "office.pyz") as archive:
+            (script_dir / "AgenticOfficeBatch.py").write_bytes(archive.read("batch.py"))
         (stage / "job.json").write_text(json.dumps([kind, command, request]), encoding="utf-8")
         try:
             factory = context.ServiceManager.createInstanceWithContext(
@@ -965,7 +968,7 @@ def run(stage, kind, command, request):
         return json.loads(script.invoke((), (), ())[0])
 
 
-if __name__ == "__main__":
+def main():
     try:
         print(json.dumps(run(Path(sys.argv[1]), sys.argv[2], sys.argv[3], json.load(sys.stdin)), ensure_ascii=False))
     except ValueError as error:

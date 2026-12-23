@@ -104,7 +104,7 @@ final class DesktopCanvas: NSView {
         self?.linuxDesktop?.setDisplayRefresh(rate)
     }
     private var pointerTracking: NSTrackingArea?
-    private var forwardedModifiers: NSEvent.ModifierFlags = []
+    private var keyboard = DesktopKeyboard()
 
     override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { linuxDesktop != nil }
@@ -317,6 +317,7 @@ final class DesktopCanvas: NSView {
 
     override func resignFirstResponder() -> Bool {
         counterKeyHeld = false
+        if let linuxDesktop { keyboard.release(to: linuxDesktop) }
         return super.resignFirstResponder()
     }
 
@@ -327,11 +328,7 @@ final class DesktopCanvas: NSView {
             counterKeyHeld = true
             return
         }
-        if let linuxDesktop, let key = Self.linuxKey(event.keyCode) {
-            forwardModifiers(event.modifierFlags, to: linuxDesktop)
-            linuxDesktop.send(["key", key, event.isARepeat ? 2 : 1])
-            return
-        }
+        if let linuxDesktop, keyboard.keyDown(event, to: linuxDesktop) { return }
         if event.modifierFlags.contains(.command) {
             if event.charactersIgnoringModifiers == "v", let text = NSPasteboard.general.string(forType: .string) {
                 insert(text)
@@ -342,7 +339,7 @@ final class DesktopCanvas: NSView {
         }
         if linuxDesktop != nil {
             super.keyDown(with: event)
-        } else if let key = Self.specialKeys[event.keyCode] {
+        } else if let key = DesktopKeyboard.specialKeys[event.keyCode] {
             _ = aos_desktop_key(key)
         } else if let text = event.characters, !event.modifierFlags.contains(.control) {
             insert(text)
@@ -366,25 +363,16 @@ final class DesktopCanvas: NSView {
             counterKeyHeld = false
             return
         }
-        if let linuxDesktop, let key = Self.linuxKey(event.keyCode) {
-            linuxDesktop.send(["key", key, 0])
-            forwardModifiers(event.modifierFlags, to: linuxDesktop)
+        if let linuxDesktop {
+            keyboard.keyUp(event, to: linuxDesktop)
         } else {
             super.keyUp(with: event)
         }
     }
 
     override func flagsChanged(with event: NSEvent) {
-        if let linuxDesktop { forwardModifiers(event.modifierFlags, to: linuxDesktop) }
+        if let linuxDesktop { keyboard.forwardModifiers(event.modifierFlags, to: linuxDesktop) }
         else { super.flagsChanged(with: event) }
-    }
-
-    private func forwardModifiers(_ flags: NSEvent.ModifierFlags, to linuxDesktop: LinuxDesktopProcess) {
-        let modifiers: [(NSEvent.ModifierFlags, UInt32)] = [(.shift, 42), (.control, 29), (.option, 56), (.command, 125)]
-        for (flag, key) in modifiers where flags.contains(flag) != forwardedModifiers.contains(flag) {
-            linuxDesktop.send(["key", key, flags.contains(flag) ? 1 : 0])
-        }
-        forwardedModifiers = flags
     }
 
     private func insert(_ text: String) {
@@ -393,8 +381,74 @@ final class DesktopCanvas: NSView {
         if let linuxDesktop { linuxDesktop.send(["frame", "V", printable]) }
         else { _ = printable.withCString { aos_desktop_text($0) } }
     }
+}
 
-    private static func linuxKey(_ code: UInt16) -> UInt32? { specialKeys[code] ?? printableKeys[code] }
+@MainActor
+private struct DesktopKeyboard {
+    private var forwardedModifiers: NSEvent.ModifierFlags = []
+    private var held: [UInt16: UInt32] = [:]
+
+    // 共用客體的配置，遠端傳來的文字才會對應到與本機按鍵相同的掃描碼。
+    private static let strokes: [UInt8: (scan: UInt32, shift: Bool)] = {
+        var map: [UInt8: (UInt32, Bool)] = [8: (14, false), 127: (14, false), 9: (15, false),
+                                           10: (28, false), 13: (28, false)]
+        for scan in UInt32(2)...57 where scan != 55 { // 不使用數字鍵盤的乘號
+            for shift in [false, true] {
+                let byte = aos_desktop_key_character(scan, shift)
+                if byte >= 32, map[byte] == nil { map[byte] = (scan, shift) }
+            }
+        }
+        return map
+    }()
+
+    mutating func keyDown(_ event: NSEvent, to desktop: LinuxDesktopProcess) -> Bool {
+        let code = event.keyCode, flags = event.modifierFlags
+        let special = Self.specialKeys[code]
+        let scan = special ?? Self.printableKeys[code]
+        // 遠端輸入可能共用同一個虛擬鍵碼，甚至一次傳送多個字元。
+        // 僅在一般文字與實體鍵不符時補送完整按放，避免把文字送入其他編輯器或剪貼簿。
+        if special == nil, flags.intersection([.command, .control, .option, .numericPad]).isEmpty,
+           let text = event.characters, !text.isEmpty,
+           text.utf8.count > 1 || scan.map({ aos_desktop_key_character($0, flags.contains(.shift)) }) != text.utf8.first {
+            if let old = held.removeValue(forKey: code) { desktop.send(["key", old, 0]) }
+            // 不可捨棄無法表示的字元後繼續送出殘缺的字串。
+            guard text.utf8.allSatisfy({ Self.strokes[$0] != nil }) else { return true }
+            for byte in text.utf8 {
+                guard let stroke = Self.strokes[byte] else { continue }
+                var adjusted = flags
+                if stroke.shift { adjusted.insert(.shift) } else { adjusted.remove(.shift) }
+                forwardModifiers(adjusted, to: desktop)
+                desktop.send(["key", stroke.scan, 1])
+                desktop.send(["key", stroke.scan, 0])
+            }
+            forwardModifiers(flags, to: desktop)
+            return true
+        }
+        guard let scan else { return false }
+        forwardModifiers(flags, to: desktop)
+        held[code] = scan
+        desktop.send(["key", scan, event.isARepeat ? 2 : 1])
+        return true
+    }
+
+    mutating func keyUp(_ event: NSEvent, to desktop: LinuxDesktopProcess) {
+        if let scan = held.removeValue(forKey: event.keyCode) { desktop.send(["key", scan, 0]) }
+        forwardModifiers(event.modifierFlags, to: desktop)
+    }
+
+    mutating func release(to desktop: LinuxDesktopProcess) {
+        for scan in held.values { desktop.send(["key", scan, 0]) }
+        held.removeAll()
+        forwardModifiers([], to: desktop)
+    }
+
+    mutating func forwardModifiers(_ flags: NSEvent.ModifierFlags, to linuxDesktop: LinuxDesktopProcess) {
+        let modifiers: [(NSEvent.ModifierFlags, UInt32)] = [(.shift, 42), (.control, 29), (.option, 56), (.command, 125)]
+        for (flag, key) in modifiers where flags.contains(flag) != forwardedModifiers.contains(flag) {
+            linuxDesktop.send(["key", key, flags.contains(flag) ? 1 : 0])
+        }
+        forwardedModifiers = flags
+    }
 
     private static let printableKeys: [UInt16: UInt32] = [
         0: 30, 1: 31, 2: 32, 3: 33, 4: 35, 5: 34, 6: 44, 7: 45, 8: 46, 9: 47,
@@ -406,7 +460,7 @@ final class DesktopCanvas: NSView {
         85: 81, 86: 75, 87: 76, 88: 77, 89: 71, 91: 72, 92: 73, 95: 121
     ]
 
-    private static let specialKeys: [UInt16: UInt32] = [
+    static let specialKeys: [UInt16: UInt32] = [
         36: 28, 71: 69, 76: 96, 48: 15, 51: 14, 53: 1, 117: 111,
         123: 105, 124: 106, 125: 108, 126: 103, 115: 102, 119: 107, 116: 104, 121: 109,
         122: 59, 120: 60, 99: 61, 118: 62, 96: 63, 97: 64, 98: 65, 100: 66,

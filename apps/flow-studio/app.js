@@ -14,6 +14,21 @@ const strings=(...names)=>({type:'object',required:names,additionalProperties:fa
   properties:Object.fromEntries(names.map(n=>[n,{type:'string',minLength:1}]))});
 const trimTable=name=>call('table_tools',{action:'trim',from:'csv',to:'csv',text:field(name)});
 const examples={
+  itinerary:{
+    hint:'每筆填行程、含時差的時間和目的地時區。保留 CSV 表頭，行程名稱須唯一。',
+    inputs:{行程表:'行程,時間,時區\n台北晨會,2026-03-09T01:30:00Z,Asia/Taipei\n倫敦展覽,2026-03-29T01:30:00Z,Europe/London\n東京接機,2026-04-02T15:30:00Z,Asia/Tokyo'},
+    plan:{batch:{pointer:'/行程表',format:'csv',id:'/行程'},input_schema:strings('行程','時間','時區'),
+      calls:[call('timestamp_zoned',{text:field('時間'),from:'rfc3339',zone:field('時區')})],
+      outputs:{當地時間:ref(0,'/local'),時區:ref(0,'/zone')}}
+  },
+  prices:{
+    hint:'從試算表複製含表頭的三欄，以定位字元分隔。調整率填 -10 代表九折，編號須唯一。',
+    inputs:{商品表:'編號\t原價\t調整率\n001\t1200\t-10\n002\t450\t-5\n003\t1680\t15'},
+    plan:{batch:{pointer:'/商品表',format:'tsv',id:'/編號'},input_schema:strings('編號','原價','調整率'),
+      calls:[call('percentage_calc',{request:{json:{mode:'adjust',a:null,b:null},
+        bindings:{'/a':field('原價'),'/b':field('調整率')}}})],
+      outputs:{調整後金額:ref(0,'/value')}}
+  },
   quotes:{
     hint:'稅率只需填一次。每筆品名需唯一，調整率填 -10 表示九折，折後再計稅。',
     inputs:{設定:{'稅率（%）':'5'},商品:[{品名:'鍵盤',原價:'1200',調整率:'-10'},{品名:'滑鼠',原價:'450',調整率:'-5'},
@@ -112,7 +127,7 @@ const messages={
   page_limit:'已達頁數上限，請調整 max_pages。',call_limit:'整份流程含所有資料及續頁最多可呼叫 16 次，請分批執行。',
   invalid_row:'每一筆輸入都須為 JSON 物件。',invalid_row_id:'識別碼須為非空白字串，不含控制字元，最多 64 位元組。',
   duplicate_row_id:'這一筆的識別碼已經用過。請為每筆資料指定不同的識別碼。',
-  batch_output_too_large:'整批結果超過 64 KiB，請減少輸出欄位或分批執行。'
+  batch_output_too_large:'整批結果超過 64 KiB。只需檢查時可勾選「只列失敗」，要保留成功結果請減少輸出欄位或分批執行。'
 };
 let template='',inputs='',mode='values',hint='',result='',busy=false,dirty=false,seq=0;
 const source=$('source'),form=$('form'),timeout=$('timeout');
@@ -160,7 +175,9 @@ function status(text,error=false){
 }
 function notice(text,error=false){
   result='';
+  $('copyTable').hidden=true;
   $('metrics').replaceChildren();
+  $('metrics').classList.remove('audit');
   $('metrics').hidden=true;
   $('batchTable').replaceChildren();
   $('batchTable').hidden=$('viewBatch').hidden=true;
@@ -171,24 +188,33 @@ function notice(text,error=false){
   $('resultNote').textContent=text;
   $('resultNote').hidden=false;
 }
+const policies=[$('continueRows'),$('failuresOnly')];
 function controls(){
   $('size').textContent=(bytes(inputs)+bytes(template)).toLocaleString()+' B';
   $('load').disabled=dirty||busy;
   const plan=parse(template);
   syncLimit(plan);
   const planOnly=plan?.plan_only===true;
-  const preset=!!plan&&Object.hasOwn(plan,'continue_on_error');
   $('rowPolicy').hidden=!object(plan?.batch);
-  $('continueRows').disabled=busy||preset;
-  if(preset)$('continueRows').checked=plan.continue_on_error===true;
-  $('rowHint').textContent=(preset?'由流程範本指定。':'')+'預檢未通過或超過用量上限時，整批停止。';
+  const hints=[];
+  for(const toggle of policies){
+    const preset=!!plan&&Object.hasOwn(plan,toggle.name);
+    toggle.disabled=busy||preset;
+    if(preset){
+      toggle.checked=plan[toggle.name]===true;
+      hints.push('「'+toggle.labels[0].textContent+'」由範本指定。');
+    }
+  }
+  if($('failuresOnly').checked)hints.push('成功列只保留統計。'+($('continueRows').checked?'':'遇到第一筆錯誤就停止。'));
+  hints.push('預檢未通過或超過用量上限時，整批停止。');
   $('retryScope').hidden=!retryIndices.length;
   $('retryRows').disabled=busy||!retryIndices.length;
   $('retryLabel').textContent='只重跑第 '+rowNumbers(retryIndices)+' 筆';
   const indices=plan?.row_indices??selectedRows();
   const scoped=Array.isArray(indices)&&indices.length>0&&indices.length<=16&&
     indices.every(i=>Number.isInteger(i)&&i>=0&&i<16);
-  if(scoped&&Object.hasOwn(plan,'row_indices'))$('rowHint').textContent='範本指定只處理第 '+rowNumbers(indices)+' 筆。';
+  if(scoped&&Object.hasOwn(plan,'row_indices'))hints.unshift('範本指定只處理第 '+rowNumbers(indices)+' 筆。');
+  $('rowHint').textContent=hints.join('');
   $('check').hidden=planOnly;
   $('check').textContent=scoped?'預檢 '+indices.length+' 筆':'預檢流程';
   $('run').textContent=planOnly?$('check').textContent:scoped?'執行 '+indices.length+' 筆':'執行流程';
@@ -228,7 +254,7 @@ function stringFields(){
   const obj=parse(inputs);
   const list=obj&&Object.entries(obj);
   const spec=parse(template)?.batch;
-  if(spec){
+  if(spec&&!['csv','tsv'].includes(spec.format)){
     // 表單僅呈現能完整往返的直接欄位。階層式指標與非文字值留在 JSON 編輯器。
     const hasShared=Object.hasOwn(spec,'shared');
     if(!list||list.length!==(hasShared?2:1))return null;
@@ -323,7 +349,13 @@ function switchTo(next){
     if(!Array.isArray(list)){editBatch(list);controls();return;}
     $('hint').textContent=hint||'每個欄位對應 inputs 中的同名文字。修改後可重新執行。';
     for(const [i,[key,value]] of list.entries()){
-      const label=node('label',key),area=document.createElement('textarea');
+      const spec=parse(template)?.batch;
+      const table=['csv','tsv'].includes(spec?.format)&&spec.pointer==='/'+key.replaceAll('~','~0').replaceAll('/','~1');
+      const label=node('label',table?key+'（'+spec.format.toUpperCase()+'，含表頭）':key),area=document.createElement('textarea');
+      if(table){
+        area.dataset.table=spec.format;
+        area.wrap='off';
+      }
       area.id=area.name='field'+i;
       label.htmlFor=area.id;
       area.value=value;
@@ -364,7 +396,7 @@ function steps(report){
   const schemaError=/^(input|output)_schema/.test(report?.error)||stop?.stage==='output_schema';
   const planning=report?.plan_only===true;
   const partial=report?.error==='batch_rows_failed';
-  const skipCounts=list.map(()=>0);
+  const skipCounts=list.map((_,i)=>report?.batch?.skipped_by_step?.[i]??0);
   if(!planning&&(report?.ok||partial)){
     for(const row of report.batch?report.result:[report]){
       for(const i of row.skipped??[])skipCounts[i]++;
@@ -458,7 +490,7 @@ function load(example){
   dirty=false;
   timeout.value='';
   limitError(false);
-  $('continueRows').checked=false;
+  for(const toggle of policies)toggle.checked=false;
   template=example?pretty({...example.plan,profile:true}):'';
   inputs=example?pretty(example.inputs):'{}';
   hint=example?.hint||'';
@@ -483,7 +515,9 @@ function configuredTemplate(){
   const plan=parse(template);
   let extra='';
   if(!Object.hasOwn(plan,'timeout_ms')&&timeout.value!=='')extra+=',"timeout_ms":'+timeout.valueAsNumber;
-  if(object(plan.batch)&&!Object.hasOwn(plan,'continue_on_error')&&$('continueRows').checked)extra+=',"continue_on_error":true';
+  if(object(plan.batch))for(const toggle of policies){
+    if(toggle.checked&&!Object.hasOwn(plan,toggle.name))extra+=',"'+toggle.name+'":true';
+  }
   return extra?template.trimEnd().slice(0,-1)+extra+'}':template;
 }
 function requestText(){
@@ -520,14 +554,23 @@ async function copy(text,what){
   if(await send('clip\n'+text)!=='OK')throw Error('無法複製，請確認視窗在前景。');
   status('已複製'+what+'。');
 }
-// 表格只呈現能完整顯示的純量。複製和 JSON 檢視一律使用服務回傳的原文。
+// 只匯出已完整呈現的表格。欄名與資料採相同的引號規則，避免文字在試算表被當成公式。
+function tableText(){
+  function cell(value){
+    if(/^\s*[=+@-]/u.test(value))value="'"+value;
+    return /[\t\r\n"]/.test(value)?'"'+value.replaceAll('"','""')+'"':value;
+  }
+  return Array.from($('batchTable').querySelectorAll('tr'),row=>
+    Array.from(row.cells,c=>cell(c.textContent)).join('\t')).join('\n');
+}
+// 表格只呈現能完整顯示的純量。JSON 複製和檢視保留服務回傳的原文。
 function showBatch(rows,detail,subset=false){
   if(!Array.isArray(rows)||!rows.length)return;
   const first=rows.find(row=>Object.hasOwn(row,'result'))?.result;
   const failed=rows.some(row=>row.error);
   const editable=failed&&!!stringFields()?.rows;
   const fields=object(first)?Object.keys((detail?parse(template)?.outputs?.[detail]?.each:parse(template)?.outputs)??first):null;
-  const headings=fields??['結果'];
+  const headings=fields??[failed&&first===undefined?'失敗原因':'結果'];
   if(!headings.length||headings.length>16)return;
   const table=node('table',''),head=table.createTHead().insertRow(),body=table.createTBody();
   table.createCaption().textContent=detail||'逐筆計算結果';
@@ -537,7 +580,7 @@ function showBatch(rows,detail,subset=false){
     th.scope=scope;
     row.append(th);
   }
-  header(head,failed||subset?'筆次與識別碼':rows[0].id===undefined?'筆次':'識別碼','col');
+  header(head,failed&&first===undefined?'筆次':failed||subset?'筆次與識別碼':rows[0].id===undefined?'筆次':'識別碼','col');
   for(const key of headings)header(head,key,'col');
   for(const {id,index,result:value,error,failed_index,stopped,skipped} of rows){
     const row=body.insertRow();
@@ -569,6 +612,7 @@ function showBatch(rows,detail,subset=false){
     }
   }
   $('batchTable').replaceChildren(table);
+  $('copyTable').hidden=failed;
   $('batchTable').hidden=$('viewBatch').hidden=false;
   $('viewBatch').textContent='查看 JSON';
   $('json').hidden=true;
@@ -597,6 +641,7 @@ async function execute(check=false){
   const report=check?response.result:response.result.structuredContent;
   if(typeof report?.ok!=='boolean'||(check&&report.plan_only!==true))throw Error(response.result?.content?.[0]?.text||'未取得流程檢查報告。');
   const skipped=steps(report);
+  const compact=report.batch?.failures_only===true;
   const limit=report.timeout_ms?'流程時限 '+report.timeout_ms+' 毫秒。':'';
   if(report.plan_only){
     $('heading').textContent='預檢報告';
@@ -630,15 +675,17 @@ async function execute(check=false){
     const deferred=report.plan.reduce((sum,row)=>sum+row.deferred,0);
     $('resultNote').textContent='尚未執行工具。'+limit+(report.batch?.row_indices?'選取第 '+rowNumbers(report.batch.row_indices)+' 筆，':report.batch?'整批 '+report.batch.rows+' 筆，':'')+'最多呼叫 '+report.max_calls+' 次，含續頁。'+
       (deferred?deferred+' 個參數需等執行時核對。':'')+'實際結果與條件仍需執行時確認。';
-    status('流程規格通過。報告中的步驟索引從 0 開始。');
+    status('流程規格通過。'+(compact?'執行時只列失敗。':'')+'報告中的步驟索引從 0 開始。');
     return;
   }
   result=response.result.content[0].text;
   // 簡短的純量輸出提供摘要。長整數只顯示原文，避免在瀏覽器轉型後四捨五入。
   // 明細陣列留在完整 JSON，讓同一次查詢的簡短統計仍可一眼閱讀。
-  const rows=object(report.result)?Object.entries(report.result).filter(([,v])=>!Array.isArray(v)):[];
+  const rows=compact?[['檢查筆數',report.batch.rows],['成功',report.batch.completed],['失敗',report.batch.failed]]:
+    object(report.result)?Object.entries(report.result).filter(([,v])=>!Array.isArray(v)):[];
   if(rows.length&&rows.length<=4&&rows.every(([k,v])=>k.length<=16&&
       (Number.isSafeInteger(v)||(typeof v==='string'&&v.length<=20)))){
+    $('metrics').classList.toggle('audit',compact);
     for(const [key,value] of rows){
       const item=node('div','');
       item.append(node('dt',key),node('dd',String(value)));
@@ -653,13 +700,21 @@ async function execute(check=false){
   const subset=report.batch?.row_indices;
   if(report.batch){
     showBatch(report.result,null,!!subset);
+    if(compact){
+      $('heading').textContent='失敗清單';
+      $('copy').textContent='複製失敗清單';
+      $('resultNote').hidden=false;
+      $('resultNote').textContent=(subset?'本次只處理第 '+rowNumbers(subset)+' 筆。':'')+
+        (partial?'':'全部通過。')+'成功列只保留統計。';
+      if(!partial)$('json').hidden=true;
+    }
     // 範本明訂的範圍不由表單覆寫。只記錄列號，絕不沿用舊結果或舊授權。
     if(partial&&!Object.hasOwn(parse(template),'row_indices')){
       const failed=report.result.filter(row=>row.error).map(row=>row.index);
       if(String(failed)!==String(retryIndices))clearRetry();
       retryIndices=failed;
     }else if(!subset)clearRetry();
-    if(subset)$('heading').textContent='第 '+rowNumbers(subset)+' 筆結果';
+    if(subset&&!compact)$('heading').textContent='第 '+rowNumbers(subset)+' 筆結果';
   }
   else if(object(report.result)&&!$('metrics').hidden){
     // 僅在摘要涵蓋所有其他欄位時顯示單一明細表。大量資料保留完整 JSON。
@@ -671,8 +726,10 @@ async function execute(check=false){
     }
   }
   if(partial){
-    if(!subset)$('heading').textContent='逐筆結果';
-    $('copy').textContent='複製逐筆結果';
+    if(!compact){
+      if(!subset)$('heading').textContent='逐筆結果';
+      $('copy').textContent='複製逐筆結果';
+    }
     status(limit+'成功 '+report.batch.completed+' 筆，失敗 '+report.batch.failed+' 筆。'+(skipped?'成功列依條件略過 '+skipped+' 步。':'')+'請依筆次修正後再執行。'+
       (bytes(result)>16384?'超過剪貼簿上限，可選取部分內容。':''),true);
     return;
@@ -691,7 +748,7 @@ source.oninput=()=>{
     if(timeout.disabled)timeout.value='';
     syncLimit(parse(template));
     // 換用另一份範本不沿用上一份的錯誤處理授權。
-    $('continueRows').checked=false;
+    for(const toggle of policies)toggle.checked=false;
   }
   else inputs=source.value;
   $('values').disabled=!stringFields();
@@ -706,7 +763,9 @@ form.oninput=e=>{
     return;
   }
   const wasSelected=selectedRows();
-  if(e.target!==timeout&&!retryIndices.includes(Number(e.target.dataset.rowIndex)))clearRetry();
+  // 整段貼入可能重排資料。保留上次失敗的筆次供核對，但須重新勾選才可縮小範圍。
+  if(e.target.dataset.table)$('retryRows').checked=false;
+  else if(e.target!==timeout&&!policies.includes(e.target)&&!retryIndices.includes(Number(e.target.dataset.rowIndex)))clearRetry();
   const first=!dirty;
   dirty=true;
   if(mode==='template'){$('steps').replaceChildren();$('count').textContent='編輯中';}
@@ -726,5 +785,6 @@ $('load').onclick=()=>{if(!dirty)load(examples[$('example').value]);};
 $('clear').onclick=()=>load(null);
 $('copyPlan').onclick=()=>{if(valid(true))task(()=>copy(configuredTemplate(),'流程範本，不含本次輸入資料'));};
 $('copyRequest').onclick=()=>{if(valid())task(()=>copy(requestText(),'完整請求，包含本次輸入資料'));};
+$('copyTable').onclick=()=>{if(!$('copyTable').hidden)task(()=>copy(tableText(),'試算表資料（TSV）'));};
 $('copy').onclick=()=>task(()=>copy(result,$('heading').textContent));
 load(examples.compare);

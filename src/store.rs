@@ -657,10 +657,30 @@ impl Drop for Store {
     }
 }
 
+// 一般存檔在預算內直接從位元組切片解碼，免去逐位元組讀取的成本。
+// 較大的歷史資料仍採串流處理，避免額外配置整份存檔的大小。
+const SNAPSHOT_BUFFER_LIMIT: u64 = 8 * 1024 * 1024;
+
+fn read_snapshot<T: DeserializeOwned>(mut file: File) -> Result<T> {
+    use std::io::{Read, Seek};
+    if let Ok(meta) = file.metadata()
+        && meta.is_file()
+        && meta.len() <= SNAPSHOT_BUFFER_LIMIT
+    {
+        let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
+        (&mut file).take(meta.len() + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 <= meta.len() {
+            return Ok(serde_json::from_slice(&bytes)?);
+        }
+        // 讀取期間檔案變長時，必須檢查完整內容，不能接受截斷的 JSON。
+        file.rewind()?;
+    }
+    Ok(serde_json::from_reader(BufReader::new(file))?)
+}
+
 fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
     match File::open(path) {
-        Ok(f) => Ok(serde_json::from_reader(BufReader::new(f))
-            .with_context(|| format!("無法解析 {}", path.display()))?),
+        Ok(f) => read_snapshot(f).with_context(|| format!("無法解析 {}", path.display())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e.into()),
     }
@@ -668,7 +688,7 @@ fn load<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
 fn prepare_snapshot<T: Serialize>(dir: &Path, value: &T) -> Result<NamedTempFile> {
     let mut tmp = NamedTempFile::new_in(dir)?;
     {
-        let mut writer = BufWriter::new(tmp.as_file_mut());
+        let mut writer = BufWriter::with_capacity(64 * 1024, tmp.as_file_mut());
         serde_json::to_writer(&mut writer, value)?;
         writer.flush()?;
     }
@@ -1563,6 +1583,22 @@ pub(crate) fn seed_large_snapshot(store: &mut Store) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn snapshot_reader_checks_both_sides_of_buffer_limit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("desktop.json");
+        assert_eq!(load::<Desktop>(&path)?.language, Desktop::default().language);
+        let mut bytes = br#"{"Language":"zh-TW"}"#.to_vec();
+        for len in [bytes.len(), SNAPSHOT_BUFFER_LIMIT as usize, SNAPSHOT_BUFFER_LIMIT as usize + 1] {
+            bytes.resize(len, b' ');
+            fs::write(&path, &bytes)?;
+            assert_eq!(load::<Desktop>(&path)?.language, "zh-TW");
+            fs::OpenOptions::new().append(true).open(&path)?.write_all(b"!")?;
+            assert!(load::<Desktop>(&path).is_err());
+        }
+        Ok(())
+    }
 
     fn observation(thread: &str, call: &str) -> Observation {
         Observation {

@@ -11,6 +11,7 @@ from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_READ, UC_PROT_WRITE
 from unicorn import arm64_const as arm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Userland"))
+from desktop_profiles import lookup
 from elf_image import PAGE, map_image
 from native_memory import NativeMemory
 
@@ -112,5 +113,5 @@ if __name__ == "__main__":
     for desktop in args.desktop:
         elf = desktop.read_bytes()
         digest = hashlib.sha256(elf).hexdigest()
-        profile = metadata if digest == metadata["desktopSHA256"] else metadata["previous"][digest]
+        profile = lookup(args.metadata, metadata, digest)
         verify(elf, profile)

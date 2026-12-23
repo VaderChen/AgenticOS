@@ -460,6 +460,42 @@ for (width, heights) in [(480, [320,320,320,320]), (1511, [947,947,947,947]),
         precondition(usage.current.buffers == 0 && usage.current.bytes == 0)
     }
 }
+// 大視窗消失後，小視窗可以收回同組內多留的容量。有其他大視窗時不能縮小。
+private func checkIdleResize(_ width: Int, _ height: Int, _ largeHeight: Int) async {
+    let usage = WebSnapshotUsage(), pool = IdlePool()
+    let page = SnapshotRenderer(usage: usage, idlePool: pool)
+    let small = SnapshotBitmap.capacityFor(width: width, height: height)
+    let large = SnapshotBitmap.capacityFor(width: width, height: largeHeight)
+    let slot = pool.slot(for: small)
+    precondition(small < large && slot === pool.slot(for: large))
+    var bigger = (0..<2).map { _ in IdleSlot.Client(slot, capacity: large) }
+    let source = Data(repeating: 255, count: width * height * 4)
+    let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                        bytesPerRow: width*4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                        provider: CGDataProvider(data: source as CFData)!, decode: nil,
+                        shouldInterpolate: false, intent: .defaultIntent)!
+    weak var original: SnapshotBitmap?
+    slot.spare.withLockUnchecked {
+        $0 = SnapshotBitmap(width: width, height: largeHeight, usage: usage)
+        original = $0
+    }
+    for step in 0..<4 {
+        if step == 1 || step == 2 { bigger.removeLast() }
+        let result = await page.prepare(image, width: width, height: height, prior: .raw(source),
+                                        still: true, delta: true, spans: true, idle: true, pack: true)
+        if case .frame? = result { preconditionFailure("縮小暫存不應重送畫面") }
+        slot.spare.withLockUnchecked { spare in
+            precondition(spare?.capacity == (step < 2 ? large : small))
+            if step < 2 { precondition(spare === original) } else { precondition(original == nil) }
+        }
+    }
+    precondition(usage.current.buffers == 1)
+    print("保留其他視窗所需的容量，離開後縮減共用暫存", large, small)
+}
+await checkIdleResize(640, 480, 680)
+await checkIdleResize(1536, 900, 1080)
+
 // 將四個已送達的畫面換成靜止格式。保留一份獨立參考圖，檢查差分與舊封包。
 private func checkPacked(_ width: Int, _ height: Int, blueFirst: Bool, metal: Bool) async {
     let count = width * height, usage = WebSnapshotUsage(), pool = IdlePool()
@@ -470,7 +506,8 @@ private func checkPacked(_ width: Int, _ height: Int, blueFirst: Bool, metal: Bo
         var pixels = [UInt32](repeating: 0xff205080 + UInt32(n), count: count)
         // 混合透明度、短游程、同色區和尾組。混合部分約占全頁八分之一。
         for k in stride(from: 0, to: count, by: dense ? 1 : 128) {
-            pixels[k] = 0x80201000 | UInt32(k % 127)
+            // 高細節圖的每個像素都不同，避免把週期性紋理當成不可縮減的照片。
+            pixels[k] = dense ? 0xff000000 | UInt32(k) : 0x80201000 | UInt32(k % 127)
         }
         if changed {
             for i in [0,15,16,31,32,33,count-17,count-1] { pixels[i] ^= 0x10100 }
@@ -499,6 +536,10 @@ private func checkPacked(_ width: Int, _ height: Int, blueFirst: Bool, metal: Bo
     let after = usage.current
     precondition(after.buffers == before.buffers && after.bytes < before.bytes / 2)
     precondition(after.metalBytes == (metal ? after.bytes : 0))
+    precondition(after.packedCount == pages.count && after.originalBytes == count * 4 * pages.count)
+    precondition(after.packedBytes <= after.originalBytes * 3 / 4 && after.packedBytes < after.bytes)
+    precondition(after.reusedBytes > 0 && after.reusedBytes % 64 == 0)
+    print("靜止原圖、索引與原色、重用原色位元組", after.originalBytes, after.packedBytes, after.reusedBytes)
     print("四頁靜止基準",width,height,blueFirst ? "BGRA" : "RGBA",metal ? "Metal" : "CPU",before.bytes,after.bytes)
     for (i,page) in pages.enumerated() {
         let same = await page.prepare(images[i], width: width, height: height, prior: held[i],
@@ -529,6 +570,10 @@ private func checkPacked(_ width: Int, _ height: Int, blueFirst: Bool, metal: Bo
     }
     let dense = await pages[0].render(image(0, dense: true), width: width, height: height, previous: nil)!
     precondition(IdlePixels(dense, device: nil, usage: usage) == nil)
+    held.removeAll()
+    let cleared = usage.current
+    precondition(cleared.packedCount == 0 && cleared.originalBytes == 0 &&
+                 cleared.packedBytes == 0 && cleared.reusedBytes == 0)
     print("靜止後喚醒、差分還原、未滿一組的尾端與複雜圖像保留原圖通過")
 }
 for blue in [true,false] {

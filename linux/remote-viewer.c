@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "remote-viewer.h"
+#include "android-icon.h"
 #include "navigation-keys.h"
 #include "collection.h"
 #include "clipboard.h"
@@ -24,7 +25,7 @@
 #include <unistd.h>
 
 /* 各連線程序與桌面共用本機畫面和輸入格式，兩種架構皆用小端序。 */
-enum { SIZE=1, PIXELS, COPY, FRAME, AUTH_ERROR, NO_DESKTOP, APPLICATION_ERROR, APPLICATION_EXIT, YD_CLIPBOARD, POINTER=1, KEY=2, REFRESH_FRAME=3, SELECT_DISPLAY=4 };
+enum { SIZE=1, PIXELS, COPY, FRAME, AUTH_ERROR, NO_DESKTOP, APPLICATION_ERROR, APPLICATION_EXIT, YD_CLIPBOARD, APPLICATION_ICON, ACCOUNT_STATUS, POINTER=1, KEY=2, REFRESH_FRAME=3, SELECT_DISPLAY=4, ROTATE_DISPLAY=5, SWITCH_APPLICATION=7 };
 enum { ADDRESS_BYTES=256, PASSWORD_BYTES=64, MAX_WIDTH=4096, MAX_HEIGHT=2160 };
 enum Field { ADDRESS, PASSWORD, SITE_NAME, SITE_SEARCH, SITE_GROUP };
 struct Packet { uint32_t kind, x, y, w, h; };
@@ -127,7 +128,28 @@ struct RemoteViewer *remote_viewer(enum WinId id) {
 int remote_viewer_fd(struct RemoteViewer *viewer) { return viewer->fd; }
 bool remote_viewer_reaping(struct RemoteViewer *viewer) { return viewer->fd<0 && viewer->worker>0; }
 
+/* GPU 桌布佔用索引圖層時，讓前景串流直接更新已裁切的不透明內容。
+   遮擋和佈局變更會令桌面的保留區失效，此時仍由原流程重畫。 */
+static struct RemoteViewer *retained_viewer;
+static void paint_stream(int x,int y,int w,int h) {
+  struct RemoteViewer *v=retained_viewer;
+  linux_blit_rgb(x,y,w,h,v->pixels,v->width,v->height);
+}
+static void draw_stream(struct RemoteViewer *v,struct ControlRect view) {
+  if (window_focus()!=v->window)
+    linux_blit_rgb(view.x,view.y,view.w,view.h,v->pixels,v->width,v->height);
+  else if (linux_layer_dma()) {
+    retained_viewer=v;
+    paint_stream(view.x,view.y,view.w,view.h);
+    linux_retain_opaque_region(view.x,view.y,view.w,view.h,paint_stream);
+  } else {
+    retained_viewer=NULL;
+    linux_image_blit_scaled(view.x,view.y,view.w,view.h,v->pixels,v->width,v->height);
+  }
+}
+
 static void free_frame(struct RemoteViewer *viewer) {
+  if (retained_viewer==viewer) retained_viewer=NULL;
   if (viewer->pixels) linux_image_detach(viewer->pixels);
   free(viewer->pending_pixels);
   viewer->pending_pixels=NULL;
@@ -297,15 +319,75 @@ static void site_finish_group(struct RemoteViewer *v,bool save) {
 static void site_filter_changed(void);
 #include "yourdesk-library.h"
 
+void android_rotate(void) {
+  struct RemoteViewer *v=remote_viewer(WIN_ANDROID);
+  if (!v->ready || v->fd<0) return;
+  remote_viewer_cancel_input(v);
+  const struct Packet rotate={ROTATE_DISPLAY,0,0,0,0};
+  send_message(v,&rotate,sizeof rotate);
+}
+
+static char android_path[4096];
+static const char google_helper[]="/opt/agenticos/accounts/Google.apk";
+static const char google_state[]="/etc/agenticos/android-google-link";
+static int link_status=-1;
+bool android_account_available(void) { return access(google_helper,R_OK)==0; }
+void android_account_open(void) {
+  if (!screen_guard_active() && android_account_available()) android_open(google_helper);
+}
+unsigned android_account_label(void) {
+  if (link_status<0) {
+    char value=0;
+    int fd=open(google_state,O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+    if (fd>=0) { if (read(fd,&value,1)!=1) value=0; close(fd); }
+    link_status=value=='2' ? 2 : value=='1' ? 1:0;
+  }
+  return link_status==2 ? T_google_key_token:link_status==1 ? T_google_key_link:T_google_key_open;
+}
+// 僅保存 Android 保管項目的狀態。無法以這個狀態授權或讀出任何帳號資料。
+static void update_account_status(unsigned state) {
+  if (state>2 || strcmp(android_path,google_helper)) return;
+  link_status=(int)state;
+  char tmp[]="/etc/agenticos/.android-link-XXXXXX";
+  int fd=mkstemp(tmp);
+  if (fd>=0) {
+    char value='0'+state;
+    bool ok=write(fd,&value,1)==1 && !fsync(fd);
+    if (close(fd) || !ok || rename(tmp,google_state)) unlink(tmp);
+  }
+  desktop_invalidate();
+}
+static uint8_t android_rgba[ANDROID_ICON_BYTES];
+bool android_window_icon(int x,int y,int size) {
+  return android_icon_draw(android_path,x,y,size);
+}
+const char *android_window_title(void) {
+  static char title[sizeof android_path];
+  const char *file=strrchr(android_path,'/');
+  if (!file || !file[1]) return "Android";
+  strcpy(title,file+1);
+  char *dot=strrchr(title,'.');
+  if (dot && dot!=title) *dot=0;
+  return title;
+}
+
 bool android_open(const char *path) {
-  if (!path || path[0]!='/') return false;
+  if (!path || path[0]!='/' || strlen(path)>=sizeof android_path) return false;
   struct RemoteViewer *v=remote_viewer(WIN_ANDROID);
   reap(v);
   if (v->worker>0 || v->fd>=0) {
     window_open(WIN_ANDROID);
-
-    return false;
+    if (!strcmp(android_path,path)) return true;
+    struct { struct Packet header;char id[256]; } request;
+    int n=android_shortcut(path,request.id);
+    if (!n || v->fd<0 || !v->ready) return false;
+    request.header=(struct Packet){SWITCH_APPLICATION,(uint32_t)n,0,0,0};
+    if (!send_message(v,&request,sizeof request.header+(size_t)n)) return false;
+    strcpy(android_path,path);
+    desktop_invalidate();
+    return true;
   }
+  strcpy(android_path,path);
   char *args[]={(char *)v->binary,(char *)v->worker_argument,(char *)path,NULL};
   v->worker=desktop_start_helper(v->binary,args,&v->fd,false);
   android_session=(struct AndroidSession){.start=hal.millis(),.state=v->worker<0 ? "failed":"starting"};
@@ -395,6 +477,7 @@ static bool resize(struct RemoteViewer *viewer, struct Packet p) {
   }
   viewer->width=p.w;
   viewer->height=p.h;
+  if (viewer->window==WIN_ANDROID) window_android_content_size(p.w,p.h);
   return true;
 }
 static void copy_rect(struct RemoteViewer *viewer, struct Packet p) {
@@ -433,6 +516,17 @@ static void receive_updates(struct RemoteViewer *viewer) {
       if (viewer->ready && !viewer->watch && !screen_guard_active() && clipboard_copy(viewer->clip))
         viewer->clip_revision=clipboard_files.revision;
       explicit_bzero(viewer->clip,p.x);
+    } else if (p.kind==ACCOUNT_STATUS && viewer->window==WIN_ANDROID) {
+      update_account_status(p.x);
+    } else if (p.kind==APPLICATION_ICON && viewer->window==WIN_ANDROID &&
+               p.w==ANDROID_ICON_EDGE && p.h==ANDROID_ICON_EDGE) {
+      ssize_t n=recv(viewer->fd,android_rgba+viewer->copied,sizeof android_rgba-viewer->copied,MSG_DONTWAIT);
+      if (n<0 && (errno==EAGAIN || errno==EINTR)) return;
+      if (n<=0) break;
+      viewer->copied+=(size_t)n;
+      budget=budget>(size_t)n ? budget-(size_t)n : 0;
+      if (viewer->copied<sizeof android_rgba) continue;
+      android_icon_update(android_path,android_rgba);
     } else if (p.kind==SIZE) {
       if (!resize(viewer, p)) break;
     } else if (p.kind==APPLICATION_EXIT && viewer->window==WIN_ANDROID && p.x<=1) {
@@ -474,9 +568,10 @@ static void receive_updates(struct RemoteViewer *viewer) {
         if (p.x) stream->measured=true;
       }
       /* 工作程序可分多輪送達同一幀，完成後才將變更列交給桌面。 */
+      unsigned first=0, length=0;
       if (viewer->pending_pixels && viewer->dirty_first<viewer->dirty_end) {
-        size_t first=(size_t)viewer->dirty_first*viewer->width;
-        size_t length=(size_t)(viewer->dirty_end-viewer->dirty_first)*viewer->width;
+        first=viewer->dirty_first*viewer->width;
+        length=(viewer->dirty_end-viewer->dirty_first)*viewer->width;
         memcpy(viewer->pixels+first,viewer->pending_pixels+first,length*sizeof *viewer->pixels);
         viewer->dirty_first=viewer->height;
         viewer->dirty_end=0;
@@ -490,8 +585,10 @@ static void receive_updates(struct RemoteViewer *viewer) {
         }
       }
       if (window_content_visible(viewer->window)) {
+        /* 保留完整提交的變更列，合成器可合併同次更新。未緩衝的串流仍同步整張圖層。 */
         const bool retained=viewer->ready && window_focus()==viewer->window &&
-            linux_refresh_image_layer(viewer->pixels,viewer->pixels,viewer->width*viewer->height);
+            (linux_refresh_image_layer_range(viewer->pixels,viewer->pixels,viewer->width*viewer->height,first,length) ||
+             (retained_viewer==viewer && !viewer->native_size && linux_refresh_opaque_region(paint_stream)));
         if (!retained) desktop_invalidate();
       }
       if (!viewer->ready) viewer->clip_revision=clipboard_files.revision;
@@ -756,7 +853,8 @@ static bool site_tap(struct RemoteViewer *v,int x,int y,int w,int h) {
 static struct ControlRect viewport(struct RemoteViewer *viewer, int w,int h) {
   if (!viewer->ready || w<=8 || h<=54) return (struct ControlRect){0};
   int top=viewer->window==WIN_ANDROID ? 0 : 50;
-  int width=w-8, height=h-top-4;
+  int width=viewer->window==WIN_ANDROID ? w:w-8;
+  int height=viewer->window==WIN_ANDROID ? h:h-top-4;
   if (viewer->native_size) {
     if (width<=42 || height<=42) return (struct ControlRect){0};
     int sw=(int)viewer->width, sh=(int)viewer->height;
@@ -810,9 +908,7 @@ void remote_viewer_draw(struct RemoteViewer *viewer, int w,int h) {
       row_label(box.x+14,box.y+7,box.w-66,30,tr(T_android_black),INK,1,false);
       row_label(box.x+14,box.y+37,box.w-66,30,tr(T_android_first_frame),DIM,1,false);
       control_icon_action(android_notice_close(box),IC_CLOSE,T_android_dismiss,false);
-    } else if (window_focus()==WIN_ANDROID)
-      linux_image_blit_scaled(view.x,view.y,view.w,view.h,viewer->pixels,viewer->width,viewer->height);
-    else linux_blit_rgb(view.x,view.y,view.w,view.h,viewer->pixels,viewer->width,viewer->height);
+    } else draw_stream(viewer,view);
     return;
   }
   if (viewer->window==WIN_YOURDESK && !viewer->ready) {
@@ -894,9 +990,7 @@ void remote_viewer_draw(struct RemoteViewer *viewer, int w,int h) {
         if (axis) rounded(t.x+4,t.y,6,t.h,3,color);
         else rounded(t.y,t.x+4,t.h,6,3,color);
       }
-    } else if (window_focus()==viewer->window)
-      linux_image_blit_scaled(view.x,view.y,view.w,view.h,viewer->pixels,viewer->width,viewer->height);
-    else linux_blit_rgb(view.x,view.y,view.w,view.h,viewer->pixels,viewer->width,viewer->height);
+    } else draw_stream(viewer,view);
     return;
   }
   if (viewer->fd>=0) linux_activity(13,16,ACCENT);

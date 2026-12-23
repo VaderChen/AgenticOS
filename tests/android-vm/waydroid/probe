@@ -1,0 +1,174 @@
+# 測試機沒有相機，在套件服務就緒後關閉測試 shell 的相機操作。
+a 'for n in $(seq 1 360); do
+    if service check package |grep -q ": found" && service check appops |grep -q ": found"; then
+        cmd appops set --user 0 com.android.shell CAMERA ignore && cmd appops get --user 0 com.android.shell CAMERA && exit 0
+    fi
+    sleep .1
+done
+exit 1' || {
+    a 'logcat -b crash -d | head -20' || :
+    exit 1
+}
+# 應用視窗只等 Android 開機完成。離線或網路驗證較慢時仍可啟動本機程式。
+if [ -f /apps/window.jar ] && [ ! -f /apps/diagnose ]; then
+    a 'for i in $(seq 1 420); do
+           if [ "$(getprop sys.boot_completed)" = 1 ]; then
+               echo "BOOT=1 CPU=$(getprop ro.product.cpu.abilist) LOCALE=$(getprop ro.product.locale)"
+               exit 0
+           fi
+           sleep .25
+       done
+       exit 1'
+    a 'echo "AOS_SYSTEMUI_PID=$(pidof com.android.systemui)"
+       echo "ANDROID_SDK=$(getprop ro.build.version.sdk) HAL=$(getprop init.svc.vendor.audio-hal) MEDIA=$(getprop init.svc.media)"
+       echo "MEDIA_BOOT_PID=$(getprop init.svc_debug_pid.media)"
+       service list |grep -E "media[.](resource_manager|player):" || :'
+    . /packages-probe
+    exit 0
+fi
+boot_limit=26
+if [ -f /aos-audio-service ];then boot_limit=51;fi
+for i in $(seq 1 "$boot_limit"); do
+    sleep 2
+    [ -e "/proc/$android/ns/pid" ] || break
+    [ "$(a 'getprop sys.boot_completed')" != 1 ] || break
+done
+a 'echo "BOOT=$(getprop sys.boot_completed) CPU=$(getprop ro.product.cpu.abilist) LOCALE=$(getprop ro.product.locale)"
+   echo "ANDROID_SDK=$(getprop ro.build.version.sdk) HAL=$(getprop init.svc.vendor.audio-hal) MEDIA=$(getprop init.svc.media)"
+   echo "MEDIA_BOOT_PID=$(getprop init.svc_debug_pid.media)"
+   grep -E "MemTotal|MemAvailable" /proc/meminfo
+   pm path com.google.android.gms
+   ps -A | grep -E "com.google.android.gms|systemui|system_server"
+   logcat -b crash -d | head -30'
+[ "$(a 'getprop sys.boot_completed')" = 1 ] || exit 1
+
+camera_state() {
+    a 'service check media.camera
+       features=$(pm list features) || exit 1
+       packages=$(pm list packages) || exit 1
+       processes=$(ps -A) || exit 1
+       echo "$features" | grep -i camera || :
+       echo "$packages" | grep -iE "aperture|camera" || :
+       echo "$processes" | grep -i camera || :'
+    echo "$1"
+}
+diagnose() {
+    echo "DIAG=$1"
+    uptime
+    ps -eo comm,state,pcpu,rss,wchan:25 --sort=-pcpu | head -16
+    tail -5 /weston.log
+    a 'dumpsys window | grep mCurrentFocus | head
+       ip -s link show eth0
+       logcat -b crash -d | head -20
+       logcat -d -t 1200 | grep -Ei "ANR in|[EF] (SurfaceFlinger|EGL|OpenGL|Gralloc|BufferQueue|libEGL|Waydroid|AndroidRuntime|ANGLE)|timeout|Watchdog|Fatal signal" | tail -22 | cut -c1-190' || :
+}
+capture() {
+    echo "CAPTURE=$1 $(cut -d' ' -f1 /proc/uptime)"
+    if ! a 'timeout -k 1 14 screencap -p' >"/dev/shm/$1.png" || ! test -s "/dev/shm/$1.png"; then
+        diagnose "$1"
+        return 0
+    fi
+    echo "SHOT=$1"
+    echo SCREEN_START
+    base64 -w76 "/dev/shm/$1.png"
+    echo SCREEN_END
+}
+install_apk() {
+    size=$(stat -c %s "/apps/$1.apk")
+    a "pm install -S $size" <"/apps/$1.apk"
+}
+a 'echo "AOS_SYSTEMUI_PID=$(pidof com.android.systemui)"'
+camera_state CAMERA_DONE
+if [ "$AOS_NETMODE" = online ]; then
+    a 'for attempt in $(seq 1 20); do
+           state=$(dumpsys connectivity | grep -E "Active default|NetworkAgentInfo.*ETHERNET")
+           if echo "$state" | grep -E "ETHERNET.*&VALIDATED(&| )" >/dev/null; then
+               ip -4 addr show eth0
+               echo "$state"
+               exit 0
+           fi
+           sleep 1
+       done
+       echo "$state"
+       echo "Android 網路尚未通過驗證"
+       exit 1'
+fi
+if [ -f /apps/window.jar ] || [ -f /apps/packages.tsv ]; then
+    . /packages-probe
+    exit 0
+fi
+install_apk client
+a 'am start -W -n org.example.client/.Main'
+a 'for i in $(seq 1 18); do
+       logcat -d -s GMSProbe:I | grep -qE "settings=|failed|error=|wrong_broker" && break
+       sleep 1
+   done
+   logcat -d -s GMSProbe:I GooglePlayServicesUtil:W GoogleApiManager:W
+   dumpsys window | grep mCurrentFocus | head
+   logcat -b crash -d | head -22'
+sleep 1
+capture client
+
+install_apk maps
+a 'am start -W -n com.google.android.apps.maps/com.google.android.maps.MapsActivity'
+sleep 5
+a 'dumpsys window | grep mCurrentFocus | head
+   dumpsys activity services com.google.android.gms | grep -E "com.google.android.apps.maps|GoogleLocationManagerService" | head -15'
+if [ "$AOS_NETMODE" = online ]; then
+    # 首次使用時略過登入，關閉定位請求及主題提示，不授予權限。
+    a 'case "$(dumpsys window | grep mCurrentFocus)" in
+           *com.google.android.apps.maps*) input tap 470 85 ;;
+       esac
+       for i in $(seq 1 9); do
+           sleep 1
+           focus=$(dumpsys window | grep mCurrentFocus | head -1)
+           case "$focus" in
+               *permissioncontroller*) input keyevent 4; sleep 2; break ;;
+           esac
+       done
+       input tap 398 268
+       sleep 3'
+fi
+capture maps
+# Weston 的 540 × 960 視窗，點選頂部搜尋欄。
+if [ "$AOS_NETMODE" = online ]; then
+    a 'for i in $(seq 1 5); do
+           case "$(dumpsys window | grep mCurrentFocus)" in
+               *permissioncontroller*) input keyevent 4 ;;
+               *com.google.android.apps.maps*) input tap 230 90 ;;
+           esac
+           sleep 2
+           dumpsys input_method | grep "mInputShown=true" >/dev/null && break
+       done
+       dumpsys input_method | grep "mInputShown=true"'
+    # input text 使用 %s 表示空格。主機已限制自動輸入的字元。
+    encoded=$(printf '%s' "$AOS_MAP_QUERY" | sed 's/ /%s/g')
+    a "input text '$encoded'"
+    echo "QUERY=$AOS_MAP_QUERY"
+    sleep 4
+else
+    a 'input tap 230 90 && sleep 1 && input text Taipei'
+fi
+sleep 2
+capture search
+if [ "$AOS_NETMODE" = online ]; then
+    a 'input keyevent 66'
+    echo SUBMITTED
+    sleep 12
+    a 'dumpsys window | grep mCurrentFocus | head'
+    capture result
+    # 下拉結果清單，核對搜尋位置周圍的道路與地標。
+    a 'input swipe 270 330 270 810 600'
+    sleep 4
+    capture streets
+    a 'dumpsys connectivity | grep -E "Active default|NetworkAgentInfo.*ETHERNET" | head -3
+       ip -s link show eth0
+       dumpsys package com.google.android.apps.maps | grep -E "ACCESS_(FINE|COARSE)_LOCATION: granted"'
+fi
+if [ "$AOS_NETMODE" = offline ]; then a 'input keyevent 4; sleep 1'; fi
+a 'input keyevent 4 && sleep 2
+   dumpsys window | grep mCurrentFocus | head
+   ps -A | grep -E "com.google.android.gms|systemui|system_server|com.google.android.apps.maps"
+   logcat -b crash -d | head -40'
+camera_state CAMERA_RECHECK_DONE
+echo RUN_DONE

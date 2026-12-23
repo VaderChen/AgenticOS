@@ -121,31 +121,48 @@ pub(super) struct Cost {
     low: u128,
     high: u128,
     priced: usize,
+    unpriced_count: usize,
+    unknown_cache_count: usize,
     unpriced: Vec<usize>,
     unknown_cache: Vec<usize>,
 }
 
 impl Cost {
-    pub fn add(&mut self, index: usize, quote: Quote) {
+    pub fn add(&mut self, index: usize, quote: Quote, details: bool) {
         match quote {
-            Quote::Missing => self.unpriced.push(index),
+            Quote::Missing => {
+                self.unpriced_count += 1;
+                if details {
+                    self.unpriced.push(index);
+                }
+            }
             Quote::Range(low, high) => {
                 self.priced += 1;
                 self.low += low;
                 self.high += high;
                 if low != high {
-                    self.unknown_cache.push(index)
+                    self.unknown_cache_count += 1;
+                    if details {
+                        self.unknown_cache.push(index);
+                    }
                 }
             }
         }
     }
 
-    pub fn report(&self, budget: Option<u128>) -> Value {
-        let complete = self.unpriced.is_empty();
+    pub fn report(&self, budget: Option<u128>, details: bool) -> Value {
+        let complete = self.unpriced_count == 0;
         let mut result = json!({
-            "priced":self.priced, "unpriced":self.unpriced, "unknown_cache":self.unknown_cache,
+            "priced":self.priced,
             "minimum":amount(self.low), "maximum":complete.then(||amount(self.high))
         });
+        if details {
+            result["unpriced"] = json!(self.unpriced);
+            result["unknown_cache"] = json!(self.unknown_cache);
+        } else {
+            result["unpriced_count"] = json!(self.unpriced_count);
+            result["unknown_cache_count"] = json!(self.unknown_cache_count);
+        }
         if let Some(limit) = budget {
             result["budget"] = json!(amount(limit));
             result["status"] = json!(if self.low > limit {

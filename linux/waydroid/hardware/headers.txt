@@ -1,0 +1,15 @@
+frameworks/av media/codec2/core/include c2
+frameworks/av media/codec2/vndk/include vndk
+frameworks/av media/codec2/components/base/include components
+system/core libutils/include utils
+system/core libcutils/include cutils
+system/logging liblog/include log
+system/libbase include base
+frameworks/av media/libstagefright/foundation/include foundation
+frameworks/native libs/nativebase/include nativebase
+system/core libsystem/include system
+hardware/libhardware include hardware
+frameworks/native libs/nativewindow/include nativewindow
+frameworks/native libs/arect/include arect
+frameworks/native libs/binder/include binder
+system/media audio/include audio

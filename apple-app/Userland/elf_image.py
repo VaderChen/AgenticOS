@@ -96,9 +96,9 @@ def _map(uc, stream, file_size, bias, limit, *, writer=None, borrow_memory=None,
                 if share and len(matching) == 1 and flags & 2 == 0 and right - left >= 8 * 1024 * 1024:
                     addr, end, start, size, _ = matching[0]
                     if left == addr & -PAGE and right == end:
-                        share(stream, left, right - left, flags, addr - left, start, size)
-                        shared.add(addr)
-                        continue
+                        if share(stream, left, right - left, flags, addr - left, start, size) is not False:
+                            shared.add(addr)
+                            continue
                 # 檔案直接讀進尚未執行的私有 RAM；完成後才安裝 ELF 原有權限。
                 uc.mem_map(left, right - left, 3 if borrow_memory is not None else flags)
                 pages.append((left, right - left, flags))

@@ -4,12 +4,13 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
 
+from desktop_history import store_desktop
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Userland"))
+from desktop_profiles import lookup
 from desktop_acceleration import match_desktop
 
 
@@ -25,7 +26,7 @@ def main():
     if args.app:
         runtime = args.app / "LinuxUserland"
         index = json.loads((runtime / "OrbBlitter.json").read_text())
-        profile = index if index.get("desktopSHA256") == digest else index.get("previous", {}).get(digest, {})
+        profile = lookup(runtime / "OrbBlitter.json", index, digest)
         mode = "完整索引"
         if profile.get("desktopSHA256") != digest or profile.get("desktopBytes") != len(data):
             if len(data) > 128 * 1024 * 1024:
@@ -47,7 +48,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=folder) as staging:
         temp = Path(staging) / "desktop"
         temp.write_bytes(data)
-        os.replace(temp, folder / (digest + ".elf"))
+        store_desktop(temp, folder / (digest + ".elf"), digest)
     print("已收錄桌面，請重新建置 App 並用 --app 核對", digest)
 
 

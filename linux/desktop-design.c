@@ -12,10 +12,13 @@
 #include "monitor-view.h"
 #include "notification-view.h"
 #include "screenshot.h"
+#include "screen-idle.h"
 #include "text-editor.h"
 #include "collection.h"
 #include "controls.h"
 #include "desktop-folder.h"
+#include "android-icon.h"
+#include <limits.h>
 #include "files-view.h"
 #include "font.h"
 #include "icons.h"
@@ -585,20 +588,34 @@ void desktop_design_draw(int width,int height) {
     const char *caption; enum Icon icon; unsigned color;
     shortcut_info(i,s.more,s.count,&caption,&icon,&color);
     if (selection == i) control_focus_outline(box);
+    char path[PATH_MAX];
+    bool file=icon==IC_FILE && desktop_folder_path(i-BUILTIN_COUNT,path,sizeof path);
+    int ix=s.list ? box.x+6 : box.x+(box.w-s.icon_size)/2;
+    int iy=s.list ? box.y+(box.h-s.icon_size)/2 : box.y+1;
+    if (s.list) control_card(box.x,box.y,box.w,box.h);
+    char app_label[sizeof ((struct DesktopItem *)0)->label];
+    bool app_icon=file && android_icon_draw(path,ix,iy,s.icon_size);
+    if (app_icon || (file && android_shortcut(path,NULL))) {
+      // 保留檔案管理員中的完整檔名。桌面捷徑只顯示套件名稱。
+      snprintf(app_label,sizeof app_label,"%s",caption);
+      char *dot=strrchr(app_label,'.');
+      if (dot && dot!=app_label) *dot=0;
+      caption=app_label;
+    }
+    if (!app_icon) theme_symbol_icon(ix,iy,s.icon_size,icon,color);
     if (s.list) {
-      control_card(box.x,box.y,box.w,box.h);
-      theme_symbol_icon(box.x+6,box.y+(box.h-s.icon_size)/2,s.icon_size,icon,color);
       int inset = s.icon_size+13;
       row_label(box.x+inset,box.y,box.w-inset-6,box.h,caption,INK,1,false);
     } else {
-      theme_symbol_icon(box.x+(box.w-s.icon_size)/2,box.y+1,s.icon_size,icon,color);
       int cap_w = text_width(caption)+2*s.caption_pad;
       if (cap_w < s.icon_size) cap_w = s.icon_size;
       if (cap_w > s.column_width-8) cap_w = s.column_width-8;
       if (cap_w > box.w) cap_w = box.w;
       int x = box.x+(box.w-cap_w)/2, y = box.y+s.icon_size+4;
       rounded(x,y,cap_w,s.caption_height,spec.radius,selection == i ? TINT : STATUS_SURFACE);
-      row_label(x+s.caption_pad,y,cap_w-2*s.caption_pad,s.caption_height,caption,STATUS_TEXT,1,true);
+      if (caption==app_label && text_width(caption)>cap_w-2*s.caption_pad)
+        row_label_pixels(x+s.caption_pad,y,cap_w-2*s.caption_pad,s.caption_height,caption,STATUS_TEXT,13,true);
+      else row_label(x+s.caption_pad,y,cap_w-2*s.caption_pad,s.caption_height,caption,STATUS_TEXT,1,true);
     }
   }
   struct DesktopIndicators status = linux_desktop_indicators();

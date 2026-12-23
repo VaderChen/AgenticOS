@@ -65,7 +65,7 @@ async function verify(engine) {
     await wait();
     const items=await page.locator('#list button').evaluateAll(nodes=>nodes.map(n=>n.dataset.name));
     assert(items.includes('list-reconciliation'),await page.textContent('#status'));
-    for (const name of ['context-review','cashflow-review','storage-review','table-quality','output-review','output-regression','budget-review','aging-review','reconcile-review']) assert(items.includes(name),name);
+    for (const name of ['context-review','cashflow-review','storage-review','pivot-review','table-quality','output-review','output-regression','budget-review','aging-review','reconcile-review']) assert(items.includes(name),name);
     assert.deepEqual(requests.map(r=>r.method),['prompts/list']);
     await page.fill('#filter','compare_lists');
     assert.equal(await page.locator('#list button:visible').count(),1);
@@ -88,13 +88,18 @@ async function verify(engine) {
     const choose=async name=>page.locator('[data-name="'+name+'"]').click();
     for(const name of items) {
       await choose(name);
-      if(['context-review','cashflow-review','storage-review','table-quality','output-review','output-regression','budget-review','aging-review','reconcile-review'].includes(name)) assert(await page.isVisible('#sample'));
+      if(['context-review','cashflow-review','storage-review','pivot-review','table-quality','output-review','output-regression','budget-review','aging-review','reconcile-review'].includes(name)) assert(await page.isVisible('#sample'));
       if(!await page.isVisible('#sample')) continue;
       await click('sample');
       await click('check');
       assert.match(await page.textContent('#status'),/通過/,name+' '+await page.textContent('#status'));
       await click('run');
       assert.match(await page.textContent('#status'),/已完成/,name+' '+await page.textContent('#status'));
+      if(name==='pivot-review'){
+        await click('copy');
+        const pivot=JSON.parse(JSON.parse(clip).results[0].result.text);
+        assert.deepEqual(pivot.at(-1),['total','150','50','60','60','210','52.5']);
+      }
       if(name==='context-review'){
         const view=page.locator('.context-report');
         assert.equal(await view.locator('tbody th[scope=row]').count(),4);

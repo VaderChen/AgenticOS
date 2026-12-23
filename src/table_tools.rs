@@ -1,11 +1,15 @@
 //! 本機表格轉換。所有儲存格保持文字，不執行公式或推測型別。
 mod join;
 mod pivot;
+mod read;
+pub(crate) use read::ReadTable;
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use join::{Join, join, join_with};
+#[cfg(test)]
 use serde_json::json;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    hash::{Hash, Hasher},
     io::{Read, Write},
 };
 
@@ -28,6 +32,7 @@ uppercase、lowercase 轉換每格大小寫，compact 去除首尾空白並把�
 trim 去除每格首尾的半形空格、Tab 和換行。drop_blank_rows 移除全空列，drop_blank_columns 移除全空欄，clean 一次執行三項。判斷包含欄名，輸入或輸出 records 或 jsonl 時不移除首列。
 blank 和 duplicates 為欄號陣列，分別計算空白格數及非空白文字扣除每種值首次出現後的重複筆數。查詢欄號從 1 開始，順序為篩選、分組統計、排序、依欄去重、分頁、選欄。排序後、分頁前可用 dedup 依指定欄位文字比對，例如 {\"dedup\":{\"columns\":[1,2],\"keep\":\"last\"}}。keep 可選 first（預設首筆）、last（末筆）、single（僅出現一次）、repeated（所有重複列）。offset 略過資料列（預設 0），limit 限制資料列數（預設全部），皆為 0 至 32768，標題列不計。group_by 如 [2,1]，分組後以指定欄加上 count 重新編號。sum 如 [3,4] 在 count 後加上 sum_3、sum_4，省略 group_by 則統計全表。nonblank 和 distinct 為欄號陣列，分別計算非空白筆數及不重複非空白文字數，區分大小寫及前導零，接在數值統計後。mode 為眾數欄號陣列，依原文統計最常出現的非空白值，同票取首見值，全空留空。first_nonblank、last_nonblank 為欄號陣列，各取篩選後依輸入順序首筆、末筆非空白原文，接在 mode 後，排序只影響輸出。數值統計也可同時指定 avg、min、max、median（中位數）、q1、q3（含端點四分位數）、iqr（四分位距）、range（全距，最大值減最小值）欄號陣列，依此順序列在加總後。空白略過，平均四捨五入到小數第六位，非十進位文字會報錯。
 欄轉列用 header 為 true、unpivot 如 [2,3]，保留其餘欄，依序產生 variable、value 兩欄，空值保留。篩選在轉換前，排序、去重、分頁及選欄在轉換後，不可同時分組、統計或做樞紐分析。
+pivot_column_totals:true 會在非空白結果各頁末尾加上 total 列，依篩選後全部明細重算各欄統計，同時開啟 pivot_totals 則包含全表統計。總計不參與排序、去重、逐筆統計及分頁。
 樞紐分析需 header 為 true、group_by 指定列鍵、pivot 如 [2] 將第二欄值展開成欄名。預設計數，可同時指定多項統計，如 sum 和 avg 都用 [3]，各類別並排列出 02_sum_3、02_avg_3 等欄。加上 pivot_totals:true 會從篩選後明細重算每列跨類別的統計，附加 total_count 或 total_sum_3、total_avg_3 等欄。
 filter 每項指定一種條件。文字可用 equals、not_equals、contains、not_contains、starts_with（開頭）、ends_with（結尾），區分大小寫，保留空白。one_of（在清單中）與 none_of（不在清單中）接受非空字串陣列，逐格精確比對。另可用 number 或 blank。blank 為 true 選空白，false 選非空白，空字串或僅含半形空格、Tab、換行均算空白。數值條件可選 eq、gt、gte、lt、lte 或含上下限的 between，數字須用字串，例如 {\"column\":2,\"number\":{\"between\":[\"-1.5\",\"20\"]}}。非數值格不符合條件。
 filter 和 sort 皆可使用 1 至 8 個物件的陣列。filter_mode 為 all（預設）或 any。排序依陣列先後決定優先順序，排序欄不可重複。
@@ -48,12 +53,13 @@ sort.numeric 設為 true 可依十進位數值排序，空白與非數值置後�
 預設從標準輸入讀取 UTF-8，最多 256 KiB、32768 個儲存格。unique 保留首次出現的列。";
 
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
-    crate::apps::parse(&json!({
- "format":1,"revision":8,"id":ID,"category":"development",
- "name":{"en":"Table Tools","zh-TW":"表格工具","ja":"表ツール","ko":"표 도구"},
- "fields":[],"actions":[],
- "view":{"type":"web","html":include_str!("../apps/table-tools/index.html"),"script":include_str!("../apps/table-tools/table.bundle.js")}
- }).to_string())
+    crate::apps::bundled_web(
+        ID,
+        8,
+        crate::apps::Category::Development,
+        include_str!("../apps/table-tools/index.html").to_owned(),
+        include_str!("../apps/table-tools/table.bundle.js").to_owned(),
+    )
 }
 
 pub(crate) fn trusted(package: &crate::apps::Package) -> bool {
@@ -66,45 +72,18 @@ pub(crate) fn trusted(package: &crate::apps::Package) -> bool {
 
 type Rows = Vec<Vec<String>>;
 pub(crate) fn delimited(input: &str, separator: char) -> Result<Rows> {
+    delimited_limited(input, separator, MAX_CELLS, MAX_CELLS)
+}
+
+// 呼叫端可在讀取時限制列寬與筆數，避免為了回報超限而先配置整份表格。
+pub(crate) fn delimited_limited(
+    input: &str, separator: char, max_rows: usize, max_columns: usize,
+) -> Result<Rows> {
     let mut rows = Rows::new();
-    let mut chars = input.chars().peekable();
-    let mut cells = 0;
-    while chars.peek().is_some() {
-        let mut row = Vec::new();
-        loop {
-            cells += 1;
-            ensure!(cells <= MAX_CELLS, "超過 {MAX_CELLS} 格");
-            let mut cell = String::new();
-            let line = rows.len() + 1;
-            let col = row.len() + 1;
-            if chars.next_if_eq(&'"').is_some() {
-                loop {
-                    match chars.next() {
-                        Some('"') if chars.next_if_eq(&'"').is_some() => cell.push('"'),
-                        Some('"') => break,
-                        Some(c) => cell.push(c),
-                        None => bail!("第 {line} 列第 {col} 欄缺少結尾引號"),
-                    }
-                }
-            } else {
-                while let Some(c) = chars.next_if(|&c| c != separator && c != '\r' && c != '\n') {
-                    ensure!(c != '"', "第 {line} 列第 {col} 欄有未跳脫的引號");
-                    cell.push(c);
-                }
-            }
-            row.push(cell);
-            match chars.next() {
-                Some(c) if c == separator => continue,
-                Some('\r') => {
-                    chars.next_if_eq(&'\n');
-                }
-                None | Some('\n') => {}
-                _ => bail!("第 {line} 列第 {col} 欄引號後有多餘文字"),
-            }
-            break;
-        }
-        rows.push(row);
-    }
+    read::visit(input, separator, max_rows, max_columns, |line, column, cell| {
+        if column == 1 { rows.push(Vec::new()); }
+        rows[line - 1].push(std::mem::take(cell));
+    })?;
     Ok(rows)
 }
 
@@ -120,6 +99,8 @@ pub(crate) struct Query {
     pivot: Option<Vec<usize>>,
     #[serde(default)]
     pivot_totals: bool,
+    #[serde(default)]
+    pivot_column_totals: bool,
     unpivot: Option<Vec<usize>>,
     sum: Option<Vec<usize>>,
     avg: Option<Vec<usize>>,
@@ -734,51 +715,99 @@ fn metric_plan<'a>(metrics: &[(&'a str, usize)]) -> (Vec<ColumnStats>, Vec<(&'a 
     (specs, plan)
 }
 
+// 分組鍵直接借用原始儲存格，不為每筆明細另建一份字串索引。
+struct GroupKey<'a> {
+    row: &'a [String],
+    columns: &'a [usize],
+}
+
+impl GroupKey<'_> {
+    fn cells(&self) -> impl Iterator<Item = &str> {
+        self.columns.iter().map(|&i| self.row[i].as_str())
+    }
+}
+
+impl Hash for GroupKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for cell in self.cells() {
+            cell.hash(state);
+        }
+    }
+}
+
+impl PartialEq for GroupKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cells().eq(other.cells())
+    }
+}
+
+impl Eq for GroupKey<'_> {}
+
 fn grouped(rows: &Rows, start: usize, keys: &[usize], metrics: &[(&str, usize)]) -> Result<Rows> {
     let (specs, plan) = metric_plan(metrics);
-    let mut slots = HashMap::new();
-    let mut groups = Vec::new();
-    let mut output = Vec::new();
     let width = keys.len() + 1 + metrics.len();
-    let project = |row: &Vec<String>| keys.iter().map(|&k| row[k].clone()).collect::<Vec<_>>();
-    if start != 0 {
-        let mut title = project(&rows[0]);
-        title.push("count".into());
-        title.extend(metrics.iter().map(|(op, k)| format!("{op}_{}", k + 1)));
-        output.push(title);
+    // 將同組列按輸入順序串接。一次只保留一組的數值、樣本與相異值，
+    // 不必為每一格樞紐統計同時配置一整套累加器。
+    struct Group {
+        first: usize,
+        last: usize,
+        count: usize,
     }
-    let new_group = |fields| {
-        (
-            fields,
-            0usize,
-            (0..specs.len())
-                .map(|_| Stats::default())
-                .collect::<Vec<_>>(),
-        )
-    };
+    let mut groups = Vec::new();
+    let mut next = Vec::new();
     if keys.is_empty() {
-        slots.insert(Vec::new(), 0);
-        groups.push(new_group(Vec::new()));
-    }
-    for row in &rows[start..] {
-        let key: Vec<_> = keys.iter().map(|&k| row[k].as_str()).collect();
-        let slot = *slots.entry(key).or_insert_with(|| {
-            groups.push(new_group(project(row)));
-            groups.len() - 1
-        });
-        let (_, count, values) = &mut groups[slot];
-        *count += 1;
-        for (stats, spec) in values.iter_mut().zip(&specs) {
-            stats.add(&row[spec.column], spec)?;
+        groups.push(Group { first: start, last: start, count: rows.len() - start });
+    } else {
+        if !specs.is_empty() {
+            next.resize(rows.len(), rows.len());
+        }
+        let mut slots = HashMap::new();
+        for (index, row) in rows.iter().enumerate().skip(start) {
+            let key = GroupKey { row, columns: keys };
+            let slot = *slots.entry(key).or_insert_with(|| {
+                groups.push(Group { first: index, last: index, count: 0 });
+                groups.len() - 1
+            });
+            let group = &mut groups[slot];
+            if !next.is_empty() && group.count != 0 {
+                next[group.last] = index;
+            }
+            group.last = index;
+            group.count += 1;
         }
     }
     ensure!(
         (groups.len() + start) * width <= MAX_CELLS,
         "分組結果超過 {MAX_CELLS} 格"
     );
-    for (mut row, count, mut values) in groups {
+    let mut output = Vec::with_capacity(groups.len() + start);
+    let project = |index: usize| {
+        let mut row = Vec::with_capacity(width);
+        row.extend(keys.iter().map(|&k| rows[index][k].clone()));
+        row
+    };
+    if start != 0 {
+        let mut title = project(0);
+        title.push("count".into());
+        title.extend(metrics.iter().map(|(op, k)| format!("{op}_{}", k + 1)));
+        output.push(title);
+    }
+    let mut values = Vec::with_capacity(specs.len());
+    for Group { first, count, .. } in groups {
+        let mut row = project(first);
         row.push(count.to_string());
-        row.extend(plan.iter().map(|&(op, i)| values[i].result(op, count)));
+        if !specs.is_empty() {
+            values.clear();
+            values.resize_with(specs.len(), Stats::default);
+            let mut index = first;
+            while index < rows.len() {
+                for (stats, spec) in values.iter_mut().zip(&specs) {
+                    stats.add(&rows[index][spec.column], spec)?;
+                }
+                index = if keys.is_empty() { index + 1 } else { next[index] };
+            }
+            row.extend(plan.iter().map(|&(op, i)| values[i].result(op, count)));
+        }
         output.push(row);
     }
     Ok(output)
@@ -1173,7 +1202,7 @@ impl Query {
             self.offset <= MAX_CELLS && limit <= MAX_CELLS,
             "略過列數和最多列數須為 0 至 {MAX_CELLS}"
         );
-        ensure!(!self.pivot_totals || self.pivot.is_some(), "每列總計需要樞紐欄");
+        ensure!(!(self.pivot_totals || self.pivot_column_totals) || self.pivot.is_some(), "總計需要樞紐欄");
         let header = self.header || force_header;
         let start = usize::from(header);
         if let Some(filters) = &self.filter {
@@ -1217,6 +1246,7 @@ impl Query {
                 metrics.extend(indices(list, width)?.into_iter().map(|col| (op, col)));
             }
         }
+        let mut footer = None;
         let width = if let Some(fields) = &self.unpivot {
             ensure!(header, "欄轉列需要首列欄名");
             ensure!(self.pivot.is_none() && self.group_by.is_none() && metrics.is_empty(),
@@ -1226,7 +1256,9 @@ impl Query {
         } else if let Some(pivot) = &self.pivot {
             ensure!(header, "樞紐分析需要首列欄名");
             let keys = indices(self.group_by.as_deref().unwrap_or_default(), width)?;
-            *rows = pivot::expand(rows, width, &keys, pivot, &metrics, self.pivot_totals)?;
+            (*rows, footer) = pivot::expand(
+                rows, width, &keys, pivot, &metrics, self.pivot_totals, self.pivot_column_totals,
+            )?;
             rows[0].len()
         } else if self.group_by.is_some() || !metrics.is_empty() {
             let keys = self
@@ -1328,7 +1360,7 @@ impl Query {
             let lead = resolve(&self.lead)?;
             let running = fields.len() + deltas.len() + averages.len() + totals.len() + minima.len() + maxima.len() + ranges.len() + nonblank.len() + blank.len();
             let result_width = width + running + unique_count + rank_count + frequency.len() + occurrence.len() + summaries.len() + lag.len() + lead.len();
-            ensure!(rows.len() * result_width <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
+            ensure!((rows.len() + usize::from(footer.is_some())) * result_width <= MAX_CELLS, "逐筆結果超過 {MAX_CELLS} 格");
             if running != 0 {
                 running_metrics(rows, start, width, &keys, &fields, &deltas, &averages, &totals, &minima, &maxima, &ranges, &nonblank, &blank, window)?;
             }
@@ -1348,6 +1380,11 @@ impl Query {
             if first > start {
                 rows.drain(start..first);
             }
+        }
+        // 表尾僅反映篩選後的原始明細，不參與排序、去重、逐筆統計或分頁。
+        if let Some(mut total) = footer && rows.len() > start {
+            total.resize_with(width, String::new);
+            rows.push(total);
         }
         let Some(columns) = &self.columns else {
             return Ok(width);

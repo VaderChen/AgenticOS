@@ -21,6 +21,9 @@ cases = [
     ("table_query", dict(query=json.dumps(dict(header=True, group_by=[1], pivot=[2], pivot_totals=True,
                                               sum=[3], avg=[3], columns=[1,6,7]))),
      "店,total_sum_3,total_avg_3\n北,3,1.5\n南,0,0"),
+    ("table_query", dict(query=json.dumps(dict(header=True, group_by=[1], pivot=[2], pivot_totals=True,
+                                              pivot_column_totals=True, avg=[3]))),
+     "店,02,01,total_avg_3\n北,1.5,,1.5\n南,,0,0\ntotal,1.5,0,1"),
     ("table_join", dict(lookup="店,代碼\n北,001\n南,002", lookup_format="csv",
                         join=json.dumps(dict(mode="left", left=[1], right=[1]))),
      "店,月,額,代碼\n北,02,1,001\n南,01,0,002\n北,02,2,001"),
@@ -61,8 +64,15 @@ for n in [1,5,39,200,800]:
     assert [row[0] for row in matrix[1:]] == list(expected)
     for row in matrix[1:]:
         assert row[-len(ops):] == [expected[row[0]][op] for op in ops]
+    stats = {op: [2] for op in ops}
+    full = run(source_rows, dict(header=True, group_by=[1], pivot=[3], pivot_totals=True,
+                                 pivot_column_totals=True, **stats))
+    by_category = run(source_rows, dict(header=True, group_by=[3], **stats))
+    all_data = run(source_rows, dict(header=True, **stats))
+    assert full[:-1] == matrix
+    assert full[-1] == ["total"] + [v for row in by_category[1:] for v in row[2:]] + all_data[1][1:]
     expanded=run(data,dict(partition_by=[1],**{"partition_"+op:[2] for op in ops}))
     assert len(expanded)==n
     for (key,x),out in zip(rows,expanded):
         assert out==[key,x]+[expected[key][op] for op in detail],(key,x,out,expected[key])
-print("交錯分區、樞紐列總計與 16 項統計共用欄位，1045 列與分組報表一致")
+print("交錯分區、樞紐列、欄和全表總計與 16 項統計共用欄位，1045 列與分組報表一致")

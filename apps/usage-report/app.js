@@ -152,8 +152,8 @@ function showCosts(s,compare){
 const number=new Intl.NumberFormat(navigator.language);
 const encoder=new TextEncoder();
 const valid=n=>Number.isInteger(n)&&n>=0&&n<=4294967295;
-function parse(line,grouped){
- const row=JSON.parse(line);
+const validModel=name=>typeof name==='string'&&!/\p{Cc}/u.test(name)&&encoder.encode(name).length<=128;
+function parseRow(row,grouped){
  const event=row?.params&&Object.hasOwn(row.params,'tokenUsage')?row.params.tokenUsage:row?.tokenUsage;
  let a,b,c,r;
  if(event!==undefined){
@@ -175,7 +175,7 @@ function parse(line,grouped){
  let model=null;
  const name=row.model??row.response?.model;
  if(name!=null){
-  if(typeof name==='string'&&!/\p{Cc}/u.test(name)&&encoder.encode(name).length<=128)
+  if(validModel(name))
    model=name.trim()||null;
   else if(grouped||pricing)throw Error();
  }
@@ -184,7 +184,7 @@ function parse(line,grouped){
  return [a,valid(c)&&c<=a?c:null,b,valid(r)&&r<=b?r:null,model,estimate];
 }
 function stats(){
- return {low:0n,high:0n,missing:0,unknown:0,count:0,a:0,b:0,c:0,base:0,reports:0,reasoning:0,covered:0,reasonReports:0,checked:0,estimate:0,actual:0,under:0,over:0,peak:0};
+ return {low:0n,high:0n,missing:0,unknown:0,noCache:0,count:0,a:0,b:0,c:0,base:0,reports:0,reasoning:0,covered:0,reasonReports:0,checked:0,estimate:0,actual:0,under:0,over:0,peak:0};
 }
 function add(s,[x,y,z,r,,estimate,cost]){
  if(cost){
@@ -197,28 +197,226 @@ function add(s,[x,y,z,r,,estimate,cost]){
   s.peak=Math.max(s.peak,Math.abs(x-estimate));
  }
  s.count++;s.a+=x;s.b+=z;
- if(y!==null){s.base+=x;s.c+=y;s.reports++}
+ if(y!==null){s.base+=x;s.c+=y;s.reports++}else if(x>0)s.noCache++;
  if(r!==null){s.reasoning+=r;s.covered+=z;s.reasonReports++}
 }
 const percent=(x,y)=>y?(100*x/y).toFixed(1)+'%':null;
 function modelRow(label,s){
  return [label,s.count,s.a,s.b,percent(s.c,s.base),percent(s.reasoning,s.covered),s.a+s.b,...(pricing?priceCells(s):[])];
 }
+const logWords={
+ zh:['匯入日誌','返回逐筆','選取本機日誌','逐行讀取 JSONL 或 SSE，支援 gzip。只保留各模型統計，不上傳檔案。','或貼上事件','分析貼上內容','取消','事件','略過','重複','沒有逐次用量','已取消','讀取失敗','單行超過 8 MiB','最多 128 個模型與 128 個執行緒','最多一百萬筆用量','讀取進度','行','讀取中','只在本機分析。切換回逐筆模式會清除匯入結果。'],
+ en:['Import log','Back to records','Choose a local log','Read JSONL or SSE locally, including gzip. Only model summaries are kept. No upload.','Or paste events','Analyze pasted events','Cancel','Events','Skipped','Duplicates','No per-call usage','Canceled','Could not read log','Line exceeds 8 MiB','Up to 128 models and 128 threads','Up to one million calls','Read progress','Line','Reading','Processed locally. Returning to records clears this import.'],
+ ja:['ログを読込','明細に戻る','ローカルログを選択','JSONL または SSE（gzip 対応）を端末で読み取り、モデル別の集計のみ保持します。アップロードは行いません。','イベントを貼り付け','貼り付けた内容を分析','キャンセル','イベント','除外','重複','個別使用量なし','中止しました','読み込み失敗','1 行が 8 MiB を超えています','モデルとスレッドは各 128 件まで','100 万件まで','読み込み状況','行','読み込み中','端末内で処理します。明細に戻ると集計結果を消去します。'],
+ ko:['로그 가져오기','내역으로 돌아가기','로컬 로그 선택','JSONL 또는 SSE(gzip 지원)를 기기에서 읽고 모델별 통계만 보관합니다. 파일을 업로드하지 않습니다.','또는 이벤트 붙여넣기','붙여넣은 내용 분석','취소','이벤트','건너뜀','중복','개별 사용량 없음','취소됨','읽기 실패','한 줄이 8 MiB 초과','모델과 스레드는 각각 최대 128개','최대 100만 건','읽기 진행률','행','읽는 중','기기에서 분석합니다. 내역으로 돌아가면 가져온 결과가 삭제됩니다.']
+};
+const w=logWords[lang]||logWords.en;
+const sources={
+ zh:['統計來源','逐次推論（預設）','Codex CLI  ·  完成回合','LocalAI  ·  串流結尾','不計入 Codex 回合總量。若串流中途也回報用量，請選串流結尾。','只計完成回合的總量。每個回合可能包含多次推論。','只計 choices 為空陣列且附有用量的聊天片段。','其中失敗回合'],
+ en:['Usage source','Per request (default)','Codex CLI · Completed turns','LocalAI · Stream trailers','Excludes Codex turn totals. Select trailers for streams with partial usage.','Counts completed turns only. A turn may include several requests.','Counts chat chunks with usage and an empty choices array only.','Failed turns skipped'],
+ ja:['集計対象','リクエストごと（既定）','Codex CLI · 完了ターン','LocalAI · ストリーム末尾','ターン合計を除外します。途中の使用量がある場合は末尾を選択してください。','完了ターンの合計のみ集計します。複数のリクエストを含む場合があります。','使用量があり choices が空配列のチャットチャンクだけを集計します。','除外した失敗ターン'],
+ ko:['집계 대상','요청별 (기본값)','Codex CLI · 완료된 턴','LocalAI · 스트림 끝','턴 합계는 제외합니다. 중간 사용량이 있으면 스트림 끝을 선택하세요.','완료된 턴만 집계합니다. 한 턴에 여러 요청이 포함될 수 있습니다.','사용량이 있고 choices가 빈 배열인 채팅 청크만 집계합니다.','제외된 실패 턴']
+};
+const sourceText=sources[lang]||sources.en,format=$('eventFormat');
+$('formatTitle').textContent=sourceText[0];
+for(const option of format.options)option.textContent=sourceText[1+option.index];
+function formatHint(){$('formatHelp').textContent=sourceText[4+format.selectedIndex]}
+formatHint();
+format.onchange=()=>{
+ formatHint();
+ imported=null;
+ $('fileName').textContent=$('logStatus').textContent='';
+ update();
+};
+for(const [key,i] of Object.entries({fileTitle:2,logHint:3,pasteTitle:4,analyze:5,stop:6}))$(key).textContent=w[i];
+$('progress').setAttribute('aria-label',w[16]);
+let imported=null,reading=0,wasGrouped=false,wasCompared=false;
+function selectMode(logMode){
+ if(logMode!==$('importPane').hidden)return;
+ if(logMode){wasGrouped=$('group').checked;wasCompared=$('compare').checked}
+ $('compare').checked=logMode?false:wasCompared;
+ $('group').checked=logMode||wasGrouped;
+ $('group').disabled=logMode;
+ $('mode').textContent=w[logMode?1:0];
+ $('mode').setAttribute('aria-pressed',String(logMode));
+ $('manual').hidden=logMode;$('importPane').hidden=!logMode;
+ $('source').textContent=logMode?'JSONL · SSE':t[6];
+ $('hint').textContent=logMode?w[19]:t[3]+' '+audit[10];
+ resetImport();
+}
+function resetImport(){
+ ++reading;imported=null;
+ $('events').value='';$('file').value='';$('fileName').textContent='';$('logStatus').textContent='';
+ busy(false);
+}
+function busy(active){
+ const returnFocus=!active&&document.activeElement===$('stop');
+ $('progress').hidden=$('stop').hidden=!active;
+ for(const key of ['analyze','file','events','eventFormat'])$(key).disabled=active;
+ if(returnFocus)$('file').focus();
+}
+$('mode').textContent=w[0];
+$('mode').onclick=()=>{selectMode($('importPane').hidden);update()};
+$('stop').onclick=()=>{++reading;busy(false);$('logStatus').textContent=w[11];$('file').focus()};
+$('file').onchange=()=>{
+ const file=$('file').files[0];$('file').value='';
+ if(file)readLog(file);
+};
+$('analyze').onclick=()=>readLog(new Blob([$('events').value]));
+function duplicate(log,key,total,camel){
+ const a=total?.[camel?'inputTokens':'input_tokens'],b=total?.[camel?'outputTokens':'output_tokens'];
+ if(![a,b].every(Number.isInteger)||a<0||b<0){log.last.delete(key);return false}
+ if(!Number.isSafeInteger(a)||!Number.isSafeInteger(b))throw Error();
+ const prev=log.last.get(key);
+ if(prev&&prev[0]===a&&prev[1]===b){log.duplicates++;return true}
+ log.last.set(key,[a,b]);
+ if(log.last.size>128)throw new RangeError(w[14]);
+ return false;
+}
+function readEvent(line,log){
+ let text=line.trim();
+ if(!text||/^(?:event:|id:|retry:|:)/.test(text))return;
+ if(text.startsWith('data:'))text=text.slice(5).trim();
+ if(!text||text==='[DONE]')return;
+ const row=JSON.parse(text);
+ if(!row||typeof row!=='object'||Array.isArray(row))throw Error();
+ log.events++;
+ if(log.format!=='mixed'){
+  const turn=log.format==='codex_exec';
+  if(turn){
+   if(row.type==='turn.failed')log.failed++;
+   if(row.type!=='turn.completed')return;
+  }else if(row.object!=='chat.completion.chunk'||!Array.isArray(row.choices)||row.choices.length)return;
+  if(row.usage==null)return;
+  return addEvent(log,{usage:row.usage,model:row.model,preflight_tokens:turn?null:row.preflight_tokens});
+ }
+ if(row.type==='session_meta'){log.last.delete('rollout');log.model=null;return}
+ if(row.type==='turn_context'){
+  log.model=row.payload?.model??null;
+  if(log.model!==null&&!validModel(log.model))throw Error();
+  return;
+ }
+ if(row.type==='event_msg'||row.type==='token_count'){
+  const msg=row.type==='event_msg'?row.payload:row;
+  if(msg?.type!=='token_count'||msg.info?.last_token_usage==null)return;
+  if(duplicate(log,'rollout',msg.info.total_token_usage,false))return;
+  row.model??=log.model;
+ }else if(row.method==='thread/tokenUsage/updated'||row.tokenUsage!=null||(row.method==null&&row.params!=null)){
+  const info=row.params??row;
+  if(info.tokenUsage?.last==null)return;
+  const id=typeof info.threadId==='string'?info.threadId:'';
+  if(encoder.encode(id).length>252)throw Error();
+  if(duplicate(log,'app/'+id,info.tokenUsage.total,true))return;
+ }else if(['response.completed','response.incomplete'].includes(row.type)||(!row.type&&row.response!=null)){
+  if(row.response?.usage==null)return;
+ }else if(row.method!=null||row.type||row.usage==null&&row.input_tokens==null&&row.prompt_tokens==null)return;
+ addEvent(log,row);
+}
+function addEvent(log,row){
+ const values=parseRow(row,true),key=values[4];
+ if(!log.groups.has(key)){
+  if(log.groups.size>=128)throw new RangeError(w[14]);
+  log.groups.set(key,stats());
+ }
+ if(log.totals.count>=1000000)throw new RangeError(w[15]);
+ add(log.totals,values);add(log.groups.get(key),values);
+}
+async function* chunks(file,bar,id){
+ const header=new Uint8Array(await file.slice(0,2).arrayBuffer());
+ if(id!==reading)return;
+ if(header[0]!==31||header[1]!==139){
+  const block=128*1024;
+  for(let start=0;start<file.size&&id===reading;start+=block){
+   const chunk=new Uint8Array(await file.slice(start,start+block).arrayBuffer());
+   bar.value=start+chunk.length;
+   yield chunk;
+  }
+  return;
+ }
+ if(typeof DecompressionStream!=='function'||typeof file.stream!=='function'){
+  throw new RangeError(({zh:'此環境請選擇未壓縮日誌',en:'Choose an uncompressed log in this browser',ja:'この環境では未圧縮のログを選択してください',ko:'이 환경에서는 압축하지 않은 로그를 선택하세요'})[lang]||'Choose an uncompressed log');
+ }
+ bar.removeAttribute('value');
+ const reader=file.stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+ let last=performance.now();
+ try{
+  while(id===reading){
+   const {done,value}=await reader.read();
+   if(done)return;
+   yield value;
+   if(performance.now()-last>25){await new Promise(resolve=>setTimeout(resolve,0));last=performance.now()}
+  }
+ }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+}
+async function readLog(file){
+ const id=++reading,bar=$('progress');
+ bar.max=file.size||1;bar.value=0;
+ $('fileName').textContent=file.name||'';
+ imported=null;busy(true);update();$('logStatus').textContent=w[18];
+ const log={format:format.value,failed:0,events:0,duplicates:0,groups:new Map(),last:new Map(),totals:stats(),model:null};
+ let lineNo=1,pending='',bytes=0;
+ try{
+  const decoder=new TextDecoder('utf-8',{fatal:true});
+  const consume=line=>{readEvent(line,log);lineNo++};
+  const max=8*1024*1024;
+  for await(const chunk of chunks(file,bar,id)){
+   if(id!==reading)return;
+   let at=0;
+   while(at<chunk.length){
+    const end=chunk.indexOf(10,at),part=chunk.subarray(at,end<0?chunk.length:end);
+    bytes+=part.length;
+    if(bytes>max+1)throw new RangeError(w[13]);
+    pending+=decoder.decode(part,{stream:true});
+    if(end<0)break;
+    if(bytes>max&&!pending.endsWith('\r'))throw new RangeError(w[13]);
+    consume(pending+decoder.decode());pending='';bytes=0;
+    at=end+1;
+   }
+  }
+  if(id!==reading)return;
+  if(bytes>max&&!pending.endsWith('\r'))throw new RangeError(w[13]);
+  consume(pending+decoder.decode());
+  if(!log.totals.count){$('logStatus').textContent=w[10];return}
+  imported={totals:log.totals,groups:log.groups};
+  $('events').value='';
+  const summary=[w[7]+' '+number.format(log.events),w[8]+' '+number.format(log.events-log.totals.count-log.duplicates),w[9]+' '+number.format(log.duplicates)];
+  if(log.failed)summary.push(sourceText[7]+' '+number.format(log.failed));
+  $('logStatus').textContent=summary.join(' · ');
+  update();
+ }catch(e){
+  if(id===reading)$('logStatus').textContent=(e instanceof RangeError?e.message:w[12])+' · '+w[17]+' '+lineNo;
+ }finally{if(id===reading)busy(false)}
+}
+// 費率可在讀完檔案後調整。已知與未知快取分開累加，可直接計算費用上下限。
+function priceGroup(model,s,totals){
+ const rate=pricing.rates.get(model)??pricing.rates.get(null);
+ if(!rate){s.missing=s.count;totals.missing+=s.count;return}
+ const known=BigInt(s.base-s.c)*rate.input+BigInt(s.c)*rate.cached+BigInt(s.b)*rate.output;
+ const uncached=BigInt(s.a-s.base)*rate.input,cached=BigInt(s.a-s.base)*rate.cached;
+ s.low=known+(uncached<cached?uncached:cached);s.high=known+(uncached>cached?uncached:cached);
+ s.unknown=uncached===cached?0:s.noCache;
+ totals.low+=s.low;totals.high+=s.high;totals.unknown+=s.unknown;
+}
 let table='',generation=0;
 function update(){
  generation++;
  let error='';
  const grouped=$('group').checked;
- const data=[],raw=$('data').value;
+ const data=[],raw=$('manual').hidden?'':$('data').value;
  if(raw.length>65536||encoder.encode(raw).length>65536)error=t[17];
  else for(const [i,line] of raw.split(/\r?\n/).entries()){
   if(!line.trim())continue;
   if(data.length>=128){error=t[17];break}
-  try{data.push(parse(line,grouped))}catch{error=t[14]+' · '+(i+1);break}
+  try{data.push(parseRow(JSON.parse(line),grouped))}catch{error=t[14]+' · '+(i+1);break}
  }
  if(error)data.length=0;
- if(!error)syncModels([...new Set(data.map(row=>row[4]).filter(Boolean))]);
- const totals=stats(),groups=new Map();
+ if(!error)syncModels(imported?[...imported.groups.keys()].filter(Boolean):[...new Set(data.map(row=>row[4]).filter(Boolean))]);
+ const totals=imported?{...imported.totals}:stats(),groups=new Map();
+ if(imported)for(const [model,source] of imported.groups){
+  const bucket={...source};
+  if(pricing)priceGroup(model,bucket,totals);
+  groups.set(model,bucket);
+ }
  for(const row of data){
   if(pricing)row.push(quote(row));
   add(totals,row);
@@ -237,7 +435,7 @@ function update(){
   [...(grouped?modelColumns:columns),...(costColumns?fee.slice(10,12):[])];
  $('audit').hidden=!compare;
  $('audit').textContent=compare?
-  [audit[8]+' '+totals.checked+' / '+data.length,audit[5]+' '+totals.under,audit[6]+' '+totals.over,
+  [audit[8]+' '+totals.checked+' / '+totals.count,audit[5]+' '+totals.under,audit[6]+' '+totals.over,
    audit[7]+' '+number.format(totals.peak),audit[9]].join(' · '):'';
  $('detailTitle').textContent=grouped?m[1]:n[4];
  $('rows').closest('table').classList.toggle('models',grouped);
@@ -264,30 +462,31 @@ function update(){
   lines.push(values.join('\t'));
  });
  $('rows').replaceChildren(fragment);
- $('sum').textContent=data.length?number.format(a+b):'—';
+ $('sum').textContent=totals.count?number.format(a+b):'—';
  $('ratio').textContent=base?(100*c/base).toFixed(1)+'%':'—';
- $('records').textContent=data.length+' '+n[5];
+ $('records').textContent=totals.count+' '+n[5];
  $('share').textContent=covered?(100*reasoning/covered).toFixed(1)+'%':'—';
- $('reasonCoverage').textContent=n[2]+' '+reasonReports+' / '+data.length;
+ $('reasonCoverage').textContent=n[2]+' '+reasonReports+' / '+totals.count;
  const fraction=(part,whole)=>number.format(part)+' / '+number.format(whole);
  $('cacheBase').textContent=reports?fraction(c,base):'—';
  $('reasonBase').textContent=reasonReports?fraction(reasoning,covered):'—';
  $('reasonCount').textContent=n[3]+' '+(reasonReports?number.format(reasoning):'—');
  $('input').textContent=t[7]+' '+number.format(a);
  $('output').textContent=t[9]+' '+number.format(b);
- $('coverage').textContent=t[12]+' '+reports+' / '+data.length;
+ $('coverage').textContent=t[12]+' '+reports+' / '+totals.count;
  $('in').style.width=(100*a/(a+b||1))+'%';
  $('out').style.width=(100*b/(a+b||1))+'%';
- $('status').textContent=error||(data.length?'':t[13]);
- $('copy').disabled=!data.length;
+ $('status').textContent=error||(totals.count||$('manual').hidden?'':t[13]);
+ $('copy').disabled=!totals.count;
  lines.push((compare?auditRow(t[10],totals):grouped?modelRow(t[10],totals):[t[10],a,reports?c:null,b,reasonReports?reasoning:null,a+b,...(costColumns?priceCells(totals):[])]).join('\t'));
- table=data.length?lines.join('\n'):'';
+ table=totals.count?lines.join('\n'):'';
 }
 $('compare').onchange=update;
 $('group').onchange=update;
 $('data').oninput=update;
-$('reset').onclick=()=>{clearRates();$('data').value='';update()};
+$('reset').onclick=()=>{selectMode(false);clearRates();$('data').value='';update()};
 $('exampleAudit').onclick=()=>{
+ selectMode(false);
  $('compare').checked=true;
  $('data').value=[
   {model:'local-a',preflight_tokens:248,usage:{prompt_tokens:248,completion_tokens:18}},
@@ -298,6 +497,7 @@ $('exampleAudit').onclick=()=>{
  update();
 };
 $('demo').onclick=()=>{
+ selectMode(false);
  $('data').value=[
   {model:'agent-a',tokenUsage:{last:{inputTokens:1200,cachedInputTokens:960,outputTokens:240,reasoningOutputTokens:120}}},
   {model:'local-b',usage:{prompt_tokens:600,prompt_tokens_details:{cached_tokens:300},completion_tokens:180,completion_tokens_details:{reasoning_tokens:48}}},

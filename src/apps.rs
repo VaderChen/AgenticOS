@@ -1,15 +1,17 @@
 use crate::store::{Desktop, null_default};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 pub(crate) mod actions;
 pub mod inspection;
 pub mod catalog;
+pub(crate) mod titles;
+mod updates;
 
 type Labels = BTreeMap<String, String>;
 pub(crate) const DOCK_APP_LIMIT: usize = 6;
@@ -26,24 +28,27 @@ pub(crate) fn builtin_manifests() -> Result<Vec<Manifest>> {
     manifests.push(crate::codec::manifest()?);
     manifests.push(crate::json_tools::manifest()?);
     manifests.push(crate::document_editor::manifest()?);
-    for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL, crate::workbench_apps::CONTACTS, crate::workbench_apps::TASKS,
-               crate::workbench_apps::DAYBOOK, crate::workbench_apps::SHOPPING, crate::workbench_apps::PACKING, crate::workbench_apps::OCCASIONS, crate::workbench_apps::HABITS, crate::workbench_apps::LENDING, crate::workbench_apps::INVENTORY, crate::workbench_apps::CALENDAR,
-               crate::workbench_apps::WEATHER, crate::workbench_apps::MATTER, crate::workbench_apps::SPATIAL_AUDIO,
-               crate::workbench_apps::SPREADSHEET, crate::workbench_apps::OFFICE,
-               crate::workbench_apps::PRESENTATIONS, crate::workbench_apps::OFFICE_SUITE] {
+    for &id in titles::WORKBENCH {
         manifests.push(crate::workbench_apps::manifest(id)?);
     }
     Ok(manifests)
 }
 
 pub fn bundled_apps(root: &Path) -> Result<Vec<(Manifest, Option<PathBuf>)>> {
-    let mut manifests: Vec<_> = builtin_manifests()?.into_iter().map(|m| (m, None)).collect();
+    // 先解析磁碟套件，讓大型 JSON 的輸入和解碼暫存先釋放，
+    // 再建立執行檔內的網頁與遊戲。最後仍以識別碼排序及檢查重複。
+    let mut manifests = Vec::new();
     for entry in fs::read_dir(root.join("apps"))? {
         let path = Path::new("apps").join(entry?.file_name());
         if path.extension().is_some_and(|ext| ext == "aosapp") {
-            manifests.push((parse(&fs::read_to_string(root.join(&path))?)?, Some(path)));
+            let raw = match inspection::read_package(&root.join(&path)) {
+                Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => bail!("invalid_manifest"),
+                other => other?,
+            };
+            manifests.push((parse(&raw)?, Some(path)));
         }
     }
+    manifests.extend(builtin_manifests()?.into_iter().map(|m| (m, None)));
     manifests.sort_unstable_by(|(first, _), (second, _)| first.id.cmp(&second.id));
     ensure!(
         manifests.windows(2).all(|pair| pair[0].0.id != pair[1].0.id),
@@ -90,35 +95,31 @@ impl Manifest {
         let (Some(previous), Some(next)) = (&old.view, &self.view) else {
             return Ok(false);
         };
-        let digest = |view: &AppView| -> Result<String> {
-            Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(view)?)))
-        };
-        let revision = format!("{}\t{}\t{}", self.id, digest(previous)?, digest(next)?);
-        if !include_str!("../apps/bundled-view-updates.tsv")
-            .lines()
-            .any(|line| line == revision)
-        {
-            return Ok(false);
-        }
-        let mut comparable = self.clone();
-        comparable.view.clone_from(&old.view);
-        Ok(comparable.extends_translations(old))
+        Ok(self.extends_metadata(old) && updates::allows(&self.id, previous, next)?)
     }
 
     pub fn extends_translations(&self, old: &Self) -> bool {
-        let mut comparable = self.clone();
-        comparable
-            .name
-            .retain(|code, _| old.name.contains_key(code));
-        for (new, previous) in comparable.fields.iter_mut().zip(&old.fields) {
-            new.label
-                .retain(|code, _| previous.label.contains_key(code));
-        }
-        for (new, previous) in comparable.actions.iter_mut().zip(&old.actions) {
-            new.label
-                .retain(|code, _| previous.label.contains_key(code));
-        }
-        comparable == *old
+        self.view == old.view && self.extends_metadata(old)
+    }
+
+    // 忽略新增的翻譯，但既有欄位、順序、動作及文字須完全相同。
+    // 解構時列出所有欄位，日後擴充結構時編譯器會提醒補上比較。
+    fn extends_metadata(&self, old: &Self) -> bool {
+        let labels = |new: &Labels, prev: &Labels| {
+            prev.iter().all(|(code, text)| new.get(code) == Some(text))
+        };
+        let Self { format, revision, id, name, category, fields, actions, view: _ } = self;
+        *format == old.format && *revision == old.revision && id == &old.id
+            && category == &old.category && labels(name, &old.name)
+            && fields.len() == old.fields.len()
+            && fields.iter().zip(&old.fields).all(|(Field { id, kind, label }, prev)| {
+                id == &prev.id && kind == &prev.kind && labels(label, &prev.label)
+            })
+            && actions.len() == old.actions.len()
+            && actions.iter().zip(&old.actions).all(|(Action { id, label, op, target, value }, prev)| {
+                id == &prev.id && op == &prev.op && target == &prev.target
+                    && value == &prev.value && labels(label, &prev.label)
+            })
     }
 }
 #[derive(PartialEq, Clone, Deserialize, Serialize)]
@@ -162,9 +163,11 @@ fn first_revision() -> u32 {
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum AppView {
     Web {
-        html: String,
+        // 桌面交易只複製參照。兩個欄位分開持有，修改其中一個時用 Arc::make_mut。
+        // 保留反序列化取得的 String 配置，存檔和套件格式仍是原有的兩個字串。
+        html: Arc<String>,
         #[serde(default)]
-        script: String,
+        script: Arc<String>,
     },
     Vulkan {
         vertices: Vec<[f32; 6]>,
@@ -287,6 +290,59 @@ fn number(s: &str) -> Result<i64> {
 pub fn parse(raw: &str) -> Result<Manifest> {
     ensure!(raw.len() <= MANIFEST_LIMIT, "invalid_manifest");
     let m: Manifest = serde_json::from_str(raw).context("invalid_manifest")?;
+    validate_manifest(&m)?;
+    Ok(m)
+}
+
+// 內建網頁已是 UTF-8。直接接手兩份字串，沿用套件驗證與序列化大小限制。
+pub(crate) fn bundled_web(
+    id: &str,
+    revision: u32,
+    category: Category,
+    html: String,
+    script: String,
+) -> Result<Manifest> {
+    let name = crate::LANGUAGES
+        .into_iter()
+        .zip(titles::get(id)?)
+        .map(|(lang, name)| (lang.to_owned(), name.to_owned()))
+        .collect();
+    let manifest = Manifest {
+        format: 1,
+        revision,
+        id: id.to_owned(),
+        name,
+        category: Some(category),
+        fields: Vec::new(),
+        actions: Vec::new(),
+        view: Some(AppView::Web {
+            html: Arc::new(html),
+            script: Arc::new(script),
+        }),
+    };
+    validate_manifest(&manifest)?;
+    ensure!(
+        crate::tool_result::bounded_json_size(&manifest, MANIFEST_LIMIT).is_some(),
+        "invalid_manifest"
+    );
+    Ok(manifest)
+}
+
+// 一般套件由同一個資料夾提供 HTML 和腳本。動態組裝的套件直接呼叫 bundled_web。
+macro_rules! web_app {
+    ($id:expr, $revision:literal, $category:ident, $dir:literal) => {
+        $crate::apps::bundled_web(
+            $id,
+            $revision,
+            $crate::apps::Category::$category,
+            include_str!(concat!("../apps/", $dir, "/index.html")).to_owned(),
+            include_str!(concat!("../apps/", $dir, "/app.js")).to_owned(),
+        )
+    };
+}
+pub(crate) use web_app;
+
+fn validate_manifest(m: &Manifest) -> Result<()> {
     ensure!(
         m.format == 1
             && m.revision > 0
@@ -339,7 +395,7 @@ pub fn parse(raw: &str) -> Result<Manifest> {
             number(&a.value).context("invalid_manifest")?;
         }
     }
-    Ok(m)
+    Ok(())
 }
 impl Desktop {
     pub fn design(&mut self, m: Manifest) -> Result<String> {

@@ -3,6 +3,400 @@ import SwiftUI
 
 // 直接載入 App 使用的視圖與執行器，不擷取螢幕，也不更改使用者的偏好。
 @main @MainActor struct LocalToolsSmoke {
+    static func verifyToolSearch(_ model: LocalToolsModel, _ runner: LocalToolRunner, _ board: NSPasteboard) async throws {
+        let selection = model.tool?.id
+        let privateInput = "不要匯出到搜尋索引"
+        let original = model.arguments
+        model.arguments["text"] = privateInput
+        defer { model.arguments = original }
+        for label in ["表格資料品質", "Table Quality", "表データの品質", "표 데이터 품질"] {
+            let ids = try await runner.search("app:" + label)
+            precondition(ids == ["table_profile"])
+        }
+        let ids = try await runner.search("param:to=csv")
+        precondition(Set(ids) == ["table_join", "table_query", "table_tools"])
+        for query in ["app:office.*", "is:checkable", "name:table_*"] {
+            let matches = try await runner.search(query)
+            precondition(!matches.isEmpty && Set(matches).isSubset(of: Set(model.catalog.map(\.id))))
+        }
+        let unknown = try await runner.search("app:unknown.application")
+        let all = try await runner.search("")
+        precondition(unknown.isEmpty && Set(all) == Set(model.catalog.map(\.name)))
+        let tools = model.catalog.filter { ids.contains($0.id) }
+        precondition(LocalTool.copyIndex(tools, to: board))
+        let raw = board.string(forType: .string)!
+        precondition(!raw.contains(privateInput) && model.tool?.id == selection && model.arguments["text"] == privateInput)
+        let object = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as! [String:Any]
+        let list = object["tools"] as! [[String:Any]]
+        precondition(list.count == tools.count)
+        for (item, tool) in zip(list, tools) {
+            precondition(item["id"] as? String == "cli." + tool.id)
+            precondition(item["name"] as? String == tool.id)
+            let options = item["options"] as! [String:[String]]
+            precondition(options["to"]?.contains("csv") == true && options["text"] == [])
+        }
+        precondition(!LocalTool.copyIndex([], to: board) && board.string(forType: .string) == raw)
+        let obsolete = Task { await model.searchCatalog("app:office.*") }
+        await Task.yield()
+        obsolete.cancel()
+        await model.searchCatalog("param:to=csv")
+        await obsolete.value
+        precondition(model.catalogResult?.matches == Set(ids))
+        await model.searchCatalog(nil)
+        precondition(model.catalogResult == nil)
+        print("工具搜尋四語、範例、篩選及不含輸入內容的剪貼簿索引通過")
+    }
+
+    static func verifyTables(_ model: LocalToolsModel, _ board: NSPasteboard) async throws {
+        model.useExample(.itinerary)
+        precondition(model.form?.flowTable?.format == "csv", model.message ?? "無行程表")
+        let original = try model.resolved()
+        model.switchInput(toForm: false)
+        model.switchInput(toForm: true)
+        let restored = try model.resolved()
+        precondition(original == restored)
+        await model.evaluate()
+        precondition(model.output?.report?.planned == true, model.message ?? "行程表預檢失敗")
+        await model.runPlannedFlow()
+        guard let report = model.output?.report else { throw LocalToolFailure(model.message ?? "行程表無輸出") }
+        precondition(report.rows.count == 3 && report.header.contains("當地時間"))
+        precondition(report.rows[1].contains("2026-03-29T02:30:00.000+01:00"))
+        precondition(report.rows[2].contains("2026-04-03T00:30:00.000+09:00"))
+        model.useExample(.prices)
+        precondition(model.form?.flowTable?.format == "tsv")
+        model.form?.edit("row_indices", value: "1")
+        let values = "編號\t原價\t調整率\r\n001\t1200\t-10\r\n=2+3\t250\t8"
+        board.clearContents()
+        board.setString(values, forType: .string)
+        model.pasteFlowTable(from: board)
+        precondition(model.form?.flowTable?.text == values && model.form?.values["row_indices"] == "")
+        await model.evaluate()
+        await model.runPlannedFlow()
+        precondition(model.output?.report?.rows == [["0","001","1080.00"],["1","=2+3","270.00"]])
+        precondition(model.output?.report?.table(locale: Locale(identifier: "zh-Hant"))?.contains("'=2+3") == true)
+        let previous = try model.resolved()
+        board.clearContents()
+        board.setString(String(repeating: "x", count: 65537), forType: .string)
+        model.pasteFlowTable(from: board)
+        let unchanged = try model.resolved()
+        precondition(model.message != nil && previous == unchanged)
+        model.form?.edit("inputs", value: #"{"商品表":"A","其他":"B"}"#)
+        precondition(model.form?.flowTable == nil)
+        model.form?.edit("inputs", value: #"{"商品表":"A","商品表":"B"}"#)
+        precondition(model.form?.flowTable == nil)
+        print("行程表跨日、夏令時間、試算表貼上、調價、公式防護與原始資料保留通過")
+    }
+
+    static func verifyTableProfile(_ model: LocalToolsModel, _ board: NSPasteboard) async throws {
+        model.select(model.catalog.first { $0.id == "table_profile" })
+        model.useExample()
+        precondition(model.form?.rows.count == 3)
+        await model.evaluate()
+        guard let columns = model.output?.report else { throw LocalToolFailure(model.message ?? "未取得欄位摘要") }
+        precondition(columns.rows.count == 3 && columns.rows.map { $0[7] } == ["3", "4", "6"])
+        precondition(columns.summary.contains { $0.0 == "問題列" && $0.1 == "3" })
+        precondition(model.copy(.policy, to: board))
+        let policy = try JSONSerialization.jsonObject(with: board.data(forType: .string)!) as! [String: Any]
+        precondition(policy["data"] == nil && (policy["rules"] as? [[String: Any]])?.count == 3)
+        model.form?.edit("view", value: "issues")
+        await model.evaluate()
+        let details = model.output?.report?.rows ?? []
+        precondition(details.count == 3 && details[0][4] == "2" && details[1][5] == "日期" && details[2][3] == "✓")
+        model.form?.edit("view", value: "ranges")
+        model.form?.edit("limit", value: "1")
+        await model.evaluate()
+        precondition(model.output?.report?.rows == [["3", "4", "2"]] && model.page?.next == 1)
+        await model.movePage(to: model.page?.next)
+        precondition(model.output?.report?.rows == [["6", "6", "1"]] && model.page?.previous == 0)
+        await model.movePage(to: model.page?.previous)
+        precondition(model.copy(.result, to: board))
+        let copy = board.string(forType: .string) ?? ""
+        precondition(!copy.contains("訂單") && !copy.contains("A01") && copy.contains("range_count"))
+        model.form?.edit("view", value: "summary")
+        await model.evaluate()
+        precondition(model.page == nil && model.output?.report?.rows.isEmpty == true)
+        precondition(model.output?.report?.summary.contains { $0.0 == "違規格" && $0.1 == "3" } == true)
+        precondition(model.copy(.result, to: board))
+        let summary = try JSONSerialization.jsonObject(with: board.data(forType: .string)!) as! [String: Any]
+        precondition(Set(summary.keys) == ["view", "summary", "valid", "issue_count"])
+        model.form?.rows = []
+        model.form?.edit("view", value: "columns")
+        model.form?.edit("data", value: "=1+2,名稱\n一,原文")
+        await model.evaluate()
+        precondition(model.output?.report?.summary.first?.1 == String(localized: "未檢查"))
+        let output = model.output?.report?.table(locale: Locale(identifier: "zh-Hant")) ?? ""
+        precondition(output.contains("'=1+2") && !output.contains("原文"))
+        let saved = board.string(forType: .string)
+        let rulesOnly = String(decoding: try JSONSerialization.data(withJSONObject: policy), as: UTF8.self)
+        func paste(_ text: String) async {
+            board.clearContents()
+            board.setString(text, forType: .string)
+            await model.pasteProfileRules(from: board)
+        }
+        let original = try model.resolved()
+        await paste(#"{"data":"不能取代","rules":[{"column":1,"unique":true}]}"#)
+        let refused = try model.resolved()
+        precondition(original == refused && model.message != nil)
+        await paste(rulesOnly)
+        let incompatible = try model.resolved()
+        precondition(original == incompatible && model.message != nil)
+        let fresh = "新編號,日期,數量\nK,2026-01-01,10\nK,2026-01-02,9"
+        model.form?.edit("data", value: fresh)
+        await paste(rulesOnly)
+        precondition(model.form?.values["data"] == fresh && model.message == nil)
+        precondition(model.form?.rows.count == 3 && model.output?.report?.rows[0][7] == "2")
+        model.form?.edit("limit", value: "1")
+        await model.evaluate()
+        await model.movePage(to: model.page?.next)
+        precondition(model.copy(.policy, to: board))
+        let reset = try JSONSerialization.jsonObject(with: board.data(forType: .string)!) as! [String: Any]
+        precondition(reset["offset"] as? Int == 0 && reset["data"] == nil)
+        model.select(model.catalog.first { $0.id == "table_profile" })
+        await paste(rulesOnly)
+        precondition(model.message == nil && model.form?.rows.count == 3 && model.form?.values["data"] == nil)
+        await model.preview()
+        precondition(model.message == nil && model.output == nil)
+        board.clearContents()
+        if let saved { board.setString(saved, forType: .string) }
+        print("表格品質摘要、問題明細、列範圍翻頁、規則剪貼簿往返、防止錯誤覆寫及公式防護通過")
+    }
+
+    static func verifyFolders(_ runner: LocalToolRunner, _ root: URL, _ board: NSPasteboard) async throws -> LocalFolderModel {
+        let model = LocalFolderModel(runner: runner)
+        let left = root.appendingPathComponent("設計專案")
+        let right = root.appendingPathComponent("交付備份")
+        let fm = FileManager.default
+        for folder in [left, right] {
+            try fm.createDirectory(at: folder.appendingPathComponent("會議紀錄"), withIntermediateDirectories: true)
+            try Data([0, 255]).write(to: folder.appendingPathComponent("共同資料"))
+            try fm.createSymbolicLink(at: folder.appendingPathComponent("返回"), withDestinationURL: root)
+        }
+        model.left = left
+        model.right = right
+        model.start()
+        await model.task?.value
+        precondition(model.result?.equal == true, model.message ?? "未能比對資料夾")
+        for (index, folder) in [left, right].enumerated() {
+            for path in ["三月預算.xlsx", "產品提案.key", "會議紀錄/四月例會.md"] {
+                try Data([1, 2, UInt8(index)]).write(to: folder.appendingPathComponent(path))
+            }
+            try fm.createSymbolicLink(at: folder.appendingPathComponent("最新提案"),
+                                      withDestinationURL: folder.appendingPathComponent("產品提案.key"))
+        }
+        for name in ["品牌規範.pdf", "年度時程.csv", "識別設計.sketch"] {
+            try Data([3]).write(to: left.appendingPathComponent(name))
+        }
+        try Data().write(to: right.appendingPathComponent("封存清單.txt"))
+        try Data().write(to: left.appendingPathComponent("素材庫"))
+        try fm.createDirectory(at: right.appendingPathComponent("素材庫"), withIntermediateDirectories: false)
+        model.start()
+        model.task?.cancel()
+        await model.task?.value
+        precondition(model.result?.equal == true && model.task == nil)
+        model.swap()
+        precondition(model.result == nil && model.left == right && model.right == left)
+        model.swap()
+        model.start()
+        await model.task?.value
+        guard let report = model.result else { throw LocalToolFailure(model.message ?? "無法比較") }
+        precondition(report.differences == 9 && report.unchecked == 0 && report.equal == false)
+        precondition(model.visible.count == 8 && model.canGoForward)
+        model.turn(forward: true)
+        precondition(model.visible.count == 1 && model.canGoBack && model.task == nil)
+        model.turn(forward: false)
+        model.select(.content)
+        precondition(model.visible.count == 3 && !model.canGoForward && model.task == nil)
+        model.select(nil)
+        precondition(report.rows.first(where: { $0.kind == .type })?.entry.location(in: right, regularOnly: false) != nil)
+        precondition(LocalScannedPath(path: "返回/交付備份", pathHex: nil).location(in: left, regularOnly: false) == nil)
+        model.copy(to: board, kind: .summary)
+        let text = board.string(forType: .string)!
+        let copy = try JSONDecoder().decode(LocalFolderReport.self, from: Data(text.utf8))
+        precondition(copy.rows.isEmpty && !text.contains("提案") && copy.counts == report.counts)
+        model.copy(to: board, kind: .json)
+        precondition(board.string(forType: .string)!.contains("產品提案.key"))
+        model.select(nil)
+        model.start()
+        await model.task?.value
+        print("資料夾比較、符號連結、取消、交換、篩選、翻頁與不含檔名摘要通過")
+        return model
+    }
+
+    static func verifyDisk(_ runner: LocalToolRunner, _ folder: URL, _ board: NSPasteboard) async throws -> LocalDiskModel {
+        let disk = LocalDiskModel(runner: runner)
+        disk.open(folder)
+        await disk.task?.value
+        guard let summary = disk.report else { throw LocalToolFailure(disk.message ?? "未取得磁碟用量") }
+        precondition(summary.summary.files == 5 && summary.summary.logical_bytes == 5_373_952)
+        precondition(summary.skipped_hard_links == 1 && summary.skipped_links_or_special == 1)
+        precondition(summary.items.map(\.allocated_bytes).reduce(0, +) == summary.summary.allocated_bytes)
+        precondition(summary.items.filter(\.countedElsewhere).count == 1)
+        disk.openItem(summary.items.first { $0.folder && $0.name == "封存" }!)
+        await disk.task?.value
+        precondition(disk.report?.scope == "封存" && disk.report?.summary.files == 2)
+        disk.scan(scope: "回到根目錄")
+        await disk.task?.value
+        precondition(disk.message != nil && disk.report?.scope == "封存")
+        disk.scan(scope: disk.report!.parent, sort: "difference")
+        await disk.task?.value
+        precondition(disk.report?.scope == "" && disk.report?.sort == "difference" && disk.message == nil)
+        disk.copy(to: board)
+        let saved = try JSONDecoder().decode(LocalDiskReport.self, from: board.data(forType: .string)!)
+        precondition(saved.summary.files == 5 && board.string(forType: .string)?.contains(folder.path) == false)
+        disk.scan(sort: "logical")
+        disk.task?.cancel()
+        await disk.task?.value
+        precondition(disk.task == nil && disk.message == nil && disk.report?.sort == "difference")
+
+        let old = folder.appendingPathComponent("封存/上季簡報.pdf")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_620_000_000)],
+                                               ofItemAtPath: old.path)
+        disk.filter = LocalDiskFilter(size: " >=1MiB ", allocated: ">0", modified: "<last90d")
+        precondition(disk.changed && !disk.copied)
+        disk.scan()
+        await disk.task?.value
+        guard let matched = disk.report else { throw LocalToolFailure("未取得篩選結果") }
+        precondition(!disk.changed && matched.filters?.modified_through != nil && matched.filters?.modified_from == nil)
+        precondition(matched.summary.files == 1 && matched.excluded?.files == 4 && matched.count == 1)
+        precondition(matched.summary.logical_bytes + matched.excluded!.logical_bytes == summary.summary.logical_bytes)
+        precondition(matched.items.first?.name == "封存")
+        disk.openItem(matched.items[0])
+        await disk.task?.value
+        precondition(disk.report?.items.first?.name == "上季簡報.pdf" && disk.report?.excluded?.files == 1)
+        disk.copy(to: board)
+        let filtered = try JSONDecoder().decode(LocalDiskReport.self, from: board.data(forType: .string)!)
+        precondition(filtered.filters?.size == ">=1MiB" && filtered.filters?.allocated == ">0")
+        disk.filter.modified = "2026-02-29"
+        disk.scan()
+        await disk.task?.value
+        precondition(disk.changed && disk.message != nil && disk.report?.summary.files == 1 && !disk.copied)
+        disk.resetFilters()
+        await disk.task?.value
+        precondition(!disk.changed && disk.report?.filters == nil && disk.report?.summary.files == 2)
+        disk.filter.size = ">=1GiB"
+        disk.scan()
+        await disk.task?.value
+        precondition(disk.report?.items.isEmpty == true && disk.report?.excluded?.files == 2)
+
+        let samples = folder.appendingPathComponent("批次匯出")
+        try FileManager.default.createDirectory(at: samples, withIntermediateDirectories: false)
+        for i in 0..<35 { try Data([UInt8(i)]).write(to: samples.appendingPathComponent("第\(i)筆.csv")) }
+        disk.filter = LocalDiskFilter(size: "1", modified: "last7d")
+        disk.scan(scope: "批次匯出")
+        await disk.task?.value
+        guard let next = disk.report?.next_offset else { throw LocalToolFailure("未取得磁碟分析續頁") }
+        disk.scan(offset: next)
+        await disk.task?.value
+        precondition(disk.report?.items.count == 3 && disk.report?.next_offset == nil && disk.report?.filters?.size == "1")
+        disk.filter = LocalDiskFilter()
+        let path = folder.appendingPathComponent("測試磁碟.img")
+        try Data().write(to: path)
+        let file = try FileHandle(forWritingTo: path)
+        try file.truncate(atOffset: 24 * 1024 * 1024)
+        try file.close()
+        disk.scan(scope: "", sort: "allocated")
+        await disk.task?.value
+        precondition(disk.report?.summary.files == 41 && disk.report?.summary.logical_bytes == 30_539_811)
+        precondition(disk.report?.summary.sharing == nil)
+        disk.scan(sort: "private")
+        await disk.task?.value
+        guard let report = disk.report, let parts = report.summary.sharing else {
+            throw LocalToolFailure("沒有獨占區塊明細")
+        }
+        precondition(parts.private_bytes + parts.shared_bytes + parts.unclassified_bytes == report.summary.allocated_bytes)
+        precondition(report.items.map { $0.score("private") } == report.items.map { $0.score("private") }.sorted(by: >))
+        disk.scan(sort: "allocated")
+        await disk.task?.value
+        print("磁碟分析的目錄、大小、配置、修改日、硬連結、錯誤、取消、分頁與剪貼簿通過")
+        return disk
+    }
+
+    static func verifyDuplicateSpace(_ model: LocalDuplicateModel, _ root: URL, _ board: NSPasteboard) async throws {
+        let folder = root.appendingPathComponent("下載項目")
+        let archive = folder.appendingPathComponent("封存")
+        try FileManager.default.createDirectory(at: archive, withIntermediateDirectories: true)
+        let independent = folder.appendingPathComponent("專案簡報.pdf")
+        let copied = archive.appendingPathComponent("專案簡報.pdf")
+        let other = folder.appendingPathComponent("專案簡報（備份）.pdf")
+        let clone = folder.appendingPathComponent("安裝套件.zip")
+        let second = archive.appendingPathComponent("安裝套件.zip")
+        let small = folder.appendingPathComponent("報表.xlsx")
+        let linked = archive.appendingPathComponent("報表.xlsx")
+        let alias = root.appendingPathComponent("外部硬連結")
+        let unit = 1024 * 1024
+        try Data(repeating: 1, count: 2 * unit).write(to: independent)
+        try Data(repeating: 1, count: 2 * unit).write(to: other)
+        try Data(repeating: 2, count: 5 * unit).write(to: clone)
+        try Data(repeating: 3, count: unit).write(to: small)
+        try Data(repeating: 3, count: unit).write(to: linked)
+        try FileManager.default.linkItem(at: linked, to: alias)
+        guard clonefile(independent.path, copied.path, 0) == 0,
+              clonefile(clone.path, second.path, 0) == 0 else {
+            throw LocalToolFailure("測試目錄需要支援 APFS 複製")
+        }
+        model.folder = folder
+        model.start()
+        await model.task?.value
+        precondition(model.result?.groups.first?.file_bytes == 5 * unit && model.result?.space == nil)
+        model.byPrivate = true
+        precondition(model.result == nil && model.copied == nil)
+        model.start()
+        await model.task?.value
+        guard let report = model.result, let space = report.space else {
+            throw LocalToolFailure(model.message ?? "未取得重複檔案獨占空間")
+        }
+        precondition(report.groups_found == 3 && report.duplicate_logical_bytes == 10 * unit)
+        precondition(report.groups.map(\.file_bytes) == [2 * unit, unit, 5 * unit])
+        precondition(space.unclassified_files == 0 && space.linked_files == 1 && space.linked_private_bytes == UInt64(unit))
+        precondition(space.extra_private_bytes == UInt64(3 * unit) && space.shared_bytes == UInt64(14 * unit))
+        precondition(report.groups[0].files.compactMap { $0.space?.private_bytes }.sorted() == [0, 0, UInt64(2 * unit)])
+        precondition(report.groups[1].files.compactMap { $0.space?.links }.sorted() == [1, 2])
+        precondition(report.groups[2].space?.extra_private_bytes == 0)
+        model.copy(to: board)
+        let page = try JSONDecoder().decode(LocalDuplicateReport.self, from: board.data(forType: .string)!)
+        precondition(page.space == space && page.groups[2].files.first?.space?.private_bytes == 0)
+        model.copy(to: board, kind: .summary)
+        let summary = try JSONDecoder().decode(LocalDuplicateReport.self, from: board.data(forType: .string)!)
+        precondition(summary.groups.isEmpty && summary.space == space && board.string(forType: .string)?.contains("簡報") == false)
+        model.start()
+        await model.task?.value
+        precondition(model.result?.space == space)
+        print("重複檔案獨占排序、共享區塊、跨目錄硬連結、重掃與不含路徑的摘要通過")
+    }
+
+    static func verifyShared(_ disk: LocalDiskModel, _ folder: URL, _ board: NSPasteboard) async throws {
+        let first = folder.appendingPathComponent("簡報.pdf")
+        let copy = folder.appendingPathComponent("封存/簡報副本.pdf")
+        guard clonefile(first.path, copy.path, 0) == 0 else { throw LocalToolFailure("測試目錄需要支援 APFS 複製") }
+        let file = try FileHandle(forWritingTo: copy)
+        try file.write(contentsOf: Data([0x02]))
+        try file.close()
+        disk.filter = LocalDiskFilter(size: ">=256KiB")
+        disk.scan(sort: "shared")
+        await disk.task?.value
+        guard let report = disk.report, let shared = report.summary.sharing else {
+            throw LocalToolFailure(disk.message ?? "未取得共享區塊用量")
+        }
+        precondition(report.summary.files == 7 && report.excluded?.files == 35 && shared.unclassified_files == 0)
+        let image = report.items.first { $0.name == "測試磁碟.img" }!
+        precondition(image.logical_bytes == 24 * 1024 * 1024 && image.allocated_bytes == 0 && image.sharing?.shared_bytes == 0)
+        precondition(shared.shared_bytes > 0 && shared.private_bytes + shared.shared_bytes == report.summary.allocated_bytes)
+        precondition(report.skipped_hard_links == 1 && report.items.map { $0.score("shared") }.reduce(0, +) == shared.shared_bytes)
+        let archive = report.items.first { $0.name == "封存" }!
+        disk.openItem(archive)
+        await disk.task?.value
+        guard let child = disk.report?.items.first, let split = child.sharing else { throw LocalToolFailure("未取得子資料夾用量") }
+        precondition(child.name == "簡報副本.pdf" && split.private_bytes > 0 && split.shared_bytes > 0)
+        precondition(disk.report?.sort == "shared" && disk.report?.filters?.size == ">=256KiB")
+        disk.copy(to: board)
+        let saved = try JSONDecoder().decode(LocalDiskReport.self, from: board.data(forType: .string)!)
+        precondition(saved.summary.sharing?.shared_bytes == archive.score("shared") && saved.excluded?.sharing == nil)
+        disk.scan(scope: "")
+        await disk.task?.value
+        precondition(disk.report?.summary.sharing?.shared_bytes == shared.shared_bytes)
+        print("獨占與共享排序、改寫隔離、硬連結、子目錄、篩選與剪貼簿通過")
+    }
+
     static func main() async throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
@@ -13,6 +407,7 @@ import SwiftUI
         precondition(model.message == nil && model.tool?.id == "table_tools", model.message ?? "載入失敗")
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
+        try await verifyToolSearch(model, runner, board)
         var requests: [[String: Any]] = []
         var count = 0
         for tool in model.catalog {
@@ -94,6 +489,12 @@ import SwiftUI
                 precondition(output.report?.rows.count == 6 && output.report?.pageSize == 20)
                 precondition(output.report?.rows.first == ["1","1","小林","設計"])
             }
+            if tool.id == "decision_matrix" {
+                precondition(output.report?.header == ["名次","方案","總分","未達標指標","各指標加權得分"])
+                precondition(output.report?.rows.count == 3)
+                precondition(output.report?.rows.first == ["1","海灣","72.2500","","含稅價 20.2500 · 交期（天） 22.0000 · 保固（月） 30.0000"])
+                precondition(output.report?.rows.last?[3] == "交期（天）")
+            }
             if tool.id == "shift_plan" {
                 precondition(output.report?.header == ["開始","結束","人數","缺額","當班行號","重疊行號"])
                 precondition(output.report?.rows.count == 5 && output.report?.pageSize == 20)
@@ -130,6 +531,42 @@ import SwiftUI
             count += 1
         }
         print("已驗證 \(model.catalog.count) 項工具及 \(count) 組輸入範例")
+        model.select(model.catalog.first { $0.id == "table_query" })
+        model.arguments["query"] = #"{"header":true,"limit":3}"#
+        let previousQuery = model.arguments["query"]
+        model.pivot.enabled = true
+        model.useExample()
+        await model.evaluate()
+        precondition(model.pivotHeaders == ["門市", "月份", "營收"])
+        precondition(model.output?.preview?.last == ["total","7800","13700","21500"], model.message ?? "樞紐合計")
+        precondition(model.copy(.request, to: board))
+        let pivotRequest = try JSONSerialization.jsonObject(with: board.data(forType: .string)!) as! [String: Any]
+        requests.append(["request": pivotRequest, "result": try JSONSerialization.jsonObject(with: Data(model.output!.json.utf8))])
+        model.pivot.metric = "avg"
+        model.pivot.format = "json"
+        await model.preview()
+        precondition(model.output?.preview?.last == ["total","2600","4566.666667","3583.333333"])
+        model.pivot.category = 1
+        await model.evaluate()
+        precondition(model.output == nil && model.message != nil)
+        model.pivot.row = 2
+        model.pivot.metric = "count"
+        model.arguments["text"] = "\"分,店\",月\n甲,一\n甲,一\n乙,二"
+        precondition(model.pivotHeaders.isEmpty)
+        await model.evaluate()
+        precondition(model.pivotHeaders == ["分,店", "月"])
+        precondition(model.output?.preview?.last == ["total","2","1","3"])
+        model.pivot.columnTotals = false
+        model.pivot.rowTotals = false
+        await model.evaluate()
+        precondition(model.output?.preview == [["月","甲","乙"],["一","2",""],["二","","1"]])
+        model.pivot.enabled = false
+        let manual = try model.resolved()
+        precondition(manual["query"] == previousQuery)
+        model.select(model.tool)
+        precondition(!model.pivot.enabled && model.pivotHeaders.isEmpty)
+        print("樞紐分析欄名、兩向總計、平均、筆數、欄位衝突、切換與重設通過")
+        try await verifyTableProfile(model, board)
         model.select(model.catalog.first { $0.id == "table_stack" })
         model.useExample()
         model.form?.edit("limit", value: "30")
@@ -157,7 +594,7 @@ import SwiftUI
             precondition(model.copy(item, to: board))
             precondition(board.string(forType: .string)?.contains("private-value-for-smoke") == false)
         }
-        for id in ["trace_report","table_stack","coverage_report","junit_report","test_stability","env_compare","expense_claim","sales_quote","team_plan","shift_plan","purchase_plan","schema_migration","subscription_calendar","meeting_windows","storage_report","xml_inspect","compare_lists","log_query","budget_report","cashflow_report","aging_report","reconcile_report"] {
+        for id in ["trace_report","table_stack","coverage_report","junit_report","test_stability","env_compare","expense_claim","sales_quote","team_plan","decision_matrix","shift_plan","purchase_plan","schema_migration","subscription_calendar","meeting_windows","storage_report","xml_inspect","compare_lists","log_query","budget_report","cashflow_report","aging_report","reconcile_report"] {
             model.select(model.catalog.first { $0.id == id })
             model.useExample()
             model.form?.values["limit"] = "1"
@@ -289,6 +726,46 @@ import SwiftUI
         precondition(costs?.summary[1].1 == "0.011275")
         precondition(costs?.summary[4].1 == String(localized: "尚無法判定"))
         print("模型費率與預算、原生表單還原及費用區間通過")
+        do {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let line = #"data: {"model":"local","usage":{"prompt_tokens":40,"completion_tokens":5}}"# + "\n"
+            let contents = String(repeating: line, count: 3000) + "data: [DONE]\n"
+            try Data(contents.utf8).write(to: url)
+            let file = UsageFileSelection(url: url, form: model.form!)
+            let options = try file.options()
+            precondition(!options.contains("records") && !options.contains("3850"))
+            let report = try await runner.usageFile(url, options: options)
+            let data = try JSONSerialization.jsonObject(with: Data(report.json.utf8)) as! [String: Any]
+            precondition(data["total_tokens"] as? Int == 135000)
+            precondition((data["cost"] as? [String: Any])?["unknown_cache_count"] as? Int == 3000)
+            precondition(report.report?.rows.count == 1 && report.report?.rows.first?.first == "local")
+            precondition(report.report?.summary.contains { $0.0 == "事件數" && $0.1 == "3000" } == true)
+            precondition(model.form?.rows.count == 2 && model.output?.report?.rows.count == 2)
+            let mixed = """
+            {"type":"turn.completed","usage":{"input_tokens":45,"output_tokens":13}}
+            {"type":"turn.failed"}
+            data: {"object":"chat.completion.chunk","choices":[{}],"usage":{"prompt_tokens":15,"completion_tokens":4}}
+            data: {"object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":15,"completion_tokens":6},"context_size":1024}
+            """
+            try Data(mixed.utf8).write(to: url)
+            for (format, expected) in [(UsageEventFormat.codexExec, 58), (.chatTrailer, 21)] {
+                var selection = file
+                selection.format = format
+                let opts = try selection.options()
+                let output = try await runner.usageFile(url, options: opts)
+                let parsed = try JSONSerialization.jsonObject(with: Data(output.json.utf8)) as! [String: Any]
+                precondition(parsed["total_tokens"] as? Int == expected && parsed["cost"] != nil)
+                precondition((parsed["stream"] as? [String: Any])?["event_format"] as? String == format.rawValue)
+                if format == .codexExec {
+                    precondition(parsed["context"] == nil && !opts.contains("reserve_output"))
+                    precondition(output.report?.summary.contains { $0.0 == "略過的失敗回合" && $0.1 == "1" } == true)
+                }
+            }
+            let unchanged = try file.options()
+            precondition(options == unchanged)
+            print("本機讀取 3,000 筆、Codex 完成回合、LocalAI 串流結尾、費率與保留表單通過")
+        }
         model.select(model.catalog.first { $0.id == "meeting_windows" })
         model.useExample()
         await model.evaluate()
@@ -609,6 +1086,7 @@ import SwiftUI
         precondition(model.output?.report?.summary.contains { $0.1 == "shared_schema_mismatch" } == true)
         precondition(model.output?.report?.summary.contains { $0.0 == "失敗資料索引" } == false)
         print("批次報價、共用設定、預檢欄位及整批拒絕通過")
+        try await verifyTables(model, board)
         let mixedRows = #"{"rows":[{"name":"第一組","hours":"1/0"},{"name":"第二組","hours":"36 * 8"},{"name":"第三組","hours":"5 + 8"}]}"#
         model.useExample(.batch)
         model.form?.edit("inputs", value: mixedRows)
@@ -650,6 +1128,30 @@ import SwiftUI
         print("選取失敗列、表單往返、再預檢和保留原索引重跑通過")
         precondition(model.form?.values["continue_on_error"] == "" && model.form?.activeFields.contains { $0.id == "continue_on_error" } == false)
         print("逐筆結果、失敗列保密、識別碼、表單往返及剪貼簿通過")
+        model.useExample(.prices)
+        model.updateFlowTable("編號\t原價\t調整率\n001\t100\t5\n002\t錯誤\t10\n003\t250\t8", key: "商品表")
+        model.form?.edit("continue_on_error", value: "true")
+        model.form?.edit("failures_only", value: "true")
+        model.switchInput(toForm: false)
+        model.switchInput(toForm: true)
+        precondition(model.form?.values["failures_only"] == "true")
+        await model.evaluate()
+        precondition(model.output?.report?.planned == true && model.output?.report?.failuresOnly == true)
+        await model.runPlannedFlow()
+        precondition(model.output?.report?.failedRows == [1], model.output?.json ?? model.message ?? "未取得失敗清單")
+        precondition(model.output?.report?.header.contains("結果") == false)
+        precondition(model.output?.report?.rows.first?.prefix(3) == ["2", "invalid_input", "1"])
+        precondition(model.output?.report?.rows.count == 1 && model.output?.json.contains("105.00") == false)
+        model.selectFailedRows()
+        model.updateFlowTable("編號\t原價\t調整率\n001\t100\t5\n002\t200\t10\n003\t250\t8", key: "商品表")
+        precondition(model.form?.values["row_indices"] == "1" && model.form?.values["failures_only"] == "true")
+        await model.evaluate()
+        await model.runPlannedFlow()
+        precondition(model.output?.report?.rows.isEmpty == true && model.output?.report?.allRowsPassed == true)
+        precondition(model.output?.report?.summary.contains { $0.0 == "已完成筆數" && $0.1 == "1" } == true)
+        model.form?.edit("batch", value: "")
+        precondition(model.form?.values["failures_only"] == "" && model.form?.activeFields.contains { $0.id == "failures_only" } == false)
+        print("只列失敗、表單往返、原索引重跑與成功統計通過")
         let changes = model.catalog.filter { $0.change != nil }
         precondition(changes.count == LocalTextChange.allCases.count)
         model.select(changes.first { $0.change == .compare })
@@ -789,12 +1291,71 @@ import SwiftUI
         duplicateModel.copy(to: board)
         let saved = try JSONDecoder().decode(LocalDuplicateReport.self, from: board.data(forType: .string)!)
         precondition(saved.groups_found == 2 && board.string(forType: .string)?.contains(tmp.path) == false)
-        print("重複檔案的內容分組、大小範圍、取消、路徑及 JSON 剪貼簿通過")
+        duplicateModel.copy(to: board, kind: .summary)
+        let summary = try JSONDecoder().decode(LocalDuplicateReport.self, from: board.data(forType: .string)!)
+        precondition(summary.groups.isEmpty && summary.summary_only == true && summary.offset == nil)
+        precondition(summary.duplicate_logical_bytes == saved.duplicate_logical_bytes && summary.groups_found == 2)
+        precondition(board.string(forType: .string)?.contains("簡報") == false && duplicateModel.copied == .summary)
+        let pages = tmp.appendingPathComponent("月報彙整")
+        let copies = pages.appendingPathComponent("封存")
+        try FileManager.default.createDirectory(at: copies, withIntermediateDirectories: true)
+        for n in 1...18 {
+            for folder in [pages, copies] {
+                try Data(repeating: UInt8(n), count: 1024 * n).write(to: folder.appendingPathComponent("月報－第\(n)期.csv"))
+            }
+        }
+        duplicateModel.folder = pages
+        duplicateModel.start()
+        await duplicateModel.task?.value
+        precondition(duplicateModel.result?.next_offset == 16 && duplicateModel.result?.groups.count == 16)
+        duplicateModel.start(offset: 16)
+        duplicateModel.task?.cancel()
+        await duplicateModel.task?.value
+        precondition(duplicateModel.result?.offset == 0)
+        duplicateModel.start(offset: 16)
+        await duplicateModel.task?.value
+        precondition(duplicateModel.result?.offset == 16 && duplicateModel.result?.next_offset == nil)
+        precondition(duplicateModel.result?.groups.map(\.file_bytes) == [2048, 1024])
+        duplicateModel.start(offset: 0)
+        await duplicateModel.task?.value
+        precondition(duplicateModel.result?.groups_found == 18 && duplicateModel.result?.offset == 0)
+        print("重複檔案的內容分組、大小範圍、取消、分頁、路徑及 JSON 與摘要剪貼簿通過")
+        let package = URL(fileURLWithPath: "../apps/mahjong.aosapp")
+        let info = try await model.packageInfo(package)
+        let bytes = try Data(contentsOf: package)
+        let descriptor = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+        precondition(info.id == descriptor["id"] as? String && info.revision == descriptor["revision"] as? Int)
+        precondition(info.size == bytes.count && info.sha256.count == 64 && info.file == package.lastPathComponent)
+        precondition(info.title(AppLanguage.traditionalChinese.locale) == "全民打麻將")
+        precondition(info.title(AppLanguage.english.locale) == "Taiwan Mahjong" && info.category == "games")
+        print("桌面工具讀取套件摘要及本地化名稱通過")
+        let disk = try await verifyDisk(runner, docs, board)
         guard args.count > 2 else { return }
         let id = args.count > 3 ? args[3] : "table_tools"
-        let toolID = ["flow-collect", "flow-shared"].contains(id) ? "desktop.calculate_flow" : id == "storage-category" ? "storage_report" : id
+        let folderComparison = try await verifyFolders(runner, tmp, board)
+        let isComparison = id == "compare-folders"
+        let isDuplicates = id == "duplicates" || id == "duplicates-space"
+        if id == "duplicates-space" { try await verifyDuplicateSpace(duplicateModel, tmp, board) }
+        let isDisk = ["footprint", "footprint-filtered", "footprint-shared"].contains(id)
+        if id == "footprint-shared" { try await verifyShared(disk, docs, board) }
+        if id == "footprint-filtered" {
+            disk.filter = LocalDiskFilter(size: ">=256KiB", allocated: ">0", modified: "last30d")
+            disk.scan()
+            await disk.task?.value
+            precondition(disk.report?.summary.files == 4 && disk.report?.excluded?.files == 37)
+        }
+        let toolID = id == "pivot" ? "table_query" : id == "package-info" || isDisk || isComparison || isDuplicates ? "table_tools" : ["flow-collect", "flow-shared", "flow-table", "flow-prices", "flow-failures"].contains(id) ? "desktop.calculate_flow" : id == "storage-category" ? "storage_report" : id
         model.select(model.catalog.first { $0.id == toolID })
+        if id == "pivot" { model.pivot.enabled = true }
         model.useExample(id == "flow-shared" ? .quotes : toolID == "desktop.calculate_flow" ? .batch : .single)
+        if id == "flow-table" { model.useExample(.itinerary) }
+        if id == "flow-prices" { model.useExample(.prices) }
+        if id == "flow-failures" {
+            model.useExample(.prices)
+            model.updateFlowTable("編號\t原價\t調整率\n001\t1200\t-10\n002\t待確認\t8\n003\t1780\t5", key: "商品表")
+            model.form?.edit("continue_on_error", value: "true")
+            model.form?.edit("failures_only", value: "true")
+        }
         if toolID == "tool_profile" {
             model.form?.edit("stream", value: """
             {"method":"item/started","params":{"threadId":"demo","turnId":"1","item":{"type":"mcpToolCall","server":"files","tool":"search","id":"a","status":"inProgress"}}}
@@ -828,17 +1389,32 @@ import SwiftUI
         preferences.set("zh-Hant", forKey: "appLanguage")
         preferences.set(args.count > 4 ? args[4] : "bright", forKey: "appPalette")
         let content = Group {
-            if id == "duplicates" {
+            if isComparison {
+                LocalFolderComparison(model: folderComparison)
+                    .environment(\.locale, Locale(identifier: "zh-Hant"))
+                    .defaultAppStorage(preferences)
+            } else if isDisk {
+                LocalDiskUsage(model: disk)
+                    .environment(\.locale, Locale(identifier: "zh-Hant"))
+                    .defaultAppStorage(preferences)
+            } else if id == "package-info" {
+                LocalPackageDetails(info: info)
+                    .background(.background)
+                    .environment(\.locale, Locale(identifier: "zh-Hant"))
+                    .environment(\.colorScheme, args.count > 4 && args[4] == "dark" ? .dark : .light)
+            } else if isDuplicates {
                 LocalDuplicateFiles(model: duplicateModel)
                     .environment(\.locale, Locale(identifier: "zh-Hant"))
                     .defaultAppStorage(preferences)
             } else {
-                LocalToolsWindow(model: model).defaultAppStorage(preferences)
+                LocalToolsWindow(model: model, catalogQuery: args.count > 6 ? args[6] : nil)
+                    .defaultAppStorage(preferences)
             }
         }
         let view = NSHostingView(rootView: content)
         let height = args.count > 5 ? min(1600, max(480, Int(args[5]) ?? 680)) : 680
-        let frame = id == "duplicates" ? CGRect(x: 0, y: 0, width: 680, height: 540)
+        let frame = id == "package-info" || isDisk ? CGRect(origin: .zero, size: view.fittingSize)
+            : isDuplicates || isComparison ? CGRect(origin: .zero, size: view.fittingSize)
             : CGRect(x: 0, y: 0, width: 960, height: CGFloat(height))
         let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = view
@@ -846,11 +1422,36 @@ import SwiftUI
         window.setFrameOrigin(NSPoint(x: -9000, y: -9000))
         window.orderFrontRegardless()
         try await Task.sleep(for: .milliseconds(550))
+        if args.count > 6 {
+            for _ in 0..<100 where model.catalogResult?.query != args[6] {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            precondition(model.catalogResult?.query == args[6] && model.catalogResult?.failure == nil)
+            precondition(model.catalogResult?.matches.isEmpty == false)
+            try await Task.sleep(for: .milliseconds(120))
+        }
         view.layoutSubtreeIfNeeded()
         let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
         view.cacheDisplay(in: view.bounds, to: image)
         try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: args[2]))
         print("已繪製 \(image.pixelsWide) × \(image.pixelsHigh)")
+        if id == "flow-prices" || id == "flow-table" {
+            func findTable(_ view: NSView) -> NSTextView? {
+                if view.identifier?.rawValue == "local-table-text" { return view as? NSTextView }
+                for child in view.subviews {
+                    if let found = findTable(child) { return found }
+                }
+                return nil
+            }
+            guard let editor = findTable(view) else { preconditionFailure("找不到表格編輯區") }
+            precondition(editor.defaultParagraphStyle?.defaultTabInterval == 112)
+            precondition(!editor.isAutomaticQuoteSubstitutionEnabled && !editor.isAutomaticDashSubstitutionEnabled)
+            precondition(editor.string == model.form?.flowTable?.text)
+            let sample = "編號\t備註\n001\t\"保留--原文\""
+            editor.insertText(sample, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+            precondition(model.form?.flowTable?.text == sample)
+            print("表格編輯、引號與定位字元保留通過")
+        }
         window.orderOut(nil)
     }
 }

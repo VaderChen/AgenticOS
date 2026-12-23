@@ -5,6 +5,7 @@
 
 void screen_idle_start(uint64_t now);
 void screen_idle_activity(uint64_t now);
+bool screen_idle_quiet(uint64_t now);
 void screen_idle_woke(uint64_t now);
 bool screen_idle_was_automatic(void);
 void screen_idle_poll(uint64_t now, bool inhibit);

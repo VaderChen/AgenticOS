@@ -7,6 +7,7 @@
 #include "clipboard.h"
 #include "terminal.h"
 #include "remote-viewer.h"
+#include "android-icon.h"
 #include "collection.h"
 #include "file-info.h"
 #include "font.h"
@@ -1474,7 +1475,26 @@ static bool open_in_tab(const char *path,bool folder,bool preview) {
   return false;
 }
 
+static bool has_suffix(const char *name, const char *suffix);
+static bool android_target(const char *path) {
+  if (!path || *path!='/') return false;
+  if (has_suffix(path,".android")) return android_shortcut(path,NULL)>0;
+  if (!has_suffix(path,".apk") && !has_suffix(path,".xapk")) return false;
+  unsigned char magic[4];
+  int fd=open(path,O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+  if (fd<0) return false;
+  bool zip=read(fd,magic,4)==4 && !memcmp(magic,"PK\003\004",4);
+  close(fd);
+  return zip;
+}
+static bool open_android_target(const char *path) {
+  if (android_open(path)) return true;
+  notify(T_android_busy);
+  return false;
+}
+
 bool files_open_target(const char *path,bool folder) {
+  if (!folder && android_target(path)) return open_android_target(path);
   return open_in_tab(path,folder,false);
 }
 
@@ -5386,19 +5406,7 @@ static struct ControlRect checksum_field(int w) {
 }
 
 static bool start_preview(const char *path, const char *label, char kind, bool preview_only) {
-  if (!preview_only && kind=='f' && has_suffix(path,".apk")) {
-    unsigned char magic[4];
-    int fd=open(path,O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
-    if (fd>=0) {
-      bool zip=read(fd,magic,4)==4 && !memcmp(magic,"PK\003\004",4);
-      close(fd);
-      if (zip) {
-        if (android_open(path)) return true;
-        notify(T_android_busy);
-        return false;
-      }
-    }
-  }
+  if (!preview_only && kind=='f' && android_target(path)) return open_android_target(path);
   char *target = strdup(path);
   if (!target) { notify(T_files_io); return false; }
   bool replacing = preview_view();
@@ -12010,6 +12018,11 @@ static void draw_document_cover(int cx,int cy,int height,unsigned tone,const str
   for (int i=0;i<3;++i)
     rect(x+w/6,y+height*2/3+i*4,w*(i==2 ? 3 : 4)/6,1,DIM);
 }
+static bool draw_package_icon(const struct Entry *entry,int x,int y,int edge) {
+  char path[PATH_MAX];
+  return entry->kind=='f' && (has_suffix(entry->name,".apk") || has_suffix(entry->name,".xapk") || has_suffix(entry->name,".android")) &&
+         make_path(entry->name,path,sizeof path) && android_icon_draw(path,x,y,edge);
+}
 static void draw_icon_entry(struct ControlRect r,const struct Entry *entry,bool selected,bool focused,int slot) {
   bool folder = entry->kind == 'd';
   unsigned tone = folder ? folder_tone(entry) : ACCENT;
@@ -12018,7 +12031,8 @@ static void draw_icon_entry(struct ControlRect r,const struct Entry *entry,bool 
     list_view_row_draw(r,selected,false);
     int inset = files->selection_mode ? 29 : 0;
     if (files->selection_mode) draw_selection_box(r.x+5,r.y+5,selected,focused);
-    linux_icon(folder ? IC_FOLDER : IC_FILE,r.x+6+inset,r.y+5,18,tone,0);
+    if (!draw_package_icon(entry,r.x+6+inset,r.y+5,18))
+      linux_icon(folder ? IC_FOLDER : IC_FILE,r.x+6+inset,r.y+5,18,tone,0);
     row_label(r.x+30+inset,r.y,r.w-36-inset,r.h,entry->label,INK,1,false);
     return;
   }
@@ -12041,7 +12055,10 @@ static void draw_icon_entry(struct ControlRect r,const struct Entry *entry,bool 
     if (size>72) size=72;
     draw_folder_cover(cx,cy,size,tone);
   } else if (entry->kind=='f' && !archive_name(entry->name)) {
-    draw_document_cover(cx,cy,cover-10,tone,entry);
+    int edge=cover-8;
+    if (edge>w-12) edge=w-12;
+    if (edge>72) edge=72;
+    if (!draw_package_icon(entry,cx-edge/2,cy-edge/2,edge)) draw_document_cover(cx,cy,cover-10,tone,entry);
   } else {
     int icon=cover>56 ? 46 : cover-10;
     linux_icon(entry->kind=='l' ? IC_LINK : IC_ARCHIVE,cx-icon/2,cy-icon/2,icon,tone,0);
@@ -13398,7 +13415,8 @@ static void files_draw_body(int w, int h, bool folder_menu) {
         rounded(r.x+2,r.y+5,3,r.h-10,1,ACCENT);
       if (icons) continue;
       if (selection_mode) draw_selection_box(left+8,r.y+7,selected,index==cursor);
-      linux_icon(entry->kind=='d'?IC_FOLDER:entry->kind=='l'?IC_LINK:IC_FILE,left+8+gutter,r.y+5,22,ACCENT,0);
+      if (trash || !draw_package_icon(entry,left+8+gutter,r.y+5,22))
+        linux_icon(entry->kind=='d'?IC_FOLDER:entry->kind=='l'?IC_LINK:IC_FILE,left+8+gutter,r.y+5,22,ACCENT,0);
       if (trash) {
         row_label(left+38+gutter,r.y,w-left-244-gutter,ROW,entry->label,INK,1,false);
         char date[sizeof entry->date];

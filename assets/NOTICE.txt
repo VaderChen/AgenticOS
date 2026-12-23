@@ -47,3 +47,21 @@ https://pkgs.alpinelinux.org/packages?name=git&branch=v3.24
 pico-facefinder.bin：本機圖生圖的正面臉部偵測模型
 來源 https://github.com/nenadmarkus/pico/blob/6ed0feb156a66965b0383fa0e1f5cf2573239567/bench/cascades/facefinder
 Copyright (c) 2013 Nenad Markus，MIT 授權見 pico-MIT.txt。
+
+Android 的直接執行路徑使用 RustyDroid 的 rd-dex 解析庫與 rd-stub-tables 常數資料，採用 MIT 授權。上游版權聲明與授權全文見 assets/RustyDroid-MIT.txt。匯入時只保留能以 Android SDK 核對的常數。
+https://github.com/nadabgfccvd/RustyDroid/tree/02ff8a395c3b2959b40a67a1a0f74e2aa8a64633
+
+Android ARM64 同架構 ELF 載入器參照 androidrecomp 的 runtime/elf_image 結構，以 Rust 實作。授權全文見 assets/androidrecomp-MIT.txt。
+https://github.com/sp00nznet/androidrecomp/tree/4a2004953e396fca04e940c300cad7c9f5fa77f3
+
+Android 型別表依 Android SDK Platform 36 的 data/api-versions.xml 檢索公開 API 28 的父類別與介面名稱。assets/android-enums.tsv、assets/android-methods.tsv 及 assets/android-fields.tsv 由相同 SDK 的 android.jar 成員宣告與版本表比對產生，只含公開介面相關名稱、型別和旗標，未收錄方法內容。Java 鎖與同步執行工作的邏輯參考 RustyDroid 的 jlocks.rs 與 intrinsics.rs，授權同上列 RustyDroid 聲明。
+https://source.android.com/docs/setup/build/java-library
+
+Android 系統公開資源名稱與編號依 SDK Platform 36 的 data/res/values/public-final.xml 整理為 assets/android-resource-names.tsv。其中能從 strings.xml 與 colors.xml 取得單值的項目另收錄在 assets/android-resources.tsv。Copyright 2006, The Android Open Source Project，採用 Apache License 2.0，授權全文見 assets/Apache-2.0.txt。
+https://android.googlesource.com/platform/frameworks/base/+/main/core/res/res/values/
+
+Android 原生介面的名稱與順序依 Android NDK 27.2.12479018 的 jni.h 產生於 linux/android/native/src/jni_slots.rs。平台函式庫名稱 assets/android-ndk-libraries.txt 依相同 NDK 的連結用程式庫及三種 ABI 比對產生。assets/android-ndk-functions.tsv 由該 NDK 的 API 35 ARM64 與 x86_64 連結用程式庫產生，僅包含函式與提供者名稱。JNI 介面 Copyright (C) 2006 The Android Open Source Project，採用 Apache License 2.0，授權全文見 assets/Apache-2.0.txt。
+https://android.googlesource.com/platform/libnativehelper/+/refs/heads/main/include_jni/jni.h
+
+Android 9 系統權限名稱、群組及保護等級 assets/android-permissions.tsv 由 scripts/import-android-permissions.py 整理自 Android Open Source Project 的 android-9.0.0_r1 系統清單。Copyright 2006, The Android Open Source Project，採用 Apache License 2.0，授權全文見 assets/Apache-2.0.txt。
+https://github.com/aosp-mirror/platform_frameworks_base/blob/android-9.0.0_r1/core/res/AndroidManifest.xml

@@ -20,6 +20,7 @@ def check(process):
         return dict(published=84, presented=80, published_1s=14, presented_1s=12,
                     p95_ms=-1.0, longest_ms=350.0, framebuffer_slots=2,
                     framebuffer_row_bytes=256, framebuffer_bytes=16384,
+                    framebuffer_active_bytes=8192, framebuffer_expansions=2, framebuffer_trims=2,
                     metal_snapshots=91, cpu_snapshots=0, fifo_depth=1, fifo_peak=2,
                     fifo_presented=5, fifo_waits=3, gpu_samples_1s=13,
                     gpu_p95_us=257, gpu_max_us=330, gpu_failures=2)
@@ -48,6 +49,8 @@ def check(process):
     assert stats["longest_ms"] == 350
     assert stats["framebuffer_slots"] == 2
     assert stats["framebuffer_bytes"] == 2 * stats["height"] * stats["framebuffer_row_bytes"]
+    assert stats["framebuffer_active_bytes"] * 2 == stats["framebuffer_bytes"]
+    assert stats["framebuffer_trims"] == stats["framebuffer_expansions"] == 2
     assert stats["metal_snapshots"] == 91 and stats["cpu_snapshots"] == 0
     assert [stats[k] for k in ("fifo_depth", "fifo_peak", "fifo_presented", "fifo_waits")] == [1,2,5,3]
     assert [stats[k] for k in ("gpu_samples_1s", "gpu_p95_us", "gpu_max_us", "gpu_failures")] == [13,257,330,2]

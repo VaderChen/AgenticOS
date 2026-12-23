@@ -1615,8 +1615,8 @@ fn check_web_import(modified: bool) -> Result<()> {
         .context("缺少圍棋套件")?;
     // 讓實際儲存及重開的 HTML、腳本也跨過舊訊框界線。
     if modified && let Some(apps::AppView::Web { html, script }) = &mut game.view {
-        html.push_str(&" ".repeat(65536));
-        script.push_str(&" ".repeat(65536));
+        std::sync::Arc::make_mut(html).push_str(&" ".repeat(65536));
+        std::sync::Arc::make_mut(script).push_str(&" ".repeat(65536));
     }
     let mut raw = serde_json::to_string_pretty(&game)?;
     assert!(raw.len() > 16384 && raw.len() < apps::MANIFEST_LIMIT);
@@ -1667,7 +1667,7 @@ fn check_web_import(modified: bool) -> Result<()> {
         session.handle(&Frame(b'L', "games.go".into()))?;
         desktop.join().expect("讀取桌面畫面測試")
     })?;
-    assert!(game.view == Some(apps::AppView::Web { html, script }));
+    assert!(game.view == Some(apps::AppView::Web { html: html.into(), script: script.into() }));
     drop(session);
 
     let reopened = Store::open(dir.path())?;
