@@ -8,13 +8,14 @@ pub(crate) const ID: &str = "utilities.daily";
 pub(crate) const OFFICE: &str = "office.calculators";
 pub(crate) const SYSTEM: &str = "utilities.system-calc";
 pub(crate) const IMAGE: &str = "development.image-calc";
-const PAGES: [&str; 6] = [
+const PAGES: [&str; 7] = [
     crate::bill_split::ID,
     crate::unit_price::ID,
     crate::percentage::ID,
     crate::trip_cost::ID,
     crate::energy_cost::ID,
     crate::recipe::ID,
+    crate::meal_plan::ID,
 ];
 
 pub(crate) struct Group {
@@ -29,7 +30,7 @@ pub(crate) static GROUPS: &[Group] = &[
         id: ID,
         pages: &PAGES,
         category: Category::Utilities,
-        revision: 7,
+        revision: 8,
     },
     Group {
         id: OFFICE,

@@ -7,6 +7,7 @@ mod habits;
 mod occasions;
 mod lists;
 mod shopping;
+pub mod meal_plan;
 mod packing;
 mod lending;
 mod inventory;

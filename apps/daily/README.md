@@ -4,7 +4,7 @@
 
 | 應用程式 | 套件識別碼 | 右上角選單 |
 | --- | --- | --- |
-| 生活試算 | `utilities.daily` | 分帳、單價比較、百分比、行車費用、家電用電、食譜份量 |
+| 生活試算 | `utilities.daily` | 分帳、單價比較、百分比、行車費用、家電用電、食譜份量、[多餐備料](../meal-plan/README.md) |
 | 辦公試算 | `office.calculators` | 工作日、工時、加權平均、損益兩平、整箱補貨、列印用紙 |
 | 系統試算 | `utilities.system-calc` | 子網、檔案權限、磁碟空間、磁碟陣列容量 |
 | 影像試算 | `development.image-calc` | 圖片尺寸、畫格記憶體、色彩對比 |

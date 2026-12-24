@@ -142,6 +142,7 @@ fn aliases(name: &str) -> &'static str {
         "cron_overlap" => "排程衝突|比對排程|同時啟動|cron overlap|schedule collision|同時実行|예약 중복",
         "cron_preview" => "排程預覽 下次執行 排程運算式|回推排程時間|上次排程時間|previous cron runs|前回の実行予定|이전 예약 시각|cron schedule preview|next cron runs|crontab|実行予定|실행 일정",
         "compare_lists" => "清單核對|清單比對|多欄核對|複合鍵比對|compare composite keys|兩份名單|名單比對|找出缺漏|重複次數|對帳差異|核對未配對筆數|數量差額|compare list counts|unmatched entries|件数の差|수량 차이|compare lists|reconcile lists|list duplicates|リスト照合|목록 대조",
+        "meal_plan" => "多餐備料|整週備餐|合併食譜|多道菜採買|合併食材|共用庫存|meal prep|meal plan|combined grocery list|まとめ買い|식재료 합산",
         "recipe_scale" => "食譜份量換算 調整食譜 食材用量|食材採買清單|食材採買預算|recipe shopping budget|食材の購入費|식재료 구매 비용|食材採買包數|recipe pack count|食材の購入袋数|식재료 구매 봉지 수|食材庫存|recipe shopping list|pantry servings|食材の買い物リスト|식재료 구매 목록|換算食譜份量|scale recipe|recipe scaler|recipe servings|レシピの分量調整|레시피 분량 조절",
         "percentage_calc" => "百分比試算|百分比計算|反推原價|折扣試算|增減幅|百分比變化|成長率|占比|percentage calculator|percent change|reverse percentage|割合計算|増減率|백분율 계산|증감률",
         "weighted_average" => "加權平均|預估總分|成績試算|projected grade|成績予測|예상 성적|學分成績|期末考要幾分|目標分數|weighted average|grade calculator|required score|加重平均|必要な点数|가중 평균|목표 점수",

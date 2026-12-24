@@ -4,7 +4,7 @@ const assert=require("node:assert/strict");
 const {spawnSync}=require("node:child_process");
 const binary=process.argv[2]||"target/debug/agenticos";
 function run(args,input,ok=true){
-  const r=spawnSync(binary,args,{input,encoding:"utf8",maxBuffer:4*1024*1024,timeout:15000});
+  const r=spawnSync(binary,args,{input,encoding:"utf8",maxBuffer:args.includes("--bundled-apps-json")?32*1024*1024:4*1024*1024,timeout:15000});
   if(r.error)throw r.error;
   assert.ok(Number.isInteger(r.status)&&(ok?r.status===0:r.status!==0),r.stderr);
   return r.stdout;

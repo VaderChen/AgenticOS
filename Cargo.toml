@@ -18,6 +18,9 @@ android-reference = ["dep:rd-dex"]
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [dependencies]
+num-bigint-dig = { version = "0.8.6", default-features = false, features = ["std"] }
+num-integer = "0.1"
+num-traits = "0.2"
 quick-xml = "0.42"
 roxmltree = "0.21"
 anyhow = "1"
@@ -74,7 +77,6 @@ hyper = { version = "1", features = ["http1", "client", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio = { version = "1", features = ["net", "io-util", "sync"] }
-num-bigint-dig = { version = "0.8.6", default-features = false, features = ["std"] }
 svgtypes = "0.16"
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"

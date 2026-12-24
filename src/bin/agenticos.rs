@@ -373,6 +373,7 @@ fn launch() -> Result<()> {
             "--checksums" => return agenticos::checksums::cli(&args.collect::<Vec<_>>()),
             "--cron-preview" => return agenticos::cron_preview::cli(&args.collect::<Vec<_>>()),
             "--compare-lists" => return agenticos::list_compare::cli(&args.collect::<Vec<_>>()),
+            "--meal-plan" => return agenticos::meal_plan::cli(&args.collect::<Vec<_>>()),
             "--recipe-scale" => return agenticos::recipe::cli(&args.collect::<Vec<_>>()),
             "--percentage" => return agenticos::percentage::cli(&args.collect::<Vec<_>>()),
             "--weighted-average" => return agenticos::weighted_average::cli(&args.collect::<Vec<_>>()),
@@ -810,6 +811,7 @@ fn launch() -> Result<()> {
                 println!("  --checksums --help   計算與比對 SHA-256、CRC-32");
                 println!("  --cron-preview       推算 cron 排程時刻，加 --with 比對同時啟動或 --with 搭配 --minutes 比對執行期間");
                 println!("  --compare-lists      核對兩份清單的缺漏、重複次數與來源列號");
+                println!("  --meal-plan          合併多餐食材，扣除共用庫存並估算採買包數和金額");
                 println!("  --recipe-scale       依份數換算食材用量，保留精確分數");
                 println!("  --percentage         計算占比、增減幅與反推原值");
                 println!("  --weighted-average   計算加權平均、總分區間與達標所需分數");

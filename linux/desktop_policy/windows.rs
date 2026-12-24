@@ -118,6 +118,7 @@ fn rule(key: &[u8], area: Rect) -> Rule {
                 b"app.development.regex" => (840, 640),
                 b"app.development.checksums" => (720, 560),
                 b"app.office.list-compare" => (860, 660),
+                b"app.utilities.meal-plan" => (940, 680),
                 b"app.utilities.recipe" => (780, 600),
                 b"app.utilities.daily" | b"app.office.calculators" | b"app.utilities.system-calc"
                 | b"app.development.image-calc" => (900, 710),
@@ -262,6 +263,7 @@ mod tests {
             ("app.development.regex", 840, 640),
             ("app.development.checksums", 720, 560),
             ("app.office.list-compare", 860, 660),
+            ("app.utilities.meal-plan", 940, 680),
             ("app.utilities.recipe", 780, 600),
             ("app.utilities.daily", 900, 710),
             ("app.office.calculators", 900, 710),

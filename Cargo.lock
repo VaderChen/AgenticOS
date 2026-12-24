@@ -63,6 +63,8 @@ dependencies = [
  "mail-parser",
  "md-5",
  "num-bigint-dig",
+ "num-integer",
+ "num-traits",
  "object",
  "opencc-fmmseg",
  "png",

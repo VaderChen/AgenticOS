@@ -961,6 +961,7 @@ private struct LocalToolGroup: Identifiable {
             ("subscription_calendar", "訂閱行事曆"),
             ("energy_cost", "電費"),
             ("recipe_scale", "食譜份量"),
+            ("meal_plan", "多餐備料"),
             ("image_print_size", "相片列印尺寸"),
             ("image_size_calc", "圖片尺寸"),
             ("color_contrast", "色彩對比"),
@@ -1990,12 +1991,28 @@ struct LocalToolsWindow: View {
         }.help(options?.description ?? key).accessibilityIdentifier("local-tools-field-" + key)
     }
 
+    private func copyShopping(_ text: String) {
+        NSPasteboard.general.clearContents()
+        if NSPasteboard.general.setString(text, forType: .string) { copied = "shopping" }
+    }
+
     private var output: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("結果").font(.headline)
                 Spacer()
                 if let value = model.output {
+                    if !raw, let batches = value.report?.shoppingBatches, let first = batches.first {
+                        if batches.count == 1 {
+                            Button(copied == "shopping" ? "已複製" : "複製採買清單") { copyShopping(first) }
+                        } else {
+                            Menu("複製採買清單") {
+                                ForEach(batches.indices, id: \.self) { index in
+                                    Button("第 \(index + 1) 批，共 \(batches.count) 批") { copyShopping(batches[index]) }
+                                }
+                            }
+                        }
+                    }
                     if !raw, let report = value.report, !report.rows.isEmpty, !report.truncated {
                         Button(copied == "table" ? "已複製" : (model.tool?.schedule == nil && model.page == nil && report.nextOffset == nil ? "複製表格" : "複製本頁")) {
                             if let table = report.table(locale: language.locale) {

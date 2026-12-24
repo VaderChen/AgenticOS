@@ -66,6 +66,8 @@ struct LocalToolReport {
         "compare_versions": .init("latest excluded", "items", "version relation"),
         "subscription_calendar": .init("annual_total subtotal groups", "items", "date name amount"),
         "energy_cost": .init("total.kwh total.standby_kwh total.cost", "items", "name quantity kwh cost"),
+        "meal_plan": .init("meal_count ingredient_count buy_count taste_count unpriced subtotal total", "items",
+                            "name unit required stock buy packs cost left meals"),
         "recipe_scale": .init("from to factor", "items", "name amount scaled unit"),
         "split_bill": .init("total", "people", "name paid owed balance"),
         "compare_unit_prices": .init("target unit basket.cost", "items", "name quantity price unit_price"),
@@ -205,6 +207,28 @@ struct LocalToolReport {
         "ledger_row":"帳本列號", "statement_row":"對帳單列號"
     ]
     let localizedColumns: Set<Int>
+    // 採買清單的五欄貼上格式。為清單識別碼與版本預留空間。
+    private(set) var shoppingBatches: [String] = []
+    private static func shoppingTables(_ items: [[String: Any]]) -> [String] {
+        func cell(_ value: String) -> String {
+            value.first.map { "=+-@".contains($0) } == true ? "'" + value : value
+        }
+        var batches = [String](), lines = [String](), size = 0
+        for item in items {
+            guard let name = item["name"] as? String, let count = item["quantity"] as? Int,
+                  let unit = item["unit"] as? String, let price = item["price"] as? String,
+                  let note = item["note"] as? String, let bytes = try? JSONSerialization.data(withJSONObject: item).count else { return [] }
+            if !lines.isEmpty && (lines.count == 24 || size + bytes > 3500) {
+                batches.append(lines.joined(separator: "\n"))
+                lines = []
+                size = 0
+            }
+            lines.append([cell(name), String(count), cell(unit), price, cell(note)].joined(separator: "\t"))
+            size += bytes + 1
+        }
+        if !lines.isEmpty { batches.append(lines.joined(separator: "\n")) }
+        return batches
+    }
     let inferredSchema: String?
     let schemaTruncated: Bool
     let canSetBaseline: Bool
@@ -213,6 +237,9 @@ struct LocalToolReport {
 
     init?(_ id: String, object source: [String: Any]) {
         var object = source
+        if id == "meal_plan", let purchases = source["shopping"] as? [[String: Any]] {
+            shoppingBatches = Self.shoppingTables(purchases)
+        }
         if id == "log_query", let hours = source["hours"] as? [String: Any],
            let bins = hours["bins"] as? [[String: Int]], bins.count == 24 {
             logHours = bins.enumerated().map { LogHour(id: $0.offset, count: $0.element["count"] ?? 0) }
@@ -502,6 +529,12 @@ struct LocalToolReport {
                         "expected_input":"預檢輸入", "actual_input":"實際輸入",
                         "preflight.estimated":"預檢", "preflight.actual":"實際"][key] ?? Self.labels[key] ?? key
             }
+            if id == "meal_plan" {
+                return ["meal_count":"餐數", "ingredient_count":"食材種類", "buy_count":"需採買", "taste_count":"含適量",
+                        "subtotal":"已計價小計", "total":"採買總額", "unpriced":"尚未計價", "name":"食材",
+                        "unit":"單位", "stock":"庫存", "required":"總用量", "buy":"缺額", "packs":"包數",
+                        "cost":"採買金額", "left":"備料後剩餘", "meals":"使用餐點"][key] ?? key
+            }
             if id == "tool_profile" {
                 let parts = key.split(separator: ".").map(String.init)
                 if parts.count == 2, let period = ["baseline":"基準", "current":"本次", "delta":"增減"][parts[0]],
@@ -536,6 +569,13 @@ struct LocalToolReport {
         }
         func formatted(_ key: String, in object: [String: Any]) -> String? {
             let value = field(key, in: object)
+            if id == "meal_plan" {
+                if key == "meals", let names = value as? [String] { return names.joined(separator: "、") }
+                if key == "required", object["to_taste"] as? Bool == true {
+                    return (value as? String).map { $0 + " ＋ 適量" } ?? "適量"
+                }
+                if key == "total", value is NSNull { return "待計價" }
+            }
             if id == "table_profile", object["valid"] is NSNull {
                 if key == "valid" { return String(localized: "未檢查") }
                 if key == "summary.invalid_rows" || key == "issue_count" { return nil }
@@ -626,6 +666,7 @@ struct LocalToolReport {
             (id == "har_report" && columns[$0] == "target") ||
             (id == "coverage_report" && columns[$0] == "path") ||
             (["tool_profile", "table_profile"].contains(id) && columns[$0] == "name") ||
+            (id == "meal_plan" && ["name", "unit", "meals"].contains(columns[$0])) ||
             (id == "expense_claim" && ["name", "receipt"].contains(columns[$0])) ||
             (id == "desktop.calculate_flow" && columns[$0] == "result") })
         let translated: [String]
@@ -661,7 +702,7 @@ struct LocalToolReport {
         } else {
             items = object[layout.rows] as? [Any] ?? []
         }
-        let maxRows = id == "table_profile" ? 50 : id == "table_stack" ? 100 : id == "usage_report" ? 128 : (accounting || id == "storage_report") ? 50 : (schedule != nil || id == "output_eval" || id == "output_check" ? 32 : 24)
+        let maxRows = id == "table_profile" ? 50 : (id == "table_stack" || id == "meal_plan") ? 100 : id == "usage_report" ? 128 : (accounting || id == "storage_report") ? 50 : (schedule != nil || id == "output_eval" || id == "output_check" ? 32 : 24)
         let table = items.prefix(maxRows).compactMap { item -> [String]? in
             let row: [String]
             if let record = item as? [String: Any] {
@@ -790,7 +831,7 @@ struct LocalToolReport {
                     if key == "context.exceeded", let indices = field(key, in: record) as? [Int] {
                         return indices.isEmpty ? "—" : indices.map(String.init).joined(separator: ", ")
                     }
-                    if id == "tool_profile" || key == "cache_hit_ratio" || key == "reasoning_ratio" {
+                    if id == "tool_profile" || id == "meal_plan" || key == "cache_hit_ratio" || key == "reasoning_ratio" {
                         return formatted(key, in: record) ?? "—"
                     }
                     return display(field(key, in: record)) ?? "—"

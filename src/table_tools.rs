@@ -55,7 +55,7 @@ sort.numeric 設為 true 可依十進位數值排序，空白與非數值置後�
 pub(crate) fn manifest() -> Result<crate::apps::Manifest> {
     crate::apps::bundled_web(
         ID,
-        8,
+        9,
         crate::apps::Category::Development,
         include_str!("../apps/table-tools/index.html").to_owned(),
         include_str!("../apps/table-tools/table.bundle.js").to_owned(),

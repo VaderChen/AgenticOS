@@ -70,6 +70,7 @@ fn bindings(id: &str) -> Option<&'static [&'static str]> {
         crate::cron_preview::ID => &["cron_preview","cron_overlap","cron_windows"],
         crate::list_compare::ID => &["compare_lists"],
         _ if crate::daily::group(id).is_some() => &[],
+        crate::meal_plan::ID => &["meal_plan"],
         crate::recipe::ID => &["recipe_scale"],
         crate::percentage::ID => &["percentage_calc"],
         crate::weighted_average::ID => &["weighted_average"],

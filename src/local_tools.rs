@@ -37,6 +37,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         crate::regex_lab::ID => web_app!(id, 7, Development, "regex"),
         crate::cron_preview::ID => web_app!(id, 5, Development, "cron-preview"),
         crate::list_compare::ID => web_app!(id, 4, Productivity, "list-compare"),
+        crate::meal_plan::ID => web_app!(id, 1, Utilities, "meal-plan"),
         crate::recipe::ID => web_app!(id, 5, Utilities, "recipe"),
         crate::percentage::ID => web_app!(id, 2, Productivity, "percentage"),
         crate::weighted_average::ID => web_app!(id, 3, Productivity, "weighted-average"),
@@ -48,9 +49,9 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         crate::mail_merge::ID => web_app!(id, 1, Productivity, "mail-merge"),
         crate::table_compare::ID => web_app!(id, 2, Productivity, "table-compare"),
         crate::inference_report::ID => web_app!(id, 2, Development, "inference-report"),
-        WORKFLOWS_APP => web_app!(id, 12, Development, "agent-workflows"),
+        WORKFLOWS_APP => web_app!(id, 13, Development, "agent-workflows"),
         crate::tool_profile::ID => web_app!(id, 3, Development, "tool-profile"),
-        crate::usage_report::ID => web_app!(id, 2, Development, "usage-report"),
+        crate::usage_report::ID => web_app!(id, 3, Development, "usage-report"),
         crate::log_viewer::ID => web_app!(id, 2, Development, "log-viewer"),
         crate::version_compare::ID => web_app!(id, 3, Development, "version-compare"),
         crate::raid_capacity::ID => web_app!(id, 4, Utilities, "raid-capacity"),
@@ -68,7 +69,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         crate::permission_mode::ID => web_app!(id, 3, Development, "permissions"),
         crate::color_contrast::ID => web_app!(id, 3, Development, "color-contrast"),
         "development.uuid" => web_app!(id, 4, Development, "uuid"),
-        "development.text-diff" => web_app!(id, 7, Development, "text-diff"),
+        "development.text-diff" => web_app!(id, 8, Development, "text-diff"),
         "development.checksums" => bundled_web(
             id,
             7,
@@ -330,7 +331,7 @@ pub(crate) fn apple_tool_reply(request: &str) -> Option<String> {
         "table_tools", "table_join", "json_keys", "json_merge", "json_patch",
         "json_apply", "json_compare_records", "text_frequency", "color_contrast", "json_find_key", "data_pipeline", "text_diff_select", "text_diff_whitespace", "text_lines", "json_zip", "json_concat",
         "split_bill",
-        "board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play", "tide_drop", "tide_hint", "timesheet_total", "subnet_calc", "permission_mode", "permission_compare", "permission_umask", "permission_apply_umask", "workday_calc", "json_rank", "json_pointer_page", "json_set", "text_diff_ranges", "image_size_calc", "image_print_size", "weighted_average", "compare_unit_prices", "compare_lists", "cron_preview", "cron_overlap", "cron_windows", "recipe_scale", "trip_cost", "raid_capacity", "energy_cost", "url_inspect", "json_rank_grouped",
+        "board_replay", "board_variation", "mines_hint", "starlight_hint", "starlight_play", "tide_drop", "tide_hint", "timesheet_total", "subnet_calc", "permission_mode", "permission_compare", "permission_umask", "permission_apply_umask", "workday_calc", "json_rank", "json_pointer_page", "json_set", "text_diff_ranges", "image_size_calc", "image_print_size", "weighted_average", "compare_unit_prices", "compare_lists", "cron_preview", "cron_overlap", "cron_windows", "recipe_scale", "meal_plan", "trip_cost", "raid_capacity", "energy_cost", "url_inspect", "json_rank_grouped",
         "data_verify_checksum_entry", "uuid_filter", "timestamp_zoned", "percentage_calc", "table_compare", "frame_memory", "break_even", "mail_merge", "budget_report", "aging_report", "reconcile_report", "output_check", "table_profile", "cashflow_report", "purchase_plan", "subscription_calendar", "storage_report", "output_eval", "batch_plan", "usage_report",
         "xml_inspect", "meeting_poll", "meeting_windows", "table_mask", "table_stack", "trace_report", "har_report", "coverage_report", "junit_report", "test_stability", "schema_migration", "expense_claim", "sales_quote", "team_plan", "shift_plan", "env_compare", "context_preview", "decision_matrix",
     ];
@@ -713,7 +714,7 @@ const DESKTOP_TOOLS: &str = concat!(
     "local_ai_tokens,local_image_generate,host_file_present,terminal_open,terminal_tabs,terminal_focus_tab,terminal_place_tab,",
     "file_manager_tabs,file_closed_tabs,terminal_reopen_status,desktop_browser_open,desktop_browser_open_tabs,desktop_browser_status,desktop_browser_wait,desktop_browser_performance,desktop_webview_performance,desktop_render_performance,desktop_frame_report,frame_report,frame_memory,desktop_gpu_clients,",
     "calculate,convert_all_units,estimate_transfer,timestamp_convert,timestamp_zoned,text_stats,data_codec,cron_preview,cron_overlap,cron_windows,log_query,",
-    "compare_lists,json_compare_records,table_compare,mail_merge,budget_report,aging_report,reconcile_report,output_check,output_eval,schema_migration,junit_report,test_stability,table_stack,trace_report,har_report,coverage_report,env_compare,table_profile,cashflow_report,purchase_plan,expense_claim,sales_quote,team_plan,decision_matrix,shift_plan,subscription_calendar,storage_report,table_tools,table_query,table_join,print_plan,disk_allocation,break_even,split_bill,recipe_scale,weighted_average,percentage_calc,compare_unit_prices,trip_cost,raid_capacity,energy_cost,batch_plan,usage_report,context_preview,url_inspect,xml_inspect,meeting_poll,meeting_windows,table_mask,workday_calc,timesheet_total"
+    "compare_lists,json_compare_records,table_compare,mail_merge,budget_report,aging_report,reconcile_report,output_check,output_eval,schema_migration,junit_report,test_stability,table_stack,trace_report,har_report,coverage_report,env_compare,table_profile,cashflow_report,purchase_plan,expense_claim,sales_quote,team_plan,decision_matrix,shift_plan,subscription_calendar,storage_report,table_tools,table_query,table_join,print_plan,disk_allocation,break_even,split_bill,recipe_scale,meal_plan,weighted_average,percentage_calc,compare_unit_prices,trip_cost,raid_capacity,energy_cost,batch_plan,usage_report,context_preview,url_inspect,xml_inspect,meeting_poll,meeting_windows,table_mask,workday_calc,timesheet_total"
 );
 
 impl Policy {

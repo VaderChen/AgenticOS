@@ -31,6 +31,9 @@ fn main() -> anyhow::Result<()> {
     if mode == "--table" {
         return agenticos::table_tools::cli(&args.collect::<Vec<_>>());
     }
+    if mode == "--meal-plan" {
+        return agenticos::meal_plan::cli(&args.collect::<Vec<_>>());
+    }
     if mode == "--tool-profile" {
         return agenticos::tool_profile::cli(&args.collect::<Vec<_>>());
     }

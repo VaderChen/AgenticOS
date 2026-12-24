@@ -155,6 +155,7 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                     "compare_unit_prices": dict(request='{"items":[{"name":"A","price":"10","quantity":"250","unit":"g"},'
                                                         '{"name":"B","price":"32","quantity":"1","unit":"kg"}]}'),
                     "compare_lists": dict(request=json.dumps(dict(left="A\nB", right="A\nC", filter="different"))),
+                    "meal_plan": dict(request='{"items":[{"meal":"午餐","from":2,"to":3,"name":"白米","amount":"200","unit":"g","stock":"100","pack_size":"500","pack_price":"48"},{"meal":"午餐","from":2,"to":3,"name":"雞蛋","amount":"2","unit":"顆","stock":"1","pack_size":"6","pack_price":"60"},{"meal":"晚餐","from":1,"to":1,"name":"白米","amount":"1/4","unit":"kg"},{"meal":"晚餐","from":1,"to":1,"name":"蔥"}]}'),
                     "recipe_scale": dict(request='{"from":2,"to":3,"items":[{"name":"米","amount":"2","unit":"杯"}]}'),
                     "trip_cost": dict(request='{"km":"120","people":2,"vehicle":{"unit":"km_per_l","rate":"12","price":"30"}}'),
                     "raid_capacity": dict(request='{"size":"4","unit":"TB","drives":5,"spares":1}'),
@@ -283,6 +284,7 @@ def main(service, desktop=None, fonts=None, *, pipeline_only=False):
                 assert results["weighted_average"]["required_average"] == "92.50"
                 assert results["compare_unit_prices"]["items"][0]["name"] == "B"
                 assert results["compare_lists"]["different"] == 2
+                assert results["meal_plan"]["total"] == "108.00"
                 assert results["recipe_scale"]["items"][0]["scaled"] == "3"
                 assert results["trip_cost"]["vehicle"]["energy_cost"] == "300.00"
                 raid = {row["level"]: row["usable"] for row in results["raid_capacity"]["levels"]}

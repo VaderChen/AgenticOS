@@ -694,7 +694,7 @@ pub(crate) fn manifest(id: &str) -> Result<crate::apps::Manifest> {
         purchase::ID => web_app!(id, 1, Productivity, "purchase-plan"),
         subscriptions::ID => web_app!(id, 1, Utilities, "subscriptions"),
         crate::table_mask::ID => web_app!(id, 1, Productivity, "table-mask"),
-        STUDIO => web_app!(id, 3, Development, "flow-studio"),
+        STUDIO => web_app!(id, 4, Development, "flow-studio"),
         crate::world_time::windows::ID => {
             let cities = crate::world_time::cities().map(|(zone, names)| (zone, names[1])).collect::<Vec<_>>();
             let script = include_str!("../apps/meeting-windows/app.js")
@@ -753,7 +753,7 @@ fn shared_report(id: &str) -> Result<crate::apps::Manifest> {
     let script = [include_str!("../apps/reports/bridge.js"), "\n", app].concat();
     let revision = match id {
         BUDGET | AGING => 1,
-        CHECK | schema::ID => 3,
+        CHECK | schema::ID | PROFILE => 3,
         _ => 2,
     };
     crate::apps::bundled_web(id, revision, category, html, script)

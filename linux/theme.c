@@ -717,6 +717,7 @@ void theme_app_icon(int x,int y,int size,const char *id,const char *title) {
     {"office.timesheet",IC_TIME,0x127969},
     {"utilities.subnet",IC_WIFI,0x2a6497},
     {"office.list-compare",IC_CHECK,0x236ca8},
+    {"utilities.meal-plan",IC_LIST_VIEW,0x218268},
     {"utilities.recipe",IC_LIST_VIEW,0x218268},
     {"utilities.daily",IC_CALCULATOR,0x167970},
     {"office.calculators",IC_CALCULATOR,0x315cb4},

@@ -106,6 +106,7 @@ impl Format {
             | "rea_disassemble"
             | "regex_test"
             | "compare_lists"
+            | "meal_plan"
             | "recipe_scale"
             | "percentage_calc"
             | "weighted_average"

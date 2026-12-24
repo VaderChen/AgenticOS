@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多餐備料</title>
+<script defer src="/app.js"></script>
+<style>
+:root{color-scheme:var(--aos-color-scheme,light);font:15px/1.45 system-ui,sans-serif;--ink:var(--aos-text,#1d2736);--sub:var(--aos-secondary,#505d6d);--bg:var(--aos-canvas,#f1f3f6);--paper:var(--aos-surface,#fff);--line:var(--aos-border,#d1d7df);--blue:var(--aos-accent,#2168b8);--warn:var(--aos-danger,#b83236);color:var(--ink);background:var(--bg)}
+*{box-sizing:border-box;min-width:0}
+body,h1,h2,p{margin:0}
+main{container-type:inline-size;max-width:1000px;margin:auto;padding:16px;font-variant-numeric:tabular-nums}
+header,.bar,.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,.bar{justify-content:space-between}
+h1{font-size:22px}h2{font-size:16px}
+button,input,textarea,select{color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:7px;font:inherit;padding:6px 10px;min-height:36px;max-width:100%}
+button,select,summary{cursor:pointer}
+button:disabled{cursor:default;opacity:.45}
+input,textarea{width:100%;font-size:16px}
+textarea{display:block;resize:vertical;margin:8px 0}
+button:enabled:hover,button[aria-pressed=true]{border-color:var(--blue);color:var(--blue)}
+button.primary{background:var(--blue);color:var(--aos-on-accent,white)}
+button.primary:hover{color:var(--aos-on-accent,white)}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+[hidden]{display:none!important}
+input[aria-invalid=true],textarea[aria-invalid=true]{border-color:var(--warn)}
+input:user-invalid{border-color:var(--warn)}
+#problem,#importError,#blocked{color:var(--warn)}
+section{margin-top:14px;padding:15px;border-radius:10px;border:1px solid var(--line);background:var(--paper)}
+#summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;background:none;border:0;padding:0}
+#summary>div{padding:12px;border:1px solid var(--line);background:var(--paper);border-radius:10px;overflow-wrap:anywhere}
+#summary b{display:block;font-size:23px}
+#summary>div:first-child b,summary,.buy{color:var(--blue)}
+#summary span,label,small,.guide{font-size:13px;color:var(--sub)}
+label{display:block}
+label input:not([type=checkbox]){display:block;margin-top:4px;color:var(--ink)}
+#meals{display:flex;gap:6px;overflow:auto;padding:4px;margin:-4px;flex:1}
+#meals button{flex:none;max-width:16rem;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#meals [aria-pressed=true]{background:color-mix(in srgb,var(--blue) 9%,var(--paper));font-weight:600}
+#servings,.item{display:grid;gap:8px;align-items:end;margin-top:9px}
+#servings{grid-template-columns:minmax(0,2fr) 1fr 1fr auto;border-bottom:1px solid var(--line);padding-bottom:13px}
+.item{grid-template-columns:1.5fr 1fr .85fr repeat(3,1fr) auto}
+.remove{font-size:20px;line-height:1;padding:4px;width:36px}
+#editor .bar+details,.guide,#problem:not(:empty),#blocked,#source[open] label,#bottom,.scroll{margin-top:10px}
+#results label{display:flex;align-items:center;gap:5px}
+input[type=checkbox]{min-height:0;width:17px;height:17px}
+.scroll{overflow:auto;max-height:23rem}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
+th,td{text-align:right;padding:10px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{text-align:left;position:sticky;left:0;background:var(--paper);font-weight:600;z-index:1}
+thead th{top:0;left:auto;text-align:right;background:var(--paper);z-index:2}
+thead th:first-child{left:0;z-index:3;text-align:left}
+th small{display:block;font-weight:400}
+td.buy{font-weight:650}
+.sr{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@container (min-width:43rem){
+ .item:not(:first-child) label>span{position:absolute;clip-path:inset(50%);inline-size:1px;overflow:hidden}
+ .item:not(:first-child) label>input{margin-top:0}
+}
+@container (width < 43rem){
+ .item{grid-template-columns:repeat(3,minmax(0,1fr)) auto;border-bottom:1px solid var(--line);padding-bottom:12px}
+ .item .remove{grid-column:4;grid-row:1}
+ #summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #servings{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #servings label:first-child{grid-column:1/-1}
+ #servings button{grid-column:1/-1;justify-self:end}
+ table,tbody,tr,th{display:block}
+ thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ tbody th{top:0;text-align:left;white-space:normal;overflow-wrap:anywhere;border-top:1px solid var(--line);background:var(--bg)}
+ td{display:flex;justify-content:space-between;gap:12px;white-space:normal;overflow-wrap:anywhere;padding-block:6px}
+ td::before{content:attr(data-title);color:var(--sub);font-weight:400;flex:none}
+}
+@container (width < 25rem){
+ .item{grid-template-columns:1fr 1fr}
+ .item .remove{grid-column:2;grid-row:auto;justify-self:end}
+ #meals{flex-basis:100%}
+}
+</style>
+</head>
+<body><main>
+<header><h1 id="title"></h1><div class="actions"><button id="example"></button><button id="clear"></button><select id="batch" hidden></select><button class="primary" id="copy"></button></div></header>
+<section id="summary" aria-live="polite" aria-atomic="true">
+ <div><span id="buyLabel"></span><b id="buyCount"></b></div>
+ <div><span id="countLabel"></span><b id="count"></b></div>
+ <div><span id="totalLabel"></span><b id="total"></b></div>
+ <div><span id="unpricedLabel"></span><b id="unpriced"></b></div>
+</section>
+<section id="editor">
+ <div class="bar"><div id="meals" role="group"></div><button id="newMeal"></button></div>
+ <form id="entry" autocomplete="off" novalidate>
+ <div id="servings"></div>
+ <div id="ingredients"></div>
+ <div class="bar" id="bottom"><div class="actions"><button id="add" type="button"></button><button id="undo" type="button" hidden></button></div><span id="multiplier"></span></div>
+ <p class="guide" id="guide"></p><p id="problem" role="alert"></p>
+ </form>
+ <details id="source"><summary id="pasteTitle"></summary>
+ <form id="pasteForm"><label for="paste" id="pasteLabel"></label><textarea id="paste" name="paste" rows="4" spellcheck="false" required></textarea>
+ <button type="submit" id="append"></button><p id="importError" role="alert"></p></form></details>
+</section>
+<section id="results">
+ <div class="bar"><h2 id="reportTitle"></h2><div class="actions"><label for="only"><input id="only" name="only" type="checkbox"><span id="onlyLabel"></span></label><button id="tableCopy"></button></div></div>
+ <div class="scroll" tabindex="0" role="region" aria-labelledby="reportTitle">
+ <table><caption class="sr" id="caption"></caption><thead><tr id="columns"></tr></thead><tbody id="rows"></tbody></table>
+ </div>
+ <p id="empty" class="guide" role="status"></p><p id="blocked" hidden></p>
+</section>
+<p class="guide" id="notice" role="status"></p>
+<textarea id="fallback" readonly hidden rows="4"></textarea>
+</main></body></html>

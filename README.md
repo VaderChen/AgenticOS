@@ -10,6 +10,12 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 **[下載安裝 ISO](#選擇安裝媒體)** · [快速安裝](#快速安裝) · [線上更新](#線上更新) · [桌面與應用程式](https://vaderchen.github.io/AgenticOS/desktop.html) · [Apple App](#apple-app) · [技術手冊](TECHNICAL.md)
 
+## OTA 0.26.1224 build 0800 · 多餐備料與方案評比
+
+在「生活試算」開啟「多餐備料」，分別調整每道菜的份數。系統會合併相同食材、扣除共用庫存，再依包裝大小算出要買幾包。按「複製採買清單」即可帶走結果。
+
+「方案評比」可設定權重和門檻，逐項檢查得分與未達標原因。「工具效能」可比較兩組紀錄。這版也修正了拖曳視窗時切換 Dock 位置會卡住的問題。
+
 ## OTA 0.26.1222 build 0800 · 採買、行李與紀念日
 
 把食譜換算出的缺料貼進「採買清單」，採買時逐項記下實付金額。出發前可在「行李清單」勾選已打包的物品，用「紀念日與倒數」查看還有幾天。
@@ -192,7 +198,9 @@ agenticos --local-tool --run-prompt process-gpu-load '{"pid":"1234"}' --allow pr
 
 ## Android 應用程式（實驗功能）
 
-在 Linux 桌面用檔案總管開啟信任的 Android APK／XAPK，或先用 `agenticos --android --check 檔案.apk --json` 查看入口與架構。預設路徑按需將 DEX 編成主機指令，原生庫僅限相容架構。支援範圍、測試樣本、已知缺口與 SDK／NDK 比對方式見[直接執行 Android 應用程式](docs/android-direct.md)。
+用 `agenticos --android --check 檔案.apk --json` 檢查 APK 或 XAPK 的套件資訊與原生架構。這個指令不會執行應用程式，也不驗證簽章。用 `agenticos --android --status --json` 查看執行環境。預設建置透過 Waydroid 開啟應用程式，需要另備相容的 Android 環境。
+
+[Android 16 測試映像](docs/waydroid-android16.md)與[直接執行相容層](docs/android-direct.md)分別記錄兩條開發路線。後者須另以 `android-reference` 功能建置。
 
 ## 系統架構
 

@@ -679,6 +679,14 @@ import SwiftUI
 
         data: [DONE]
         """
+        model.select(model.catalog.first { $0.id == "meal_plan" })
+        model.useExample()
+        await model.evaluate()
+        precondition(model.output?.report?.rows.count == 3, model.message ?? "無多餐備料結果")
+        precondition(model.output?.report?.rows.first == ["白米","g","550","100","450","1","48.00","50","午餐、晚餐"])
+        precondition(model.output?.report?.shoppingBatches == ["白米\t1\t500 g\t48.00\t需採買 450 g\n雞蛋\t1\t6 顆\t60.00\t需採買 2 顆"])
+        precondition(model.copy(.request, to: board) && board.string(forType: .string)?.contains("meal_plan") == true)
+        print("多餐備料的份數、共用庫存、包裝進位、清單和 MCP 複製通過")
         model.select(model.catalog.first { $0.id == "tool_profile" })
         model.useExample()
         model.form?.edit("stream", value: streamExample)

@@ -39,6 +39,7 @@ pub mod xml_inspect;
 pub mod meeting_poll;
 pub mod unit_price;
 pub mod recipe;
+pub use daily_workspace::meal_plan;
 mod daily;
 pub mod percentage;
 pub mod weighted_average;

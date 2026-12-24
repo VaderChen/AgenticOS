@@ -715,7 +715,12 @@
       "src/recipe.rs",
       "apps/recipe/README.md",
       "apps/recipe/app.js",
-      "apps/recipe/index.html"
+      "apps/recipe/index.html",
+      "src/daily_workspace/meal_plan.rs",
+      "src/daily_workspace/lists.rs",
+      "apps/meal-plan/README.md",
+      "apps/meal-plan/app.js",
+      "apps/meal-plan/index.html"
     ]
   },
   "office.percentage": {
@@ -734,6 +739,18 @@
       "apps/weighted-average/README.md",
       "apps/weighted-average/app.js",
       "apps/weighted-average/index.html"
+    ]
+  },
+  "utilities.meal-plan": {
+    "source_files": [
+      "src/local_tools.rs",
+      "src/recipe.rs",
+      "src/fixed_decimal.rs",
+      "src/daily_workspace/meal_plan.rs",
+      "src/daily_workspace/lists.rs",
+      "apps/meal-plan/README.md",
+      "apps/meal-plan/app.js",
+      "apps/meal-plan/index.html"
     ]
   },
   "utilities.recipe": {

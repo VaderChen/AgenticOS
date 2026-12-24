@@ -227,7 +227,7 @@ struct AgenticOSApp: App {
         var directory = URL.applicationSupportDirectory.appending(path: "AgenticOS", directoryHint: .isDirectory)
         #if os(macOS)
         let args = Array(CommandLine.arguments.dropFirst())
-        if let mode = args.first, ["--mcp","--local-tool","--app-info","--matter","--time-zone","--storage-report","--env-compare","--tool-profile","--usage-report","--junit-report","--test-stability","--coverage-report","--trace-report","--har-report","--table","--table-stack","--table-profile","--team-plan","--decision-matrix"].contains(mode) {
+        if let mode = args.first, ["--mcp","--local-tool","--app-info","--matter","--time-zone","--storage-report","--env-compare","--tool-profile","--meal-plan","--usage-report","--junit-report","--test-stability","--coverage-report","--trace-report","--har-report","--table","--table-stack","--table-profile","--team-plan","--decision-matrix"].contains(mode) {
             LocalToolRunner.forward(args)
         }
         if args.first == "--provider-models" || args.first == "--provider-mcp" {

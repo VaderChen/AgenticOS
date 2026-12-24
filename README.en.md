@@ -10,6 +10,12 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 **[Download the installation ISOs](#choose-installation-media)** · [Quick installation](#quick-installation) · [Online updates](#online-updates) · [Desktop and apps](https://vaderchen.github.io/AgenticOS/en/desktop.html) · [Apple app](#apple-app) · [Technical manual (繁體中文)](TECHNICAL.md)
 
+## OTA 0.26.1224 build 0800 · Meal prep and decision matrices
+
+Open Meal Prep in the everyday calculators and adjust the servings for each dish. Shared ingredients are combined, stock is subtracted once, and package sizes determine how many packs to buy. Copy the shopping list when you’re ready.
+
+Compare options with weighted scores and see which thresholds each one misses. You can also compare two tool performance logs. Moving the Dock while dragging a window no longer leaves the window stuck.
+
 ## OTA 0.26.1222 build 0800 · Shopping, packing and countdowns
 
 Paste missing ingredients from a scaled recipe into a shopping list and record what you paid. Before a trip, check items off your packing list and see how many days remain.

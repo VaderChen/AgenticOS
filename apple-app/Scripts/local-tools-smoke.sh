@@ -338,6 +338,13 @@ assert {t["name"] for t in deferred[2]["tools"]} == {"agenticos.search","agentic
 assert "table_query" in {t["name"] for t in deferred[3]["structuredContent"]["tools"]}
 assert deferred[4]["structuredContent"] == expected
 assert deferred[5]["isError"] and deferred[6]["structuredContent"]["result"] == "274"
+meal='{"items":[{"meal":"午餐","from":2,"to":3,"name":"白米","amount":"200","unit":"g","stock":"100","pack_size":"500","pack_price":"48"},{"meal":"午餐","from":2,"to":3,"name":"雞蛋","amount":"2","unit":"顆","stock":"1","pack_size":"6","pack_price":"60"},{"meal":"晚餐","from":1,"to":1,"name":"白米","amount":"1/4","unit":"kg"},{"meal":"晚餐","from":1,"to":1,"name":"蔥"}]}'
+plan=json.loads(run("--meal-plan","-",data=meal))
+assert plan["total"]=="108.00" and plan["buy_count"]==2 and plan["items"][0]["left"]=="50"
+payload=dict(request=meal)
+assert json.loads(cli("meal_plan",value=payload)) == plan
+assert mcp([], [("meal_plan",payload)])[3]["structuredContent"] == plan
+print("多餐備料的 App CLI 和 MCP 輸出一致")
 # Mac App 直接讀取標準輸入，與表單、本機工具和 MCP 的配對規則相同。
 events = [dict(method=method,params=dict(threadId="private",turnId="1",item=dict(
     type="mcpToolCall",id="a",server="files",tool="read",status=state,durationMs=ms)))

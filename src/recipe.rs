@@ -35,7 +35,7 @@ fn number(s: &str, max: usize) -> Option<u64> {
     s.parse().ok()
 }
 
-fn parse(s: &str, allow_zero: bool) -> Option<(u64, u64)> {
+pub(crate) fn parse(s: &str, allow_zero: bool) -> Option<(u64, u64)> {
     let (n, d) = if let Some((left, right)) = s.split_once('/') {
         let d = number(right, 3)?;
         let n = if let Some((whole, part)) = left.split_once(' ') {

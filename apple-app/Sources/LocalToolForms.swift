@@ -358,6 +358,11 @@ struct LocalRequestSpec {
             .init("name", "電器"), .init("watts", "瓦數"), .init("hours", "每日小時"),
             .init("standby", "待機瓦數"), .init("quantity", "數量", .integer)
         ]), example: #"{"days":30,"rate":"3.25","items":[{"name":"螢幕","watts":"40","hours":"8","standby":"0.5","quantity":2}]}"#),
+        "meal_plan": .init([], .init("items", [
+            .init("meal", "餐名"), .init("from", "原份數", .integer, "1"), .init("to", "目標份數", .integer, "1"),
+            .init("name", "食材"), .init("amount", "原用量"), .init("unit", "單位"),
+            .init("stock", "共用庫存"), .init("pack_size", "每包用量"), .init("pack_price", "每包價格")
+        ], max: 100), example: #"{"items":[{"meal":"午餐","from":2,"to":3,"name":"白米","amount":"200","unit":"g","stock":"100","pack_size":"500","pack_price":"48"},{"meal":"午餐","from":2,"to":3,"name":"雞蛋","amount":"2","unit":"顆","stock":"1","pack_size":"6","pack_price":"60"},{"meal":"晚餐","from":1,"to":1,"name":"白米","amount":"1/4","unit":"kg"},{"meal":"晚餐","from":1,"to":1,"name":"蔥"}]}"#),
         "recipe_scale": .init([
             .init("from", "原始份數", .integer), .init("to", "目標份數", .integer)
         ], .init("items", [.init("name", "食材"), .init("amount", "用量"), .init("unit", "單位")], max: 100),

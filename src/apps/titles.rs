@@ -39,6 +39,7 @@ titles! {
         crate::color_contrast::ID => ["Color Contrast", "色彩對比", "色のコントラスト", "색상 대비"],
         crate::list_compare::ID => ["Compare Lists", "清單核對", "リスト照合", "목록 대조"],
         crate::weighted_average::ID => ["Weighted Average", "加權平均", "加重平均", "가중 평균"],
+        crate::meal_plan::ID => ["Meal Prep", "多餐備料", "まとめて食材準備", "여러 끼 재료 준비"],
         crate::recipe::ID => ["Recipe Scaler", "食譜份量換算", "レシピの分量調整", "레시피 분량 조절"],
         crate::unit_price::ID => ["Unit Price Comparison", "單價比較", "単価比較", "단가 비교"],
         crate::cron_preview::ID => ["Cron Preview", "排程預覽", "Cron 実行予定", "Cron 실행 일정"],
