@@ -4,7 +4,7 @@ use super::{
     visible_name, write_audit, write_export,
 };
 use crate::{
-    directory_watch::Changes,
+    files::directory_watch::Changes,
     store::{Observation, ToolLogSnapshot},
     tool_outcome::{Review, ToolOutcome}, tool_result,
 };
@@ -693,7 +693,7 @@ fn write_result(
         "憑證金庫紀錄只顯示工具狀態與耗時"
     );
     if let Some(steps) = &options.transform {
-        let value = crate::transform::observation(record, id, steps, |other| {
+        let value = crate::data::transform::observation(record, id, steps, |other| {
             lookup(snapshot, thread, other).context("找不到第二份工具結果")
         })?;
         if options.json {

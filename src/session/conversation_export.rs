@@ -148,8 +148,8 @@ pub fn context_cli(mut args: impl Iterator<Item = String>) -> Result<()> {
             compaction_plan: super::context_compaction::Plan,
             #[serde(skip_serializing_if = "Option::is_none")]
             comparison: Option<super::context_compaction::Comparison>,
-            last_reply_usage: Option<&'a crate::prompt_usage::ReplyUsage>,
-            conversation_usage: Option<crate::prompt_usage::ReplyUsage>,
+            last_reply_usage: Option<&'a crate::models::prompt_usage::ReplyUsage>,
+            conversation_usage: Option<crate::models::prompt_usage::ReplyUsage>,
             #[serde(skip_serializing_if = "Option::is_none")]
             local_inference: Option<serde_json::Value>,
             #[serde(skip_serializing_if = "Option::is_none")]

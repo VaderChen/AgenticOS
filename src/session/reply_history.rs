@@ -5,7 +5,7 @@ use super::{
     reply_status::journal,
 };
 use crate::{
-    directory_watch::Changes,
+    files::directory_watch::Changes,
     store::{PENDING_REPLY, RETAINED_ATTEMPTS},
 };
 use anyhow::{Context, Result, bail, ensure};

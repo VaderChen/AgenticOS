@@ -1,16 +1,16 @@
 use crate::{
     agent::{Agent, Tool, kernel_tools},
     apps,
-    auth::{Api, granted, open_url},
+    models::auth::{Api, granted, open_url},
     fault,
     plans::{Product as PlanProduct, Reading as PlanReading, report::PlanCommand},
     process,
-    prompt_usage::ReplyUsage,
-    responses::Model,
+    models::prompt_usage::ReplyUsage,
+    models::responses::Model,
     status_code,
     store::{AttemptEnd, AttemptState, ConversationAppearance, HomeMode, Message, PendingReply, ReadEdit, ReadUpdate, Store},
     valid_language,
-    voice::Microphone,
+    device::voice::Microphone,
     wire::{
         APP_DOCK, APP_IMPORT, CONVERSATION_EDIT, CONVERSATION_EXPORT, Frame, HOME_APPEARANCE,
         GLOBAL_MEMORY, HOME_PLAYBACK, Input, MEMORY_PANEL, NOTIFICATIONS, PLAN_BATCH_PROGRESS, PLAN_BUDGET, PLAN_COMPARE,
@@ -127,7 +127,7 @@ impl CatalogRequest {
         app.native.is_none() && app.rendered_view.is_none()
             && m.category() == apps::Category::Development
             && (crate::agent::local_tools::APPS.contains(&m.id.as_str())
-                || matches!(m.id.as_str(), crate::codec::ID | crate::json_tools::ID | crate::table_tools::ID))
+                || matches!(m.id.as_str(), crate::data::codec::ID | crate::data::json_tools::ID | crate::data::table_tools::ID))
     }
 }
 
@@ -242,7 +242,7 @@ pub struct Session {
     #[cfg(any(target_os = "linux", test))]
     followups_enabled: bool,
     provider_model: String,
-    provider_kind: Option<crate::provider::Kind>,
+    provider_kind: Option<crate::models::provider::Kind>,
     provider_revision: Option<[u8;32]>,
     pub observer: Option<Sender<Frame>>,
     device: Value,
@@ -323,9 +323,9 @@ impl Session {
     }
     pub fn load_linux_provider(&mut self) -> Result<()> {
         self.native_provider = true;
-        self.apply_provider(crate::provider::ProviderManager::current()?)
+        self.apply_provider(crate::models::provider::ProviderManager::current()?)
     }
-    fn apply_provider(&mut self, manager: crate::provider::ProviderManager) -> Result<()> {
+    fn apply_provider(&mut self, manager: crate::models::provider::ProviderManager) -> Result<()> {
         let revision = manager.revision();
         if let Some(active) = manager.connect(self.api.client.clone())? {
             self.provider = Some((active.host, active.backend));
@@ -342,7 +342,7 @@ impl Session {
     // 桌面、App 和遠端都在新回合開始時核對。同一回合的工具結果不跨供應商傳遞。
     fn refresh_provider(&mut self) -> Result<()> {
         let Some(revision) = self.provider_revision else {return Ok(())};
-        let manager = crate::provider::ProviderManager::current()?;
+        let manager = crate::models::provider::ProviderManager::current()?;
         if manager.revision() != revision {
             self.apply_provider(manager)?;
             self.publish_chat_model()?;
@@ -814,7 +814,7 @@ impl Session {
         Ok(())
     }
     fn publish_harness_mode(&mut self) -> Result<()> {
-        let mode = if crate::provider::free_hand() { "free-hand" } else { "standard" };
+        let mode = if crate::models::provider::free_hand() { "free-hand" } else { "standard" };
         self.wire.send(CONVERSATION_EDIT, &format!("desktop-harness\t{mode}"))
     }
 
@@ -1042,7 +1042,7 @@ impl Session {
     }
     fn render(&mut self, requested: &str) -> Result<()> {
         let d = &self.store.desktop;
-        let id = crate::daily::resolve(d, requested)?;
+        let id = crate::workspace::daily::resolve(d, requested)?;
         let p = d
             .apps
             .get(id)
@@ -1093,43 +1093,43 @@ impl Session {
             false
         } else {
             match id {
-                crate::codec::ID => crate::codec::manifest()? == p.manifest,
-                crate::json_tools::ID => crate::json_tools::manifest()? == p.manifest,
+                crate::data::codec::ID => crate::data::codec::manifest()? == p.manifest,
+                crate::data::json_tools::ID => crate::data::json_tools::manifest()? == p.manifest,
                 _ => crate::agent::local_tools::APPS.contains(&id)
                     && crate::agent::local_tools::manifest(id)? == p.manifest,
             }
         };
         if trusted_tool {
-            let role = match id { "utilities.archive" => "archive", "development.uart" => "uart", crate::regex_lab::ID => "regex", crate::rea::ID => "rea", crate::frame_report::ID => "frame-report", crate::agent::local_tools::WORKFLOWS_APP => "agent-workflows", _ if crate::reports::analysis_view(id) => "analysis", crate::log_viewer::ID => "log-viewer", _ => "copy-only" };
+            let role = match id { "utilities.archive" => "archive", "development.uart" => "uart", crate::data::regex_lab::ID => "regex", crate::development::rea::ID => "rea", crate::data::frame_report::ID => "frame-report", crate::agent::local_tools::WORKFLOWS_APP => "agent-workflows", _ if crate::data::reports::analysis_view(id) => "analysis", crate::data::log_viewer::ID => "log-viewer", _ => "copy-only" };
             copy_only = role == "copy-only";
             self.wire.send(crate::wire::APP_DOCUMENT, role)?;
         }
-        if crate::table_tools::trusted(p) {
+        if crate::data::table_tools::trusted(p) {
             self.wire.send(crate::wire::APP_DOCUMENT, "table")?;
         }
-        if crate::document_editor::trusted(p) {
+        if crate::documents::document_editor::trusted(p) {
             self.wire.send(crate::wire::APP_DOCUMENT, "+")?;
         }
-        let trusted_workbench = crate::workbench_apps::trusted(p);
+        let trusted_workbench = crate::workspace::workbench_apps::trusted(p);
         if trusted_workbench {
             self.wire.send(crate::wire::APP_DOCUMENT,
-                match id { crate::workbench_apps::PAINT => "paint", crate::workbench_apps::CALENDAR => "calendar",
-                    crate::workbench_apps::CONTACTS => "contacts",
-                    crate::workbench_apps::DAYBOOK => "daybook",
-                    crate::workbench_apps::MATTER => "matter",
-                    crate::workbench_apps::SHOPPING => "shopping",
-                    crate::workbench_apps::PACKING => "packing",
-                    crate::workbench_apps::OCCASIONS => "occasions",
-                    crate::workbench_apps::HABITS => "habits",
-                    crate::workbench_apps::LENDING => "lending",
-                    crate::workbench_apps::INVENTORY => "inventory",
-                    crate::workbench_apps::TASKS => "tasks",
-                    crate::workbench_apps::WEATHER => "weather",
-                    crate::workbench_apps::SPREADSHEET => "spreadsheet",
-                    crate::workbench_apps::OFFICE => "office",
-                    crate::workbench_apps::PRESENTATIONS => "slides",
-                    crate::workbench_apps::OFFICE_SUITE => "office-suite",
-                    crate::workbench_apps::SPATIAL_AUDIO => "spatial-audio", _ => "mail" })?;
+                match id { crate::workspace::workbench_apps::PAINT => "paint", crate::workspace::workbench_apps::CALENDAR => "calendar",
+                    crate::workspace::workbench_apps::CONTACTS => "contacts",
+                    crate::workspace::workbench_apps::DAYBOOK => "daybook",
+                    crate::workspace::workbench_apps::MATTER => "matter",
+                    crate::workspace::workbench_apps::SHOPPING => "shopping",
+                    crate::workspace::workbench_apps::PACKING => "packing",
+                    crate::workspace::workbench_apps::OCCASIONS => "occasions",
+                    crate::workspace::workbench_apps::HABITS => "habits",
+                    crate::workspace::workbench_apps::LENDING => "lending",
+                    crate::workspace::workbench_apps::INVENTORY => "inventory",
+                    crate::workspace::workbench_apps::TASKS => "tasks",
+                    crate::workspace::workbench_apps::WEATHER => "weather",
+                    crate::workspace::workbench_apps::SPREADSHEET => "spreadsheet",
+                    crate::workspace::workbench_apps::OFFICE => "office",
+                    crate::workspace::workbench_apps::PRESENTATIONS => "slides",
+                    crate::workspace::workbench_apps::OFFICE_SUITE => "office-suite",
+                    crate::workspace::workbench_apps::SPATIAL_AUDIO => "spatial-audio", _ => "mail" })?;
         }
         if let Some(view) = view {
             view.validate()?;
@@ -1145,8 +1145,8 @@ impl Session {
                         // resolve 只接受內建選單的固定識別碼。
                         assembled = html.replacen("id=\"tool\"", &format!("id=\"tool\" data-initial=\"{requested}\""), 1);
                         &assembled
-                    } else if trusted_workbench && matches!(id, crate::workbench_apps::OFFICE | crate::workbench_apps::PRESENTATIONS) {
-                        assembled = crate::workbench_apps::office_page(html);
+                    } else if trusted_workbench && matches!(id, crate::workspace::workbench_apps::OFFICE | crate::workspace::workbench_apps::PRESENTATIONS) {
+                        assembled = crate::workspace::workbench_apps::office_page(html);
                         ensure!(assembled.len() <= apps::MANIFEST_LIMIT, "invalid_webview");
                         &assembled
                     } else {
@@ -1517,7 +1517,7 @@ impl Session {
             let result = (|| -> Result<serde_json::Value> {
                 let request: crate::agent::local_tools::Request = serde_json::from_str(id)?;
                 if let Some(app) = request.open_id()? {
-                    let target = crate::daily::resolve(&self.store.desktop, app)?;
+                    let target = crate::workspace::daily::resolve(&self.store.desktop, app)?;
                     ensure!(self.store.desktop.apps.get(target).is_some_and(|p| p.installed), "not_installed");
                     self.render(app)?;
                     return Ok(serde_json::json!({"id":app,"view_sent":true}));
@@ -2766,7 +2766,7 @@ impl Session {
             }
             let mut summary_usage = ReplyUsage::default();
             if pending.is_some_and(|p| !p.is_resume()) && until.is_none() && !image_request
-                && self.store.desktop.active()?.auto_compact && !crate::provider::free_hand()
+                && self.store.desktop.active()?.auto_compact && !crate::models::provider::free_hand()
             {
                 context_compaction::before_reply(&mut self.store, &mut self.wire, model, question,
                     &stop, &mut summary_usage)?;
@@ -3280,7 +3280,7 @@ impl Session {
                     let Ok(serial) = serial.parse::<u32>() else {
                         return Ok(());
                     };
-                    let Some(draft) = crate::mailto::parse(uri) else {
+                    let Some(draft) = crate::workspace::mailto::parse(uri) else {
                         self.wire.send(crate::wire::APP_DOCUMENT, &format!("mail-draft\t{serial}"))?;
                         return Ok(());
                     };
@@ -3290,11 +3290,11 @@ impl Session {
                 } else {
                     "mail".into()
                 };
-                let mail = crate::workbench_apps::manifest(crate::workbench_apps::MAIL)?;
+                let mail = crate::workspace::workbench_apps::manifest(crate::workspace::workbench_apps::MAIL)?;
                 if let Some(apps::AppView::Web { html, script }) = mail.view {
                     self.wire.send(b'o', apps::localized(&mail.name, &self.store.desktop.language))?;
                     self.wire.send(crate::wire::APP_DOCUMENT,
-                                   &format!("window\t{}", crate::workbench_apps::MAIL))?;
+                                   &format!("window\t{}", crate::workspace::workbench_apps::MAIL))?;
                     self.wire.send(crate::wire::APP_DOCUMENT, &role)?;
                     self.wire.send(b'h', &script)?;
                     self.wire.send(b'b', &html)?;
@@ -3305,19 +3305,19 @@ impl Session {
                     "archive-open" => ("utilities.archive", |p| p.installed && p.native.is_none()
                         && p.rendered_view.is_none() && crate::agent::local_tools::manifest("utilities.archive")
                             .is_ok_and(|m| m==p.manifest)),
-                    "paint-open" => (crate::workbench_apps::PAINT, crate::workbench_apps::trusted),
-                    "table-open" => (crate::table_tools::ID, crate::table_tools::trusted),
-                    "spreadsheet-open" => (crate::workbench_apps::SPREADSHEET, crate::workbench_apps::trusted),
-                    "office-open" => (crate::workbench_apps::OFFICE, crate::workbench_apps::trusted),
-                    "slides-open" => (crate::workbench_apps::PRESENTATIONS, crate::workbench_apps::trusted),
-                    "daily-calendar" => (crate::workbench_apps::CALENDAR, crate::workbench_apps::trusted),
-                    "daily-tasks" => (crate::workbench_apps::TASKS, crate::workbench_apps::trusted),
-                    "daily-occasions" => (crate::workbench_apps::OCCASIONS, crate::workbench_apps::trusted),
-                    "daily-habits" => (crate::workbench_apps::HABITS, crate::workbench_apps::trusted),
-                    "daily-lending" => (crate::workbench_apps::LENDING, crate::workbench_apps::trusted),
-                    "daily-inventory" => (crate::workbench_apps::INVENTORY, crate::workbench_apps::trusted),
-                    "office-home" => (crate::workbench_apps::OFFICE_SUITE, crate::workbench_apps::trusted),
-                    _ => (crate::document_editor::ID, crate::document_editor::trusted),
+                    "paint-open" => (crate::workspace::workbench_apps::PAINT, crate::workspace::workbench_apps::trusted),
+                    "table-open" => (crate::data::table_tools::ID, crate::data::table_tools::trusted),
+                    "spreadsheet-open" => (crate::workspace::workbench_apps::SPREADSHEET, crate::workspace::workbench_apps::trusted),
+                    "office-open" => (crate::workspace::workbench_apps::OFFICE, crate::workspace::workbench_apps::trusted),
+                    "slides-open" => (crate::workspace::workbench_apps::PRESENTATIONS, crate::workspace::workbench_apps::trusted),
+                    "daily-calendar" => (crate::workspace::workbench_apps::CALENDAR, crate::workspace::workbench_apps::trusted),
+                    "daily-tasks" => (crate::workspace::workbench_apps::TASKS, crate::workspace::workbench_apps::trusted),
+                    "daily-occasions" => (crate::workspace::workbench_apps::OCCASIONS, crate::workspace::workbench_apps::trusted),
+                    "daily-habits" => (crate::workspace::workbench_apps::HABITS, crate::workspace::workbench_apps::trusted),
+                    "daily-lending" => (crate::workspace::workbench_apps::LENDING, crate::workspace::workbench_apps::trusted),
+                    "daily-inventory" => (crate::workspace::workbench_apps::INVENTORY, crate::workspace::workbench_apps::trusted),
+                    "office-home" => (crate::workspace::workbench_apps::OFFICE_SUITE, crate::workspace::workbench_apps::trusted),
+                    _ => (crate::documents::document_editor::ID, crate::documents::document_editor::trusted),
                 };
                 if self.native_provider && self.store.desktop.apps.get(id)
                     .is_some_and(trusted)
@@ -3348,7 +3348,7 @@ impl Session {
                     .update(|d| {
                         if d.apps.get(&app).is_some_and(|p| p.native.is_some()) {
                             ensure!(key == "run", "unknown_action");
-                            crate::native_apps::run(d, &app, input)?;
+                            crate::development::native_apps::run(d, &app, input)?;
                             return Ok(false);
                         }
                         d.apps

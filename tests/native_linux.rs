@@ -1,6 +1,6 @@
 //! 需在具有原生開發工具鏈與隔離啟動器的 Linux 裝置執行。
 #![cfg(target_os = "linux")]
-use agenticos::{native_apps, store::Desktop};
+use agenticos::{development::native_apps, store::Desktop};
 use anyhow::{Result, ensure};
 
 #[test]
@@ -79,10 +79,10 @@ int main() { return agenticos_present(R"({"type":"web","html":"<p>SDK WebView</p
 
 fn conversation_on_device(prompt: &str, timeout_seconds: u64) -> Result<(String, Desktop)> {
     use agenticos::{
-        auth::Api,
+        device::voice::Voice,
+        models::auth::Api,
         session::Session,
         store::Store,
-        voice::Voice,
         wire::{Wire, read_frame, write_frame},
     };
     use std::{
@@ -140,7 +140,7 @@ fn wifi_responses_on_device() -> Result<()> {
 #[test]
 #[ignore = "需要已啟動的本地推論服務及測試專用供應商設定"]
 fn local_ai_responses_on_device() -> Result<()> {
-    use agenticos::provider::{self, Kind, Provider};
+    use agenticos::models::provider::{self, Kind, Provider};
     use anyhow::Context;
 
     let profile = Provider::load(&provider::path())?.context("缺少本地供應商設定")?;
@@ -154,7 +154,7 @@ fn local_ai_responses_on_device() -> Result<()> {
 #[test]
 #[ignore = "需要已啟動的本地推論服務及測試專用供應商設定"]
 fn local_ai_tool_on_device() -> Result<()> {
-    use agenticos::provider::{self, Kind, Provider};
+    use agenticos::models::provider::{self, Kind, Provider};
     use anyhow::Context;
 
     let profile = Provider::load(&provider::path())?.context("缺少本地供應商設定")?;

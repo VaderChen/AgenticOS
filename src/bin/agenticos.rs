@@ -66,11 +66,11 @@ mod vnc_share;
 #[path = "agenticos/vnc_viewer.rs"]
 mod vnc_viewer;
 use agenticos::{
-    auth::Api,
+    models::auth::Api,
     machine::{Arch, Guest},
     session::Session,
     store::Store,
-    voice::Voice,
+    device::voice::Voice,
     wire::Wire,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -143,20 +143,20 @@ fn launch() -> Result<()> {
             let args = env::args_os().skip(2).collect::<Vec<_>>();
             return match args.as_slice() {
                 [mode, rest @ ..] if mode == "open" => open::print_center(rest),
-                _ => agenticos::printing::command(&args),
+                _ => agenticos::documents::printing::command(&args),
             };
         }
-        Some(mode @ ("--svn" | "--svn-ui")) => return agenticos::version_tools::svn_command(&env::args_os().skip(2).collect::<Vec<_>>(), mode=="--svn-ui"),
-        Some(mode @ ("--file-diff" | "--file-merge")) => return agenticos::version_tools::documents(&env::args_os().skip(2).collect::<Vec<_>>(), mode=="--file-merge"),
-        Some("--git-blame") => return agenticos::git_status::blame_command(&env::args_os().skip(2).collect::<Vec<_>>()),
+        Some(mode @ ("--svn" | "--svn-ui")) => return agenticos::development::version_tools::svn_command(&env::args_os().skip(2).collect::<Vec<_>>(), mode=="--svn-ui"),
+        Some(mode @ ("--file-diff" | "--file-merge")) => return agenticos::development::version_tools::documents(&env::args_os().skip(2).collect::<Vec<_>>(), mode=="--file-merge"),
+        Some("--git-blame") => return agenticos::development::git_status::blame_command(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some(mode @ ("--git-diff" | "--git-diff-ui")) => {
-            return agenticos::git_status::diff_command(&env::args_os().skip(2).collect::<Vec<_>>(), mode == "--git-diff-ui");
+            return agenticos::development::git_status::diff_command(&env::args_os().skip(2).collect::<Vec<_>>(), mode == "--git-diff-ui");
         }
         Some(mode @ ("--git-status" | "--git-status-ui")) => {
             let mut args = env::args_os().skip(2);
             let directory = args.next().context("請指定 Git 工作樹中的絕對目錄路徑")?;
             let mut args = args.peekable();
-            let mut query = agenticos::git_status::StatusQuery::default();
+            let mut query = agenticos::development::git_status::StatusQuery::default();
             if args.peek().is_some_and(|arg| arg == "--filter") {
                 args.next();
                 query.filter = args.next().and_then(|arg| arg.into_string().ok())
@@ -173,10 +173,10 @@ fn launch() -> Result<()> {
             if mode == "--git-status-ui" {
                 use std::io::{BufWriter, Write};
                 let mut output = BufWriter::new(std::io::stdout().lock());
-                agenticos::git_status::write_view_query(directory, &query, &mut output)?;
+                agenticos::development::git_status::write_view_query(directory, &query, &mut output)?;
                 output.flush()?;
             } else {
-                let report = agenticos::git_status::inspect_query(directory, &query)?;
+                let report = agenticos::development::git_status::inspect_query(directory, &query)?;
                 println!("{}", serde_json::to_string(&report)?);
             }
             return Ok(());
@@ -208,17 +208,17 @@ fn launch() -> Result<()> {
             let anchor = args.next();
             let anchor = anchor.as_ref().map(|value| value.to_str().context("Git 版本識別碼無效")).transpose()?;
             ensure!(args.next().is_none(), "用法 agenticos {mode} 絕對目錄路徑 [--file 相對檔名 | --filter first-parent|merges|no-merges|roots|branches|remotes|tags|stashes|ahead|behind|all] [--message 訊息] [--author 作者] [起始索引 版本識別碼]");
-            let query = agenticos::git_status::HistoryQuery {
-                filter: filter.unwrap_or(agenticos::git_status::HistoryFilter::All),
+            let query = agenticos::development::git_status::HistoryQuery {
+                filter: filter.unwrap_or(agenticos::development::git_status::HistoryFilter::All),
                 message, author, start, anchor: anchor.map(str::to_owned),
             };
             if mode == "--git-history-ui" {
                 use std::io::{BufWriter, Write};
                 let mut output = BufWriter::new(std::io::stdout().lock());
-                agenticos::git_status::write_history_view_query(file.as_deref(), directory, &query, &mut output)?;
+                agenticos::development::git_status::write_history_view_query(file.as_deref(), directory, &query, &mut output)?;
                 output.flush()?;
             } else {
-                let report = agenticos::git_status::inspect_history_query(directory, file.as_deref(), &query)?;
+                let report = agenticos::development::git_status::inspect_history_query(directory, file.as_deref(), &query)?;
                 println!("{}", serde_json::to_string(&report)?);
             }
             return Ok(());
@@ -238,36 +238,36 @@ fn launch() -> Result<()> {
             ensure!(args.next().is_none(), "{USAGE}");
             if mode == "--git-commit-ui" {
                 let mut output = BufWriter::new(std::io::stdout().lock());
-                agenticos::git_status::write_commit_view(directory, id, start, &mut output)?;
+                agenticos::development::git_status::write_commit_view(directory, id, start, &mut output)?;
                 output.flush()?;
             } else {
-                let report = agenticos::git_status::inspect_commit(directory, id, start)?;
+                let report = agenticos::development::git_status::inspect_commit(directory, id, start)?;
                 println!("{}", serde_json::to_string(&report)?);
             }
             return Ok(());
         }
         Some("--session-image-worker") => return agenticos::session::images::worker(),
         Some("--paint-file") => return paint_file::run(&env::args_os().skip(2).collect::<Vec<_>>()),
-        Some("--widget-daily") => return agenticos::daily_workspace::widget_snapshot(
+        Some("--widget-daily") => return agenticos::workspace::daily_workspace::widget_snapshot(
             &env::args().nth(2).unwrap_or_default(),
             &env::args().nth(3).unwrap_or_default(),
             &files::recents::latest_name().unwrap_or_default(),
             env::args().nth(4).as_deref() == Some("tasks"),
         ),
-        Some("--widget-fx") => return agenticos::daily_workspace::widget_exchange_rate(),
-        Some("--office") => return agenticos::office::run(&env::args_os().skip(2).collect::<Vec<_>>(), false),
-        Some("--office-ui") => return agenticos::office::run(&env::args_os().skip(2).collect::<Vec<_>>(), true),
+        Some("--widget-fx") => return agenticos::workspace::daily_workspace::widget_exchange_rate(),
+        Some("--office") => return agenticos::documents::office::run(&env::args_os().skip(2).collect::<Vec<_>>(), false),
+        Some("--office-ui") => return agenticos::documents::office::run(&env::args_os().skip(2).collect::<Vec<_>>(), true),
         Some("--spreadsheet" | "--spreadsheet-ui") => {
-            return agenticos::spreadsheet::run(&env::args_os().skip(2).collect::<Vec<_>>(),
+            return agenticos::documents::spreadsheet::run(&env::args_os().skip(2).collect::<Vec<_>>(),
                 env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--spreadsheet-ui")));
         }
-        Some("--weather-ui") => return agenticos::daily_workspace::run(true),
+        Some("--weather-ui") => return agenticos::workspace::daily_workspace::run(true),
         Some("--mail-ui") => return agenticos::vault::mail_ui(&env::args_os().skip(2).collect::<Vec<_>>()),
         Some("--browser-audio-pcm") => {
             let mut args = env::args().skip(2);
             let profile = args.next();
             ensure!(args.next().is_none(), "音訊橋接有多餘參數");
-            return agenticos::voice::browser_audio(profile.as_deref());
+            return agenticos::device::voice::browser_audio(profile.as_deref());
         }
         Some("--streaming-webview") => {
             let mut args = env::args().skip(2);
@@ -304,94 +304,94 @@ fn launch() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--linux-desktop" => linux = true,
-            "--matter-ui" => return agenticos::matter::desktop(),
-            "--matter" => return agenticos::matter::cli(&args.collect::<Vec<_>>()),
+            "--matter-ui" => return agenticos::device::matter::desktop(),
+            "--matter" => return agenticos::device::matter::cli(&args.collect::<Vec<_>>()),
             "--time-zone" => return device_zone::report(&args.collect::<Vec<_>>()),
             "--calendar-import" => {
                 let mode = args.next().context("請指定 preview、apply 或 read")?;
                 let path = args.next().context("請提供 .ics 絕對路徑")?;
                 ensure!(args.next().is_none(), "用法  agenticos --calendar-import preview|apply|read 絕對路徑");
-                return agenticos::daily_workspace::import_ics(&mode, std::path::Path::new(&path));
+                return agenticos::workspace::daily_workspace::import_ics(&mode, std::path::Path::new(&path));
             }
             "--calendar-ics" => {
                 let path = args.next();
                 ensure!(args.next().is_none(), "用法  agenticos --calendar-ics [新檔.ics 的絕對路徑]");
-                return agenticos::daily_workspace::export_ics(path.as_deref().map(std::path::Path::new));
+                return agenticos::workspace::daily_workspace::export_ics(path.as_deref().map(std::path::Path::new));
             }
             "--daybook" | "--daybook-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供今日總覽 JSON");
-                return agenticos::daily_workspace::run_daybook();
+                return agenticos::workspace::daily_workspace::run_daybook();
             }
             "--shopping" | "--shopping-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供採買清單 JSON");
-                return agenticos::daily_workspace::run_shopping();
+                return agenticos::workspace::daily_workspace::run_shopping();
             }
             "--packing" | "--packing-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供行李清單 JSON");
-                return agenticos::daily_workspace::run_packing();
+                return agenticos::workspace::daily_workspace::run_packing();
             }
             "--occasions" | "--occasions-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供紀念日與倒數 JSON");
-                return agenticos::daily_workspace::run_occasions();
+                return agenticos::workspace::daily_workspace::run_occasions();
             }
             "--habits" | "--habits-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供習慣追蹤 JSON");
-                return agenticos::daily_workspace::run_habits();
+                return agenticos::workspace::daily_workspace::run_habits();
             }
             "--lending" | "--lending-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供物品借還 JSON");
-                return agenticos::daily_workspace::run_lending();
+                return agenticos::workspace::daily_workspace::run_lending();
             }
             "--inventory" | "--inventory-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供庫存 JSON");
-                return agenticos::daily_workspace::run_inventory();
+                return agenticos::workspace::daily_workspace::run_inventory();
             }
             "--tasks" | "--tasks-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供待辦事項 JSON");
-                return agenticos::daily_workspace::run_tasks();
+                return agenticos::workspace::daily_workspace::run_tasks();
             }
             "--contacts" | "--contacts-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供聯絡人 JSON");
-                return agenticos::daily_workspace::run_contacts();
+                return agenticos::workspace::daily_workspace::run_contacts();
             }
             "--calendar" | "--calendar-ui" => {
                 ensure!(args.next().is_none(), "請透過標準輸入提供日曆 JSON");
-                return agenticos::daily_workspace::run(false);
+                return agenticos::workspace::daily_workspace::run(false);
             }
-            "--audio-spatial" => return agenticos::spatial_audio::run(&args.collect::<Vec<_>>()),
-            "--transform" => return agenticos::transform::cli(&args.collect::<Vec<_>>()),
+            "--audio-spatial" => return agenticos::device::spatial_audio::run(&args.collect::<Vec<_>>()),
+            "--transform" => return agenticos::data::transform::cli(&args.collect::<Vec<_>>()),
             "--mcp" | "--local-tool" => return agenticos::agent::local_tools::cli(local_bridge(), &arg, &args.collect::<Vec<_>>()),
             #[cfg(target_os="linux")]
             "--uart" => {
                 let params = args.collect::<Vec<_>>();
                 if params == ["open"] { return open::open_uart(); }
-                return agenticos::uart::cli(&params);
+                return agenticos::development::uart::cli(&params);
             }
-            "--rea" => return agenticos::rea::cli(&args.collect::<Vec<_>>()),
-            "--regex" => return agenticos::regex_lab::cli(&args.collect::<Vec<_>>()),
-            "--regex-ui" => return agenticos::regex_lab::ui(),
-            "--checksums" => return agenticos::checksums::cli(&args.collect::<Vec<_>>()),
-            "--cron-preview" => return agenticos::cron_preview::cli(&args.collect::<Vec<_>>()),
-            "--compare-lists" => return agenticos::list_compare::cli(&args.collect::<Vec<_>>()),
-            "--meal-plan" => return agenticos::meal_plan::cli(&args.collect::<Vec<_>>()),
-            "--recipe-scale" => return agenticos::recipe::cli(&args.collect::<Vec<_>>()),
-            "--percentage" => return agenticos::percentage::cli(&args.collect::<Vec<_>>()),
-            "--weighted-average" => return agenticos::weighted_average::cli(&args.collect::<Vec<_>>()),
-            "--trip-cost" => return agenticos::trip_cost::cli(&args.collect::<Vec<_>>()),
-            "--disk-allocation" | "--restock" | "--print-plan" => return agenticos::table_reports::cli(&arg, &args.collect::<Vec<_>>()),
-            "--project-schedule" => return agenticos::gantt::cli(&args.collect::<Vec<_>>()),
+            "--rea" => return agenticos::development::rea::cli(&args.collect::<Vec<_>>()),
+            "--regex" => return agenticos::data::regex_lab::cli(&args.collect::<Vec<_>>()),
+            "--regex-ui" => return agenticos::data::regex_lab::ui(),
+            "--checksums" => return agenticos::data::checksums::cli(&args.collect::<Vec<_>>()),
+            "--cron-preview" => return agenticos::calc::cron_preview::cli(&args.collect::<Vec<_>>()),
+            "--compare-lists" => return agenticos::data::list_compare::cli(&args.collect::<Vec<_>>()),
+            "--meal-plan" => return agenticos::workspace::meal_plan::cli(&args.collect::<Vec<_>>()),
+            "--recipe-scale" => return agenticos::calc::recipe::cli(&args.collect::<Vec<_>>()),
+            "--percentage" => return agenticos::calc::percentage::cli(&args.collect::<Vec<_>>()),
+            "--weighted-average" => return agenticos::calc::weighted_average::cli(&args.collect::<Vec<_>>()),
+            "--trip-cost" => return agenticos::calc::trip_cost::cli(&args.collect::<Vec<_>>()),
+            "--disk-allocation" | "--restock" | "--print-plan" => return agenticos::data::table_reports::cli(&arg, &args.collect::<Vec<_>>()),
+            "--project-schedule" => return agenticos::calc::gantt::cli(&args.collect::<Vec<_>>()),
             "--frame-report" => {
                 let args = args.collect::<Vec<_>>();
                 #[cfg(target_os = "linux")]
                 if args == ["--desktop"] { return open::frame_report(); }
-                return agenticos::frame_report::cli(&args);
+                return agenticos::data::frame_report::cli(&args);
             }
-            "--reconcile-report" | "--budget-report" | "--aging-report" | "--env-compare" | "--junit-report" | "--test-stability" | "--table-stack" | "--trace-report" | "--har-report" | "--coverage-report" | "--schema-migration" | "--output-check" | "--output-eval" | "--table-profile" | "--cashflow" | "--expense-claim" | "--sales-quote" | "--team-plan" | "--decision-matrix" | "--shift-plan" | "--purchase-plan" | "--subscriptions" | "--storage-report" => return agenticos::reports::cli(&arg, &args.collect::<Vec<_>>()),
-            "--mail-merge" => return agenticos::mail_merge::cli(&args.collect::<Vec<_>>()),
-            "--table-compare" => return agenticos::table_compare::cli(&args.collect::<Vec<_>>()),
-            "--inference-report" => return agenticos::inference_report::cli(&args.collect::<Vec<_>>()),
+            "--reconcile-report" | "--budget-report" | "--aging-report" | "--env-compare" | "--junit-report" | "--test-stability" | "--table-stack" | "--trace-report" | "--har-report" | "--coverage-report" | "--schema-migration" | "--output-check" | "--output-eval" | "--table-profile" | "--cashflow" | "--expense-claim" | "--sales-quote" | "--team-plan" | "--decision-matrix" | "--shift-plan" | "--purchase-plan" | "--subscriptions" | "--storage-report" => return agenticos::data::reports::cli(&arg, &args.collect::<Vec<_>>()),
+            "--mail-merge" => return agenticos::data::mail_merge::cli(&args.collect::<Vec<_>>()),
+            "--table-compare" => return agenticos::data::table_compare::cli(&args.collect::<Vec<_>>()),
+            "--inference-report" => return agenticos::data::inference_report::cli(&args.collect::<Vec<_>>()),
             "--tool-profile" => return agenticos::tool_profile::cli(&args.collect::<Vec<_>>()),
-            "--usage-report" => return agenticos::usage_report::cli(&args.collect::<Vec<_>>()),
+            "--usage-report" => return agenticos::data::usage_report::cli(&args.collect::<Vec<_>>()),
             "--log-tail" => {
                 let path = args.next().context("請提供日誌絕對路徑")?;
                 let lines = args.next().map(|n| n.parse::<usize>()).transpose()?.unwrap_or(100);
@@ -400,23 +400,23 @@ fn launch() -> Result<()> {
                 println!("{}", serde_json::to_string(&report)?);
                 return Ok(());
             }
-            "--log-query" => return agenticos::log_viewer::cli(&args.collect::<Vec<_>>()),
-            "--compare-versions" => return agenticos::version_compare::cli(&args.collect::<Vec<_>>()),
-            "--raid-capacity" => return agenticos::raid_capacity::cli(&args.collect::<Vec<_>>()),
-            "--batch-plan" => return agenticos::batch_plan::cli(&args.collect::<Vec<_>>()),
-            "--energy-cost" => return agenticos::energy_cost::cli(&args.collect::<Vec<_>>()),
-            "--url-inspect" => return agenticos::url_inspect::cli(&args.collect::<Vec<_>>()),
-            "--xml-inspect" => return agenticos::xml_inspect::cli(&args.collect::<Vec<_>>()),
-            "--table-mask" => return agenticos::table_mask::cli(&args.collect::<Vec<_>>()),
-            "--meeting-windows" => return agenticos::world_time::windows::cli(&args.collect::<Vec<_>>()),
-            "--meeting-poll" => return agenticos::meeting_poll::cli(&args.collect::<Vec<_>>()),
-            "--unit-price" => return agenticos::unit_price::cli(&args.collect::<Vec<_>>()),
-            "--split-bill" => return agenticos::bill_split::cli(&args.collect::<Vec<_>>()),
-            "--board-replay" => return agenticos::board_replay::cli(&args.collect::<Vec<_>>()),
-            "--mines-hint" => return agenticos::mines_hint::cli(&args.collect::<Vec<_>>()),
-            "--starlight-hint" => return agenticos::starlight::cli(&args.collect::<Vec<_>>()),
-            "--workdays" => return agenticos::workdays::cli(&args.collect::<Vec<_>>()),
-            "--timesheet" => return agenticos::timesheet::cli(&args.collect::<Vec<_>>()),
+            "--log-query" => return agenticos::data::log_viewer::cli(&args.collect::<Vec<_>>()),
+            "--compare-versions" => return agenticos::data::version_compare::cli(&args.collect::<Vec<_>>()),
+            "--raid-capacity" => return agenticos::calc::raid_capacity::cli(&args.collect::<Vec<_>>()),
+            "--batch-plan" => return agenticos::calc::batch_plan::cli(&args.collect::<Vec<_>>()),
+            "--energy-cost" => return agenticos::calc::energy_cost::cli(&args.collect::<Vec<_>>()),
+            "--url-inspect" => return agenticos::data::url_inspect::cli(&args.collect::<Vec<_>>()),
+            "--xml-inspect" => return agenticos::data::xml_inspect::cli(&args.collect::<Vec<_>>()),
+            "--table-mask" => return agenticos::data::table_mask::cli(&args.collect::<Vec<_>>()),
+            "--meeting-windows" => return agenticos::calc::world_time::windows::cli(&args.collect::<Vec<_>>()),
+            "--meeting-poll" => return agenticos::calc::meeting_poll::cli(&args.collect::<Vec<_>>()),
+            "--unit-price" => return agenticos::calc::unit_price::cli(&args.collect::<Vec<_>>()),
+            "--split-bill" => return agenticos::calc::bill_split::cli(&args.collect::<Vec<_>>()),
+            "--board-replay" => return agenticos::games::board_replay::cli(&args.collect::<Vec<_>>()),
+            "--mines-hint" => return agenticos::games::mines_hint::cli(&args.collect::<Vec<_>>()),
+            "--starlight-hint" => return agenticos::games::starlight::cli(&args.collect::<Vec<_>>()),
+            "--workdays" => return agenticos::calc::workdays::cli(&args.collect::<Vec<_>>()),
+            "--timesheet" => return agenticos::calc::timesheet::cli(&args.collect::<Vec<_>>()),
             "--provider-manager" => {
                 let options = args.collect::<Vec<_>>();
                 match options.split_first() {
@@ -429,26 +429,26 @@ fn launch() -> Result<()> {
                     _ => bail!("用法 agenticos --provider-manager profile [--json] 或 send 對話識別碼|--new --stdin [--wait 秒] [--json] [--output-schema 規格檔] [-o 新檔案]"),
                 }
             }
-            "--online-agents" => return agenticos::online_agents::cli(&args.collect::<Vec<_>>()),
-            "--break-even" => return agenticos::break_even::cli(&args.collect::<Vec<_>>()),
-            "--frame-memory" => return agenticos::image_size::frame_cli(&args.collect::<Vec<_>>()),
-            "--image-size" => return agenticos::image_size::cli(&args.collect::<Vec<_>>()),
-            "--subnet" => return agenticos::subnet::cli(&args.collect::<Vec<_>>()),
-            "--permissions" => return agenticos::permission_mode::cli(&args.collect::<Vec<_>>()),
-            "--color-contrast" => return agenticos::color_contrast::cli(&args.collect::<Vec<_>>()),
-            "--uuid" => return agenticos::uuid_tools::cli(&args.collect::<Vec<_>>()),
-            "--text-patch" => return agenticos::text_diff::patch_cli(&args.collect::<Vec<_>>()),
-            "--text-diff" => return agenticos::text_diff::cli(&args.collect::<Vec<_>>()),
-            "--table" => return agenticos::table_tools::cli(&args.collect::<Vec<_>>()),
-            "--codec" => return agenticos::codec::cli(&args.collect::<Vec<_>>()),
-            "--json-tools" => return agenticos::json_tools::cli(&args.collect::<Vec<_>>()),
+            "--online-agents" => return agenticos::models::online_agents::cli(&args.collect::<Vec<_>>()),
+            "--break-even" => return agenticos::calc::break_even::cli(&args.collect::<Vec<_>>()),
+            "--frame-memory" => return agenticos::calc::image_size::frame_cli(&args.collect::<Vec<_>>()),
+            "--image-size" => return agenticos::calc::image_size::cli(&args.collect::<Vec<_>>()),
+            "--subnet" => return agenticos::calc::subnet::cli(&args.collect::<Vec<_>>()),
+            "--permissions" => return agenticos::calc::permission_mode::cli(&args.collect::<Vec<_>>()),
+            "--color-contrast" => return agenticos::calc::color_contrast::cli(&args.collect::<Vec<_>>()),
+            "--uuid" => return agenticos::data::uuid_tools::cli(&args.collect::<Vec<_>>()),
+            "--text-patch" => return agenticos::data::text_diff::patch_cli(&args.collect::<Vec<_>>()),
+            "--text-diff" => return agenticos::data::text_diff::cli(&args.collect::<Vec<_>>()),
+            "--table" => return agenticos::data::table_tools::cli(&args.collect::<Vec<_>>()),
+            "--codec" => return agenticos::data::codec::cli(&args.collect::<Vec<_>>()),
+            "--json-tools" => return agenticos::data::json_tools::cli(&args.collect::<Vec<_>>()),
             "--calculate" => {
                 let options: Vec<_> = args.collect();
                 #[cfg(target_os = "linux")]
                 if matches!(options.as_slice(), [option] if option == "--open") {
                     return open::calculator();
                 }
-                return agenticos::calculator::cli(&options);
+                return agenticos::calc::calculator::cli(&options);
             }
             "--characters" => {
                 let options: Vec<_> = args.collect();
@@ -456,7 +456,7 @@ fn launch() -> Result<()> {
                 if matches!(options.as_slice(), [option] if option == "--open") {
                     return open::character_view();
                 }
-                return agenticos::characters::cli(options.into_iter());
+                return agenticos::data::characters::cli(options.into_iter());
             }
             "--apps" => return agenticos::apps::catalog::cli(args),
             #[cfg(target_os = "linux")]
@@ -501,7 +501,7 @@ fn launch() -> Result<()> {
             #[cfg(target_os = "linux")]
             "--world-clock" => return world_clock::run(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
-            "--alarm-cue" if args.next().is_none() => return agenticos::voice::alarm_cue(),
+            "--alarm-cue" if args.next().is_none() => return agenticos::device::voice::alarm_cue(),
             #[cfg(target_os = "linux")]
             "--windows" => return open::windows(&args.collect::<Vec<_>>()),
             #[cfg(target_os = "linux")]
@@ -615,11 +615,11 @@ fn launch() -> Result<()> {
             "--plan-status" => return agenticos::plans::status::cli(args),
             "--plan-evidence" => return agenticos::plans::evidence::cli(args),
             #[cfg(target_os = "linux")]
-            "--firewall" => return agenticos::firewall::cli(args),
+            "--firewall" => return agenticos::network::firewall::cli(args),
             #[cfg(target_os = "linux")]
-            "--local-ai-tokens" => return agenticos::local_ai_api::tokens::cli(args.collect(), local_bridge()),
+            "--local-ai-tokens" => return agenticos::models::local_ai_api::tokens::cli(args.collect(), local_bridge()),
             #[cfg(target_os = "linux")]
-            "--local-ai-api" => return agenticos::local_ai_api::cli(args.collect()),
+            "--local-ai-api" => return agenticos::models::local_ai_api::cli(args.collect()),
             #[cfg(target_os = "linux")]
             "--local-ai-pool" => {
                 let action = args.next().unwrap_or_else(|| "status".to_owned());
@@ -640,11 +640,11 @@ fn launch() -> Result<()> {
             }
             #[cfg(target_os = "linux")]
             "--local-ai-status" => {
-                return agenticos::provider::local_status_cli(&args.collect::<Vec<_>>());
+                return agenticos::models::provider::local_status_cli(&args.collect::<Vec<_>>());
             }
             #[cfg(target_os = "linux")]
             "--local-ai-benchmark" => {
-                return agenticos::provider::local_benchmark_cli(&args.collect::<Vec<_>>());
+                return agenticos::models::provider::local_benchmark_cli(&args.collect::<Vec<_>>());
             }
             #[cfg(target_os = "linux")]
             "--plan-control" => return open::plan_control(&args.collect::<Vec<_>>()),
@@ -761,14 +761,14 @@ fn launch() -> Result<()> {
                 #[cfg(target_os = "linux")]
                 if let [action, scope, id] = options.as_slice()
                     && action == "account-run" && scope == "installed"
-                    && agenticos::provider::path().try_exists().unwrap_or(true)
+                    && agenticos::models::provider::path().try_exists().unwrap_or(true)
                 {
                     let profile = local_bridge().provider_profile()?;
                     if profile["group"] != "account" || profile["provider"] != id.as_str() {
                         bail!("桌面供應商已切換，請重新開啟目前的 Agent");
                     }
                 }
-                return agenticos::provider::setup(options);
+                return agenticos::models::provider::setup(options);
             }
             "--ota" => return ota::run(args.collect()),
             "--graphics-drivers" => return graphics_drivers::run(&args.collect::<Vec<_>>()),
@@ -1088,7 +1088,7 @@ fn main() {
     if let Err(e) = launch() {
         eprintln!("{e:#}");
         #[cfg(target_os = "linux")]
-        if e.is::<agenticos::git_status::GitUnavailable>() {
+        if e.is::<agenticos::development::git_status::GitUnavailable>() {
             std::process::exit(127);
         }
         std::process::exit(1);

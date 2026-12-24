@@ -234,7 +234,7 @@ pub(super) struct Audio {
     players: std::collections::BTreeMap<u32, Player>,
     next: Option<Instant>,
     #[cfg(target_os = "linux")]
-    speaker: Option<agenticos::voice::PcmSpeaker>,
+    speaker: Option<agenticos::device::voice::PcmSpeaker>,
     #[cfg(target_os = "linux")]
     retry: Option<Instant>,
     #[cfg(target_os = "linux")]
@@ -353,7 +353,7 @@ impl Audio {
         {
             self.drain = None;
             if self.speaker.is_none() && self.retry.is_none_or(|t| t <= now) {
-                self.speaker = agenticos::voice::PcmSpeaker::open()
+                self.speaker = agenticos::device::voice::PcmSpeaker::open()
                     .map_err(|e| eprintln!("Android 音訊輸出不可用，{e}"))
                     .ok();
                 self.retry = self

@@ -1,0 +1,10 @@
+//! AI 供應商、授權、本機推論與用量計量。
+pub mod auth;
+pub(crate) mod claude;
+pub(crate) mod local_ai;
+#[cfg(target_os = "linux")]
+pub mod local_ai_api;
+pub mod online_agents;
+pub(crate) mod prompt_usage;
+pub mod provider;
+pub mod responses;

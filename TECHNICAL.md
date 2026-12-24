@@ -3916,6 +3916,26 @@ flowchart TB
 - **授權與傳輸。** 對照 LoadBalanceProvider 的帳號授權、權杖輪替與 Responses 路由。AgenticOS 使用自己的動態註冊身分，透過 PKCE 和 loopback 回呼完成授權，驗證 state、OIDC 簽章、issuer、audience 及 nonce，依已授與的 scope 使用方案。單一服務循序輪替權杖。Responses 請求使用 `store:false`、`stream:true`，工具結果接續後，收到 `response.completed` 才保存成功回合。[官方註冊流程](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
 - **主機資料。** `~/.local/share/agenticos/desktop.json` 保存對話、設定、App、工具觀察與資料。`identity.json` 保存該裝置的授權。服務以使用者專屬檔案權限和原子置換寫入，並以鎖避免兩個實例同時修改。VM 與服務之間透過專用 socketpair 連接。升級時沿用原有目錄、JSON 欄位與資料卷，直接執行 `./build.sh` 再以 `./run.sh` 開機即可。
 
+### Rust 原始碼的分組
+
+`src/` 根部保留共用骨幹：`agent`、`session`、`store`、`plans`、`apps`、`wire`、`process`、`http`、`machine`、`monitor`、`vault` 與工具結果。其餘模組依領域放在下列目錄，同名的 `.rs` 檔列出該領域的模組及適用平台。
+
+| 目錄 | 內容 |
+| --- | --- |
+| `models/` | AI 供應商、授權、本機推論與用量計量 |
+| `calc/` | 不讀寫檔案的試算工具 |
+| `data/` | 文字、表格、JSON 與報表的轉換及檢視 |
+| `documents/` | 文件、試算表、PDF 與列印 |
+| `files/` | 檔案的讀取、比對、校驗與目錄監看 |
+| `network/` | 防火牆與網路診斷 |
+| `desktop/` | 視窗、終端機、計時與播放器的控制契約 |
+| `device/` | 硬體、音訊、語音與智慧家庭裝置 |
+| `development/` | 版本控制、原生 App 建置與逆向檢視 |
+| `workspace/` | 日曆、待辦、郵件與天氣 |
+| `games/` | 內建遊戲的規則與提示 |
+
+新增模組時放進對應領域，在該領域的 `.rs` 檔宣告，並以 `crate::領域::模組` 引用。`desktop/` 的 `single_line`、`terminal_draft`、`workspace_name` 和 `media_speed/time` 也由 `linux/desktop_policy` 以 `no_std` 編譯，這四個檔案只能使用 `core`，彼此以 `super::` 引用。
+
 ## App 與系統套件
 
 | 格式 | 用途 | 安裝與更新 |

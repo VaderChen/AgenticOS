@@ -240,8 +240,8 @@ fn print_status(data: &[u8], json: bool) -> Result<()> {
 }
 
 // 指令只傳一次。回讀使用桌面簽發的識別碼，避免把下一首的狀態當成確認。
-fn set_playback(packet: &[u8]) -> agenticos::media_speed::Receipt {
-    use agenticos::media_speed::{Receipt, Seek, reported};
+fn set_playback(packet: &[u8]) -> agenticos::desktop::media_speed::Receipt {
+    use agenticos::desktop::media_speed::{Receipt, Seek, reported};
     let socket = match super::start_desktop_request(b'm', packet) {
         Ok(socket) => socket,
         Err(super::RequestFailure::Before(..)) => return Receipt::NotDispatched {},
@@ -308,7 +308,7 @@ fn set_playback(packet: &[u8]) -> agenticos::media_speed::Receipt {
             };
             let position_ms = u32::from_le_bytes([a, b, c, d]);
             if duration_ms.is_none_or(|length| position_ms <= length)
-                && agenticos::media_speed::at_position(target, position_ms, state)
+                && agenticos::desktop::media_speed::at_position(target, position_ms, state)
             {
                 return Receipt::Position {
                     duration_ms,
@@ -383,7 +383,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         ["audio"] | ["audio", "--json"] => b"@i".to_vec(),
         ["volume"] | ["volume", "--json"] => b"@U".to_vec(),
         ["volume", "set", value, "--json"] => {
-            use agenticos::media_volume::{Receipt, request};
+            use agenticos::desktop::media_volume::{Receipt, request};
             let packet = request(value).context(USAGE)?;
             let result = desktop_receipt(&packet, 3, Receipt::NotDispatched {},
                 Receipt::OutcomeUnknown {}, |data| Receipt::from_reply(data, value));
@@ -391,11 +391,11 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             return Ok(());
         }
         ["volume", value, rest @ ..] if matches!(rest, [] | ["--json"]) => {
-            agenticos::media_volume::request(value).context(USAGE)?.to_vec()
+            agenticos::desktop::media_volume::request(value).context(USAGE)?.to_vec()
         }
         ["fullscreen"] | ["fullscreen", "--json"] => b"@F".to_vec(),
         ["fullscreen", "set", mode, "--json"] => {
-            use agenticos::media_fullscreen::{Receipt, request};
+            use agenticos::desktop::media_fullscreen::{Receipt, request};
             let packet = request(mode).context(USAGE)?;
             let result = desktop_receipt(
                 &packet,
@@ -408,7 +408,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             return Ok(());
         }
         ["fullscreen", mode, rest @ ..] if matches!(rest, [] | ["--json"]) => {
-            agenticos::media_fullscreen::request(mode)
+            agenticos::desktop::media_fullscreen::request(mode)
                 .context(USAGE)?
                 .to_vec()
         }
@@ -427,7 +427,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             vec![b'@', b'u', n]
         }
         ["visual", "set", mode, colors, rest @ ..] if matches!(rest, [] | ["--json"]) => {
-            use agenticos::media_visual::{Receipt, request};
+            use agenticos::desktop::media_visual::{Receipt, request};
             let packet = request(mode, colors)
                 .context("請指定有效的視覺模式和色彩循環，至少一項須有變更目標")?;
             let receipt = desktop_receipt(
@@ -457,7 +457,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         ["visual", "colors", "on"] => b"@V+".to_vec(),
         ["visual", "colors", "off"] => b"@V-".to_vec(),
         ["modes", "set", shuffle, repeat, rest @ ..] if matches!(rest, [] | ["--json"]) => {
-            use agenticos::media_modes::{Receipt, request};
+            use agenticos::desktop::media_modes::{Receipt, request};
             let packet =
                 request(shuffle, repeat).context("請指定隨機或重複模式，兩者不能同時保留")?;
             let receipt = desktop_receipt(
@@ -496,7 +496,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         ["toggle"] => b"@t".to_vec(),
         ["speed"] | ["speed", "--json"] => b"@Q".to_vec(),
         ["speed", value, rest @ ..] if matches!(rest, [] | ["--json"]) => {
-            let target = agenticos::media_speed::percent(value)
+            let target = agenticos::desktop::media_speed::percent(value)
                 .context("播放倍速須為 0.5 至 2，間隔 0.25")?;
             let packet = [b'@', b'R', target];
             if !rest.is_empty() {
@@ -528,7 +528,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         }
         [kind @ ("seek-ms" | "seek-time"), value, rest @ ..] if matches!(rest, [] | ["--json"]) => {
             let ms: u32 = if *kind == "seek-time" {
-                agenticos::media_speed::parse_timecode(value).context("請輸入分:秒或時:分:秒，可加至多三位小數")?
+                agenticos::desktop::media_speed::parse_timecode(value).context("請輸入分:秒或時:分:秒，可加至多三位小數")?
             } else {
                 value.parse().context("請輸入非負整數毫秒")?
             };
@@ -584,7 +584,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             bail!("播放器音量回覆無效")
         };
         if let Some(value) = args.get(1).filter(|v| **v != "--json") {
-            ensure!(agenticos::media_volume::matches_target(value, volume), "播放器未套用指定音量");
+            ensure!(agenticos::desktop::media_volume::matches_target(value, volume), "播放器未套用指定音量");
         }
         if args.ends_with(&["--json"]) {
             println!("{}", serde_json::json!({"volume":volume,"muted":volume==0}));
@@ -614,7 +614,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     if request == b"@Q" {
         let mut data = Vec::new();
         socket.take(3).read_to_end(&mut data)?;
-        let percent = agenticos::media_speed::reported(&data).context("播放器回傳的倍速無效")?;
+        let percent = agenticos::desktop::media_speed::reported(&data).context("播放器回傳的倍速無效")?;
         let speed = (percent != 0).then_some(f64::from(percent) / 100.0);
         if args.ends_with(&["--json"]) {
             println!("{}", serde_json::json!({"speed":speed}));

@@ -1,6 +1,6 @@
 //! 由同一站台的對話模型選擇參考圖，只接受當前對話的圖片序號。
 use super::{Job, Message, parse, saved_path};
-use crate::responses::Model;
+use crate::models::responses::Model;
 use anyhow::{Result, ensure};
 use serde_json::json;
 use std::{
@@ -85,7 +85,7 @@ pub(super) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::responses::Round;
+    use crate::models::responses::Round;
     use serde_json::Value;
 
     struct Judge(&'static str);

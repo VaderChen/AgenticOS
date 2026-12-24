@@ -1,8 +1,8 @@
 //! 計畫、逐步成果與中斷檢查點都保存在單一桌面資料庫。
 use crate::{
     agent, apps, tool_result::CheckOperator,
-    prompt_usage::ReplyUsage,
-    responses::{ContextExceeded, Model, background_retry_delay},
+    models::prompt_usage::ReplyUsage,
+    models::responses::{ContextExceeded, Model, background_retry_delay},
     store::Desktop,
 };
 use anyhow::{Result, bail, ensure};
@@ -1622,7 +1622,7 @@ pub(crate) fn work_with_memory(model: &mut dyn Model, p: &Plan, facts: Value, me
     history.extend(memory);
     history.push(json!({"role":"user","content":content}));
     let result = model.round(&history, &schemas, &p.language, &mut |_| Ok(()));
-    usage.record_round(crate::prompt_usage::RoundUsage::take(model));
+    usage.record_round(crate::models::prompt_usage::RoundUsage::take(model));
     let round = result?;
     let calls: Vec<_> = round
         .items
@@ -2045,7 +2045,7 @@ pub(crate) fn apply_with_usage(d: &mut Desktop, id: &str, generation: u32, resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::responses::{Round, context_exceeded};
+    use crate::models::responses::{Round, context_exceeded};
 
     struct PlanContextProbe {
         budget: Option<usize>,

@@ -28,7 +28,7 @@ pub(crate) fn remove(
     if paths.is_empty() {
         return Ok(());
     }
-    let (mut command, home) = crate::desktop_account::command_for(Path::new("/bin/rm"))?;
+    let (mut command, home) = crate::desktop::desktop_account::command_for(Path::new("/bin/rm"))?;
     let folder = home.join("Pictures/AgenticOS");
     let mut unique: BTreeSet<_> = paths
         .into_iter()

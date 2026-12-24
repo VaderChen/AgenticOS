@@ -105,7 +105,8 @@ mod tests {
         let file = read(&path)?.unwrap();
         if unsafe { libc::geteuid() } == 0 && std::env::var_os("AOS_TEST_DRAFT_DROP_UID").is_some()
         {
-            let (mut cmd, _) = crate::desktop_account::command_for(&std::env::current_exe()?)?;
+            let (mut cmd, _) =
+                crate::desktop::desktop_account::command_for(&std::env::current_exe()?)?;
             cmd.args([
                 "--exact",
                 "session::images::draft::tests::private_source",

@@ -1,6 +1,6 @@
 //! 共用桌面通道，狀態變更只送一次，後續以唯讀查詢確認結果。
 use super::open::desktop_channel;
-use agenticos::desktop_controls::{Placement, keyboard, layout, widget_ids};
+use agenticos::desktop::desktop_controls::{Placement, keyboard, layout, widget_ids};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io::Read,
@@ -178,7 +178,7 @@ pub(super) fn focus(args: &[String]) -> Result<()> {
     let action = match &args[..args.len() - usize::from(json)] {
         [] => "status",
         [s] if s == "status"
-            || agenticos::desktop_controls::FOCUS_ACTIONS.contains(&s.as_str()) =>
+            || agenticos::desktop::desktop_controls::FOCUS_ACTIONS.contains(&s.as_str()) =>
         {
             s.as_str()
         }
@@ -188,7 +188,7 @@ pub(super) fn focus(args: &[String]) -> Result<()> {
         &format!("widgets\tfocus\t{action}"),
         json && action != "status",
     )?;
-    let value = agenticos::desktop_controls::decode_focus(&body, action)?;
+    let value = agenticos::desktop::desktop_controls::decode_focus(&body, action)?;
     if json {
         println!("{value}");
     } else {

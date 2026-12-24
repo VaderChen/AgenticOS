@@ -1,10 +1,10 @@
 use agenticos::{
     agent::Agent,
-    auth::Api,
-    responses::{Model, Round},
+    models::auth::Api,
+    models::responses::{Model, Round},
     session::Session,
     store::Store,
-    voice::Microphone,
+    device::voice::Microphone,
     wire::{Wire, read_frame, write_frame},
 };
 use anyhow::{Result, ensure};
@@ -264,7 +264,7 @@ fn terminal_tool_lookup_exposes_the_registered_schema_without_opening_a_store() 
         assert_eq!(tool["parameters"]["required"], params);
         if name == "host_file_present" {
             let actions = tool["parameters"]["properties"]["action"]["enum"].as_array().unwrap();
-            for handler in agenticos::file_handler::FileHandler::ALL {
+            for handler in agenticos::files::file_handler::FileHandler::ALL {
                 assert!(actions.contains(&json!(handler.name())));
             }
         }

@@ -257,7 +257,8 @@ impl<F: FnMut(Job) -> Result<()>> Reader<F> {
             job.line = Some(index + 1);
             job.account = Some(entry.account.to_owned());
             if local_wall_time && self.count < JOB_LIMIT {
-                job.estimated_next_local = crate::cron_preview::next_local(&entry.schedule, now);
+                job.estimated_next_local =
+                    crate::calc::cron_preview::next_local(&entry.schedule, now);
             }
             job.schedule = Some(entry.schedule);
             let periodic = entry.periodic;

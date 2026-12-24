@@ -3,7 +3,7 @@
 mod download;
 
 use super::graphics_drivers;
-use agenticos::update_history::{Attempt, Outcome, Store};
+use agenticos::desktop::update_history::{Attempt, Outcome, Store};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Url, blocking::Client, redirect::Policy};
 use ring::signature;

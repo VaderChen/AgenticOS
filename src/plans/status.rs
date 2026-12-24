@@ -1,6 +1,6 @@
 //! 從已提交的桌面快照查閱及追蹤計畫進度。
 use super::{Plan, PlanQuestion, PlanSnapshot, State};
-use crate::directory_watch::Changes;
+use crate::files::directory_watch::Changes;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use std::{
@@ -423,7 +423,7 @@ struct Status<'a> {
     steps: Option<Vec<super::evidence::StepStatus>>,
     rounds_used: u8,
     round_limit: u8,
-    model_usage: Option<&'a crate::prompt_usage::ReplyUsage>,
+    model_usage: Option<&'a crate::models::prompt_usage::ReplyUsage>,
     pending_tools: Option<ToolProgress>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     new_readings: Vec<String>,

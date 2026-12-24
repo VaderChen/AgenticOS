@@ -1,0 +1,23 @@
+//! 不讀寫檔案的試算工具。以整數或定點數計算，供桌面、CLI 與 Agent 共用。
+pub mod batch_plan;
+pub mod bill_split;
+pub mod break_even;
+pub mod calculator;
+pub mod color_contrast;
+pub mod cron_preview;
+pub mod energy_cost;
+pub(crate) mod fixed_decimal;
+pub mod gantt;
+pub mod image_size;
+pub mod meeting_poll;
+pub mod percentage;
+pub mod permission_mode;
+pub mod raid_capacity;
+pub mod recipe;
+pub mod subnet;
+pub mod timesheet;
+pub mod trip_cost;
+pub mod unit_price;
+pub mod weighted_average;
+pub mod workdays;
+pub mod world_time;

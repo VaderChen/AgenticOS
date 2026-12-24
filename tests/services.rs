@@ -1,11 +1,11 @@
 use agenticos::{
     agent::Agent,
     apps,
-    auth::{Api, INVOKE},
+    models::auth::{Api, INVOKE},
     machine::data_volume,
-    responses::read_stream,
+    models::responses::read_stream,
     store::Store,
-    voice::transcribe,
+    device::voice::transcribe,
     wire::{self, Wire},
 };
 use anyhow::{Context, Result, ensure};
@@ -333,7 +333,7 @@ fn interrupted_stream_and_utf8_frame_boundaries() -> Result<()> {
 }
 #[test]
 fn shutdown_cancels_pending_responses() -> Result<()> {
-    use agenticos::responses::{Model, Responses};
+    use agenticos::models::responses::{Model, Responses};
     use std::{
         io::{BufRead, BufReader},
         net::TcpListener,
@@ -624,7 +624,7 @@ fn multi_frame_reply_preserves_unicode_and_tail() -> Result<()> {
 #[cfg(target_os = "linux")]
 #[test]
 fn microphone_cues_surround_capture_once() -> Result<()> {
-    use agenticos::voice::{Microphone, Voice};
+    use agenticos::device::voice::{Microphone, Voice};
     use std::sync::{Arc, atomic::AtomicBool};
     let root = tempdir()?;
     let dir = root.path().join("voice");

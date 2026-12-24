@@ -1,5 +1,5 @@
 //! 轉送本機模型的即時推理文字或線上模型公開摘要，在本次前景回覆結束時移除暫存檔。
-use crate::responses::{Progress, SummarySink};
+use crate::models::responses::{Progress, SummarySink};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},

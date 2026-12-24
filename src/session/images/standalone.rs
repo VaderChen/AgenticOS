@@ -1,5 +1,5 @@
 //! 沒有共用模型池時，沿用啟動器記錄及 Strata 本機控制介面。
-use crate::local_ai::{self, performance::Backend, status};
+use crate::models::local_ai::{self, performance::Backend, status};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{fs, io::Read, time::Duration};
@@ -31,13 +31,13 @@ impl Strata {
 
     // 固定站台端點。憑證只留在已有推論權限的呼叫者，不傳給桌面或生圖子程序。
     fn request(&self, release: bool) -> Result<Value> {
-        let key = crate::local_ai_api::engine_key()?;
+        let key = crate::models::local_ai_api::engine_key()?;
         let client = reqwest::blocking::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(if release { 8 } else { 2 }))
             .build()?;
-        let base = crate::provider::LOCAL_BASE;
+        let base = crate::models::provider::LOCAL_BASE;
         let request = if release {
             client
                 .post(format!("{base}/unload?wait=0"))

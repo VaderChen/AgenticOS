@@ -1,5 +1,5 @@
 use super::*;
-use crate::responses::Round;
+use crate::models::responses::Round;
 use std::{cell::RefCell, fs, os::unix::net::UnixStream, time::Duration};
 
 type SpeechLog = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
@@ -615,7 +615,7 @@ fn native_schema_is_separate_from_history_and_only_applies_to_one_reply() -> Res
     let endpoint = tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
     let base = format!("http://{}/v1", endpoint.server_addr());
     let http = crate::http::Http::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))?.loopback()?;
-    let model = crate::responses::Responses::new(http, &base, "key".into(), "test".into());
+    let model = crate::models::responses::Responses::new(http, &base, "key".into(), "test".into());
     session.provider = Some(("測試".into(), Box::new(model)));
     let start = command(&schema.to_string(), "start-effort-reply\tstart-new-reply\tlow");
     let worker = std::thread::spawn(move || {
@@ -1236,7 +1236,7 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
     headless.manifest.actions.clear();
     assert!(CatalogRequest::system_tool(&headless));
     assert!(!CatalogRequest::system_tool(&store.desktop.apps[apps::MARINE_ID]));
-    assert!(!CatalogRequest::system_tool(&store.desktop.apps[crate::daily::OFFICE]));
+    assert!(!CatalogRequest::system_tool(&store.desktop.apps[crate::workspace::daily::OFFICE]));
     let game_count = store.desktop.apps.values()
         .filter(|app| app.manifest.category() == apps::Category::Games).count();
     let legacy_pages = store.desktop.apps.len().div_ceil(5);
@@ -1315,7 +1315,7 @@ fn app_catalog_filters_packages_and_retains_category_after_installing() -> Resul
 
 #[test]
 fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
-    let mail = crate::workbench_apps::manifest(crate::workbench_apps::MAIL)?;
+    let mail = crate::workspace::workbench_apps::manifest(crate::workspace::workbench_apps::MAIL)?;
     apps::parse(&format!("{}\n", serde_json::to_string_pretty(&mail)?))?;
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
@@ -1354,10 +1354,10 @@ fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
             }
             Ok(())
         });
-        for id in [crate::workbench_apps::PAINT, crate::workbench_apps::MAIL] {
+        for id in [crate::workspace::workbench_apps::PAINT, crate::workspace::workbench_apps::MAIL] {
             session.handle(&Frame(b'L', id.into()))?;
         }
-        session.store.update(|desktop| desktop.install(crate::workbench_apps::MAIL, false))?;
+        session.store.update(|desktop| desktop.install(crate::workspace::workbench_apps::MAIL, false))?;
         session.handle(&Frame(crate::wire::APP_DOCUMENT, "mail-open".into()))?;
         session.handle(&Frame(crate::wire::APP_DOCUMENT, "mail-settings".into()))?;
         session.handle(&Frame(crate::wire::APP_DOCUMENT,
@@ -1365,7 +1365,7 @@ fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
         session.handle(&Frame(crate::wire::APP_DOCUMENT,
             "mailto\t8\tmailto:test@example.test?subject=%0A".into()))?;
         session.handle(&Frame(crate::wire::APP_DOCUMENT, "paint-open".into()))?;
-        session.store.update(|desktop| desktop.install(crate::workbench_apps::PAINT, false))?;
+        session.store.update(|desktop| desktop.install(crate::workspace::workbench_apps::PAINT, false))?;
         session.handle(&Frame(crate::wire::APP_DOCUMENT, "paint-open".into()))?;
         desktop.join().expect("桌面測試執行緒異常")
     })
@@ -1375,8 +1375,8 @@ fn paint_and_mail_bind_their_native_permissions_and_settings() -> Result<()> {
 fn spatial_audio_lab_opens_the_trusted_interactive_view() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut store = Store::open(dir.path())?;
-    let id = crate::workbench_apps::SPATIAL_AUDIO;
-    let mut previous = crate::workbench_apps::manifest(id)?;
+    let id = crate::workspace::workbench_apps::SPATIAL_AUDIO;
+    let mut previous = crate::workspace::workbench_apps::manifest(id)?;
     previous.revision -= 1;
     store.update(|desktop| {
         desktop.design(previous)?;
@@ -1385,7 +1385,7 @@ fn spatial_audio_lab_opens_the_trusted_interactive_view() -> Result<()> {
     drop(store);
     let mut store = Store::open(dir.path())?;
     store.seed(std::path::Path::new("."))?;
-    assert!(crate::workbench_apps::trusted(&store.desktop.apps[id]));
+    assert!(crate::workspace::workbench_apps::trusted(&store.desktop.apps[id]));
     let (socket, mut peer) = UnixStream::pair()?;
     peer.set_read_timeout(Some(Duration::from_secs(3)))?;
     socket.set_write_timeout(Some(Duration::from_secs(3)))?;
@@ -1417,8 +1417,8 @@ fn installed_spreadsheet_opens_xlsx_using_the_trusted_editor_bridge() -> Result<
     let root = tempfile::tempdir()?;
     let mut store = Store::open(root.path())?;
     store.seed(std::path::Path::new("."))?;
-    let id = crate::workbench_apps::SPREADSHEET;
-    assert!(crate::workbench_apps::trusted(&store.desktop.apps[id]));
+    let id = crate::workspace::workbench_apps::SPREADSHEET;
+    assert!(crate::workspace::workbench_apps::trusted(&store.desktop.apps[id]));
     let (host, mut peer) = UnixStream::pair()?;
     peer.set_read_timeout(Some(Duration::from_secs(3)))?;
     let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(Default::default())));
@@ -1446,11 +1446,11 @@ fn installed_table_opens_selected_file_using_the_trusted_editor_bridge() -> Resu
     let root = tempfile::tempdir()?;
     let mut store = Store::open(root.path())?;
     store.seed(std::path::Path::new("."))?;
-    let id = crate::table_tools::ID;
-    assert!(crate::table_tools::trusted(&store.desktop.apps[id]));
+    let id = crate::data::table_tools::ID;
+    assert!(crate::data::table_tools::trusted(&store.desktop.apps[id]));
     let mut modified = store.desktop.apps[id].clone();
     modified.manifest.revision += 1;
-    assert!(!crate::table_tools::trusted(&modified));
+    assert!(!crate::data::table_tools::trusted(&modified));
     let (host, mut peer) = UnixStream::pair()?;
     peer.set_read_timeout(Some(Duration::from_secs(3)))?;
     let mut session = Session::new(store,Api::new()?,Wire::new(host)?,Box::new(Speech(Default::default())));
@@ -1478,8 +1478,8 @@ fn bundled_office_documents_get_the_private_editor_bridge() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut store = Store::open(root.path())?;
     store.seed(std::path::Path::new("."))?;
-    assert!(crate::workbench_apps::trusted(&store.desktop.apps[crate::workbench_apps::OFFICE]));
-    assert!(crate::workbench_apps::trusted(&store.desktop.apps[crate::workbench_apps::OFFICE_SUITE]));
+    assert!(crate::workspace::workbench_apps::trusted(&store.desktop.apps[crate::workspace::workbench_apps::OFFICE]));
+    assert!(crate::workspace::workbench_apps::trusted(&store.desktop.apps[crate::workspace::workbench_apps::OFFICE_SUITE]));
     let (host, mut peer) = UnixStream::pair()?;
     peer.set_read_timeout(Some(Duration::from_secs(3)))?;
     let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
@@ -1487,15 +1487,15 @@ fn bundled_office_documents_get_the_private_editor_bridge() -> Result<()> {
     std::thread::scope(|scope| -> Result<()> {
         let desktop = scope.spawn(move || -> Result<()> {
             for (expected, app, action, control) in [
-                ("office", crate::workbench_apps::OFFICE, "agenticos-editor-open", "data-office-format=\"docx\""),
-                ("slides", crate::workbench_apps::PRESENTATIONS, "agenticos-editor-open", "data-office-format=\"pptx\""),
-                ("office-suite", crate::workbench_apps::OFFICE_SUITE, "agenticos-editor-close", "new-xlsx"),
+                ("office", crate::workspace::workbench_apps::OFFICE, "agenticos-editor-open", "data-office-format=\"docx\""),
+                ("slides", crate::workspace::workbench_apps::PRESENTATIONS, "agenticos-editor-open", "data-office-format=\"pptx\""),
+                ("office-suite", crate::workspace::workbench_apps::OFFICE_SUITE, "agenticos-editor-close", "new-xlsx"),
             ] {
                 let role = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCUMENT && !frame.1.starts_with("window\t"))?;
                 assert_eq!(role.1, expected);
                 let script = wait_frame(&mut peer, |frame| frame.0 == b'h')?;
                 let markup = wait_frame(&mut peer, |frame| frame.0 == b'b')?;
-                let source = if app == crate::workbench_apps::OFFICE_SUITE {
+                let source = if app == crate::workspace::workbench_apps::OFFICE_SUITE {
                     include_str!("../../apps/office-suite/suite.js")
                 } else {
                     include_str!("../../apps/office/office.bundle.js")
@@ -1503,7 +1503,7 @@ fn bundled_office_documents_get_the_private_editor_bridge() -> Result<()> {
                 assert_eq!(script.1, source);
                 assert!(script.1.contains(action) && script.1.len() <= apps::WEB_SCRIPT_LIMIT);
                 assert!(markup.1.contains(control) && markup.1.len() <= apps::MANIFEST_LIMIT);
-                if app != crate::workbench_apps::OFFICE_SUITE {
+                if app != crate::workspace::workbench_apps::OFFICE_SUITE {
                     assert!(script.1.contains("select_last") && markup.1.contains("append-slide"));
                 }
                 let dock = wait_frame(&mut peer, |frame| frame.0 == crate::wire::APP_DOCK)?;
@@ -1576,11 +1576,11 @@ fn associated_document_open_requires_the_installed_bundled_editor() -> Result<()
     assert_eq!(wait_frame(&mut peer, editor)?.1, "!");
     session
         .store
-        .update(|desktop| desktop.install(crate::document_editor::ID, true))?;
+        .update(|desktop| desktop.install(crate::documents::document_editor::ID, true))?;
     let reader = std::thread::spawn(move || -> Result<()> {
         assert_eq!(
             wait_frame(&mut peer, editor)?.1,
-            format!("window\t{}", crate::document_editor::ID)
+            format!("window\t{}", crate::documents::document_editor::ID)
         );
         assert_eq!(wait_frame(&mut peer, editor)?.1, "+");
         assert!(
@@ -2953,7 +2953,7 @@ fn empty_reply_retry_reuses_tool_results_in_chat_and_voice() -> Result<()> {
         Box::new(Speech(speech.clone())),
     );
     let client = crate::http::Http::new(Default::default())?.loopback()?;
-    let model = crate::responses::Responses::new(client, &base, "fixture".into(), "mock".into());
+    let model = crate::models::responses::Responses::new(client, &base, "fixture".into(), "mock".into());
     session.provider = Some(("測試供應商".into(), Box::new(model)));
     session.query("核對系統資訊")?;
     session.temporary_query("語音提問".into())?;
@@ -2983,7 +2983,7 @@ fn empty_reply_retry_reuses_tool_results_in_chat_and_voice() -> Result<()> {
 
 #[test]
 fn foreground_prompt_usage_counts_reports_and_survives_restart_without_temporary_usage() -> Result<()> {
-    use crate::prompt_usage::{CacheUsage, ReplyUsage};
+    use crate::models::prompt_usage::{CacheUsage, ReplyUsage};
     use serde_json::json;
 
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -3024,7 +3024,7 @@ fn foreground_prompt_usage_counts_reports_and_survives_restart_without_temporary
         Box::new(Speech(Default::default())),
     );
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let model = crate::responses::Responses::new(crate::http::Http::new(stop)?.loopback()?,
+    let model = crate::models::responses::Responses::new(crate::http::Http::new(stop)?.loopback()?,
         &base, "fixture".into(), "mock".into());
     session.provider = Some(("測試供應商".into(), Box::new(model)));
     let first = session.store.desktop.current.clone();
@@ -3033,7 +3033,7 @@ fn foreground_prompt_usage_counts_reports_and_survives_restart_without_temporary
         rounds: 2, reported_rounds: 2, input_tokens: 4548,
         cache: Some(CacheUsage { reported_rounds: 1, input_tokens: 2048, cached_tokens: 1024 }),
         inference: None,
-        output: Some(crate::prompt_usage::OutputTotals {
+        output: Some(crate::models::prompt_usage::OutputTotals {
             reported_rounds: 2, output_tokens: 50, reasoning_rounds: 1,
             reasoning_base_tokens: 40, reasoning_tokens: 15,
         }),
@@ -3101,7 +3101,7 @@ fn local_reply_keeps_measured_inference_without_temporary_or_total_samples() -> 
         Box::new(Speech(Default::default())),
     );
     let client = crate::http::Http::new(Default::default())?.loopback()?;
-    let model = crate::responses::Responses::local(client, &base, "fixture".into(), "Qwen3-1.7B".into());
+    let model = crate::models::responses::Responses::local(client, &base, "fixture".into(), "Qwen3-1.7B".into());
     session.provider = Some(("本地測試".into(), Box::new(model)));
     session.query("量測本地回覆")?;
     let saved = session.store.desktop.active()?.last_reply_usage.as_ref().unwrap()
@@ -3202,7 +3202,7 @@ fn saved_claude_chat_reuses_a_cache_prefix_and_temporary_chat_has_no_marker() ->
         Box::new(Speech(Default::default())),
     );
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let model = crate::claude::Claude::new(crate::http::Http::new(stop)?.loopback()?,
+    let model = crate::models::claude::Claude::new(crate::http::Http::new(stop)?.loopback()?,
         base, "fixture".into(), "mock".into());
     session.provider = Some(("Claude 測試".into(), Box::new(model)));
     session.query("保留這段問答")?;
@@ -3325,7 +3325,7 @@ fn plan_detail_sends_only_selected_usage_and_clears_unmeasured_plans() -> Result
     let mut store = Store::open(dir.path())?;
     let mut measured = crate::plans::Plan::new("第一份計畫", "thread", "zh-TW", false)?;
     let mut usage = ReplyUsage::default();
-    usage.record_round(crate::prompt_usage::RoundUsage::from_compatible(
+    usage.record_round(crate::models::prompt_usage::RoundUsage::from_compatible(
         &serde_json::json!({"prompt_tokens":200,"cached_input_tokens":50,"completion_tokens":12,
                 "completion_tokens_details":{"reasoning_tokens":0}})));
     measured.model_usage = Some(usage);
@@ -3350,13 +3350,13 @@ fn plan_detail_sends_only_selected_usage_and_clears_unmeasured_plans() -> Result
 #[test]
 fn background_plans_read_current_memory_only_when_enabled() -> Result<()> {
     #[derive(Clone)]
-    struct Probe(std::sync::mpsc::Sender<(String, Value)>, String, Option<crate::responses::InputUsage>);
+    struct Probe(std::sync::mpsc::Sender<(String, Value)>, String, Option<crate::models::responses::InputUsage>);
     impl Model for Probe {
         fn background(&self) -> Option<Box<dyn Model>> { Some(Box::new(self.clone())) }
         fn set_plan_cache_scope(&mut self, id: &str) { self.1 = id.to_owned(); }
-        fn take_input_usage(&mut self) -> Option<crate::responses::InputUsage> { self.2.take() }
-        fn take_output_usage(&mut self) -> Option<crate::responses::OutputUsage> {
-            Some(crate::responses::OutputUsage { output_tokens: 20, reasoning_tokens: Some(4) })
+        fn take_input_usage(&mut self) -> Option<crate::models::responses::InputUsage> { self.2.take() }
+        fn take_output_usage(&mut self) -> Option<crate::models::responses::OutputUsage> {
+            Some(crate::models::responses::OutputUsage { output_tokens: 20, reasoning_tokens: Some(4) })
         }
         fn round(&mut self, history: &[Value], _: &[Value], _: &str,
                  _: &mut dyn FnMut(&str) -> Result<()>) -> Result<Round> {
@@ -3365,7 +3365,7 @@ fn background_plans_read_current_memory_only_when_enabled() -> Result<()> {
                 Some(note) => serde_json::from_str(note.split_once('\n').unwrap().1)?,
                 None => Value::Null,
             };
-            self.2 = notes["units"].as_str().map(|unit| crate::responses::InputUsage {
+            self.2 = notes["units"].as_str().map(|unit| crate::models::responses::InputUsage {
                 input_tokens: 100,
                 cached_tokens: Some(if unit == "計畫測試公里" { 50 } else { 0 }),
             });
@@ -3576,7 +3576,7 @@ fn long_conversation_sends_a_bounded_window_and_reads_its_own_archive() -> Resul
             assert!(page["content"].as_str().unwrap().starts_with(self.scope));
             assert!(page["next_cursor"].as_str().unwrap().contains(':'));
             if self.round == 3 {
-                return Err(crate::responses::context_exceeded());
+                return Err(crate::models::responses::context_exceeded());
             }
             assert_eq!(self.round, 4);
             assert!(!input.iter().any(|row| row["content"] == "最近的問題"));
@@ -3675,7 +3675,7 @@ fn timer_releases_messages_even_while_session_is_busy() -> Result<()> {
 #[test]
 fn stops_a_stream_and_preserves_the_next_answer() -> Result<()> {
     use crate::{
-        responses::Responses,
+        models::responses::Responses,
         wire::{ANSWER_CONTROL, write_frame},
     };
     use std::{
@@ -5603,10 +5603,10 @@ fn mcp_desktop_and_kernel_share_authenticated_session() -> Result<()> {
     session.device = previous;
     for &id in crate::agent::local_tools::APPS {
         let installed = listed.iter().any(|a| a["id"] == id && a["installed"] == true);
-        assert_eq!(installed, crate::daily::parent(id).is_none(), "安裝狀態不符 {id}");
+        assert_eq!(installed, crate::workspace::daily::parent(id).is_none(), "安裝狀態不符 {id}");
     }
-    assert!(listed.iter().any(|a| a["id"] == crate::daily::ID && a["installed"] == true));
-    assert!(listed.iter().any(|a| a["id"] == crate::version_compare::ID && a["installed"] == true));
+    assert!(listed.iter().any(|a| a["id"] == crate::workspace::daily::ID && a["installed"] == true));
+    assert!(listed.iter().any(|a| a["id"] == crate::data::version_compare::ID && a["installed"] == true));
     session.store.update(|desktop| {
         let mut plan = crate::plans::Plan::new("整理讀值", &desktop.current, "zh-TW", false)?;
         plan.state = crate::plans::State::Paused;
@@ -6205,11 +6205,11 @@ fn installed_tasks_gets_its_own_desktop_bridge() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut store = Store::open(root.path())?;
     store.seed(std::path::Path::new("."))?;
-    let id = crate::workbench_apps::TASKS;
-    assert!(crate::workbench_apps::trusted(&store.desktop.apps[id]));
+    let id = crate::workspace::workbench_apps::TASKS;
+    assert!(crate::workspace::workbench_apps::trusted(&store.desktop.apps[id]));
     let mut modified = store.desktop.apps[id].clone();
     modified.manifest.revision += 1;
-    assert!(!crate::workbench_apps::trusted(&modified));
+    assert!(!crate::workspace::workbench_apps::trusted(&modified));
     let (host, mut peer) = UnixStream::pair()?;
     peer.set_read_timeout(Some(Duration::from_secs(3)))?;
     let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
@@ -6235,7 +6235,7 @@ fn frame_report_gets_its_own_desktop_bridge() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut store = Store::open(root.path())?;
     store.seed(std::path::Path::new("."))?;
-    let id = crate::frame_report::ID;
+    let id = crate::data::frame_report::ID;
     let (host, mut peer) = UnixStream::pair()?;
     peer.set_read_timeout(Some(Duration::from_secs(3)))?;
     let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
@@ -6264,7 +6264,7 @@ fn harness_title_follows_provider_without_reloading_model() -> Result<()> {
     peer.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut session = Session::new(store, Api::new()?, Wire::new(host)?, Box::new(Speech(Default::default())));
     session.native_provider = true;
-    let mode = if crate::provider::free_hand() { "free-hand" } else { "standard" };
+    let mode = if crate::models::provider::free_hand() { "free-hand" } else { "standard" };
     for startup in [true, false] {
         if startup {
             session.publish_chat_model()?;
@@ -6429,7 +6429,7 @@ fn desktop_copy_only_requires_original_web_view() -> Result<()> {
                     match kind {
                         crate::wire::APP_DOCUMENT if !text.starts_with("window\t") => role = Some(text),
                         b'h' => {
-                            let analysis = matches!(id, crate::reports::STUDIO | crate::reports::RECONCILE | crate::reports::BUDGET | crate::reports::AGING | crate::agent::local_tools::eval::ID | crate::reports::junit::ID | crate::reports::junit::stability::ID | crate::json_tools::schema::migration::ID | crate::json_tools::schema::ID | crate::reports::PROFILE | crate::reports::CASH | crate::reports::STORAGE | crate::reports::CHECK);
+                            let analysis = matches!(id, crate::data::reports::STUDIO | crate::data::reports::RECONCILE | crate::data::reports::BUDGET | crate::data::reports::AGING | crate::agent::local_tools::eval::ID | crate::data::reports::junit::ID | crate::data::reports::junit::stability::ID | crate::data::json_tools::schema::migration::ID | crate::data::json_tools::schema::ID | crate::data::reports::PROFILE | crate::data::reports::CASH | crate::data::reports::STORAGE | crate::data::reports::CHECK);
                             assert_eq!(role.as_deref(), trusted.then_some(if analysis { "analysis" } else { "copy-only" }), "{id}");
                             assert_eq!(text.starts_with(include_str!("copy-only.js")), trusted && !analysis, "{id}");
                             break;
@@ -6443,7 +6443,7 @@ fn desktop_copy_only_requires_original_web_view() -> Result<()> {
                 for hidden in ["other_probe", "private_args", "private_result", "read_tool_result"] {
                     assert!(!html.contains(hidden));
                 }
-                if crate::daily::parent(id).is_some() {
+                if crate::workspace::daily::parent(id).is_some() {
                     assert!(html.contains(&format!("data-initial=\"{id}\"")));
                 }
                 Ok(())
@@ -6452,15 +6452,15 @@ fn desktop_copy_only_requires_original_web_view() -> Result<()> {
             reader.join().expect("讀取桌面腳本失敗")
         })
     };
-    for id in [crate::daily::ID, crate::daily::OFFICE, crate::daily::SYSTEM, crate::daily::IMAGE, crate::gantt::ID,
-               crate::mail_merge::ID, crate::inference_report::ID, crate::usage_report::ID, crate::codec::ID] {
+    for id in [crate::workspace::daily::ID, crate::workspace::daily::OFFICE, crate::workspace::daily::SYSTEM, crate::workspace::daily::IMAGE, crate::calc::gantt::ID,
+               crate::data::mail_merge::ID, crate::data::inference_report::ID, crate::data::usage_report::ID, crate::data::codec::ID] {
         check(&mut session, id, true)?;
     }
-    for id in [crate::weighted_average::ID, crate::permission_mode::ID, crate::color_contrast::ID] {
+    for id in [crate::calc::weighted_average::ID, crate::calc::permission_mode::ID, crate::calc::color_contrast::ID] {
         check(&mut session, id, true)?;
-        assert_eq!(session.app, crate::daily::parent(id).unwrap().id);
+        assert_eq!(session.app, crate::workspace::daily::parent(id).unwrap().id);
     }
-    for id in [crate::json_tools::ID, crate::tool_profile::ID, crate::reports::STUDIO, crate::reports::RECONCILE, crate::reports::BUDGET, crate::reports::AGING, crate::agent::local_tools::eval::ID, crate::reports::junit::ID, crate::reports::junit::stability::ID, crate::json_tools::schema::migration::ID, crate::json_tools::schema::ID, crate::reports::PROFILE, crate::reports::CASH, crate::reports::STORAGE, crate::reports::CHECK] {
+    for id in [crate::data::json_tools::ID, crate::tool_profile::ID, crate::data::reports::STUDIO, crate::data::reports::RECONCILE, crate::data::reports::BUDGET, crate::data::reports::AGING, crate::agent::local_tools::eval::ID, crate::data::reports::junit::ID, crate::data::reports::junit::stability::ID, crate::data::json_tools::schema::migration::ID, crate::data::json_tools::schema::ID, crate::data::reports::PROFILE, crate::data::reports::CASH, crate::data::reports::STORAGE, crate::data::reports::CHECK] {
         check(&mut session, id, true)?;
         let app = session.store.desktop.apps.get_mut(id).unwrap();
         app.rendered_view = app.manifest.view.clone();
@@ -6475,7 +6475,7 @@ fn desktop_copy_only_requires_original_web_view() -> Result<()> {
 
 #[test]
 fn automatic_context_is_opt_in_bounded_persistent_and_preserves_recent_turns() -> Result<()> {
-    use crate::responses::InputUsage;
+    use crate::models::responses::InputUsage;
     #[derive(Default)]
     struct Probe {
         summaries: usize,

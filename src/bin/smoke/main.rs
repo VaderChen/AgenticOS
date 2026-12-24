@@ -1,11 +1,11 @@
 mod qmp;
 use agenticos::{
-    auth::Api,
+    device::voice::Microphone,
     machine::{Arch, Guest},
-    responses::{Model, Responses, Round},
+    models::auth::Api,
+    models::responses::{Model, Responses, Round},
     session::Session,
     store::{Desktop, Store},
-    voice::Microphone,
     wire::{Frame, Wire, read_frame, write_frame},
 };
 use anyhow::{Context, Result, bail, ensure};

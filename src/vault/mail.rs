@@ -1,6 +1,6 @@
 //! 以裝置帳號管理收發郵件。應用程式只取得可顯示的資料。
 use super::{LOCK_MARK, Vault};
-use crate::mailto::{email, hostname};
+use crate::workspace::mailto::{email, hostname};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{
     Engine,
@@ -580,7 +580,7 @@ fn encoded_subject(subject: &str) -> String {
     words.join("\r\n ")
 }
 
-use crate::mailto::Recipients;
+use crate::workspace::mailto::Recipients;
 
 fn envelope(out: &mut impl Write, recipients: &Recipients<'_>) -> io::Result<()> {
     for recipient in recipients.envelope() {

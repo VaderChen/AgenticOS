@@ -59,7 +59,7 @@ openssl rsa -pubin -in "$stage/package.rsa.pub" -RSAPublicKey_out -outform DER -
 if [ "$arch" = ARM64 ]; then cp dist/recovery-update-ARM64 "$stage/board-update"; fi
 cp "$src/sparse-image" linux/compact-system-images "$stage/"
 voice="dist/AgenticOS-Voice-$arch.tar.gz"
-for input in scripts/package-linux-voice.sh scripts/package-linux-narrator.sh src/bin/voice-phones.rs linux/voice/play linux/voice/narrate.c linux/voice/Containerfile linux/voice/alsa.conf linux/voice/capture linux/voice/speak linux/voice/mandarin.awk linux/voice/decode src/bin/dictate.rs src/voice.rs; do
+for input in scripts/package-linux-voice.sh scripts/package-linux-narrator.sh src/bin/voice-phones.rs linux/voice/play linux/voice/narrate.c linux/voice/Containerfile linux/voice/alsa.conf linux/voice/capture linux/voice/speak linux/voice/mandarin.awk linux/voice/decode src/bin/dictate.rs src/device/voice.rs; do
     if [ ! -f "$voice" ] || [ "$input" -nt "$voice" ]; then
         ./scripts/package-linux-voice.sh "$arch"
         break

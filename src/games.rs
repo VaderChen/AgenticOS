@@ -1,8 +1,10 @@
 //! 內建 WebView 遊戲及受限的系統 AI 落子請求。
-#[path = "tide.rs"]
+pub mod board_replay;
+pub mod mines_hint;
+pub mod starlight;
 pub(crate) mod tide;
 use crate::apps::{self, AppView, Manifest, Package};
-use crate::responses::Model;
+use crate::models::responses::Model;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -27,7 +29,7 @@ impl Game {
         match self {
             Self::Gomoku => &[11, 13, 15],
             Self::Go => &[9, 13, 19],
-            Self::Starlight => crate::starlight::SIZES,
+            Self::Starlight => crate::games::starlight::SIZES,
             Self::Tide => &[],
             Self::Mines => &[9, 12, 16],
             Self::Sample => &[15],
@@ -114,7 +116,7 @@ impl Game {
     fn board_view(self, game: &str) -> anyhow::Result<AppView> {
         let circuits;
         let (rules, controller, labels) = if self == Self::Starlight {
-            circuits = crate::starlight::circuits().to_string();
+            circuits = crate::games::starlight::circuits().to_string();
             ("", include_str!("../apps/games/starlight.js"), circuits.as_str())
         } else if self == Self::Mines {
             (

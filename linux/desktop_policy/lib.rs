@@ -15,7 +15,7 @@ pub struct Rect {
     h: i32,
 }
 
-#[path = "../../src/media_time.rs"]
+#[path = "../../src/desktop/media_speed/time.rs"]
 mod media_time;
 
 /// # Safety
@@ -29,9 +29,9 @@ pub unsafe extern "C" fn desktop_parse_timecode(data: *const u8, len: usize) -> 
         .map_or(-1, i64::from)
 }
 
-#[path = "../../src/single_line.rs"]
+#[path = "../../src/desktop/single_line.rs"]
 mod single_line;
-#[path = "../../src/terminal_draft.rs"]
+#[path = "../../src/desktop/terminal_draft.rs"]
 mod terminal_draft;
 
 /// # Safety
@@ -42,7 +42,7 @@ pub unsafe extern "C" fn desktop_valid_terminal_draft(data: *const u8, len: usiz
         terminal_draft::valid(unsafe { core::slice::from_raw_parts(data, len) })
 }
 
-#[path = "../../src/workspace_name.rs"]
+#[path = "../../src/desktop/workspace_name.rs"]
 mod workspace_name;
 
 /// # Safety

@@ -1,10 +1,9 @@
 mod host_measurements;
-#[path = "agent_argument_json.rs"]
 mod argument_json;
 use crate::{
     apps, fault,
-    prompt_usage::ReplyUsage,
-    responses::{ContextExceeded, IncompleteToolBatch, Model, OutputTruncated},
+    models::prompt_usage::ReplyUsage,
+    models::responses::{ContextExceeded, IncompleteToolBatch, Model, OutputTruncated},
     session::conversation_search::{self, ConversationExcerpt},
     status_code,
     store::{AwaitingReplyQuestion, ContextCheckpoint, Desktop, GuestOutcome, Message, Observation, ReplyPreview, ReplyPreviewWriter, Store},
@@ -29,13 +28,9 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
-#[path = "agent_samples.rs"]
 mod samples;
-#[path = "cli.rs"]
 mod cli;
-#[path = "local_tools.rs"]
 pub mod local_tools;
-#[path = "tool_retrieval.rs"]
 mod retrieval;
 pub use retrieval::find_tools_cli;
 pub(crate) use retrieval::core as is_core_tool;
@@ -555,7 +550,7 @@ fn change_desktop(
             json!({"language": d.language})
         }
         DesktopChange::BuildApp => {
-            let mut result = crate::native_apps::build_cancellable(
+            let mut result = crate::development::native_apps::build_cancellable(
                 d,
                 &args["id"],
                 &args["language"],
@@ -704,14 +699,14 @@ impl Call {
         if self.namespace == "cli" && self.name == "desktop_mail_compose"
             && let Some(raw) = self.arguments.get("request")
         {
-            let uri = crate::mailto::link(raw);
+            let uri = crate::workspace::mailto::link(raw);
             let hash = Sha256::digest(uri.as_deref().unwrap_or(raw).as_bytes());
             return Ok(format!("cli {}", json!({"draft_sha256":format!("{hash:x}")})));
         }
         if self.namespace == "cli" && self.name == "host_file_open_at" && self.arguments.len() == 2
             && let Some(path) = self.arguments.get("path")
             && let Some(location) = self.arguments.get("location")
-            && let Ok(location) = location.parse::<crate::editor_location::EditorLocation>()
+            && let Ok(location) = location.parse::<crate::desktop::editor_location::EditorLocation>()
         {
             let args = json!({"location":location.to_string(), "path":path});
             return Ok(format!("cli {args}"));
@@ -3335,7 +3330,7 @@ impl<'a> Agent<'a> {
         Ok(output)
     }
 
-    fn execute(&mut self, call: &Call, hardware: &mut crate::hardware::Pages) -> Result<Value> {
+    fn execute(&mut self, call: &Call, hardware: &mut crate::device::hardware::Pages) -> Result<Value> {
         if call.call_id.is_empty() {
             return Err(fault("interrupted"));
         }
@@ -3463,7 +3458,7 @@ impl<'a> Agent<'a> {
                 Some(("desktop", "transform_tool_result")) => {
                     let reference = &args["call_id"];
                     Some(self.result_observation(reference).and_then(|record| {
-                        crate::transform::observation(record, reference, &args["steps"], |id| self.result_observation(id))
+                        crate::data::transform::observation(record, reference, &args["steps"], |id| self.result_observation(id))
                     }))
                 }
                 Some(("desktop", "compare_tool_results" | "compare_tool_records")) => Some((|| {
@@ -3560,7 +3555,7 @@ impl<'a> Agent<'a> {
                 ))),
                 #[cfg(target_os = "linux")]
                 Some(("desktop", "local_ai_status")) => Some(
-                    serde_json::to_value(crate::local_ai::status::read()).map_err(Into::into),
+                    serde_json::to_value(crate::models::local_ai::status::read()).map_err(Into::into),
                 ),
                 Some(("desktop", "local_ai_performance")) => {
                     let measured = if self.temporary.is_none() {
@@ -3596,7 +3591,7 @@ impl<'a> Agent<'a> {
                     })();
                     Some(report)
                 }
-                Some(("desktop", "get_weather")) => Some(crate::weather::lookup(
+                Some(("desktop", "get_weather")) => Some(crate::workspace::weather::lookup(
                     &args["location"],
                     &args["country_code"],
                     &self.store.desktop.language,
@@ -3604,7 +3599,7 @@ impl<'a> Agent<'a> {
                     self.stop.cloned(),
                 )),
                 Some(("desktop", "list_hardware")) => {
-                    Some(hardware.query(&args["filter"], &args["page"], crate::hardware::collect))
+                    Some(hardware.query(&args["filter"], &args["page"], crate::device::hardware::collect))
                 }
                 #[cfg(target_os = "linux")]
                 Some(("desktop", "vault_entries")) => Some(crate::vault::call(None)),
@@ -3688,10 +3683,10 @@ impl<'a> Agent<'a> {
         model: &mut dyn Model,
         question: &Message,
     ) -> Result<String> {
-        self.free_hand = crate::provider::free_hand();
+        self.free_hand = crate::models::provider::free_hand();
         let budget = if self.free_hand {
             // 留給工具回傳、查詢後的結構與環境描述。
-            crate::responses::FREE_HAND_BYTES - TOOL_WINDOW_BYTES - 32 * 1024
+            crate::models::responses::FREE_HAND_BYTES - TOOL_WINDOW_BYTES - 32 * 1024
         } else {
             model.dialogue_byte_budget().unwrap_or(DIALOGUE_WINDOW_BYTES)
         };
@@ -3778,7 +3773,7 @@ impl<'a> Agent<'a> {
     }
 
     pub fn answer(&mut self, model: &mut dyn Model, history: Vec<Value>) -> Result<String> {
-        self.free_hand = crate::provider::free_hand();
+        self.free_hand = crate::models::provider::free_hand();
         self.answer_in_window(model, history, false, None)
     }
 
@@ -3826,7 +3821,7 @@ impl<'a> Agent<'a> {
         }
         if self.free_hand { self.revealed.clear(); }
         let initial_history = history.len();
-        let mut hardware = crate::hardware::Pages::default();
+        let mut hardware = crate::device::hardware::Pages::default();
         let mut tool_rounds = 0;
         let mut retry_final = false;
         let mut repairs = 0;
@@ -3998,14 +3993,14 @@ impl<'a> Agent<'a> {
                 &history
             };
             let over_budget = if self.free_hand {
-                let prompt = crate::responses::harness_prompt(&self.store.desktop.language, true);
+                let prompt = crate::models::responses::harness_prompt(&self.store.desktop.language, true);
                 let mut size = JsonBytes::default();
                 serde_json::to_writer(&mut size, &(&prompt, input, schemas))?;
-                size.0 > crate::responses::FREE_HAND_BYTES
+                size.0 > crate::models::responses::FREE_HAND_BYTES
             } else { false };
             model.set_free_hand(self.free_hand);
             let outcome = if over_budget {
-                Err(crate::responses::context_exceeded())
+                Err(crate::models::responses::context_exceeded())
             } else if !final_only && let Some(round) = host_measurements::next_batch(&mut measurement) {
                 Ok(round)
             } else { model.round(
@@ -4025,7 +4020,7 @@ impl<'a> Agent<'a> {
             if let (Some(original), Some(context)) = (original, &recall) {
                 history[context.index]["content"] = original;
             }
-            let usage = crate::prompt_usage::RoundUsage::take(model);
+            let usage = crate::models::prompt_usage::RoundUsage::take(model);
             let inference = model.take_inference();
             if until.is_none() {
                 self.reply_usage.record_round(usage);
@@ -4283,7 +4278,7 @@ mod tests {
         }))?;
         let mut agent = Agent::new(&mut store,&mut wire,&Value::Null,&[]).with_run(&resumed.run);
         agent.checkpoint_tool_queue(std::slice::from_ref(&call))?;
-        agent.execute(&call,&mut crate::hardware::Pages::default())?;
+        agent.execute(&call,&mut crate::device::hardware::Pages::default())?;
         drop(agent);
         drop(store);
         let reopened = Store::open(directory.path())?;
@@ -4546,7 +4541,7 @@ mod tests {
         assert!(skipped["hint"].as_str().unwrap().contains("terminal_tabs"));
         let refused = call("refused","3");
         agent.dispatch_desktop_request(&refused,refused.signature()?, || Ok(
-            crate::terminal_tabs::PlacementReceipt::checked_result(
+            crate::desktop::terminal_tabs::PlacementReceipt::checked_result(
                 br#"{"tab_id":7,"position":3,"outcome":"position_out_of_range"}"#,"7","3",
             )
         ))?;
@@ -5046,7 +5041,7 @@ mod tests {
         let device = json!({"device":"測試面板 13"});
         let mut agent = Agent::new(&mut store, &mut wire, &device, &[])
             .with_run(&current.run).resume_saved_question();
-        agent.execute(&call(13), &mut crate::hardware::Pages::default())?;
+        agent.execute(&call(13), &mut crate::device::hardware::Pages::default())?;
 
         let front = agent.tool_history("", "returned:turn:0")?;
         let rows = front["entries"].as_array().context("缺少工具紀錄")?;
@@ -5054,7 +5049,7 @@ mod tests {
         assert_eq!(rows[0]["result_ref"], "device-13");
         assert_eq!(rows[1]["result_ref"], format!("history:{}:device-12", next.run));
         assert!(front["next_cursor"].as_str().unwrap().starts_with("returned:turn:@"));
-        agent.execute(&call(14), &mut crate::hardware::Pages::default())?;
+        agent.execute(&call(14), &mut crate::device::hardware::Pages::default())?;
         agent.flush_completed_observations()?;
         let tail = agent.tool_history("", front["next_cursor"].as_str().unwrap())?;
         assert_eq!(tail["entries"].as_array().unwrap().len(), 2);
@@ -5068,7 +5063,7 @@ mod tests {
         assert!(agent.tool_history("", "current:0")?["entries"].as_array().is_some_and(|rows| rows.len() == 2));
 
         let mut temporary = agent.temporary(Instant::now() + Duration::from_secs(20));
-        temporary.execute(&call(15), &mut crate::hardware::Pages::default())?;
+        temporary.execute(&call(15), &mut crate::device::hardware::Pages::default())?;
         let temporary_rows = temporary.tool_history("", "turn:0")?;
         assert_eq!(temporary_rows["entries"].as_array().unwrap().len(), 1);
         assert_eq!(temporary_rows["entries"][0]["result_ref"], "device-15");
@@ -5110,7 +5105,7 @@ mod tests {
         let mut wire = Wire::new(socket)?;
         let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[])
             .with_run(&resumed.run).resume_saved_question();
-        let mut pages = crate::hardware::Pages::default();
+        let mut pages = crate::device::hardware::Pages::default();
         assert_eq!(agent.unresolved_tools(&[]).len(), 1);
         assert_eq!(agent.tool_history("", "unresolved:turn:summary")?["total"],1);
         let other = agent.execute(&checksum("checksum-other", &other), &mut pages)?;
@@ -5192,7 +5187,7 @@ mod tests {
         assert!(HostInspection::checked_batch(&[&id, &load], &offered, 1).is_err());
         Ok(())
     }
-    use crate::responses::Round;
+    use crate::models::responses::Round;
     use std::{
         fs,
         os::unix::{fs::MetadataExt, net::UnixStream},
@@ -5218,7 +5213,7 @@ mod tests {
             &json!({"type":"function_call","namespace":"desktop","name":"vault_request","call_id":"vault-1",
                 "arguments":r#"{"alias":"lab","kind":"sftp","endpoint":"192.0.2.44","port":"22"}"#}),
         )?;
-        let mut hardware = crate::hardware::Pages::default();
+        let mut hardware = crate::device::hardware::Pages::default();
         let result = agent.execute(&call, &mut hardware)?;
         assert!(result["output"].as_str().unwrap().contains("awaiting_local_input"));
         let frame = crate::wire::read_frame(&mut peer)?;
@@ -5267,7 +5262,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn local_flow_smoke(free_hand: bool) -> Result<()> {
         let client = crate::http::Http::new(Arc::new(AtomicBool::new(false)))?;
-        let mut local = crate::provider::load_local()?.into_model(client)?;
+        let mut local = crate::models::provider::load_local()?.into_model(client)?;
         local.set_free_hand(free_hand);
         local.set_deadline(Some(Instant::now() + Duration::from_secs(90)));
         if local.supports_effort("none") {
@@ -5330,7 +5325,7 @@ mod tests {
     #[ignore = "需已啟用的本機模型與可讀取顯存的推論卡"]
     fn live_local_vram_free_hand() -> Result<()> {
         let client = crate::http::Http::new(Arc::new(AtomicBool::new(false)))?;
-        let mut local = crate::provider::load_local()?.into_model(client)?;
+        let mut local = crate::models::provider::load_local()?.into_model(client)?;
         local.set_free_hand(true);
         local.set_deadline(Some(Instant::now() + Duration::from_secs(90)));
         if local.supports_effort("none") {
@@ -5533,14 +5528,14 @@ mod tests {
         let mut wire = Wire::new(socket)?;
         let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
         agent.free_hand = true;
-        let prompt = crate::responses::harness_prompt("zh-TW", true);
+        let prompt = crate::models::responses::harness_prompt("zh-TW", true);
         assert!(prompt.contains("524288") && prompt.len() < 300);
         #[cfg(target_os = "linux")]
         for option in ["gpu_status", "local_ai_pool_status", "local_ai_pool_release", "idle only",
                        "local_image_generate", "smaller model/size"] {
             assert!(prompt.contains(option), "{option}");
         }
-        assert_eq!(crate::responses::harness_prompt("zh-TW", false), crate::responses::instructions("zh-TW"));
+        assert_eq!(crate::models::responses::harness_prompt("zh-TW", false), crate::models::responses::instructions("zh-TW"));
         let question = vec![json!({"role":"user","content":"請計算 137 × 2，cli.calculate"})];
         for discover in [false, true] {
             let mut turn = 0;
@@ -6215,8 +6210,8 @@ mod tests {
             assert!(!current.contains("不相關的舊任務"));
             assert!(serde_json::to_vec(&users)?.len() < LOCAL_DIALOGUE_WINDOW_BYTES);
             if std::env::var_os("AGENTICOS_PRINT_STEERING_FIXTURE").is_some() {
-                let mut instructions = crate::responses::instructions("zh-TW");
-                let input = crate::responses::local_history(history, &mut instructions)?;
+                let mut instructions = crate::models::responses::instructions("zh-TW");
+                let input = crate::models::responses::local_history(history, &mut instructions)?;
                 println!("STEERING_FIXTURE={}", json!({"system":instructions,"input":input}));
             }
             Ok(Round { text: "已整理。".into(), items: vec![] })
@@ -6523,7 +6518,7 @@ mod tests {
                     let content = current["content"].as_str().unwrap();
                     assert!(content.contains("將後端固定為「KMS」") && content.ends_with(&question.content));
                     assert_eq!(content.contains("暫存草稿：已閱讀歷史決策。"), resumed);
-                    return Err(crate::responses::context_exceeded());
+                    return Err(crate::models::responses::context_exceeded());
                 }
                 assert_eq!(current["content"], question.content);
                 assert!(!history.iter().any(|item| {
@@ -6635,7 +6630,7 @@ mod tests {
                     ],
                     2 => {
                         assert!(serde_json::to_vec(history)?.len() > 100_000);
-                        return Err(crate::responses::context_exceeded());
+                        return Err(crate::models::responses::context_exceeded());
                     }
                     3 => {
                         assert!(serde_json::to_vec(history)?.len() < 1600);
@@ -6774,7 +6769,7 @@ mod tests {
                     assert!(!prompt.contains("receipt-test.txt"));
                     assert!(tools.iter().any(|group| group["tools"].as_array().is_some_and(|tools|
                         tools.iter().any(|tool| tool["name"] == "read_tool_result"))));
-                    Err(crate::responses::context_exceeded())
+                    Err(crate::models::responses::context_exceeded())
                 }
                 2 => {
                     assert!(!prompt.contains("Recent execution receipts"));
@@ -6873,7 +6868,7 @@ mod tests {
             if rounds == 1 {
                 assert_eq!(input.matches("result_ref").count(), RESUMED_RECEIPTS);
                 assert!(input.contains("receipt-9") && !input.contains("receipt-0"));
-                return Err(crate::responses::context_exceeded());
+                return Err(crate::models::responses::context_exceeded());
             }
             assert_eq!(rounds, 2);
             assert!(!input.contains("Recent execution receipts") && input.contains("目前的問題"));
@@ -7009,7 +7004,7 @@ mod tests {
                         }
                         assert!(size > 48 * 1024);
                         original_request_bytes = size;
-                        return Err(crate::responses::context_exceeded());
+                        return Err(crate::models::responses::context_exceeded());
                     }
                     3 => {
                         assert!(size < 36 * 1024);
@@ -7080,7 +7075,7 @@ mod tests {
                 tools: &[Value],
                 language: &str,
                 delta: &mut dyn FnMut(&str) -> Result<()>,
-            ) -> Result<crate::responses::Round> {
+            ) -> Result<crate::models::responses::Round> {
                 self.0.round(history, tools, language, delta)
             }
         }
@@ -7204,7 +7199,7 @@ mod tests {
         let (socket, _peer) = UnixStream::pair()?;
         let mut wire = Wire::new(socket)?;
         let device = json!({});
-        let mut hardware = crate::hardware::Pages::default();
+        let mut hardware = crate::device::hardware::Pages::default();
         let call = |call_id: &str, id: &str| Call {
             call_id: call_id.into(),
             name: "plan_status".into(),
@@ -7279,7 +7274,7 @@ mod tests {
         let (socket, _peer) = UnixStream::pair()?;
         let mut wire = Wire::new(socket)?;
         let device = json!({});
-        let mut hardware = crate::hardware::Pages::default();
+        let mut hardware = crate::device::hardware::Pages::default();
         let call = |id: &str, after: &str| Call {
             call_id: id.into(),
             namespace: "desktop".into(),
@@ -7408,7 +7403,7 @@ mod tests {
         assert_eq!(filtered["transform_steps"],1);
         assert!(filtered.get("path").is_none());
         assert!(store.desktop.observations.is_empty());
-        let mut hardware = crate::hardware::Pages::default();
+        let mut hardware = crate::device::hardware::Pages::default();
         for (temporary,reference) in [(false,foreign),(true,reference)] {
             let mut agent = Agent::new(&mut store,&mut wire,&Value::Null,&[]);
             if temporary { agent = agent.temporary(Instant::now()+Duration::from_secs(5)); }
@@ -7438,7 +7433,7 @@ mod tests {
             namespace: "desktop".into(),
             arguments: BTreeMap::new(),
         };
-        let result = agent.execute(&call, &mut crate::hardware::Pages::default())?;
+        let result = agent.execute(&call, &mut crate::device::hardware::Pages::default())?;
         let mut history = vec![json!({"role":"user","content":"查系統"}), result];
         agent.restore_tool_outputs(&mut history, usize::MAX)?;
         assert_eq!(history[1]["output"], expected);
@@ -7595,7 +7590,7 @@ mod tests {
 
             let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
             let next = Call::deserialize(&plan_call("new-answer", "盤點磁碟"))?;
-            agent.execute(&next, &mut crate::hardware::Pages::default())?;
+            agent.execute(&next, &mut crate::device::hardware::Pages::default())?;
             assert_eq!(agent.store.desktop.plans.len(), 3);
         }
         Ok(())
@@ -7618,7 +7613,7 @@ mod tests {
                 "call_id":id, "arguments":r#"{"goal":"盤點磁碟"}"#
             }))
         };
-        let mut hardware = crate::hardware::Pages::default();
+        let mut hardware = crate::device::hardware::Pages::default();
 
         let first = store.begin_reply(thread.clone(), question("建立計畫"))?;
         Agent::new(&mut store, &mut wire, &Value::Null, &[])
@@ -7695,14 +7690,14 @@ mod tests {
                                 json!({"type":"response.output_text.delta","delta":"未完成的文字"});
                             let done =
                                 json!({"type":"response.completed","response":{"output":[]}});
-                            return crate::responses::read_stream(
+                            return crate::models::responses::read_stream(
                                 format!("data: {draft}\n\ndata: {added}\n\ndata: {done}\n\n")
                                     .as_bytes(),
                                 delta,
                             );
                         }
                         delta("未完成的文字")?;
-                        Err(crate::responses::truncated_output())
+                        Err(crate::models::responses::truncated_output())
                     }
                     3 => {
                         assert_eq!(history[1]["call_id"], "done");
@@ -8374,7 +8369,7 @@ mod tests {
                     let after = serde_json::to_vec(history)?.len();
                     assert!(before - after > 16_000);
                     println!("最後整理回合的 JSON {before} → {after} 位元組");
-                    return Err(crate::responses::context_exceeded());
+                    return Err(crate::models::responses::context_exceeded());
                 }
                 retry if retry == MAX_TOOL_ROUNDS + 2 => {
                     assert!(tools.is_empty());
@@ -8435,7 +8430,7 @@ mod tests {
             }
             assert!(!agent.revealed.contains(&("desktop", "read_tool_result")));
             assert!(!agent.revealed.contains(&("desktop", "read_tool_result_field")));
-            let mut hardware = crate::hardware::Pages::default();
+            let mut hardware = crate::device::hardware::Pages::default();
             let lookup = call("large", "system_info", BTreeMap::new());
             let item = agent.execute(&lookup, &mut hardware)?;
             let preview: Value = serde_json::from_str(item["output"].as_str().unwrap())?;
@@ -8589,7 +8584,7 @@ mod tests {
         let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &[]);
         let tool = "find_tool_results_by_field";
         assert_eq!(agent.reveal("依 JSON 欄位搜尋工具歷史", 1)[0].name(), tool);
-        let mut hardware = crate::hardware::Pages::default();
+        let mut hardware = crate::device::hardware::Pages::default();
         let mut call = Call {
             namespace: "desktop".into(), name: tool.into(), call_id: "field-page-1".into(),
             arguments: BTreeMap::from([
@@ -8748,7 +8743,7 @@ mod tests {
                 ("mode".into(), "sort".into()),
                 ("text".into(), r#"{"b":2,"a":1}"#.into()),
             ]),
-        }, &mut crate::hardware::Pages::default())?;
+        }, &mut crate::device::hardware::Pages::default())?;
         let report: Value = serde_json::from_str(result["output"].as_str().context("找不到工具輸出")?)?;
         let sorted = report["text"].as_str().context("找不到排序結果")?;
         assert_eq!(sorted.split_whitespace().collect::<String>(), r#"{"a":1,"b":2}"#);
@@ -8767,7 +8762,7 @@ mod tests {
         let result = agent.execute(&Call {
             namespace: "cli".into(), name: "regex_test".into(), call_id: "regex-call".into(),
             arguments: BTreeMap::from([("request".into(), request.to_string())]),
-        }, &mut crate::hardware::Pages::default())?;
+        }, &mut crate::device::hardware::Pages::default())?;
         let report: Value = serde_json::from_str(result["output"].as_str().unwrap())?;
         assert_eq!(report["preview"], "資料=[12]", "{report}");
         Ok(())
@@ -8800,7 +8795,7 @@ mod tests {
             {"op":"codec","from":"base64","to":"utf8"},
             {"op":"lines","start":2,"end":2}
         ]).to_string();
-        let mut hardware = crate::hardware::Pages::default();
+        let mut hardware = crate::device::hardware::Pages::default();
         for call in ["valid", "other", "private", "failed"] {
             let result = agent.execute(&Call {
                 namespace: "desktop".into(), name: tool.into(), call_id: format!("convert-{call}"),
@@ -8988,7 +8983,7 @@ mod tests {
                 ("source".into(),"stdout".into()),
                 ("offset".into(),"0".into()),
             ]),
-        }, &mut crate::hardware::Pages::default())?;
+        }, &mut crate::device::hardware::Pages::default())?;
         let comparison: Value = serde_json::from_str(result["output"].as_str().unwrap())?;
         assert_eq!(comparison["changes"][0]["before"]["value"],2);
         assert_eq!(comparison["changes"][0]["after"]["value"],7);
@@ -9002,7 +8997,7 @@ mod tests {
                 ("pointer".into(),"/items".into()),("key".into(),"/id".into()),
                 ("source".into(),"stdout".into()),("offset".into(),"0".into()),
             ]),
-        },&mut crate::hardware::Pages::default())?;
+        },&mut crate::device::hardware::Pages::default())?;
         let comparison: Value=serde_json::from_str(result["output"].as_str().unwrap())?;
         assert_eq!(comparison["changes"][0]["row"]["key"],"disk");
         assert_eq!(comparison["changes"][0]["pointer"],"/free");
@@ -9014,7 +9009,7 @@ mod tests {
                 ("pointer".into(),"/items".into()),("key".into(),r#"["/id","/dev"]"#.into()),
                 ("source".into(),"stdout".into()),("offset".into(),"0".into()),
             ]),
-        },&mut crate::hardware::Pages::default())?;
+        },&mut crate::device::hardware::Pages::default())?;
         let comparison: Value=serde_json::from_str(result["output"].as_str().unwrap())?;
         assert_eq!(comparison["changes"][0]["row"]["key"],json!(["disk",5]));
         assert_eq!(comparison["changes"][0]["integer_delta"],"5");
@@ -9107,7 +9102,7 @@ mod tests {
             agent.reveal("工具執行紀錄", 1)[0].name(),
             "list_tool_results"
         );
-        let mut hardware = crate::hardware::Pages::default();
+        let mut hardware = crate::device::hardware::Pages::default();
         let list = Call {
             call_id: "list".into(),
             namespace: "desktop".into(),
@@ -9263,7 +9258,7 @@ mod tests {
                 _: &[Value],
                 _: &str,
                 delta: &mut dyn FnMut(&str) -> Result<()>,
-            ) -> Result<crate::responses::Round> {
+            ) -> Result<crate::models::responses::Round> {
                 delta(FIRST_TEXT)?;
                 delta(&"狀態".repeat(2200))?;
                 loop {
@@ -9342,7 +9337,7 @@ mod tests {
                 assert_eq!(request.strip_prefix(CURRENT_QUESTION_HEADING), Some(QUESTION));
                 assert!(history.iter().any(|item| item["role"] == "developer" &&
                     item["content"].as_str().is_some_and(|text| text.contains("unverified reference data"))));
-                return Err(crate::responses::context_exceeded());
+                return Err(crate::models::responses::context_exceeded());
             }
             assert_eq!(current["content"], QUESTION);
             assert!(!history.iter().any(|item| item["content"].as_str().is_some_and(|text| text.contains("unverified reference data"))));
@@ -9742,7 +9737,7 @@ mod tests {
         let device = json!({"display":"測試面板"});
         let (socket, _peer) = UnixStream::pair()?;
         let mut wire = Wire::new(socket)?;
-        let mut pages = crate::hardware::Pages::default();
+        let mut pages = crate::device::hardware::Pages::default();
         {
             let mut agent = Agent::new(&mut store, &mut wire, &device, &[]).with_run(&pending.run);
             agent.execute(&call("system_info", "first"), &mut pages)?;
@@ -10228,7 +10223,7 @@ mod tests {
             if temporary {
                 agent = agent.temporary(Instant::now() + Duration::from_secs(30));
             }
-            let mut hardware = crate::hardware::Pages::default();
+            let mut hardware = crate::device::hardware::Pages::default();
             let call = |id: &str, ns: &str, name: &str, args: Value| Call {
                 call_id: id.into(),
                 namespace: ns.into(),
@@ -10408,7 +10403,7 @@ mod tests {
             if temporary {
                 agent = agent.temporary(std::time::Instant::now() + Duration::from_secs(30));
             }
-            let mut hardware = crate::hardware::Pages::default();
+            let mut hardware = crate::device::hardware::Pages::default();
             let mut execute = |id: &str, path: &str, content: &str| -> Result<Value> {
                 let call = Call {
                     call_id: id.into(),
@@ -10482,7 +10477,7 @@ mod tests {
             let decode = |frame: Value| -> Result<Value> {
                 Ok(serde_json::from_str(frame["output"].as_str().unwrap())?)
             };
-            let mut hardware = crate::hardware::Pages::default();
+            let mut hardware = crate::device::hardware::Pages::default();
             let (socket, mut guest) = UnixStream::pair()?;
             // 測試端先等主機同步執行紀錄，再開始服務客體封包。
             guest.set_read_timeout(Some(crate::wire::KERNEL_REPLY_LIMIT * 2))?;
@@ -10611,7 +10606,7 @@ mod tests {
                         arguments,
                     }
                 };
-                let mut hardware = crate::hardware::Pages::default();
+                let mut hardware = crate::device::hardware::Pages::default();
                 let mut run = |agent: &mut Agent<'_>, id: &str| -> Result<Value> {
                     let output = agent.execute(&call(id), &mut hardware)?;
                     Ok(serde_json::from_str(output["output"].as_str().unwrap())?)
@@ -10662,7 +10657,7 @@ mod tests {
             name: "stat".into(),
             arguments: BTreeMap::from([("path".into(), "/".into())]),
         };
-        let output = agent.execute(&call, &mut crate::hardware::Pages::default())?;
+        let output = agent.execute(&call, &mut crate::device::hardware::Pages::default())?;
         assert_eq!(output["output"], undispatched("reply_stopped").to_string());
         agent.flush_observations()?;
         assert!(agent.store.desktop.observations[0].not_dispatched);
@@ -10688,7 +10683,7 @@ mod tests {
             name: "mkdir".into(),
             arguments: BTreeMap::from([("path".into(), path.into())]),
         };
-        let mut hardware = crate::hardware::Pages::default();
+        let mut hardware = crate::device::hardware::Pages::default();
         fs::rename(&path, &preserved)?;
         fs::create_dir(&path)?;
         let mut agent = Agent::new(&mut store, &mut wire, &Value::Null, &tools);

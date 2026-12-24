@@ -24,12 +24,12 @@ pub(crate) fn builtin_manifests() -> Result<Vec<Manifest>> {
     for &id in crate::agent::local_tools::APPS {
         manifests.push(crate::agent::local_tools::manifest(id)?);
     }
-    manifests.push(crate::table_tools::manifest()?);
-    manifests.push(crate::codec::manifest()?);
-    manifests.push(crate::json_tools::manifest()?);
-    manifests.push(crate::document_editor::manifest()?);
+    manifests.push(crate::data::table_tools::manifest()?);
+    manifests.push(crate::data::codec::manifest()?);
+    manifests.push(crate::data::json_tools::manifest()?);
+    manifests.push(crate::documents::document_editor::manifest()?);
     for &id in titles::WORKBENCH {
-        manifests.push(crate::workbench_apps::manifest(id)?);
+        manifests.push(crate::workspace::workbench_apps::manifest(id)?);
     }
     Ok(manifests)
 }
@@ -335,8 +335,8 @@ macro_rules! web_app {
             $id,
             $revision,
             $crate::apps::Category::$category,
-            include_str!(concat!("../apps/", $dir, "/index.html")).to_owned(),
-            include_str!(concat!("../apps/", $dir, "/app.js")).to_owned(),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/apps/", $dir, "/index.html")).to_owned(),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/apps/", $dir, "/app.js")).to_owned(),
         )
     };
 }

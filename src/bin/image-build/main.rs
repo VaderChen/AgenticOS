@@ -19,7 +19,8 @@ fn clock_zones() -> Result<()> {
     for line in include_str!("../../../assets/world-clock.tsv").lines() {
         let fields: Vec<_> = line.split('\t').collect();
         ensure!(fields.len() == 5, "時區資料欄位不符");
-        let (_, rule) = agenticos::world_time::zone_rule(fields[0]).context("缺少時區規則")?;
+        let (_, rule) =
+            agenticos::calc::world_time::zone_rule(fields[0]).context("缺少時區規則")?;
         let names = fields[1..]
             .iter()
             .map(serde_json::to_string)

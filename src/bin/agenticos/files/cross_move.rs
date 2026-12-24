@@ -1,6 +1,6 @@
 //! 跨掛載點移動以已提交的目的地為前提，再核對及清理來源。
 use super::{FileId, Watch, copy_entry, copy_stage, fd_path, file_id, publish};
-use agenticos::mount_scope::MountScope;
+use agenticos::files::mount_scope::MountScope;
 use rustix::{
     fs::{
         self, AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, Stat, Timespec, Timestamps,

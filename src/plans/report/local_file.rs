@@ -287,7 +287,7 @@ pub(crate) fn export_guest_folder(data: &[u8], stop: &AtomicBool) -> Result<Stri
 fn export_local(
     option: &str, label: Option<&str>, data: &[u8], stop: &AtomicBool, timeout: Duration,
 ) -> Result<String> {
-    let (mut cmd, home) = crate::desktop_account::command()?;
+    let (mut cmd, home) = crate::desktop::desktop_account::command()?;
     cmd.arg(option).args(label);
     let (status, path) = crate::process::bounded_output(
         &mut cmd,

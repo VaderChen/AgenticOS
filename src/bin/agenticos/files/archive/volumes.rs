@@ -88,7 +88,7 @@ pub(in super::super) fn pack_volumes(
             stamp: revision(&file)?,
         });
     }
-    let (groups, oversized) = agenticos::batch_plan::partition(&sizes, usable, true);
+    let (groups, oversized) = agenticos::calc::batch_plan::partition(&sizes, usable, true);
     if preview {
         let volumes: Vec<_> = groups
             .iter()
@@ -122,7 +122,7 @@ pub(in super::super) fn pack_volumes(
         write_volume(&root.join(&part), &dir, &entries, group, capacity)?;
         parts.push(part);
     }
-    agenticos::checksum_manifest::create(
+    agenticos::files::checksum_manifest::create(
         &root,
         &parts,
         Some(OsStr::new("SHA256SUMS")),

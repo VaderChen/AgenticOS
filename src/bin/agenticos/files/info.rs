@@ -310,7 +310,7 @@ pub(super) fn acl(path: &Path, expected: (u64, u64), out: &mut impl Write) -> io
     }
     // 固定原始項目，避免工具執行時路徑已被移動或換成符號連結。
     let pinned = format!("/proc/{}/fd/{}", std::process::id(), file.as_raw_fd());
-    let acl = agenticos::file_acl::entries(Path::new(&pinned))?;
+    let acl = agenticos::files::file_acl::entries(Path::new(&pinned))?;
     writeln!(out, "ACL")?;
     for entry in acl.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
         writeln!(out, "{}", entry.replace('\t', "  "))?;

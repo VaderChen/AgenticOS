@@ -1,8 +1,8 @@
 //! 活動監視器與檔案總管的重複檔案顯示格式。
 use agenticos::{
-    file_range::size_bounds,
+    data::reports::duplicates::{Page, Report, report, report_page},
+    files::file_range::size_bounds,
     monitor::process_location::hex_path,
-    reports::duplicates::{Page, Report, report, report_page},
 };
 use anyhow::{Context, Result, ensure};
 use std::{

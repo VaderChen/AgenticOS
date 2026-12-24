@@ -1,5 +1,5 @@
 use super::layout_storage;
-use agenticos::world_time::{
+use agenticos::calc::world_time::{
     MAX_CLOCKS, Place, Reading, convert, reading, resolve, search, valid_zone,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -139,7 +139,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             } else {
                 cities
             };
-            let report = agenticos::world_time::meeting(
+            let report = agenticos::calc::world_time::meeting(
                 at,
                 minutes,
                 cities.iter().map(String::as_str),

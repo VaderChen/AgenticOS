@@ -5,7 +5,7 @@
       "apps/uart/index.html",
       "apps/uart/app.js",
       "linux/app-uart.h",
-      "src/uart.rs"
+      "src/development/uart.rs"
     ]
   },
   "utilities.archive": {
@@ -28,9 +28,9 @@
       "apps/local-tools/README.md",
       "apps/text-diff/index.html",
       "apps/text-diff/app.js",
-      "src/local_tools.rs",
-      "src/text_diff.rs",
-      "src/text_diff/apply.rs",
+      "src/agent/local_tools.rs",
+      "src/data/text_diff.rs",
+      "src/data/text_diff/apply.rs",
       "apps/text-diff/README.md"
     ]
   },
@@ -39,8 +39,8 @@
       "apps/timesheet/README.md",
       "apps/timesheet/index.html",
       "apps/timesheet/app.js",
-      "src/local_tools.rs",
-      "src/timesheet.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/timesheet.rs"
     ]
   },
   "office.workdays": {
@@ -48,8 +48,8 @@
       "docs/workdays.md",
       "apps/workdays/index.html",
       "apps/workdays/app.js",
-      "src/local_tools.rs",
-      "src/workdays.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/workdays.rs"
     ]
   },
   "office.text-stats": {
@@ -57,8 +57,8 @@
       "apps/local-tools/README.md",
       "apps/local-tools/index.html",
       "apps/local-tools/tools.js",
-      "src/local_tools.rs",
-      "src/calculator/units.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/calculator/units.rs"
     ]
   },
   "development.timestamp": {
@@ -66,8 +66,8 @@
       "apps/local-tools/README.md",
       "apps/local-tools/index.html",
       "apps/local-tools/tools.js",
-      "src/local_tools.rs",
-      "src/calculator/units.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/calculator/units.rs"
     ]
   },
   "utilities.units": {
@@ -75,8 +75,8 @@
       "apps/local-tools/README.md",
       "apps/local-tools/index.html",
       "apps/local-tools/tools.js",
-      "src/local_tools.rs",
-      "src/calculator/units.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/calculator/units.rs"
     ]
   },
   "development.table": {
@@ -85,9 +85,9 @@
       "apps/table-tools/index.html",
       "apps/table-tools/table.js",
       "apps/table-tools/table.bundle.js",
-      "src/table_tools/join.rs",
-      "src/table_tools/pivot.rs",
-      "src/table_tools.rs"
+      "src/data/table_tools/join.rs",
+      "src/data/table_tools/pivot.rs",
+      "src/data/table_tools.rs"
     ]
   },
   "development.checksums": {
@@ -96,15 +96,15 @@
       "apps/checksums/index.html",
       "apps/checksums/app.js",
       "apps/codec/base32.js",
-      "src/local_tools.rs",
-      "src/checksums.rs",
-      "src/codec.rs",
-      "src/codec/hexdump.rs",
-      "src/codec/quoted_printable.rs",
+      "src/agent/local_tools.rs",
+      "src/data/checksums.rs",
+      "src/data/codec.rs",
+      "src/data/codec/hexdump.rs",
+      "src/data/codec/quoted_printable.rs",
       "apps/codec/base58.js",
       "apps/codec/base85.js",
-      "src/codec/base58.rs",
-      "src/codec/base85.rs"
+      "src/data/codec/base58.rs",
+      "src/data/codec/base85.rs"
     ]
   },
   "development.codec": {
@@ -113,13 +113,13 @@
       "apps/codec/index.html",
       "apps/codec/codec.js",
       "apps/codec/base32.js",
-      "src/codec.rs",
-      "src/codec/hexdump.rs",
-      "src/codec/quoted_printable.rs",
+      "src/data/codec.rs",
+      "src/data/codec/hexdump.rs",
+      "src/data/codec/quoted_printable.rs",
       "apps/codec/base58.js",
       "apps/codec/base85.js",
-      "src/codec/base58.rs",
-      "src/codec/base85.rs"
+      "src/data/codec/base58.rs",
+      "src/data/codec/base85.rs"
     ]
   },
   "development.json": {
@@ -127,18 +127,18 @@
       "apps/json-tools/README.md",
       "apps/json-tools/index.html",
       "apps/json-tools/tools.js",
-      "src/json_tools.rs",
-      "src/json_tools/apply.rs",
-      "src/json_tools/columns.rs",
-      "src/json_tools/entries.rs",
-      "src/json_tools/jsonc.rs",
-      "src/json_tools/patch.rs",
-      "src/json_tools/profile.rs",
-      "src/json_tools/infer.rs",
-      "src/json_tools/fields.rs",
-      "src/json_tools/scalar_order.rs",
-      "src/json_tools/reports.rs",
-      "src/json_tools/sort.rs"
+      "src/data/json_tools.rs",
+      "src/data/json_tools/apply.rs",
+      "src/data/json_tools/columns.rs",
+      "src/data/json_tools/entries.rs",
+      "src/data/json_tools/jsonc.rs",
+      "src/data/json_tools/patch.rs",
+      "src/data/json_tools/profile.rs",
+      "src/data/json_tools/infer.rs",
+      "src/data/json_tools/fields.rs",
+      "src/data/json_tools/scalar_order.rs",
+      "src/data/json_tools/reports.rs",
+      "src/data/json_tools/sort.rs"
     ]
   },
   "games.mahjong": {
@@ -173,7 +173,7 @@
       "apps/games/chess-rules.js",
       "apps/games/chess-text.json",
       "apps/games/chess.js",
-      "src/board_replay.rs",
+      "src/games/board_replay.rs",
       "src/games.rs"
     ]
   },
@@ -186,7 +186,7 @@
       "apps/games/chess-rules.js",
       "apps/games/chess-text.json",
       "apps/games/chess.js",
-      "src/board_replay.rs",
+      "src/games/board_replay.rs",
       "src/games.rs"
     ]
   },
@@ -196,7 +196,7 @@
       "apps/games/tide.html",
       "apps/games/tide.js",
       "apps/games/tide.json",
-      "src/tide.rs",
+      "src/games/tide.rs",
       "src/games.rs"
     ]
   },
@@ -207,7 +207,7 @@
       "apps/games/grid.js",
       "apps/games/starlight.css",
       "apps/games/starlight.js",
-      "src/starlight.rs",
+      "src/games/starlight.rs",
       "src/games.rs"
     ]
   },
@@ -226,7 +226,7 @@
     "source_files": [
       "apps/document-editor/index.html",
       "apps/document-editor/editor.js",
-      "src/document_editor.rs",
+      "src/documents/document_editor.rs",
       "src/bin/agenticos/files/text_editor.rs",
       "linux/app-document.c",
       "linux/app-document.h"
@@ -303,7 +303,7 @@
       "linux/browser/sandbox",
       "linux/browser/guest-init",
       "src/bin/agenticos/streaming.rs",
-      "src/voice.rs",
+      "src/device/voice.rs",
       "scripts/package-linux-browser.sh"
     ]
   },
@@ -320,7 +320,7 @@
       "linux/browser/sandbox",
       "linux/browser/guest-init",
       "src/bin/agenticos/streaming.rs",
-      "src/voice.rs",
+      "src/device/voice.rs",
       "scripts/package-linux-browser.sh"
     ]
   },
@@ -407,7 +407,7 @@
     "source_files": [
       "apps/paint/index.html",
       "apps/paint/paint.js",
-      "src/workbench_apps.rs",
+      "src/workspace/workbench_apps.rs",
       "src/bin/agenticos/paint_file.rs",
       "linux/app-document.c",
       "linux/app-view.c",
@@ -420,10 +420,10 @@
       "apps/contacts/index.html",
       "apps/contacts/contacts.js",
       "apps/contacts/README.md",
-      "src/daily_workspace.rs",
-      "src/daily_workspace/contacts.rs",
-      "src/workbench_apps.rs",
-      "src/mailto.rs",
+      "src/workspace/daily_workspace.rs",
+      "src/workspace/daily_workspace/contacts.rs",
+      "src/workspace/workbench_apps.rs",
+      "src/workspace/mailto.rs",
       "linux/app-document.c",
       "linux/app-view.c"
     ]
@@ -432,22 +432,22 @@
     "source_files": [
       "apps/calendar/index.html",
       "apps/calendar/calendar.js",
-      "src/daily_workspace.rs",
-      "src/workbench_apps.rs",
+      "src/workspace/daily_workspace.rs",
+      "src/workspace/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c",
       "apps/calendar/README.md",
-      "src/daily_workspace/agenda.rs",
-      "src/daily_workspace/availability.rs"
+      "src/workspace/daily_workspace/agenda.rs",
+      "src/workspace/daily_workspace/availability.rs"
     ]
   },
   "utilities.weather": {
     "source_files": [
       "apps/weather/index.html",
       "apps/weather/weather.js",
-      "src/weather.rs",
-      "src/daily_workspace.rs",
-      "src/workbench_apps.rs",
+      "src/workspace/weather.rs",
+      "src/workspace/daily_workspace.rs",
+      "src/workspace/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c"
     ]
@@ -463,9 +463,9 @@
       "apps/office-suite/ribbon.js",
       "scripts/bundle-office-editors.cjs",
       "linux/app-document.c",
-      "src/office_output.rs",
-      "src/document_write.rs",
-      "src/office.rs",
+      "src/documents/office_output.rs",
+      "src/documents/document_write.rs",
+      "src/documents/office.rs",
       "linux/office/batch.py",
       "linux/office/engine.py",
       "linux/office/preserve.py",
@@ -484,9 +484,9 @@
       "apps/office-suite/ribbon.js",
       "scripts/bundle-office-editors.cjs",
       "linux/app-document.c",
-      "src/office_output.rs",
-      "src/document_write.rs",
-      "src/office.rs",
+      "src/documents/office_output.rs",
+      "src/documents/document_write.rs",
+      "src/documents/office.rs",
       "linux/office/batch.py",
       "linux/office/engine.py",
       "linux/office/preserve.py",
@@ -505,30 +505,30 @@
       "apps/office-suite/ribbon.js",
       "scripts/bundle-office-editors.cjs",
       "linux/app-document.c",
-      "src/office_output.rs",
-      "src/document_write.rs",
-      "src/office.rs",
+      "src/documents/office_output.rs",
+      "src/documents/document_write.rs",
+      "src/documents/office.rs",
       "linux/office/batch.py",
       "linux/office/engine.py",
       "linux/office/preserve.py",
       "linux/office/slide_append.py",
-      "src/spreadsheet.rs",
-      "src/spreadsheet_find.rs",
-      "src/spreadsheet_name_parts.rs",
-      "src/spreadsheet_ooxml.rs",
-      "src/spreadsheet_paste.rs",
-      "src/spreadsheet_distinct.rs",
-      "src/spreadsheet_special.rs",
-      "src/spreadsheet_split.rs",
-      "src/spreadsheet_range.rs",
-      "src/spreadsheet_rich.rs",
-      "src/spreadsheet_sheet_parts.rs",
-      "src/spreadsheet_sheet_refs.rs",
+      "src/documents/spreadsheet.rs",
+      "src/documents/spreadsheet/find.rs",
+      "src/documents/spreadsheet/ooxml/sheets/defined.rs",
+      "src/documents/spreadsheet/ooxml.rs",
+      "src/documents/spreadsheet/paste.rs",
+      "src/documents/spreadsheet/paste/distinct.rs",
+      "src/documents/spreadsheet/paste/special.rs",
+      "src/documents/spreadsheet/paste/split.rs",
+      "src/documents/spreadsheet/range.rs",
+      "src/documents/spreadsheet/ooxml/rich.rs",
+      "src/documents/spreadsheet/ooxml/sheets.rs",
+      "src/documents/spreadsheet/ooxml/sheet_refs.rs",
       "assets/IronCalc-MIT.txt",
       "assets/IronCalc-THIRD-PARTY-NOTICES.md",
       "apps/spreadsheet/README.md",
       "linux/office/install.inc",
-      "src/spreadsheet_filter.rs"
+      "src/documents/spreadsheet/filter.rs"
     ]
   },
   "office.suite": {
@@ -536,7 +536,7 @@
       "apps/office-suite/index.html",
       "apps/office-suite/suite.js",
       "apps/office-suite/ribbon.css",
-      "src/workbench_apps.rs"
+      "src/workspace/workbench_apps.rs"
     ]
   },
   "utilities.spatial-audio": {
@@ -544,9 +544,9 @@
       "apps/spatial-audio/index.html",
       "apps/spatial-audio/app.js",
       "apps/spatial-audio/app.bundle.js",
-      "src/spatial_audio.rs",
-      "src/spatial_audio/command.rs",
-      "src/audio_devices/spatial.rs",
+      "src/device/spatial_audio.rs",
+      "src/device/spatial_audio/command.rs",
+      "src/device/audio_devices/spatial.rs",
       "spatial-dsp/src/lib.rs",
       "spatial-dsp/Cargo.toml",
       "linux/media/hrtf/src/lib.rs",
@@ -564,7 +564,7 @@
     "source_files": [
       "apps/mail/index.html",
       "apps/mail/mail.js",
-      "src/workbench_apps.rs",
+      "src/workspace/workbench_apps.rs",
       "src/vault/mail.rs",
       "src/vault.rs",
       "linux/app-document.c",
@@ -576,8 +576,8 @@
       "apps/regex/README.md",
       "apps/regex/index.html",
       "apps/regex/app.js",
-      "src/local_tools.rs",
-      "src/regex_lab.rs"
+      "src/agent/local_tools.rs",
+      "src/data/regex_lab.rs"
     ]
   },
   "utilities.bill-split": {
@@ -585,8 +585,8 @@
       "apps/bill-split/README.md",
       "apps/bill-split/index.html",
       "apps/bill-split/app.js",
-      "src/local_tools.rs",
-      "src/bill_split.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/bill_split.rs"
     ]
   },
   "utilities.subnet": {
@@ -594,8 +594,8 @@
       "apps/subnet/README.md",
       "apps/subnet/index.html",
       "apps/subnet/app.js",
-      "src/local_tools.rs",
-      "src/subnet.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/subnet.rs"
     ]
   },
   "development.permissions": {
@@ -603,8 +603,8 @@
       "apps/permissions/README.md",
       "apps/permissions/index.html",
       "apps/permissions/app.js",
-      "src/local_tools.rs",
-      "src/permission_mode.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/permission_mode.rs"
     ]
   },
   "office.break-even": {
@@ -612,8 +612,8 @@
       "apps/break-even/README.md",
       "apps/break-even/index.html",
       "apps/break-even/app.js",
-      "src/local_tools.rs",
-      "src/break_even.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/break_even.rs"
     ]
   },
   "development.frame-memory": {
@@ -621,8 +621,8 @@
       "apps/frame-memory/README.md",
       "apps/frame-memory/index.html",
       "apps/frame-memory/app.js",
-      "src/local_tools.rs",
-      "src/image_size.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/image_size.rs"
     ]
   },
   "utilities.image-size": {
@@ -630,8 +630,8 @@
       "apps/image-size/README.md",
       "apps/image-size/index.html",
       "apps/image-size/app.js",
-      "src/local_tools.rs",
-      "src/image_size.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/image_size.rs"
     ]
   },
   "development.color-contrast": {
@@ -639,22 +639,22 @@
       "apps/color-contrast/README.md",
       "apps/color-contrast/index.html",
       "apps/color-contrast/app.js",
-      "src/local_tools.rs",
-      "src/color_contrast.rs"
+      "src/agent/local_tools.rs",
+      "src/calc/color_contrast.rs"
     ]
   },
   "development.uuid": {
     "source_files": [
       "apps/uuid/index.html",
       "apps/uuid/app.js",
-      "src/local_tools.rs",
-      "src/uuid_tools.rs"
+      "src/agent/local_tools.rs",
+      "src/data/uuid_tools.rs"
     ]
   },
   "development.cron-preview": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/cron_preview.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/cron_preview.rs",
       "apps/cron-preview/README.md",
       "apps/cron-preview/app.js",
       "apps/cron-preview/index.html"
@@ -662,8 +662,8 @@
   },
   "development.rea": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/rea.rs",
+      "src/agent/local_tools.rs",
+      "src/development/rea.rs",
       "apps/rea/README.md",
       "apps/rea/app.js",
       "apps/rea/build-mac.sh",
@@ -678,46 +678,46 @@
   },
   "office.list-compare": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/list_compare.rs",
+      "src/agent/local_tools.rs",
+      "src/data/list_compare.rs",
       "apps/list-compare/app.js",
       "apps/list-compare/index.html"
     ]
   },
   "utilities.daily": {
     "source_files": [
-      "src/daily.rs",
+      "src/workspace/daily.rs",
       "apps/daily/README.md",
       "apps/daily/app.js",
       "apps/daily/index.html",
       "apps/bill-split/README.md",
       "apps/bill-split/index.html",
       "apps/bill-split/app.js",
-      "src/local_tools.rs",
-      "src/bill_split.rs",
-      "src/unit_price.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/bill_split.rs",
+      "src/calc/unit_price.rs",
       "apps/unit-price/README.md",
       "apps/unit-price/app.js",
       "apps/unit-price/index.html",
-      "src/fixed_decimal.rs",
-      "src/percentage.rs",
+      "src/calc/fixed_decimal.rs",
+      "src/calc/percentage.rs",
       "apps/percentage/README.md",
       "apps/percentage/app.js",
       "apps/percentage/index.html",
-      "src/trip_cost.rs",
+      "src/calc/trip_cost.rs",
       "apps/trip-cost/README.md",
       "apps/trip-cost/app.js",
       "apps/trip-cost/index.html",
-      "src/energy_cost.rs",
+      "src/calc/energy_cost.rs",
       "apps/energy-cost/README.md",
       "apps/energy-cost/app.js",
       "apps/energy-cost/index.html",
-      "src/recipe.rs",
+      "src/calc/recipe.rs",
       "apps/recipe/README.md",
       "apps/recipe/app.js",
       "apps/recipe/index.html",
-      "src/daily_workspace/meal_plan.rs",
-      "src/daily_workspace/lists.rs",
+      "src/workspace/daily_workspace/meal_plan.rs",
+      "src/workspace/daily_workspace/lists.rs",
       "apps/meal-plan/README.md",
       "apps/meal-plan/app.js",
       "apps/meal-plan/index.html"
@@ -725,8 +725,8 @@
   },
   "office.percentage": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/percentage.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/percentage.rs",
       "apps/percentage/README.md",
       "apps/percentage/app.js",
       "apps/percentage/index.html"
@@ -734,8 +734,8 @@
   },
   "office.weighted-average": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/weighted_average.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/weighted_average.rs",
       "apps/weighted-average/README.md",
       "apps/weighted-average/app.js",
       "apps/weighted-average/index.html"
@@ -743,11 +743,11 @@
   },
   "utilities.meal-plan": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/recipe.rs",
-      "src/fixed_decimal.rs",
-      "src/daily_workspace/meal_plan.rs",
-      "src/daily_workspace/lists.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/recipe.rs",
+      "src/calc/fixed_decimal.rs",
+      "src/workspace/daily_workspace/meal_plan.rs",
+      "src/workspace/daily_workspace/lists.rs",
       "apps/meal-plan/README.md",
       "apps/meal-plan/app.js",
       "apps/meal-plan/index.html"
@@ -755,8 +755,8 @@
   },
   "utilities.recipe": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/recipe.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/recipe.rs",
       "apps/recipe/README.md",
       "apps/recipe/app.js",
       "apps/recipe/index.html"
@@ -764,18 +764,18 @@
   },
   "utilities.trip-cost": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/trip_cost.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/trip_cost.rs",
       "apps/trip-cost/README.md",
       "apps/trip-cost/app.js",
       "apps/trip-cost/index.html",
-      "src/fixed_decimal.rs"
+      "src/calc/fixed_decimal.rs"
     ]
   },
   "office.print-plan": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/table_reports.rs",
+      "src/agent/local_tools.rs",
+      "src/data/table_reports.rs",
       "apps/print-plan/README.md",
       "apps/print-plan/app.js",
       "apps/print-plan/index.html"
@@ -783,11 +783,11 @@
   },
   "office.purchase-plan": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/table_reports.rs",
-      "src/reports.rs",
-      "src/reports/purchase.rs",
-      "src/fixed_decimal.rs",
+      "src/agent/local_tools.rs",
+      "src/data/table_reports.rs",
+      "src/data/reports.rs",
+      "src/data/reports/purchase.rs",
+      "src/calc/fixed_decimal.rs",
       "apps/purchase-plan/README.md",
       "apps/purchase-plan/app.js",
       "apps/purchase-plan/index.html"
@@ -795,10 +795,10 @@
   },
   "office.expense-claim": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/claim.rs",
-      "src/fixed_decimal.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/claim.rs",
+      "src/calc/fixed_decimal.rs",
       "apps/expense-claim/README.md",
       "apps/expense-claim/app.js",
       "apps/expense-claim/index.html"
@@ -806,10 +806,10 @@
   },
   "office.sales-quote": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/quote.rs",
-      "src/fixed_decimal.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/quote.rs",
+      "src/calc/fixed_decimal.rs",
       "apps/sales-quote/README.md",
       "apps/sales-quote/app.js",
       "apps/sales-quote/index.html"
@@ -817,9 +817,9 @@
   },
   "office.team-plan": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/teams.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/teams.rs",
       "apps/team-plan/README.md",
       "apps/team-plan/app.js",
       "apps/team-plan/index.html"
@@ -827,10 +827,10 @@
   },
   "office.decision-matrix": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/decision.rs",
-      "src/fixed_decimal.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/decision.rs",
+      "src/calc/fixed_decimal.rs",
       "apps/decision-matrix/README.md",
       "apps/decision-matrix/app.js",
       "apps/decision-matrix/index.html",
@@ -839,9 +839,9 @@
   },
   "office.shift-plan": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/shifts.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/shifts.rs",
       "apps/shift-plan/README.md",
       "apps/shift-plan/app.js",
       "apps/shift-plan/index.html"
@@ -849,8 +849,8 @@
   },
   "office.restock": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/table_reports.rs",
+      "src/agent/local_tools.rs",
+      "src/data/table_reports.rs",
       "apps/table-reports/README.md",
       "apps/table-reports/app.js",
       "apps/table-reports/index.html"
@@ -858,8 +858,8 @@
   },
   "utilities.disk-allocation": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/table_reports.rs",
+      "src/agent/local_tools.rs",
+      "src/data/table_reports.rs",
       "apps/table-reports/README.md",
       "apps/table-reports/app.js",
       "apps/table-reports/index.html"
@@ -867,8 +867,8 @@
   },
   "office.gantt": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/gantt.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/gantt.rs",
       "apps/gantt/README.md",
       "apps/gantt/app.js",
       "apps/gantt/index.html"
@@ -876,8 +876,8 @@
   },
   "development.frame-report": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/frame_report.rs",
+      "src/agent/local_tools.rs",
+      "src/data/frame_report.rs",
       "apps/frame-report/README.md",
       "apps/frame-report/app.js",
       "apps/frame-report/index.html"
@@ -885,14 +885,14 @@
   },
   "development.output-check": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/local_tools/expect.rs",
-      "src/reports.rs",
-      "src/json_tools.rs",
-      "src/json_tools/schema.rs",
-      "src/json_tools/infer.rs",
-      "src/json_tools/sort.rs",
-      "src/json_tools/scalar_order.rs",
+      "src/agent/local_tools.rs",
+      "src/agent/local_tools/expect.rs",
+      "src/data/reports.rs",
+      "src/data/json_tools.rs",
+      "src/data/json_tools/schema.rs",
+      "src/data/json_tools/infer.rs",
+      "src/data/json_tools/sort.rs",
+      "src/data/json_tools/scalar_order.rs",
       "linux/app-document.c",
       "linux/app-view.c",
       "apps/reports/index.html",
@@ -903,15 +903,15 @@
   },
   "development.output-eval": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/local_tools/eval.rs",
-      "src/local_tools/expect.rs",
-      "src/local_tools/prompts.rs",
-      "src/reports.rs",
-      "src/json_tools.rs",
-      "src/json_tools/schema.rs",
-      "src/json_tools/sort.rs",
-      "src/json_tools/scalar_order.rs",
+      "src/agent/local_tools.rs",
+      "src/agent/local_tools/eval.rs",
+      "src/agent/local_tools/expect.rs",
+      "src/agent/local_tools/prompts.rs",
+      "src/data/reports.rs",
+      "src/data/json_tools.rs",
+      "src/data/json_tools/schema.rs",
+      "src/data/json_tools/sort.rs",
+      "src/data/json_tools/scalar_order.rs",
       "linux/app-document.c",
       "linux/app-view.c",
       "apps/reports/index.html",
@@ -922,12 +922,12 @@
   },
   "office.reconcile": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/local_tools/prompts.rs",
-      "src/reports.rs",
-      "src/reports/reconcile.rs",
-      "src/fixed_decimal.rs",
-      "src/table_tools.rs",
+      "src/agent/local_tools.rs",
+      "src/agent/local_tools/prompts.rs",
+      "src/data/reports.rs",
+      "src/data/reports/reconcile.rs",
+      "src/calc/fixed_decimal.rs",
+      "src/data/table_tools.rs",
       "linux/app-document.c",
       "linux/app-view.c",
       "apps/reports/index.html",
@@ -938,11 +938,11 @@
   },
   "office.budget": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/budget.rs",
-      "src/fixed_decimal.rs",
-      "src/table_tools.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/budget.rs",
+      "src/calc/fixed_decimal.rs",
+      "src/data/table_tools.rs",
       "linux/app-document.c",
       "linux/app-view.c",
       "apps/reports/index.html",
@@ -953,11 +953,11 @@
   },
   "office.aging": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/aging.rs",
-      "src/fixed_decimal.rs",
-      "src/table_tools.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/aging.rs",
+      "src/calc/fixed_decimal.rs",
+      "src/data/table_tools.rs",
       "linux/app-document.c",
       "linux/app-view.c",
       "apps/reports/index.html",
@@ -968,10 +968,10 @@
   },
   "office.table-profile": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/profile.rs",
-      "src/table_tools.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/profile.rs",
+      "src/data/table_tools.rs",
       "linux/app-document.c",
       "linux/app-view.c",
       "apps/reports/index.html",
@@ -982,41 +982,41 @@
   },
   "office.cashflow": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
       "linux/app-document.c",
       "linux/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/reports/app.js",
       "apps/reports/README.md",
-      "src/table_tools.rs",
-      "src/fixed_decimal.rs"
+      "src/data/table_tools.rs",
+      "src/calc/fixed_decimal.rs"
     ]
   },
   "utilities.storage-report": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
       "linux/app-document.c",
       "linux/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/reports/app.js",
       "apps/reports/README.md",
-      "src/table_tools.rs",
-      "src/fixed_decimal.rs"
+      "src/data/table_tools.rs",
+      "src/calc/fixed_decimal.rs"
     ]
   },
   "development.flow-studio": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/local_tools/flow.rs",
-      "src/local_tools/flow/batch.rs",
-      "src/local_tools/expect.rs",
-      "src/local_tools/preflight.rs",
-      "src/json_tools/schema.rs",
-      "src/reports.rs",
+      "src/agent/local_tools.rs",
+      "src/agent/local_tools/flow.rs",
+      "src/agent/local_tools/flow/batch.rs",
+      "src/agent/local_tools/expect.rs",
+      "src/agent/local_tools/preflight.rs",
+      "src/data/json_tools/schema.rs",
+      "src/data/reports.rs",
       "linux/app-document.c",
       "linux/app-view.c",
       "apps/flow-studio/index.html",
@@ -1026,23 +1026,23 @@
   },
   "development.tool-check": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
       "linux/app-document.c",
       "linux/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/tool-check/app.js",
       "apps/tool-check/README.md",
-      "src/local_tools/expect.rs",
-      "src/local_tools/preflight.rs"
+      "src/agent/local_tools/expect.rs",
+      "src/agent/local_tools/preflight.rs"
     ]
   },
   "office.mail-merge": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/mail_merge.rs",
-      "src/table_tools.rs",
+      "src/agent/local_tools.rs",
+      "src/data/mail_merge.rs",
+      "src/data/table_tools.rs",
       "apps/mail-merge/README.md",
       "apps/mail-merge/app.js",
       "apps/mail-merge/index.html"
@@ -1050,8 +1050,8 @@
   },
   "office.table-compare": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/table_compare.rs",
+      "src/agent/local_tools.rs",
+      "src/data/table_compare.rs",
       "apps/table-compare/README.md",
       "apps/table-compare/app.js",
       "apps/table-compare/index.html"
@@ -1059,9 +1059,9 @@
   },
   "development.inference-report": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/inference_report.rs",
-      "src/local_ai/benchmark.rs",
+      "src/agent/local_tools.rs",
+      "src/data/inference_report.rs",
+      "src/models/local_ai/benchmark.rs",
       "apps/inference-report/README.md",
       "apps/inference-report/app.js",
       "apps/inference-report/index.html"
@@ -1069,11 +1069,11 @@
   },
   "development.agent-workflows": {
     "source_files": [
-      "src/local_tools/eval.rs",
-      "src/local_tools/expect.rs",
-      "src/json_tools/schema.rs",
-      "src/local_tools.rs",
-      "src/local_tools/prompts.rs",
+      "src/agent/local_tools/eval.rs",
+      "src/agent/local_tools/expect.rs",
+      "src/data/json_tools/schema.rs",
+      "src/agent/local_tools.rs",
+      "src/agent/local_tools/prompts.rs",
       "src/bin/agenticos-monitor/process_tree.rs",
       "src/bin/agenticos-monitor/process_tree_memory.rs",
       "src/monitor/process_memory.rs",
@@ -1084,7 +1084,7 @@
   },
   "development.tool-profile": {
     "source_files": [
-      "src/local_tools.rs",
+      "src/agent/local_tools.rs",
       "src/tool_result.rs",
       "src/tool_result/profile.rs",
       "apps/tool-profile/README.md",
@@ -1094,9 +1094,9 @@
   },
   "development.usage-report": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/usage_report.rs",
-      "src/prompt_usage.rs",
+      "src/agent/local_tools.rs",
+      "src/data/usage_report.rs",
+      "src/models/prompt_usage.rs",
       "apps/usage-report/README.md",
       "apps/usage-report/app.js",
       "apps/usage-report/index.html"
@@ -1104,8 +1104,8 @@
   },
   "development.log-viewer": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/log_viewer.rs",
+      "src/agent/local_tools.rs",
+      "src/data/log_viewer.rs",
       "apps/log-viewer/README.md",
       "apps/log-viewer/app.js",
       "apps/log-viewer/index.html"
@@ -1113,10 +1113,10 @@
   },
   "development.coverage-report": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/trace_cli.rs",
-      "src/reports/coverage.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/trace_cli.rs",
+      "src/data/reports/coverage.rs",
       "apps/coverage-report/README.md",
       "apps/coverage-report/app.js",
       "apps/coverage-report/index.html"
@@ -1124,11 +1124,11 @@
   },
   "development.test-stability": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/trace_cli.rs",
-      "src/reports/junit.rs",
-      "src/reports/junit/stability.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/trace_cli.rs",
+      "src/data/reports/junit.rs",
+      "src/data/reports/junit/stability.rs",
       "apps/test-stability/README.md",
       "apps/test-stability/app.js",
       "apps/test-stability/index.html"
@@ -1136,10 +1136,10 @@
   },
   "development.junit-report": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/trace_cli.rs",
-      "src/reports/junit.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/trace_cli.rs",
+      "src/data/reports/junit.rs",
       "apps/junit-report/README.md",
       "apps/junit-report/app.js",
       "apps/junit-report/index.html"
@@ -1147,9 +1147,9 @@
   },
   "development.env-compare": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/env_compare.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/env_compare.rs",
       "apps/env-compare/README.md",
       "apps/env-compare/app.js",
       "apps/env-compare/index.html"
@@ -1157,8 +1157,8 @@
   },
   "development.version-compare": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/version_compare.rs",
+      "src/agent/local_tools.rs",
+      "src/data/version_compare.rs",
       "apps/version-compare/README.md",
       "apps/version-compare/app.js",
       "apps/version-compare/index.html"
@@ -1166,20 +1166,20 @@
   },
   "utilities.raid-capacity": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/raid_capacity.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/raid_capacity.rs",
       "apps/raid-capacity/README.md",
       "apps/raid-capacity/app.js",
       "apps/raid-capacity/index.html",
-      "src/fixed_decimal.rs"
+      "src/calc/fixed_decimal.rs"
     ]
   },
   "utilities.subscriptions": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/subscriptions.rs",
-      "src/fixed_decimal.rs",
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/subscriptions.rs",
+      "src/calc/fixed_decimal.rs",
       "apps/subscriptions/README.md",
       "apps/subscriptions/app.js",
       "apps/subscriptions/index.html"
@@ -1187,18 +1187,18 @@
   },
   "utilities.energy-cost": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/energy_cost.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/energy_cost.rs",
       "apps/energy-cost/README.md",
       "apps/energy-cost/app.js",
       "apps/energy-cost/index.html",
-      "src/fixed_decimal.rs"
+      "src/calc/fixed_decimal.rs"
     ]
   },
   "development.url-inspect": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/url_inspect.rs",
+      "src/agent/local_tools.rs",
+      "src/data/url_inspect.rs",
       "apps/url-inspect/README.md",
       "apps/url-inspect/app.js",
       "apps/url-inspect/index.html"
@@ -1206,9 +1206,9 @@
   },
   "office.table-mask": {
     "source_files": [
-      "src/reports.rs",
-      "src/table_mask.rs",
-      "src/table_tools.rs",
+      "src/data/reports.rs",
+      "src/data/table_mask.rs",
+      "src/data/table_tools.rs",
       "apps/table-mask/README.md",
       "apps/table-mask/app.js",
       "apps/table-mask/index.html"
@@ -1216,10 +1216,10 @@
   },
   "office.meeting-windows": {
     "source_files": [
-      "src/reports.rs",
-      "src/world_time.rs",
-      "src/world_time/windows.rs",
-      "src/world_time/meeting.rs",
+      "src/data/reports.rs",
+      "src/calc/world_time.rs",
+      "src/calc/world_time/windows.rs",
+      "src/calc/world_time/meeting.rs",
       "assets/world-clock.tsv",
       "apps/meeting-windows/README.md",
       "apps/meeting-windows/app.js",
@@ -1228,8 +1228,8 @@
   },
   "office.meeting-poll": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/meeting_poll.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/meeting_poll.rs",
       "apps/meeting-poll/README.md",
       "apps/meeting-poll/app.js",
       "apps/meeting-poll/index.html"
@@ -1237,8 +1237,8 @@
   },
   "development.xml-inspect": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/xml_inspect.rs",
+      "src/agent/local_tools.rs",
+      "src/data/xml_inspect.rs",
       "apps/xml-inspect/README.md",
       "apps/xml-inspect/app.js",
       "apps/xml-inspect/index.html"
@@ -1246,38 +1246,38 @@
   },
   "utilities.unit-price": {
     "source_files": [
-      "src/local_tools.rs",
-      "src/unit_price.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/unit_price.rs",
       "apps/unit-price/README.md",
       "apps/unit-price/app.js",
       "apps/unit-price/index.html",
-      "src/fixed_decimal.rs"
+      "src/calc/fixed_decimal.rs"
     ]
   },
   "office.calculators": {
     "source_files": [
-      "src/daily.rs",
+      "src/workspace/daily.rs",
       "apps/daily/README.md",
       "apps/daily/app.js",
       "apps/daily/index.html",
       "docs/workdays.md",
       "apps/workdays/index.html",
       "apps/workdays/app.js",
-      "src/local_tools.rs",
-      "src/workdays.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/workdays.rs",
       "apps/timesheet/README.md",
       "apps/timesheet/index.html",
       "apps/timesheet/app.js",
-      "src/timesheet.rs",
-      "src/weighted_average.rs",
+      "src/calc/timesheet.rs",
+      "src/calc/weighted_average.rs",
       "apps/weighted-average/README.md",
       "apps/weighted-average/app.js",
       "apps/weighted-average/index.html",
       "apps/break-even/README.md",
       "apps/break-even/index.html",
       "apps/break-even/app.js",
-      "src/break_even.rs",
-      "src/table_reports.rs",
+      "src/calc/break_even.rs",
+      "src/data/table_reports.rs",
       "apps/table-reports/README.md",
       "apps/table-reports/app.js",
       "apps/table-reports/index.html",
@@ -1288,56 +1288,56 @@
   },
   "utilities.system-calc": {
     "source_files": [
-      "src/daily.rs",
+      "src/workspace/daily.rs",
       "apps/daily/README.md",
       "apps/daily/app.js",
       "apps/daily/index.html",
       "apps/subnet/README.md",
       "apps/subnet/index.html",
       "apps/subnet/app.js",
-      "src/local_tools.rs",
-      "src/subnet.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/subnet.rs",
       "apps/permissions/README.md",
       "apps/permissions/index.html",
       "apps/permissions/app.js",
-      "src/permission_mode.rs",
-      "src/table_reports.rs",
+      "src/calc/permission_mode.rs",
+      "src/data/table_reports.rs",
       "apps/table-reports/README.md",
       "apps/table-reports/app.js",
       "apps/table-reports/index.html",
-      "src/raid_capacity.rs",
+      "src/calc/raid_capacity.rs",
       "apps/raid-capacity/README.md",
       "apps/raid-capacity/app.js",
       "apps/raid-capacity/index.html",
-      "src/fixed_decimal.rs"
+      "src/calc/fixed_decimal.rs"
     ]
   },
   "development.image-calc": {
     "source_files": [
-      "src/daily.rs",
+      "src/workspace/daily.rs",
       "apps/daily/README.md",
       "apps/daily/app.js",
       "apps/daily/index.html",
       "apps/image-size/README.md",
       "apps/image-size/index.html",
       "apps/image-size/app.js",
-      "src/local_tools.rs",
-      "src/image_size.rs",
+      "src/agent/local_tools.rs",
+      "src/calc/image_size.rs",
       "apps/frame-memory/README.md",
       "apps/frame-memory/index.html",
       "apps/frame-memory/app.js",
       "apps/color-contrast/README.md",
       "apps/color-contrast/index.html",
       "apps/color-contrast/app.js",
-      "src/color_contrast.rs"
+      "src/calc/color_contrast.rs"
     ]
   },
   "development.context-plan": {
     "source_files": [
       "apps/batch-plan/app.js",
       "apps/batch-plan/index.html",
-      "src/batch_plan.rs",
-      "src/local_tools.rs",
+      "src/calc/batch_plan.rs",
+      "src/agent/local_tools.rs",
       "docs/batch-plan.md"
     ]
   },
@@ -1345,8 +1345,8 @@
     "source_files": [
       "apps/batch-plan/app.js",
       "apps/batch-plan/index.html",
-      "src/batch_plan.rs",
-      "src/local_tools.rs",
+      "src/calc/batch_plan.rs",
+      "src/agent/local_tools.rs",
       "docs/batch-plan.md"
     ]
   },
@@ -1354,8 +1354,8 @@
     "source_files": [
       "apps/batch-plan/app.js",
       "apps/batch-plan/index.html",
-      "src/batch_plan.rs",
-      "src/local_tools.rs",
+      "src/calc/batch_plan.rs",
+      "src/agent/local_tools.rs",
       "docs/batch-plan.md"
     ]
   },
@@ -1363,8 +1363,8 @@
     "source_files": [
       "apps/batch-plan/app.js",
       "apps/batch-plan/index.html",
-      "src/batch_plan.rs",
-      "src/local_tools.rs",
+      "src/calc/batch_plan.rs",
+      "src/agent/local_tools.rs",
       "docs/batch-plan.md"
     ]
   },
@@ -1373,10 +1373,10 @@
       "apps/table-stack/README.md",
       "apps/table-stack/app.js",
       "apps/table-stack/index.html",
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/stack.rs",
-      "src/table_tools.rs"
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/stack.rs",
+      "src/data/table_tools.rs"
     ]
   },
   "development.trace-report": {
@@ -1384,10 +1384,10 @@
       "apps/trace-report/README.md",
       "apps/trace-report/app.js",
       "apps/trace-report/index.html",
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/trace.rs",
-      "src/reports/trace_cli.rs"
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/trace.rs",
+      "src/data/reports/trace_cli.rs"
     ]
   },
   "development.har-report": {
@@ -1395,10 +1395,10 @@
       "apps/har-report/README.md",
       "apps/har-report/app.js",
       "apps/har-report/index.html",
-      "src/local_tools.rs",
-      "src/reports.rs",
-      "src/reports/har.rs",
-      "src/reports/trace_cli.rs"
+      "src/agent/local_tools.rs",
+      "src/data/reports.rs",
+      "src/data/reports/har.rs",
+      "src/data/reports/trace_cli.rs"
     ]
   },
   "development.schema-migration": {
@@ -1406,10 +1406,10 @@
       "apps/schema-migration/README.md",
       "apps/schema-migration/app.js",
       "apps/schema-migration/index.html",
-      "src/local_tools.rs",
-      "src/json_tools.rs",
-      "src/json_tools/schema.rs",
-      "src/json_tools/schema/migration.rs"
+      "src/agent/local_tools.rs",
+      "src/data/json_tools.rs",
+      "src/data/json_tools/schema.rs",
+      "src/data/json_tools/schema/migration.rs"
     ]
   },
   "office.daybook": {
@@ -1417,9 +1417,9 @@
       "apps/daybook/README.md",
       "apps/daybook/app.js",
       "apps/daybook/index.html",
-      "src/daily_workspace.rs",
-      "src/daily_workspace/daybook.rs",
-      "src/workbench_apps.rs",
+      "src/workspace/daily_workspace.rs",
+      "src/workspace/daily_workspace/daybook.rs",
+      "src/workspace/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c"
     ]
@@ -1429,9 +1429,9 @@
       "apps/habits/README.md",
       "apps/habits/app.js",
       "apps/habits/index.html",
-      "src/daily_workspace.rs",
-      "src/daily_workspace/habits.rs",
-      "src/workbench_apps.rs",
+      "src/workspace/daily_workspace.rs",
+      "src/workspace/daily_workspace/habits.rs",
+      "src/workspace/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c"
     ]
@@ -1441,11 +1441,11 @@
       "apps/shopping/README.md",
       "apps/shopping/app.js",
       "apps/shopping/index.html",
-      "src/daily_workspace.rs",
-      "src/daily_workspace/shopping.rs",
-      "src/daily_workspace/lists.rs",
-      "src/fixed_decimal.rs",
-      "src/workbench_apps.rs",
+      "src/workspace/daily_workspace.rs",
+      "src/workspace/daily_workspace/shopping.rs",
+      "src/workspace/daily_workspace/lists.rs",
+      "src/calc/fixed_decimal.rs",
+      "src/workspace/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c"
     ]
@@ -1455,10 +1455,10 @@
       "apps/packing/README.md",
       "apps/packing/app.js",
       "apps/packing/index.html",
-      "src/daily_workspace.rs",
-      "src/daily_workspace/packing.rs",
-      "src/daily_workspace/lists.rs",
-      "src/workbench_apps.rs",
+      "src/workspace/daily_workspace.rs",
+      "src/workspace/daily_workspace/packing.rs",
+      "src/workspace/daily_workspace/lists.rs",
+      "src/workspace/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c"
     ]
@@ -1468,9 +1468,9 @@
       "apps/occasions/README.md",
       "apps/occasions/app.js",
       "apps/occasions/index.html",
-      "src/daily_workspace.rs",
-      "src/daily_workspace/occasions.rs",
-      "src/workbench_apps.rs",
+      "src/workspace/daily_workspace.rs",
+      "src/workspace/daily_workspace/occasions.rs",
+      "src/workspace/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c"
     ]
@@ -1480,9 +1480,9 @@
       "apps/inventory/README.md",
       "apps/inventory/app.js",
       "apps/inventory/index.html",
-      "src/daily_workspace.rs",
-      "src/daily_workspace/inventory.rs",
-      "src/workbench_apps.rs",
+      "src/workspace/daily_workspace.rs",
+      "src/workspace/daily_workspace/inventory.rs",
+      "src/workspace/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c"
     ]
@@ -1492,9 +1492,9 @@
       "apps/lending/README.md",
       "apps/lending/app.js",
       "apps/lending/index.html",
-      "src/daily_workspace.rs",
-      "src/daily_workspace/lending.rs",
-      "src/workbench_apps.rs",
+      "src/workspace/daily_workspace.rs",
+      "src/workspace/daily_workspace/lending.rs",
+      "src/workspace/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c"
     ]
@@ -1504,9 +1504,9 @@
       "apps/tasks/README.md",
       "apps/tasks/app.js",
       "apps/tasks/index.html",
-      "src/daily_workspace.rs",
-      "src/daily_workspace/tasks.rs",
-      "src/workbench_apps.rs",
+      "src/workspace/daily_workspace.rs",
+      "src/workspace/daily_workspace/tasks.rs",
+      "src/workspace/workbench_apps.rs",
       "linux/app-document.c",
       "linux/app-view.c"
     ]
@@ -1515,8 +1515,8 @@
     "source_files": [
       "apps/matter/app.js",
       "apps/matter/index.html",
-      "src/matter.rs",
-      "src/workbench_apps.rs",
+      "src/device/matter.rs",
+      "src/workspace/workbench_apps.rs",
       "docs/matter.md",
       "linux/matter/agenticos-matter.openrc",
       "linux/matter/enable",

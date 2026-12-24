@@ -54,13 +54,13 @@ impl Session {
         if !self.native_provider {
             return Ok(());
         }
-        let profile = crate::provider::reply_profile().unwrap_or_default();
+        let profile = crate::models::provider::reply_profile().unwrap_or_default();
         self.wire.send(CONVERSATION_EDIT, &chat_frame(&profile))?;
         self.wire.send(CONVERSATION_EDIT, &image_frame(&profile))
     }
     pub(super) fn activate_desktop_model(&mut self, name: &str) -> Result<()> {
         ensure!(self.native_provider && !name.is_empty(), "本機模型未啟用");
-        let profile = crate::provider::reply_profile()?;
+        let profile = crate::models::provider::reply_profile()?;
         ensure!(profile["local_chat_enabled"] != false, "本地對話已關閉");
         let id = profile["models"]
             .as_array()
@@ -87,11 +87,11 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::images::image_slot;
+    use crate::models::provider::images::image_slot;
     use std::{fs, path::Path};
     const EDIT: &str = "qwen-image-edit-2511-uncensored";
     fn fixture(root: &Path) -> serde_json::Value {
-        let mut profile = crate::provider::ProviderManager::default_for_test(root);
+        let mut profile = crate::models::provider::ProviderManager::default_for_test(root);
         profile["local_images_enabled"] = serde_json::Value::Bool(true);
         profile
     }

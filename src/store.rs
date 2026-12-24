@@ -1,6 +1,6 @@
 use crate::apps::Package;
 use crate::plans::{Reading, State};
-use crate::prompt_usage::ReplyUsage;
+use crate::models::prompt_usage::ReplyUsage;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -1443,23 +1443,23 @@ impl Store {
         let bundled = crate::apps::bundled_apps(root)?;
         // 分組獨立升級，某一組被自訂套件占用時，保留該組的獨立入口。
         let mut consolidate = BTreeSet::new();
-        for group in crate::daily::GROUPS {
+        for group in crate::workspace::daily::GROUPS {
             let (new, _) = bundled.iter().find(|(m, _)| m.id == group.id)
                 .context("缺少試算套件")?;
             if let Some(old) = self.desktop.apps.get(group.id)
-                && !crate::daily::stock(old, new)? {
+                && !crate::workspace::daily::stock(old, new)? {
                 continue;
             }
             consolidate.insert(group.id);
         }
         let mut folded = BTreeMap::new();
         for (m, _) in bundled {
-            if crate::daily::group(&m.id).is_some() && !consolidate.contains(m.id.as_str()) {
+            if crate::workspace::daily::group(&m.id).is_some() && !consolidate.contains(m.id.as_str()) {
                 continue;
             }
-            if let Some(group) = crate::daily::parent(&m.id) {
+            if let Some(group) = crate::workspace::daily::parent(&m.id) {
                 if let Some(old) = self.desktop.apps.get(&m.id) {
-                    if !crate::daily::stock(old, &m)? { continue; }
+                    if !crate::workspace::daily::stock(old, &m)? { continue; }
                     if consolidate.contains(group.id) {
                         folded.insert(m.id, group.id);
                         continue;
@@ -1498,28 +1498,28 @@ impl Store {
                 } else {
                     let install = (crate::agent::local_tools::APPS.contains(&m.id.as_str()) || matches!(
                         m.id.as_str(),
-                        crate::workbench_apps::PAINT
-                            | crate::workbench_apps::MAIL
-                            | crate::workbench_apps::DAYBOOK
-                            | crate::workbench_apps::MATTER
-                            | crate::workbench_apps::SHOPPING
-                            | crate::workbench_apps::PACKING
-                            | crate::workbench_apps::OCCASIONS
-                            | crate::workbench_apps::HABITS
-                            | crate::workbench_apps::LENDING
-                            | crate::workbench_apps::INVENTORY
-                            | crate::workbench_apps::TASKS
-                            | crate::workbench_apps::CONTACTS
-                            | crate::workbench_apps::CALENDAR
-                            | crate::table_tools::ID
-                            | crate::codec::ID
-                            | crate::json_tools::ID
-                            | crate::workbench_apps::WEATHER
-                            | crate::workbench_apps::SPATIAL_AUDIO
-                            | crate::workbench_apps::SPREADSHEET
-                            | crate::workbench_apps::OFFICE
-                            | crate::workbench_apps::PRESENTATIONS
-                            | crate::workbench_apps::OFFICE_SUITE
+                        crate::workspace::workbench_apps::PAINT
+                            | crate::workspace::workbench_apps::MAIL
+                            | crate::workspace::workbench_apps::DAYBOOK
+                            | crate::workspace::workbench_apps::MATTER
+                            | crate::workspace::workbench_apps::SHOPPING
+                            | crate::workspace::workbench_apps::PACKING
+                            | crate::workspace::workbench_apps::OCCASIONS
+                            | crate::workspace::workbench_apps::HABITS
+                            | crate::workspace::workbench_apps::LENDING
+                            | crate::workspace::workbench_apps::INVENTORY
+                            | crate::workspace::workbench_apps::TASKS
+                            | crate::workspace::workbench_apps::CONTACTS
+                            | crate::workspace::workbench_apps::CALENDAR
+                            | crate::data::table_tools::ID
+                            | crate::data::codec::ID
+                            | crate::data::json_tools::ID
+                            | crate::workspace::workbench_apps::WEATHER
+                            | crate::workspace::workbench_apps::SPATIAL_AUDIO
+                            | crate::workspace::workbench_apps::SPREADSHEET
+                            | crate::workspace::workbench_apps::OFFICE
+                            | crate::workspace::workbench_apps::PRESENTATIONS
+                            | crate::workspace::workbench_apps::OFFICE_SUITE
                             | crate::apps::FRESHWATER_ID
                             | crate::apps::MARINE_ID
                             | crate::apps::NETFLIX_ID
@@ -1538,7 +1538,7 @@ impl Store {
                 let mut pinned = BTreeSet::new();
                 d.dock_apps.retain_mut(|id| {
                     if let Some(group) = folded.get(id) { *id = (*group).into(); }
-                    crate::daily::group(id).is_none()
+                    crate::workspace::daily::group(id).is_none()
                         || (d.apps[id].installed && pinned.insert(id.clone()))
                 });
                 for id in folded.keys() { d.apps.remove(id); }
@@ -1736,7 +1736,7 @@ mod tests {
         fs::rename(&path, &preserved)?;
         fs::create_dir(&path)?;
         let mut reading = ReplyUsage::default();
-        reading.record(Some(crate::prompt_usage::InputUsage { input_tokens: 20, cached_tokens: Some(0) }));
+        reading.record(Some(crate::models::prompt_usage::InputUsage { input_tokens: 20, cached_tokens: Some(0) }));
         assert!(store.finish_reply_with_usage(pending, "未儲存".into(), Some(reading), std::time::Duration::ZERO).is_err());
         assert!(store.desktop.active()?.conversation_usage().is_none());
         assert_eq!(store.desktop.active()?.title, "");
@@ -1771,7 +1771,7 @@ mod tests {
 
     #[test]
     fn legacy_usage_accumulates_once_and_branches_start_empty() -> Result<()> {
-        use crate::prompt_usage::InputUsage;
+        use crate::models::prompt_usage::InputUsage;
         let dir = tempfile::tempdir()?;
         let mut store = Store::open(dir.path())?;
         let mut first = ReplyUsage::default();

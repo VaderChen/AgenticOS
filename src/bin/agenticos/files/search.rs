@@ -3,12 +3,12 @@ use super::{
     PREVIEW, Sort, SortKey, association, hex, label, show_name,
     tags::{self, Tag},
 };
-pub(super) use agenticos::file_range::{Bounds, calendar_days, calendar_period};
+pub(super) use agenticos::files::file_range::{Bounds, calendar_days, calendar_period};
 #[cfg(test)]
-use agenticos::file_range::parse_day;
-use agenticos::{file_category::Category, file_range::size_bounds, mount_scope::MountScope};
+use agenticos::files::file_range::parse_day;
+use agenticos::{files::file_category::Category, files::file_range::size_bounds, files::mount_scope::MountScope};
 #[cfg(test)]
-use agenticos::mount_scope::mount_id;
+use agenticos::files::mount_scope::mount_id;
 use chrono::{Local, NaiveDate};
 #[cfg(test)]
 use chrono::Days;

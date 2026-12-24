@@ -267,7 +267,7 @@ impl<'a> Target<'a> {
             (item, std::borrow::Cow::Borrowed(read.output.as_str()))
         };
         let text = if let Some(steps) = steps {
-            let pipeline = crate::transform::Pipeline::parse(steps)?;
+            let pipeline = crate::data::transform::Pipeline::parse(steps)?;
             item["source_bytes"] = json!(text.len());
             item["transform_steps"] = json!(pipeline.len());
             std::borrow::Cow::Owned(pipeline.apply(&text)?)

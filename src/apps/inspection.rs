@@ -1,6 +1,6 @@
 //! 桌面、終端機與 Agent 共用的應用程式套件檢查。
 use super::{Category, Labels, MANIFEST_LIMIT, parse};
-use crate::file_checksum::read_unchanged;
+use crate::files::file_checksum::read_unchanged;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};

@@ -782,7 +782,7 @@ fn read_system_log(args: &[String]) -> Result<()> {
 }
 
 fn resolve_host(args: &[String]) -> Result<()> {
-    use agenticos::host_lookup::{LookupError, lookup};
+    use agenticos::network::host_lookup::{LookupError, lookup};
     let (hostname, mode) = match args {
         [hostname] if !hostname.starts_with("--") => (hostname, ""),
         [hostname, mode] if matches!(mode.as_str(), "--json" | "--ui-events") => {
@@ -822,7 +822,7 @@ fn resolve_host(args: &[String]) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn ping_host(args: &[String]) -> Result<()> {
-    use agenticos::{host_lookup::LookupError, network_ping::{Event, run}};
+    use agenticos::{network::host_lookup::LookupError, network::network_ping::{Event, run}};
     let (host, mode) = match args {
         [host] if !host.starts_with("--") => (host, ""),
         [host, mode] if matches!(mode.as_str(), "--json" | "--ui-events") => (host, mode.as_str()),
@@ -869,7 +869,7 @@ fn ping_host(args: &[String]) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn tcp_connect(args: &[String]) -> Result<()> {
-    use agenticos::{host_lookup::LookupError, network_tcp::{InvalidEndpoint, run}};
+    use agenticos::{network::host_lookup::LookupError, network::network_tcp::{InvalidEndpoint, run}};
     const USAGE: &str = "用法  agenticos-monitor tcp-connect HOST:PORT | '[IPv6]:PORT' [--json]";
     let (endpoint, mode) = match args {
         [option] if option == "--help" || option == "-h" => { println!("{USAGE}"); return Ok(()); }
@@ -924,7 +924,7 @@ fn tcp_connect(args: &[String]) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn tls_check(args: &[String]) -> Result<()> {
-    use agenticos::{host_lookup::LookupError, network_tcp::InvalidEndpoint, network_tls::run};
+    use agenticos::{network::host_lookup::LookupError, network::network_tcp::InvalidEndpoint, network::network_tls::run};
     const USAGE: &str = "用法  agenticos-monitor tls-check HOST[:PORT] [--json]\nIPv6 請加方括號，預設連接埠 443。";
     let (target, mode) = match args {
         [option] if option == "--help" || option == "-h" => {
@@ -1075,7 +1075,7 @@ fn route_table(args: &[String]) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn trace_host(args: &[String]) -> Result<()> {
-    use agenticos::{host_lookup::LookupError, network_trace::{Event, run}};
+    use agenticos::{network::host_lookup::LookupError, network::network_trace::{Event, run}};
     const USAGE: &str = "用法  agenticos-monitor trace-route HOST [--json]";
     let (host, mode) = match args {
         [option] if option == "--help" || option == "-h" => { println!("{USAGE}"); return Ok(()); }
@@ -1144,7 +1144,7 @@ fn main_result() -> Result<()> {
         if command == Some("disk-footprint") {
             let mut options = vec!["--footprint".to_owned()];
             options.extend(env::args().skip(2));
-            return agenticos::reports::cli("--storage-report", &options);
+            return agenticos::data::reports::cli("--storage-report", &options);
         }
         if command == Some("disk-duplicates") {
             return disk_duplicates::run(args);
@@ -1159,7 +1159,7 @@ fn main_result() -> Result<()> {
             let args = args
                 .map(|arg| arg.into_string().map_err(|_| anyhow::anyhow!("音訊參數不是有效的 UTF-8")))
                 .collect::<Result<Vec<_>>>()?;
-            return agenticos::audio_devices::command(&args);
+            return agenticos::device::audio_devices::command(&args);
         }
         if command == Some("mount-volume") {
             let usage = external_volumes::MOUNT_USAGE;
@@ -2051,17 +2051,17 @@ fn main_result() -> Result<()> {
         if report {
             let language = args.get(2).map(String::as_str).unwrap_or("zh-TW");
             ensure!(agenticos::LANGUAGES.contains(&language), "硬體報告語言不符");
-            let rows = agenticos::hardware::collect()?;
+            let rows = agenticos::device::hardware::collect()?;
             let now = chrono::Utc::now();
             if format == "--markdown" {
                 let mut out = io::BufWriter::new(io::stdout().lock());
-                agenticos::hardware::write_report(&mut out, &rows, language, now)?;
+                agenticos::device::hardware::write_report(&mut out, &rows, language, now)?;
                 out.flush()?;
             } else {
                 #[cfg(target_os = "linux")]
                 {
                     let mut data = Vec::new();
-                    agenticos::hardware::write_report(&mut data, &rows, language, now)?;
+                    agenticos::device::hardware::write_report(&mut data, &rows, language, now)?;
                     let path = agenticos::plans::report::save_hardware_report(&data)?;
                     println!("{}", path.display());
                 }
@@ -2071,7 +2071,7 @@ fn main_result() -> Result<()> {
             return Ok(());
         }
         let mut out = io::BufWriter::new(io::stdout().lock());
-        let write_device = |out: &mut dyn Write, d: &agenticos::hardware::Device| {
+        let write_device = |out: &mut dyn Write, d: &agenticos::device::hardware::Device| {
             let category = if format == "--ui-categories" && d.graphics_adapter {
                 "\tgpu"
             } else {
@@ -2090,14 +2090,14 @@ fn main_result() -> Result<()> {
             )
         };
         if matches!(format, "--ui-events" | "--ui-categories") {
-            agenticos::hardware::visit(|d| {
+            agenticos::device::hardware::visit(|d| {
                 write_device(&mut out, d)?;
                 out.flush()?;
                 Ok(())
             })?;
             return Ok(());
         }
-        let mut rows = agenticos::hardware::collect()?;
+        let mut rows = agenticos::device::hardware::collect()?;
         if let Some(filter) = filter {
             let filter = filter.trim().to_lowercase();
             rows.retain(|device| device.matches_filter(&filter));

@@ -1,6 +1,6 @@
 //! 本機模型查詢設備資源時，先透過既有的唯讀工具取得證據。
 use super::*;
-use crate::responses::Round;
+use crate::models::responses::Round;
 
 // 指定單一 PCI 位址時，不能以第一頁的其他卡代替。多卡比較沿用裝置清單。
 fn gpu_probe(query: &str) -> (&'static str, Value) {

@@ -223,7 +223,7 @@ struct FileRanking {
     largest_files: Vec<Row>,
 }
 
-use agenticos::file_category::Category;
+use agenticos::files::file_category::Category;
 
 #[derive(Default)]
 struct CategoryTotal { allocated_bytes: u64, items: u64, files_count: u64, largest: Vec<Ranked> }

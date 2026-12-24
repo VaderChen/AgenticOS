@@ -47,9 +47,9 @@ mod transfer;
 mod transfer_progress;
 #[path = "files/trash.rs"]
 mod trash;
-use agenticos::file_bytes;
+use agenticos::files::file_bytes;
 #[cfg(target_os = "linux")]
-use agenticos::pdf_preview;
+use agenticos::documents::pdf_preview;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     cmp::Ordering,
@@ -574,7 +574,7 @@ fn select_related_files(
         let path = Path::new(name);
         if by_stem { path.file_stem() } else { path.extension().filter(|ext| !ext.is_empty()) }
     }
-    use agenticos::file_category::Category;
+    use agenticos::files::file_category::Category;
     let by_stem = operation == "select-stem";
     let comparison = match operation.to_str() {
         Some("select-larger" | "select-newer") => Some(std::cmp::Ordering::Greater),
@@ -1101,7 +1101,7 @@ fn extension_handlers(extension: &OsStr) -> &'static [FileHandler] {
     }
 }
 
-pub(super) use agenticos::file_handler::FileHandler;
+pub(super) use agenticos::files::file_handler::FileHandler;
 
 pub(super) fn preferred_app(path: &Path) -> Option<FileHandler> {
     let handler = association::configured(path).ok().flatten()?;
@@ -1177,7 +1177,7 @@ pub(super) fn file_handlers(path: &Path) -> io::Result<(PathBuf, Vec<FileHandler
             }
             choices.push(FileHandler::Document);
         }
-        if !bytes.is_empty() && bytes.len() <= agenticos::table_tools::MAX_BYTES
+        if !bytes.is_empty() && bytes.len() <= agenticos::data::table_tools::MAX_BYTES
             && table_extension(&path) && preview_text(&bytes, false).is_ok()
         {
             choices.push(FileHandler::Table);
@@ -2026,7 +2026,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             let limit = match tail {
                 [] => 256,
                 [value] => value.to_str().and_then(|value| value.parse::<usize>().ok())
-                    .filter(|limit| *limit <= agenticos::checksum_manifest::MAX_ENTRIES).ok_or_else(invalid)?,
+                    .filter(|limit| *limit <= agenticos::files::checksum_manifest::MAX_ENTRIES).ok_or_else(invalid)?,
                 _ => unreachable!(),
             };
             checksums::report(Path::new(path), limit, true, out)
@@ -2035,7 +2035,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             compare_files(Path::new(first), Path::new(second), expected, out)
         }
         [cmd, first, second, expected] if ui && matches!(cmd.to_str(), Some("text-diff" | "text-diff-indexed")) => {
-            let result = agenticos::file_compare::text::compare(
+            let result = agenticos::files::file_compare::text::compare(
                 Path::new(first), Path::new(second), Some(file_identity(expected)?), true,
             )?;
             if cmd == "text-diff-indexed" {
@@ -2054,14 +2054,14 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
             out.write_all(result.preview.as_bytes())
         }
         [cmd, first, second] if cmd == "text-diff-summary" => {
-            let result = agenticos::file_compare::text::compare(
+            let result = agenticos::files::file_compare::text::compare(
                 Path::new(first), Path::new(second), None, false,
             )?;
             serde_json::to_writer(&mut *out, &result.summary).map_err(io::Error::other)?;
             writeln!(out)
         }
         [cmd, first, second] if cmd == "compare-json" => {
-            let result = agenticos::file_compare::compare(
+            let result = agenticos::files::file_compare::compare(
                 Path::new(first), Path::new(second), None, |_, _| Ok(()),
             )?;
             serde_json::to_writer(out, &result).map_err(io::Error::other)
@@ -2072,7 +2072,7 @@ fn execute(args: &[OsString], out: &mut impl Write, ui: bool, opened: &mut Optio
         [cmd, first, second, kind, start] if ui && cmd == "compare-tree-page" => {
             let filter = kind.to_str().ok_or_else(invalid)?;
             let offset = start.to_str().and_then(|n| n.parse::<usize>().ok()).ok_or_else(invalid)?;
-            agenticos::directory_compare::page(Path::new(first), Path::new(second), filter, offset, 16, out)
+            agenticos::files::directory_compare::page(Path::new(first), Path::new(second), filter, offset, 16, out)
         }
         [cmd, first, second, limit @ ..] if cmd == "compare-tree-json" => {
             let limit = match limit {
@@ -2417,7 +2417,7 @@ fn compare_files(
     expected: &OsStr,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    use agenticos::file_compare::{DifferenceKind, compare};
+    use agenticos::files::file_compare::{DifferenceKind, compare};
     let expected = file_identity(expected)?;
     writeln!(out, "N\t{}", label(second.as_os_str()))?;
     let mut previous = None;
@@ -2455,7 +2455,7 @@ fn compare_directories(
     expected: &OsStr,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    use agenticos::directory_compare::{Event, compare};
+    use agenticos::files::directory_compare::{Event, compare};
     let identity = file_identity(expected)?;
     writeln!(out, "N\t{}", label(second.as_os_str()))?;
     let mut rows = 0;
@@ -2482,7 +2482,7 @@ fn compare_directories_json(
     limit: usize,
     out: &mut impl Write,
 ) -> io::Result<()> {
-    use agenticos::directory_compare::{Event, Row, Summary, compare};
+    use agenticos::files::directory_compare::{Event, Row, Summary, compare};
     #[derive(serde::Serialize)]
     struct Report {
         #[serde(flatten)]
@@ -2507,7 +2507,7 @@ fn compare_directories_json(
 fn checksum(path: &Path, expected: &OsStr, out: &mut impl Write) -> io::Result<()> {
     let identity = file_identity(expected)?;
     let mut previous = None;
-    let hash = agenticos::file_checksum::sha256(path, Some(identity), |read, length| {
+    let hash = agenticos::files::file_checksum::sha256(path, Some(identity), |read, length| {
         let percent = if length == 0 {
             0
         } else {

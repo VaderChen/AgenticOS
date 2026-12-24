@@ -1,7 +1,7 @@
 //! 一般帳號的純文字讀寫、格式辨識與原子換檔。
 use super::{hex, label, picker::validate_destination_name, search};
-use agenticos::document_write::{lock_original, persist_update};
-use agenticos::file_checksum::revision_token as version;
+use agenticos::documents::document_write::{lock_original, persist_update};
+use agenticos::files::file_checksum::revision_token as version;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
@@ -102,7 +102,7 @@ pub(super) fn read(
 }
 
 pub(super) fn read_table(path: &Path, out: &mut impl Write) -> io::Result<()> {
-    read_content(path, true, None, agenticos::table_tools::MAX_BYTES, true, out)
+    read_content(path, true, None, agenticos::data::table_tools::MAX_BYTES, true, out)
 }
 
 fn read_content(

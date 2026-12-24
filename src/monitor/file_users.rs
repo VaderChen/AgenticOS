@@ -1,6 +1,6 @@
 //! 查詢目前 procfs 可見、使用指定檔案物件或掛載點的程序。
 use super::proc_entries::start_ticks;
-use crate::mount_scope;
+use crate::files::mount_scope;
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{
     AtFlags, Dir, Mode, OFlags, Stat, StatxFlags, fstat, major, minor, open, openat, stat, statat,

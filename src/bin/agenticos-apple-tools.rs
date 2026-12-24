@@ -20,19 +20,19 @@ fn main() -> anyhow::Result<()> {
         return device_zone::report(&query);
     }
     if mode == "--matter-ui" {
-        return agenticos::matter::apple_page();
+        return agenticos::device::matter::apple_page();
     }
     if mode == "--matter" {
-        return agenticos::matter::cli(&args.collect::<Vec<_>>());
+        return agenticos::device::matter::cli(&args.collect::<Vec<_>>());
     }
     if mode == "--usage-report" {
-        return agenticos::usage_report::cli(&args.collect::<Vec<_>>());
+        return agenticos::data::usage_report::cli(&args.collect::<Vec<_>>());
     }
     if mode == "--table" {
-        return agenticos::table_tools::cli(&args.collect::<Vec<_>>());
+        return agenticos::data::table_tools::cli(&args.collect::<Vec<_>>());
     }
     if mode == "--meal-plan" {
-        return agenticos::meal_plan::cli(&args.collect::<Vec<_>>());
+        return agenticos::workspace::meal_plan::cli(&args.collect::<Vec<_>>());
     }
     if mode == "--tool-profile" {
         return agenticos::tool_profile::cli(&args.collect::<Vec<_>>());
@@ -52,7 +52,7 @@ fn main() -> anyhow::Result<()> {
             | "--decision-matrix"
             | "--team-plan"
     ) {
-        return agenticos::reports::cli(&mode, &args.collect::<Vec<_>>());
+        return agenticos::data::reports::cli(&mode, &args.collect::<Vec<_>>());
     }
     agenticos::agent::local_tools::calculation_cli(&mode, &args.collect::<Vec<_>>())
 }

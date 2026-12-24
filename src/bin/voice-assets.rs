@@ -1,4 +1,4 @@
-use agenticos::voice::library_name;
+use agenticos::device::voice::library_name;
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::Client;
 use sha2::{Digest, Sha256};

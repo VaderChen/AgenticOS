@@ -435,7 +435,7 @@ fn exact_output(path: &Path, width: u32, height: u32) -> Result<image::DynamicIm
     Ok(cropped)
 }
 
-use crate::provider::images::image_slot;
+use crate::models::provider::images::image_slot;
 
 fn generate(job: Job, config: &Path, home: &Path) -> Result<serde_json::Value> {
     generate_with(
@@ -743,13 +743,13 @@ pub(crate) fn tool_failure(code: &str) -> Option<ToolFailure> {
 }
 
 fn run_with_input(job: Job, stop: Option<&AtomicBool>, until: Option<Instant>, input: Option<fs::File>) -> Result<Output> {
-    if !crate::local_ai::Feature::Images.enabled() {
+    if !crate::models::local_ai::Feature::Images.enabled() {
         anyhow::bail!("本地圖片生成已關閉，請在 AI 供應商中開啟");
     }
-    let mut cmd = crate::desktop_account::image_command()?;
+    let mut cmd = crate::desktop::desktop_account::image_command()?;
     #[cfg(test)]
     if let Some(path) = std::env::var_os("AOS_TEST_IMAGE_BINARY") {
-        cmd = crate::desktop_account::command_for(Path::new(&path))?.0;
+        cmd = crate::desktop::desktop_account::command_for(Path::new(&path))?.0;
         if let Some(home) = std::env::var_os("AOS_TEST_IMAGE_HOME") {
             cmd.env("HOME", home);
         }
@@ -784,7 +784,7 @@ pub(super) fn answer(
     thread: &crate::store::Thread,
     dir: &Path,
     stop: &std::sync::Arc<AtomicBool>,
-    model: Option<&dyn crate::responses::Model>,
+    model: Option<&dyn crate::models::responses::Model>,
 ) -> Option<Result<String>> {
     let (edit, prompt) = command(text)?;
     let reply = || -> Result<String> {

@@ -1,5 +1,5 @@
 // 只在啟動階段讀取，避免主迴圈重複開啟時區檔案。
-use agenticos::world_time::zone_rule;
+use agenticos::calc::world_time::zone_rule;
 use anyhow::{Result, ensure};
 use std::{env, fs, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
@@ -98,7 +98,7 @@ fn validate_hint(value: &serde_json::Value, now: jiff::Timestamp) -> Result<Zone
         .lines()
         .any(|line| line.split_once('\t') == Some((country, name)));
     ensure!(valid, "網路地區與時區不符");
-    let zone = agenticos::world_time::resolve(name)?;
+    let zone = agenticos::calc::world_time::resolve(name)?;
     ensure!(
         i64::from(zone.to_offset(now).seconds()) == offset,
         "網路時差與時區規則不符"
@@ -303,7 +303,7 @@ pub(super) fn report(args: &[String]) -> Result<()> {
         if let Some(network) = hint {
             let name = network.id.expect("網路時區已有地區名稱");
             let instant = jiff::Timestamp::from_second(now.timestamp())?;
-            let seconds = agenticos::world_time::resolve(name)?
+            let seconds = agenticos::calc::world_time::resolve(name)?
                 .to_offset(instant)
                 .seconds();
             report["network"] = serde_json::json!({"zone":name,"offset_seconds":seconds});

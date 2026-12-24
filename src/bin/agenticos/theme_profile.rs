@@ -7,7 +7,7 @@ use std::{ffi::OsString, fs, io::Read, path::Path};
 const DEFAULT: &str = "classic";
 const USAGE: &str = "用法 agenticos --theme list | status [--json] | apply 主題 | drawing 主題 | assets 素材 | effect translucency|shadow|glass on|off | widget ID on|off | order ID,ID,…|default | reset";
 const PRESETS: &str = include_str!("../../../linux/theme-presets.def");
-use agenticos::desktop_controls::widget_ids as widgets;
+use agenticos::desktop::desktop_controls::widget_ids as widgets;
 const DEFAULT_EFFECTS: u8 = 7;
 const TRANSLUCENCY: u8 = 1;
 const SHADOW: u8 = 2;

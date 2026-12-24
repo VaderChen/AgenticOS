@@ -5,9 +5,9 @@ use super::{
     conversation_search::valid_id,
     reply_status::journal,
 };
-use crate::json_tools::schema::{self, Schema};
+use crate::data::json_tools::schema::{self, Schema};
 use crate::{
-    directory_watch::Changes,
+    files::directory_watch::Changes,
     store::{AttemptState, PENDING_REPLY, PREVIEW_FILE, saved_preview},
 };
 use anyhow::{Context, Result, bail, ensure};

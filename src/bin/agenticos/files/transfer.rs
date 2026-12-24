@@ -54,7 +54,7 @@ pub(super) fn fd_path(fd: &impl AsRawFd) -> PathBuf {
     Path::new("/proc/self/fd").join(fd.as_raw_fd().to_string())
 }
 
-pub(super) use agenticos::mount_scope::mount_id;
+pub(super) use agenticos::files::mount_scope::mount_id;
 
 pub(super) fn open_dir(path: &Path) -> io::Result<OwnedFd> {
     Ok(openat(

@@ -1,5 +1,5 @@
 use super::{transfer, transfer_progress::Progress};
-use agenticos::checksum_manifest::{self, CreationEvent, Event, Problem, Summary};
+use agenticos::files::checksum_manifest::{self, CreationEvent, Event, Problem, Summary};
 use serde::Serialize;
 use std::{
     ffi::{OsStr, OsString},

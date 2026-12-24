@@ -1,10 +1,10 @@
 use agenticos::{
-    auth::Api,
+    models::auth::Api,
     plans::{Checkpoint, Plan, Product, State, apply},
-    responses::{Model, Responses, Round},
+    models::responses::{Model, Responses, Round},
     session::Session,
     store::Store,
-    voice::Voice,
+    device::voice::Voice,
     wire::{Frame, Wire, read_frame, write_frame},
 };
 use anyhow::{Context, Result, ensure};

@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn bundled_view_hash_matches_legacy_and_rejects_custom_edits() -> Result<()> {
-        let mut app = crate::agent::local_tools::manifest(crate::usage_report::ID)?;
+        let mut app = crate::agent::local_tools::manifest(crate::data::usage_report::ID)?;
         let original = app.clone();
         let view = original.view.as_ref().unwrap();
         let old: [u8; 32] = Sha256::digest(serde_json::to_vec(view)?).into();

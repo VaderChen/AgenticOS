@@ -1,6 +1,6 @@
 use agenticos::{
     agent::{Agent, kernel_tools},
-    responses::{Model, Round},
+    models::responses::{Model, Round},
     store::Store,
     wire::Wire,
 };
