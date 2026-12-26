@@ -1,9 +1,9 @@
 #include "ui.h"
 #include "strings.h"
 #ifdef AGENTICOS_LINUX
-#include "../linux/file-picker.h"
-#include "../linux/font.h"
-#include "../linux/input-text.h"
+#include "../linux/files/file-picker.h"
+#include "../linux/ui/font.h"
+#include "../linux/ui/input-text.h"
 #include <string.h>
 #endif
 enum { CATALOG_WINDOW = 40 };
@@ -287,12 +287,12 @@ static void invoke(int i) {
     send_frame('W', cmd);
 }
 #ifdef AGENTICOS_LINUX
-#include "../linux/surface.h"
-#include "../linux/controls.h"
-#include "../linux/collection.h"
-#include "../linux/input-text.h"
-#include "../linux/shell-menu.h"
-#include "../linux/theme-runtime.h"
+#include "../linux/ui/surface.h"
+#include "../linux/ui/controls.h"
+#include "../linux/ui/collection.h"
+#include "../linux/ui/input-text.h"
+#include "../linux/shell/shell-menu.h"
+#include "../linux/ui/theme-runtime.h"
 
 static struct ControlRect package_launch_button(int right,int y,bool installed) {
     int width = installed ? 40 : text_width(tr(T_install))+20;

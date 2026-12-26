@@ -3,8 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include "../linux/clipboard.h"
-#include "../linux/host-display.h"
+#include "../linux/input/clipboard.h"
+#include "../linux/display/host-display.h"
 #include "../kernel/messages.h"
 #include "../kernel/kernel.h"
 

@@ -1,6 +1,6 @@
 // 在獨立畫布測試正式的滑鼠事件、圖層判定、檔案總管及文字編輯器。
 #undef NDEBUG
-#include "../linux/files-view.c"
+#include "../linux/files/files-view.c"
 #include <assert.h>
 
 enum { TEST_W=1600,TEST_H=900 };

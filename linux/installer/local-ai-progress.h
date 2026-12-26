@@ -1,6 +1,6 @@
 #pragma once
-#include "../controls.h"
-#include "../surface.h"
+#include "../ui/controls.h"
+#include "../ui/surface.h"
 #include "strings.h"
 #include <stdio.h>
 #include <string.h>

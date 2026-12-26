@@ -4,7 +4,7 @@
       "apps/uart/README.md",
       "apps/uart/index.html",
       "apps/uart/app.js",
-      "linux/app-uart.h",
+      "linux/apps/app-uart.h",
       "src/development/uart.rs"
     ]
   },
@@ -13,8 +13,8 @@
       "apps/archive/README.md",
       "apps/archive/index.html",
       "apps/archive/app.js",
-      "linux/app-archive.h",
-      "linux/archive-drop.h",
+      "linux/apps/app-archive.h",
+      "linux/files/archive-drop.h",
       "src/bin/agenticos/files/archive.rs",
       "src/bin/agenticos/files/archive/edit.rs",
       "src/bin/agenticos/files/archive/preview.rs",
@@ -228,22 +228,22 @@
       "apps/document-editor/editor.js",
       "src/documents/document_editor.rs",
       "src/bin/agenticos/files/text_editor.rs",
-      "linux/app-document.c",
-      "linux/app-document.h"
+      "linux/apps/app-document.c",
+      "linux/apps/app-document.h"
     ]
   },
   "utilities.yourdesk": {
     "source_files": [
-      "linux/yourdesk.h",
-      "linux/yourdesk-host.c",
-      "linux/screen-share.c",
-      "linux/screen-share.h",
-      "linux/remote-viewer.c",
-      "linux/remote-viewer.h",
-      "linux/yourdesk-preferences.h",
-      "linux/yourdesk-library.h",
-      "linux/yourdesk-ui.h",
-      "linux/yourdesk-sites.h",
+      "linux/sharing/yourdesk.h",
+      "linux/sharing/yourdesk-host.c",
+      "linux/sharing/screen-share.c",
+      "linux/sharing/screen-share.h",
+      "linux/sharing/remote-viewer.c",
+      "linux/sharing/remote-viewer.h",
+      "linux/sharing/yourdesk-preferences.h",
+      "linux/sharing/yourdesk-library.h",
+      "linux/sharing/yourdesk-ui.h",
+      "linux/sharing/yourdesk-sites.h",
       "linux/media/yourdesk-video.c",
       "linux/media/yourdesk-encode.h",
       "linux/media/yourdesk-benchmark.h",
@@ -276,18 +276,18 @@
   },
   "utilities.vnc-share": {
     "source_files": [
-      "linux/vnc-share.c",
-      "linux/vnc-share.h",
-      "linux/screen-share.c",
-      "linux/screen-share.h",
+      "linux/sharing/vnc-share.c",
+      "linux/sharing/vnc-share.h",
+      "linux/sharing/screen-share.c",
+      "linux/sharing/screen-share.h",
       "src/bin/agenticos/vnc_share.rs"
     ]
   },
   "utilities.vnc-viewer": {
     "source_files": [
-      "linux/remote-viewer.c",
-      "linux/remote-viewer.h",
-      "linux/vnc-viewer.h",
+      "linux/sharing/remote-viewer.c",
+      "linux/sharing/remote-viewer.h",
+      "linux/sharing/vnc-viewer.h",
       "src/bin/agenticos/vnc_viewer.rs"
     ]
   },
@@ -328,46 +328,46 @@
     "source_files": [
       "apps/aquarium-freshwater.aosapp",
       "docs/aquarium.md",
-      "linux/aquarium.inc",
-      "linux/aquarium-clock.h",
-      "linux/reef-layers.inc",
-      "linux/reef.inc",
-      "linux/reef-crabs.inc",
-      "linux/reef-crab-textures.h",
-      "linux/assets.S",
+      "linux/wallpaper/aquarium.inc",
+      "linux/wallpaper/aquarium-clock.h",
+      "linux/wallpaper/reef-layers.inc",
+      "linux/wallpaper/reef.inc",
+      "linux/wallpaper/reef-crabs.inc",
+      "linux/wallpaper/reef-crab-textures.h",
+      "linux/shell/assets.S",
       "assets/reef.rgb.z",
       "assets/reef-fish.rgb",
-      "linux/screen-saver.inc",
-      "linux/screen-idle.c",
-      "linux/wallpaper.c"
+      "linux/shell/screen-saver.inc",
+      "linux/shell/screen-idle.c",
+      "linux/wallpaper/wallpaper.c"
     ]
   },
   "media.aquarium-marine": {
     "source_files": [
       "apps/aquarium-marine.aosapp",
       "docs/aquarium.md",
-      "linux/aquarium.inc",
-      "linux/aquarium-clock.h",
-      "linux/reef-layers.inc",
-      "linux/reef.inc",
-      "linux/reef-crabs.inc",
-      "linux/reef-crab-textures.h",
-      "linux/assets.S",
+      "linux/wallpaper/aquarium.inc",
+      "linux/wallpaper/aquarium-clock.h",
+      "linux/wallpaper/reef-layers.inc",
+      "linux/wallpaper/reef.inc",
+      "linux/wallpaper/reef-crabs.inc",
+      "linux/wallpaper/reef-crab-textures.h",
+      "linux/shell/assets.S",
       "assets/reef.rgb.z",
       "assets/reef-fish.rgb",
-      "linux/screen-saver.inc",
-      "linux/screen-idle.c",
-      "linux/wallpaper.c"
+      "linux/shell/screen-saver.inc",
+      "linux/shell/screen-idle.c",
+      "linux/wallpaper/wallpaper.c"
     ]
   },
   "media.player": {
     "source_files": [
-      "linux/media-view.c",
-      "linux/media-view.h",
+      "linux/apps/media-view.c",
+      "linux/apps/media-view.h",
       "linux/media/engine.c",
       "linux/media/protocol.h",
       "linux/media/Containerfile",
-      "linux/agenticos-media",
+      "linux/system/agenticos-media",
       "linux/installer/package-task.c",
       "linux/installer/package-task.h",
       "linux/installer/source",
@@ -378,8 +378,8 @@
     "source_files": [
       "linux/h3/fetch-model",
       "linux/h3/model-files",
-      "linux/video-view.c",
-      "linux/video-view.h",
+      "linux/apps/video-view.c",
+      "linux/apps/video-view.h",
       "scripts/build-linux-h3.sh",
       "src/bin/agenticos/video.rs",
       "src/bin/agenticos/video/models.rs"
@@ -409,10 +409,10 @@
       "apps/paint/paint.js",
       "src/workspace/workbench_apps.rs",
       "src/bin/agenticos/paint_file.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
-      "linux/clipboard.c",
-      "linux/clipboard.h"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
+      "linux/input/clipboard.c",
+      "linux/input/clipboard.h"
     ]
   },
   "office.contacts": {
@@ -424,8 +424,8 @@
       "src/workspace/daily_workspace/contacts.rs",
       "src/workspace/workbench_apps.rs",
       "src/workspace/mailto.rs",
-      "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c"
     ]
   },
   "office.calendar": {
@@ -434,8 +434,8 @@
       "apps/calendar/calendar.js",
       "src/workspace/daily_workspace.rs",
       "src/workspace/workbench_apps.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
       "apps/calendar/README.md",
       "src/workspace/daily_workspace/agenda.rs",
       "src/workspace/daily_workspace/availability.rs"
@@ -448,8 +448,8 @@
       "src/workspace/weather.rs",
       "src/workspace/daily_workspace.rs",
       "src/workspace/workbench_apps.rs",
-      "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c"
     ]
   },
   "office.documents": {
@@ -462,7 +462,7 @@
       "apps/office-suite/ribbon.css",
       "apps/office-suite/ribbon.js",
       "scripts/bundle-office-editors.cjs",
-      "linux/app-document.c",
+      "linux/apps/app-document.c",
       "src/documents/office_output.rs",
       "src/documents/document_write.rs",
       "src/documents/office.rs",
@@ -483,7 +483,7 @@
       "apps/office-suite/ribbon.css",
       "apps/office-suite/ribbon.js",
       "scripts/bundle-office-editors.cjs",
-      "linux/app-document.c",
+      "linux/apps/app-document.c",
       "src/documents/office_output.rs",
       "src/documents/document_write.rs",
       "src/documents/office.rs",
@@ -504,7 +504,7 @@
       "apps/office-suite/ribbon.css",
       "apps/office-suite/ribbon.js",
       "scripts/bundle-office-editors.cjs",
-      "linux/app-document.c",
+      "linux/apps/app-document.c",
       "src/documents/office_output.rs",
       "src/documents/document_write.rs",
       "src/documents/office.rs",
@@ -567,8 +567,8 @@
       "src/workspace/workbench_apps.rs",
       "src/vault/mail.rs",
       "src/vault.rs",
-      "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c"
     ]
   },
   "development.regex": {
@@ -893,8 +893,8 @@
       "src/data/json_tools/infer.rs",
       "src/data/json_tools/sort.rs",
       "src/data/json_tools/scalar_order.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/output-check/app.js",
@@ -912,8 +912,8 @@
       "src/data/json_tools/schema.rs",
       "src/data/json_tools/sort.rs",
       "src/data/json_tools/scalar_order.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/output-eval/app.js",
@@ -928,8 +928,8 @@
       "src/data/reports/reconcile.rs",
       "src/calc/fixed_decimal.rs",
       "src/data/table_tools.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/reconcile/app.js",
@@ -943,8 +943,8 @@
       "src/data/reports/budget.rs",
       "src/calc/fixed_decimal.rs",
       "src/data/table_tools.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/budget/app.js",
@@ -958,8 +958,8 @@
       "src/data/reports/aging.rs",
       "src/calc/fixed_decimal.rs",
       "src/data/table_tools.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/aging/app.js",
@@ -972,8 +972,8 @@
       "src/data/reports.rs",
       "src/data/reports/profile.rs",
       "src/data/table_tools.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/table-profile/app.js",
@@ -984,8 +984,8 @@
     "source_files": [
       "src/agent/local_tools.rs",
       "src/data/reports.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/reports/app.js",
@@ -998,8 +998,8 @@
     "source_files": [
       "src/agent/local_tools.rs",
       "src/data/reports.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/reports/app.js",
@@ -1017,8 +1017,8 @@
       "src/agent/local_tools/preflight.rs",
       "src/data/json_tools/schema.rs",
       "src/data/reports.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
       "apps/flow-studio/index.html",
       "apps/flow-studio/app.js",
       "apps/flow-studio/README.md"
@@ -1028,8 +1028,8 @@
     "source_files": [
       "src/agent/local_tools.rs",
       "src/data/reports.rs",
-      "linux/app-document.c",
-      "linux/app-view.c",
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c",
       "apps/reports/index.html",
       "apps/reports/bridge.js",
       "apps/tool-check/app.js",
@@ -1420,8 +1420,8 @@
       "src/workspace/daily_workspace.rs",
       "src/workspace/daily_workspace/daybook.rs",
       "src/workspace/workbench_apps.rs",
-      "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c"
     ]
   },
   "office.habits": {
@@ -1432,8 +1432,8 @@
       "src/workspace/daily_workspace.rs",
       "src/workspace/daily_workspace/habits.rs",
       "src/workspace/workbench_apps.rs",
-      "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c"
     ]
   },
   "office.shopping": {
@@ -1446,8 +1446,8 @@
       "src/workspace/daily_workspace/lists.rs",
       "src/calc/fixed_decimal.rs",
       "src/workspace/workbench_apps.rs",
-      "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c"
     ]
   },
   "office.packing": {
@@ -1459,8 +1459,8 @@
       "src/workspace/daily_workspace/packing.rs",
       "src/workspace/daily_workspace/lists.rs",
       "src/workspace/workbench_apps.rs",
-      "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c"
     ]
   },
   "office.occasions": {
@@ -1471,8 +1471,8 @@
       "src/workspace/daily_workspace.rs",
       "src/workspace/daily_workspace/occasions.rs",
       "src/workspace/workbench_apps.rs",
-      "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c"
     ]
   },
   "office.inventory": {
@@ -1483,8 +1483,8 @@
       "src/workspace/daily_workspace.rs",
       "src/workspace/daily_workspace/inventory.rs",
       "src/workspace/workbench_apps.rs",
-      "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c"
     ]
   },
   "office.lending": {
@@ -1495,8 +1495,8 @@
       "src/workspace/daily_workspace.rs",
       "src/workspace/daily_workspace/lending.rs",
       "src/workspace/workbench_apps.rs",
-      "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c"
     ]
   },
   "office.tasks": {
@@ -1507,8 +1507,8 @@
       "src/workspace/daily_workspace.rs",
       "src/workspace/daily_workspace/tasks.rs",
       "src/workspace/workbench_apps.rs",
-      "linux/app-document.c",
-      "linux/app-view.c"
+      "linux/apps/app-document.c",
+      "linux/apps/app-view.c"
     ]
   },
   "utilities.matter": {

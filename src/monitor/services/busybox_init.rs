@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn inventory_does_not_treat_shutdown_actions_or_shell_fragments_as_supervised_commands() {
-        let p10 = include_str!("../../../linux/tablet.inittab");
+        let p10 = include_str!("../../../linux/tablet/tablet.inittab");
         let jobs = entries(p10).collect::<Vec<_>>();
         assert_eq!(
             jobs.iter()

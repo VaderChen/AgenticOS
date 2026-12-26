@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "../linux/clock-local.h"
+#include "../linux/clock/clock-local.h"
 #undef NDEBUG
 #include <assert.h>
 #include <stdlib.h>

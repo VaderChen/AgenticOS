@@ -1,7 +1,7 @@
 #undef NDEBUG
-#include "../linux/svn-view.c"
-#include "../linux/files-view.h"
-#include "../linux/font.h"
+#include "../linux/apps/svn-view.c"
+#include "../linux/files/files-view.h"
+#include "../linux/ui/font.h"
 #include <assert.h>
 #include <poll.h>
 

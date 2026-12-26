@@ -1,6 +1,6 @@
 /* 獨立的暫存目錄與可控制的開機時鐘，驗證原生倒數及桌面命令。 */
 #define CLOCK_TIMER_DIR "."
-#include "../linux/clock-timer.c"
+#include "../linux/clock/clock-timer.c"
 #undef NDEBUG
 #include <assert.h>
 

@@ -2,9 +2,9 @@
 #undef NDEBUG
 #define send_frame capture_frame
 #define linux_host_fullscreen_supported simulated_host
-#include "../linux/media-view.c"
+#include "../linux/apps/media-view.c"
 #include <assert.h>
-#include "../linux/desktop-open.h"
+#include "../linux/shell/desktop-open.h"
 
 static char sent[8192];
 bool simulated_host(void) { return true; }

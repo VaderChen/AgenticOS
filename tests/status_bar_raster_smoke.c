@@ -1,10 +1,10 @@
 /* 比對實際狀態列的預乘像素、軟體合成與 2× 反鋸齒資料，並檢查帶有列尾填補的面板。 */
 #undef NDEBUG
 #include "../kernel/desktop.c"
-#include "../linux/shell-menu.h"
-#include "../linux/bluetooth-view.h"
-#include "../linux/keyboard.h"
-#include "../linux/hardware-status.h"
+#include "../linux/shell/shell-menu.h"
+#include "../linux/connectivity/bluetooth-view.h"
+#include "../linux/input/keyboard.h"
+#include "../linux/monitor/hardware-status.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

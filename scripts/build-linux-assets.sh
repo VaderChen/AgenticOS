@@ -8,11 +8,11 @@ shift 2
 digest() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
-files=$(sed -n 's/.*\.incbin "\([^"]*\)".*/\1/p' linux/assets.S)
+files=$(sed -n 's/.*\.incbin "\([^"]*\)".*/\1/p' linux/shell/assets.S)
 [ -n "$files" ]
 set -f
 hashes=$(IFS='
 '
     digest $files)
 hash=$(printf '%s\n' "$hashes" | digest)
-zig cc -target "$triple-linux-musl" -iquote build "$@" -DASSETS_SHA256="\"${hash%% *}\"" -c linux/assets.S -o "$output"
+zig cc -target "$triple-linux-musl" -iquote build "$@" -DASSETS_SHA256="\"${hash%% *}\"" -c linux/shell/assets.S -o "$output"

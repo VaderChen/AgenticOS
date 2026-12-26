@@ -4,7 +4,7 @@
 #include "../graphics/pixels.h"
 #include "../graphics/damage.h"
 #include "../graphics/idle-canvas.h"
-#include "../surface.h"
+#include "../ui/surface.h"
 #include "protocol.h"
 #include "dma-frame.h"
 #include "../theme.h"
@@ -23,7 +23,7 @@
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "../windows.h"
+#include "../shell/windows.h"
 enum { RETIRE_LIMIT = 8, RETIRE_GRACE_MS = 750 };
 enum { OUTPUT_LIMIT = 80 * 1024, PAGE_LIMIT = WEB_MAX_DOCUMENT + WEB_MAX_SCRIPT + 1024, WEB_RETAIN_BYTES = 64 * 1024, WEB_SCRATCH_IDLE_MS = 2000 };
 static bool reduced_motion;
@@ -83,7 +83,7 @@ static struct WebClient {
 static struct WebClient *wc=clients;
 static struct WebviewStats totals;
 
-#include "../gpu-clients.h"
+#include "../monitor/gpu-clients.h"
 void webview_gpu_roots(struct GpuRoots *roots) {
   for (unsigned i=0;i<CONTENT_LIMIT;i++)
     if (clients[i].attached) roots->web[i]=clients[i].child;

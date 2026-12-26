@@ -12,7 +12,7 @@ static void *mock_map(void *address,size_t length,int protection,int flags,int f
 #define ioctl mock_ioctl
 #define clock_gettime mock_clock
 #define mmap mock_map
-#include "../linux/display-kms.c"
+#include "../linux/display/display-kms.c"
 #undef mmap
 #undef clock_gettime
 #undef ioctl

@@ -1,11 +1,11 @@
 /* 以一般 Linux 帳號經原生桌面編輯檔案，並核對衝突與磁碟格式。 */
 #undef NDEBUG
-#include "../linux/text-editor.c"
-#include "../linux/shell-menu.c"
-#include "../linux/font.h"
-#include "../linux/quick-launch.h"
-#include "../linux/print-view.h"
-#include "../linux/desktop-open.h"
+#include "../linux/apps/text-editor.c"
+#include "../linux/shell/shell-menu.c"
+#include "../linux/ui/font.h"
+#include "../linux/shell/quick-launch.h"
+#include "../linux/apps/print-view.h"
+#include "../linux/shell/desktop-open.h"
 #include <assert.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>

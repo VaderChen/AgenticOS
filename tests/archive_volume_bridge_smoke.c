@@ -1,7 +1,7 @@
 /* 模擬選檔與工作程序，實際走壓縮檔管理員的原生請求與回覆。 */
 #undef NDEBUG
 #define webview_editor_reply capture_reply
-#include "../linux/app-document.c"
+#include "../linux/apps/app-document.c"
 #undef webview_editor_reply
 #include <assert.h>
 

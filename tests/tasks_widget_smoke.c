@@ -1,6 +1,6 @@
 /* 檢查待辦摘要生命週期與原清單按鈕邊界。 */
 #undef NDEBUG
-#include "../linux/desktop-design.c"
+#include "../linux/shell/desktop-design.c"
 #include <assert.h>
 static unsigned paints;
 void desktop_invalidate(void){paints++;}

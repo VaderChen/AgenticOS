@@ -2,7 +2,7 @@
 #ifndef AGENTICOS_LINUX
 #define AGENTICOS_LINUX
 #endif
-#include "../linux/hardware-view.c"
+#include "../linux/monitor/hardware-view.c"
 #undef NDEBUG
 #include <assert.h>
 #include <time.h>

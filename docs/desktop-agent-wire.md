@@ -14,4 +14,4 @@
 
 `tests/desktop_wire_smoke.c` 與 `kernel/drivers/serial.c` 一起以 `AGENTICOS_LINUX` 編譯。測試縮小 socket 緩衝並停讀超過兩秒，核對計時器、部分寫入、長短訊框順序、最大匯入、佇列上限和回收。另以 `tests/app_serial_limits_smoke.c` 驗證逐位元組路徑。
 
-`tests/desktop_wire_loop_smoke.c` 取代 Linux 桌面建置命令中的 `linux/platform.c`，在隔離容器以一般帳號執行。測試使用實際桌面事件迴圈，在輸出塞滿時從同一通道反向送入資料，再核對排隊的 128 個訊框。這項測試衡量事件迴圈可用性，沒有測量實際面板的輸入到顯示延遲。
+`tests/desktop_wire_loop_smoke.c` 取代 Linux 桌面建置命令中的 `linux/shell/platform.c`，在隔離容器以一般帳號執行。測試使用實際桌面事件迴圈，在輸出塞滿時從同一通道反向送入資料，再核對排隊的 128 個訊框。這項測試衡量事件迴圈可用性，沒有測量實際面板的輸入到顯示延遲。

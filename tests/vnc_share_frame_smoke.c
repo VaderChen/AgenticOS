@@ -1,6 +1,6 @@
 /* 以記憶體面板與 Unix socket 檢查螢幕共享的桌面端擷取通道。 */
 #undef NDEBUG
-#include "../linux/screen-share.c"
+#include "../linux/sharing/screen-share.c"
 #include <assert.h>
 #include <stdio.h>
 

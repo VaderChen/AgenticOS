@@ -1,9 +1,9 @@
 /* 在隔離的 Alpine 容器使用正式桌面和獨立的 agenticos 帳號。 */
 #undef NDEBUG
-#include "../linux/terminal.c"
-#include "../linux/clipboard.h"
-#include "../linux/desktop-open.h"
-#include "../linux/font.h"
+#include "../linux/terminal/terminal.c"
+#include "../linux/input/clipboard.h"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/ui/font.h"
 #include "../linux/graphics/damage.h"
 #include <assert.h>
 #include <poll.h>

@@ -2,7 +2,7 @@
 #define main conversation_main
 #include "conversation_branch_smoke.c"
 #undef main
-#include "../linux/screenshot.h"
+#include "../linux/display/screenshot.h"
 #include "../kernel/boot-splash.h"
 
 bool linux_shared_frame_size(unsigned *w,unsigned *h) {

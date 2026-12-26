@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "protocol.h"
 #include "audio-route.h"
-#include "../audio-spatial.h"
+#include "../audio/audio-spatial.h"
 #include <mpv/client.h>
 #include <mpv/render.h>
 #include <errno.h>

@@ -1,7 +1,7 @@
 // 在隔離的空白工作目錄中執行，使用實際的 musl 與桌面設定讀寫。
 #define CLOCK_TIMER_DIR "."
 #define CLOCK_NETWORK_FILE "./network-zone"
-#include "../linux/clock-zone.c"
+#include "../linux/clock/clock-zone.c"
 #undef NDEBUG
 #include <assert.h>
 

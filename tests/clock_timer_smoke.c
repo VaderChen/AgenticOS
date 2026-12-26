@@ -1,8 +1,8 @@
 /* 操作原生日期與時間面板，並透過正式桌面 socket 驗證 CLI。 */
 #include "window_occlusion_raster.c"
-#include "../linux/clock-timer.h"
-#include "../linux/clipboard.h"
-#include "../linux/desktop-open.h"
+#include "../linux/clock/clock-timer.h"
+#include "../linux/input/clipboard.h"
+#include "../linux/shell/desktop-open.h"
 #include <inttypes.h>
 #include <poll.h>
 #include <sys/stat.h>

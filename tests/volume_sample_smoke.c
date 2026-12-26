@@ -36,7 +36,7 @@ static int mixer_ioctl(int fd, unsigned long op, void *arg) {
 #define poll mixer_poll
 #define read mixer_read
 #define ioctl mixer_ioctl
-#include "../linux/audio-control.c"
+#include "../linux/audio/audio-control.c"
 #undef ioctl
 #undef read
 #undef poll

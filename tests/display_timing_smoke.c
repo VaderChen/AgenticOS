@@ -1,7 +1,7 @@
 /* 檢查設定卡片在不同寬度下的範圍、時間順序及更新週期標示。 */
 #undef NDEBUG
 #include <assert.h>
-#include "../linux/display-info.c"
+#include "../linux/display/display-info.c"
 
 static unsigned reads,web_reads,browser_reads,invalidations;
 void desktop_invalidate(void) { invalidations++; }

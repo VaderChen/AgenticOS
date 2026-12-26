@@ -2,7 +2,7 @@
 #undef NDEBUG
 #include "../linux/webview/client.c"
 const char local_chat_html[]="",local_chat_script[]="";
-#include "../linux/app-view.c"
+#include "../linux/apps/app-view.c"
 #include <assert.h>
 #include <poll.h>
 

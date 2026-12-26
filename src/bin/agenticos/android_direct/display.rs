@@ -1,4 +1,4 @@
-//! 與 linux/remote-viewer.c 共用小端序封包。畫面與命中測試共用相同的矩形。
+//! 與 linux/sharing/remote-viewer.c 共用小端序封包。畫面與命中測試共用相同的矩形。
 use super::*;
 use std::time::{Duration, Instant};
 

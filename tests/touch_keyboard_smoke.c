@@ -1,7 +1,7 @@
 /* 未編輯時也要能切換輸入法，並驗證組合鍵送達實際桌面事件處理器的順序。 */
 #undef NDEBUG
 #define on_key recorded_key
-#include "../linux/touch-ui.c"
+#include "../linux/shell/touch-ui.c"
 #undef on_key
 #include <assert.h>
 void on_key(unsigned,bool);

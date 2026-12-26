@@ -1,7 +1,7 @@
 /* 驗證 Agent 停讀時，桌面仍能處理其他事件並保留完整訊框。 */
 #define _GNU_SOURCE
 #undef NDEBUG
-#include "../linux/desktop-wire.h"
+#include "../linux/shell/desktop-wire.h"
 #include <assert.h>
 #include <fcntl.h>
 #include <stdio.h>

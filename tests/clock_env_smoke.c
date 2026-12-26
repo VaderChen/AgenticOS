@@ -1,6 +1,6 @@
 /* 在有 init 的隔離 Linux 容器執行。檢查桌面工具交付時區，並維持其他環境變數的隔離。 */
 #undef NDEBUG
-#include "../linux/monitor-view.c"
+#include "../linux/monitor/monitor-view.c"
 #include <assert.h>
 #include <sys/wait.h>
 

@@ -1,7 +1,7 @@
 /* 在隔離 Linux 環境用簽章 APK 驗證媒體播放視窗的安裝、重試與續播。 */
 #undef NDEBUG
-#include "../linux/media-view.c"
-#include "../linux/desktop-open.h"
+#include "../linux/apps/media-view.c"
+#include "../linux/shell/desktop-open.h"
 #include <assert.h>
 
 enum { WIDTH = 960, HEIGHT = 600 };

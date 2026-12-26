@@ -4,14 +4,14 @@
 #define linux_relative_pointer capture_relative
 #define linux_pointer capture_absolute
 #define linux_pointer_wheel capture_wheel
-#include "../linux/platform.c"
+#include "../linux/shell/platform.c"
 #undef main
 #undef linux_relative_pointer
 #undef linux_pointer
 #undef linux_pointer_wheel
-#include "../linux/controls.h"
-#include "../linux/font.h"
-#include "../linux/shell-menu.h"
+#include "../linux/ui/controls.h"
+#include "../linux/ui/font.h"
+#include "../linux/shell/shell-menu.h"
 #include "strings.h"
 #include <assert.h>
 #include <linux/uinput.h>

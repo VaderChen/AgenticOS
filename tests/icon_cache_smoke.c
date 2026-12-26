@@ -9,7 +9,7 @@ static void *test_calloc(size_t count, size_t size) { return fail_alloc ? NULL :
 
 #define malloc test_malloc
 #define calloc test_calloc
-#include "../linux/icons.c"
+#include "../linux/ui/icons.c"
 #undef malloc
 #undef calloc
 

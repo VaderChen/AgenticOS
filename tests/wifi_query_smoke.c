@@ -1,4 +1,4 @@
-#include "../linux/wifi-query.c"
+#include "../linux/connectivity/wifi-query.c"
 #undef NDEBUG
 #include <assert.h>
 static unsigned found, completed, canceled, errors;

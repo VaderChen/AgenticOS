@@ -1,7 +1,7 @@
 #!/bin/sh
 # 在暫存的 Alpine 根目錄執行校時入口，測試過程不調整主機時鐘。
 set -eu
-src=$(dirname "$0")/../linux/agenticos-time
+src=$(dirname "$0")/../linux/system/agenticos-time
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 mkdir -p "$work/bin" "$work/lib" "$work/dev"

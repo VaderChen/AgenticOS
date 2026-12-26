@@ -1,8 +1,8 @@
 /* 用正式視窗、畫布與輸入事件驗證目錄，服務端回覆由測試送入。 */
 #undef NDEBUG
-#include "../linux/tool-catalog.c"
-#include "../linux/font.h"
-#include "../linux/keyboard.h"
+#include "../linux/agent/tool-catalog.c"
+#include "../linux/ui/font.h"
+#include "../linux/input/keyboard.h"
 #include <assert.h>
 
 enum { WIDTH = 960, HEIGHT = 600, DESKTOP_HEIGHT = HEIGHT-LINUX_STATUS_HEIGHT };

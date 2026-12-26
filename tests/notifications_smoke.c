@@ -1,10 +1,10 @@
 /* 以正式狀態列、視窗與訊框驗證通知中心的滑鼠及鍵盤操作。 */
 #define _GNU_SOURCE
 #undef NDEBUG
-#include "../linux/notification-view.c"
-#include "../linux/desktop-open.h"
-#include "../linux/font.h"
-#include "../linux/keyboard.h"
+#include "../linux/shell/notification-view.c"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/ui/font.h"
+#include "../linux/input/keyboard.h"
 #include <assert.h>
 #include <fcntl.h>
 #include <pwd.h>

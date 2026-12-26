@@ -3,7 +3,7 @@
 #define browser_pointer_middle forward_middle
 #include "../linux/browser/client.c"
 #undef browser_pointer_middle
-#include "../linux/desktop-open.h"
+#include "../linux/shell/desktop-open.h"
 #include <assert.h>
 
 void occlusion_begin(uint32_t *panel, int w, int h);

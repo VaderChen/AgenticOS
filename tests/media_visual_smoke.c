@@ -1,10 +1,10 @@
 /* 透過播放器實際封包入口核對頻譜的局部重繪與遮擋。 */
 #undef NDEBUG
 #define hal visual_hal
-#include "../linux/media-view.c"
+#include "../linux/apps/media-view.c"
 #undef hal
 #include "../linux/graphics/damage.h"
-#include "../linux/shell-menu.h"
+#include "../linux/shell/shell-menu.h"
 #include <assert.h>
 
 enum { WIDTH = 960, HEIGHT = 600 };

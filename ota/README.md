@@ -62,7 +62,7 @@ agenticos-ota status
 
 ### 管理員設定
 
-已配置的平板不必重做以下步驟。使用相同來源重新建置時，可在專案根目錄執行 `zig cc -target aarch64-linux-musl -static -Os -Wall -Wextra -Werror linux/tablet-ota.c -o build/agenticos-ota`。先在隔離容器執行 `sh tests/tablet_ota_smoke.sh`。由管理員將核對過雜湊的執行檔安裝至 `/usr/local/bin/agenticos-ota`，擁有者為 root，模式 0755。平板須已有 `/usr/local/sbin/agenticos-package-update` 和已配置的 OTA 信任金鑰。
+已配置的平板不必重做以下步驟。使用相同來源重新建置時，可在專案根目錄執行 `zig cc -target aarch64-linux-musl -static -Os -Wall -Wextra -Werror linux/tablet/tablet-ota.c -o build/agenticos-ota`。先在隔離容器執行 `sh tests/tablet_ota_smoke.sh`。由管理員將核對過雜湊的執行檔安裝至 `/usr/local/bin/agenticos-ota`，擁有者為 root，模式 0755。平板須已有 `/usr/local/sbin/agenticos-package-update` 和已配置的 OTA 信任金鑰。
 
 授權檔 `/etc/agenticos/ota-user` 由 root 持有，模式 0600。只放一行帳號和數字 UID，以空白分隔，UID 以該裝置的 `id -u` 為準。BusyBox init 使用一行 `::respawn:/usr/local/bin/agenticos-ota --serve`。本機 Unix socket 依連線程序的 UID 和授權檔再次檢查身分。同群組的其他帳號無法執行更新。服務只接收上述三種操作，未開啟新的網路連接埠。移除授權檔可撤銷後續請求，停用服務時也要移除對應的 init 項目。
 
@@ -70,7 +70,7 @@ agenticos-ota status
 
 P10 使用 `/sbin/tablet-data` 在啟動服務前掛載資料分割區。已經遷移的 `/usr` 和 `/opt/agenticos` 分別來自 `/var/lib/agenticos-dev/system/usr` 及 `/var/lib/agenticos-dev/system/desktop`。兩者沿用 `nosuid,nodev`。不要清除這些目錄。可用 `df -h /usr /opt/agenticos /cache` 核對空間，開機救援映像仍在 `/cache`。
 
-舊安裝若已將桌面搬到資料分割區，管理員可在維護時段先確認救援環境與空間可用，部署新版 `linux/tablet-data`，再執行 `linux/tablet-migrate-usr`。腳本取得更新鎖，複製並核對內容與權限，成功掛載後寫入 `.usr-ready`。只釋放已遷移的原始 TrueType 字型副本，保留啟動和救援工具。仍使用舊字型的程序結束後才會歸還空間。重開機後須核對掛載、SSH、GPU 及 OTA 狀態。
+舊安裝若已將桌面搬到資料分割區，管理員可在維護時段先確認救援環境與空間可用，部署新版 `linux/tablet/tablet-data`，再執行 `linux/tablet/tablet-migrate-usr`。腳本取得更新鎖，複製並核對內容與權限，成功掛載後寫入 `.usr-ready`。只釋放已遷移的原始 TrueType 字型副本，保留啟動和救援工具。仍使用舊字型的程序結束後才會歸還空間。重開機後須核對掛載、SSH、GPU 及 OTA 狀態。
 
 ## 登入這台已安裝的平板
 

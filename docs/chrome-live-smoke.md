@@ -177,7 +177,7 @@ ARM64 和 x86-64 的離線測試另檢查座標換算、中鍵事件順序、拖
 
 ### 從 Linux 輸入事件驗證桌面遮擋
 
-建置測試程式時，以 `tests/browser_input_platform.c` 取代 `linux/platform.c`，該測試檔會引入正式平台實作。其餘仍以 `tests/browser_desktop_smoke.c`、`tests/window_occlusion_raster.c` 分別取代瀏覽器用戶端與桌面主程式。沿用上面的 `--middle` 測試方式。
+建置測試程式時，以 `tests/browser_input_platform.c` 取代 `linux/shell/platform.c`，該測試檔會引入正式平台實作。其餘仍以 `tests/browser_desktop_smoke.c`、`tests/window_occlusion_raster.c` 分別取代瀏覽器用戶端與桌面主程式。沿用上面的 `--middle` 測試方式。
 
 2026-12-17 在 ARM64 隔離測試機經管線傳入 evdev 事件。依序模擬佇列溢位、缺少絕對座標、系統設定遮住網頁，以及關閉設定後在相同位置點擊。桌面轉送至瀏覽器的中鍵累計次數依序為 0、0、0、1。Wikipedia 原頁保持可見，唯一新增的背景分頁 World Wide Web 回傳 HTTP 200。此測試未使用實體滑鼠。
 

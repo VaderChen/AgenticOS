@@ -1,8 +1,8 @@
 /* 以正式桌面與一般帳號執行程序操作。測試只對本程式啟動的 sleep 送訊號。 */
 #undef NDEBUG
-#include "../linux/monitor-view.c"
-#include "../linux/process-view.c"
-#include "../linux/font.h"
+#include "../linux/monitor/monitor-view.c"
+#include "../linux/monitor/process-view.c"
+#include "../linux/ui/font.h"
 #include <assert.h>
 #include <poll.h>
 

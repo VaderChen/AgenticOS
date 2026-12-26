@@ -2,7 +2,7 @@
 #undef NDEBUG
 #define linux_desktop_clock_text sample_clock
 #define clock_world_widget_row sample_world
-#include "../linux/desktop-design.c"
+#include "../linux/shell/desktop-design.c"
 #undef linux_desktop_clock_text
 #undef clock_world_widget_row
 #include <assert.h>

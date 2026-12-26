@@ -14,7 +14,7 @@ for name in sh mkdir chmod mv rm grep sed tail head awk date touch cat cp cmp mk
     ln -s busybox "$work/bin/$name"
 done
 cp "$helper" "$work/opt/agenticos/agenticos-wifi-profile"
-cp "$source_dir/linux/agenticos-wifi" "$work/daemon"
+cp "$source_dir/linux/system/agenticos-wifi" "$work/daemon"
 cat > "$work/etc/agenticos/wifi.conf" <<'CONFIG'
 ctrl_interface=/run/wpa_supplicant
 # 保留這個說明與既有網路。

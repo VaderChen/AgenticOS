@@ -1,24 +1,24 @@
 /* 從原生桌面事件驗證視窗焦點、最小化還原及觸控切換。 */
 #define _GNU_SOURCE
 #undef NDEBUG
-#include "../linux/windows.c"
-#include "../linux/shell-menu.c"
+#include "../linux/shell/windows.c"
+#include "../linux/shell/shell-menu.c"
 #define EDGE_LEFT DESKTOP_WIDGET_EDGE_LEFT
 #define EDGE_RIGHT DESKTOP_WIDGET_EDGE_RIGHT
 #define EDGE_TOP DESKTOP_WIDGET_EDGE_TOP
 #define EDGE_BOTTOM DESKTOP_WIDGET_EDGE_BOTTOM
-#include "../linux/desktop-design.c"
+#include "../linux/shell/desktop-design.c"
 #undef EDGE_LEFT
 #undef EDGE_RIGHT
 #undef EDGE_TOP
 #undef EDGE_BOTTOM
-#include "../linux/clipboard.h"
-#include "../linux/desktop-open.h"
-#include "../linux/desktop-folder.h"
-#include "../linux/file-picker.h"
-#include "../linux/firewall-view.h"
-#include "../linux/font.h"
-#include "../linux/quick-launch.h"
+#include "../linux/input/clipboard.h"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/shell/desktop-folder.h"
+#include "../linux/files/file-picker.h"
+#include "../linux/connectivity/firewall-view.h"
+#include "../linux/ui/font.h"
+#include "../linux/shell/quick-launch.h"
 #include <assert.h>
 #include <limits.h>
 #include <poll.h>
@@ -29,8 +29,8 @@
 #ifndef YOURDESK_SETTINGS_DIR
 #define YOURDESK_SETTINGS_DIR "/tmp"
 #endif
-#include "../linux/yourdesk-host.c"
-#include "../linux/screenshot.h"
+#include "../linux/sharing/yourdesk-host.c"
+#include "../linux/display/screenshot.h"
 #endif
 
 enum { WIDTH = 960, HEIGHT = 600, BODY = HEIGHT-LINUX_STATUS_HEIGHT,

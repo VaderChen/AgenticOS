@@ -2,12 +2,12 @@
 #undef NDEBUG
 #define desktop_start_helper launch_fixture_helper
 #define desktop_open_file launch_fixture_open
-#include "../linux/quick-launch.c"
+#include "../linux/shell/quick-launch.c"
 #undef desktop_start_helper
 #undef desktop_open_file
-#include "../linux/clipboard.h"
-#include "../linux/font.h"
-#include "../linux/keyboard.h"
+#include "../linux/input/clipboard.h"
+#include "../linux/ui/font.h"
+#include "../linux/input/keyboard.h"
 #include <assert.h>
 #include <time.h>
 

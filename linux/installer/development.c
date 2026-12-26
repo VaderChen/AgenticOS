@@ -1,10 +1,10 @@
 #define _POSIX_C_SOURCE 200809L
 #include "development.h"
 #include "package-task.h"
-#include "../collection.h"
-#include "../controls.h"
-#include "../files-view.h"
-#include "../surface.h"
+#include "../ui/collection.h"
+#include "../ui/controls.h"
+#include "../files/files-view.h"
+#include "../ui/surface.h"
 #include "strings.h"
 #include <stdio.h>
 #include <unistd.h>

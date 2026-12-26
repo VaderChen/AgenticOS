@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/aos-keyboard.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 {
-    echo '#include "linux/input-text.h"'
+    echo '#include "linux/ui/input-text.h"'
     sed -n '/^uint8_t aos_desktop_key_character(/,/^}/p' apple-app/Native/DesktopBridge.c
 } > "$work/layout.h"
 {

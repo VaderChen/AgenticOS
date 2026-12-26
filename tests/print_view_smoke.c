@@ -1,6 +1,6 @@
 /* 傳入測試用 agenticos 執行檔及文件。在隔離的 CUPS 驗證送印、取消及紀錄。 */
 #undef NDEBUG
-#include "../linux/print-view.c"
+#include "../linux/apps/print-view.c"
 #include <assert.h>
 #include <poll.h>
 

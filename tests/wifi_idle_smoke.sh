@@ -1,7 +1,7 @@
 #!/bin/sh
 # 在暫存的 Alpine 根目錄執行原始 Wi-Fi 服務，所有模擬檔案僅存在該目錄。
 set -eu
-src=$(dirname "$0")/../linux/agenticos-wifi
+src=$(dirname "$0")/../linux/system/agenticos-wifi
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 mkdir -p "$work"/bin "$work"/lib "$work"/fake "$work"/run "$work"/dev "$work"/etc "$work"/proc "$work"/sys/class/net/lo "$work"/var/lib/agenticos-dev

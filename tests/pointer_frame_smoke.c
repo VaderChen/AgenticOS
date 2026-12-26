@@ -2,8 +2,8 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
-#include "../linux/display-timing.h"
-#include "../linux/pointer-frame.h"
+#include "../linux/display/display-timing.h"
+#include "../linux/display/pointer-frame.h"
 
 static void check(unsigned hz) {
     struct PointerFrame p={0};

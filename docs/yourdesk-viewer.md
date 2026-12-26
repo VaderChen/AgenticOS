@@ -155,7 +155,7 @@ sh scripts/build-yourdesk-peer.sh X64 ../YourDesk
 
 在僅有內部網路的 Linux 容器使用一般帳號，執行 `AOS_YD_ISOLATED=1 python3 tests/yourdesk_stream_smoke.py 新版引擎路徑`，測試會以合成畫面建立實際 WebRTC 連線。加入第二個參數指定舊版檢視器，可驗證 JPEG 相容性。
 
-桌面測試使用 `tests/yourdesk_toolbar_smoke.c` 取代 `linux/remote-viewer.c`，搭配 `tests/window_occlusion_raster.c` 取代 `kernel/desktop.c`，並將平台入口另行編譯為 aos_platform_main。第一個參數是字型目錄。加入第二個參數指定後端路徑即可對接 `tests/yourdesk_smoke_host.go`。測試主機只監聽本機回送位址，原生 WebRTC 需要可用的非回送網卡，可使用隔離的容器內部網路。確認測試主機也印出「收到完整畫面請求」。
+桌面測試使用 `tests/yourdesk_toolbar_smoke.c` 取代 `linux/sharing/remote-viewer.c`，搭配 `tests/window_occlusion_raster.c` 取代 `kernel/desktop.c`，並將平台入口另行編譯為 aos_platform_main。第一個參數是字型目錄。加入第二個參數指定後端路徑即可對接 `tests/yourdesk_smoke_host.go`。測試主機只監聽本機回送位址，原生 WebRTC 需要可用的非回送網卡，可使用隔離的容器內部網路。確認測試主機也印出「收到完整畫面請求」。
 
 
 測試主機和檢視器測試程序可同時設定以下環境變數。

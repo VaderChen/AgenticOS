@@ -17,7 +17,7 @@ static void font_free(void *block) {
 }
 #define FONT_MALLOC font_alloc
 #define FONT_FREE font_free
-#include "../linux/font.c"
+#include "../linux/ui/font.c"
 
 enum { WIDTH = 160, HEIGHT = 160 };
 static unsigned lang;

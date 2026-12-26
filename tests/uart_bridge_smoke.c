@@ -45,7 +45,7 @@ static bool screen_guard_request(unsigned action,const char *label,void *ctx,voi
   return false;
 }
 static void screen_guard_cancel_request(void *ctx) { assert(ctx); }
-#include "../linux/app-uart.h"
+#include "../linux/apps/app-uart.h"
 int main(void) {
   assert(uart_serial_name("ttyACM0") && uart_serial_name("ttyUSB12"));
   assert(!uart_serial_name("console") && !uart_serial_name("tty0") &&

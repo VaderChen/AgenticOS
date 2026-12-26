@@ -6,7 +6,7 @@
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
-#include "../linux/app-review.h"
+#include "../linux/apps/app-review.h"
 #define send_frame record_frame
 #include "../kernel/desktop.c"
 #undef send_frame

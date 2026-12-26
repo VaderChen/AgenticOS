@@ -1,7 +1,7 @@
 /* 在可丟棄的 Linux 容器中走過桌面的 Wi-Fi 事件、畫布及設定請求。 */
 #undef NDEBUG
-#include "../linux/touch-ui.c"
-#include "../linux/font.h"
+#include "../linux/shell/touch-ui.c"
+#include "../linux/ui/font.h"
 #include <assert.h>
 
 enum { WIDTH=960, HEIGHT=600 };

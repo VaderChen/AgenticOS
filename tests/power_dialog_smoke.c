@@ -3,11 +3,11 @@
 #define SCREEN_ACCOUNT_DIR "."
 #define posix_spawn smoke_spawn
 #define getgrnam smoke_group
-#include "../linux/power.c"
+#include "../linux/shell/power.c"
 #undef posix_spawn
 #undef getgrnam
 #define SCREEN_IDLE_DIR "."
-#include "../linux/screen-idle.c"
+#include "../linux/shell/screen-idle.c"
 #include <assert.h>
 
 static uint64_t clock_ms;

@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../linux/aquarium.inc"
+#include "../linux/wallpaper/aquarium.inc"
 
 int main(void){
   const size_t bytes=AQUA_SIZE*sizeof(uint32_t);

@@ -1,7 +1,7 @@
 #define _GNU_SOURCE
 #include "image-clipboard.h"
 #include "image-wire.h"
-#include "../clipboard.h"
+#include "../input/clipboard.h"
 #include <errno.h>
 #include <poll.h>
 #include <stdlib.h>

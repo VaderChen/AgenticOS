@@ -6,7 +6,7 @@
 static int test_ioctl(int fd,unsigned long request,...);
 #define ioctl test_ioctl
 #define main qa_platform_main
-#include "../linux/platform.c"
+#include "../linux/shell/platform.c"
 #undef main
 #undef ioctl
 enum { W=44,H=50 };
@@ -22,7 +22,7 @@ static int test_ioctl(int fd,unsigned long request,...) {
     if(request==FBIOPAN_DISPLAY)atomic_fetch_add(&pans,1);
     return 0;
 }
-/* 靜態背景、無待處理的 KMS 翻頁，連結 linux/theme.c 取得實際色彩。 */
+/* 靜態背景、無待處理的 KMS 翻頁，連結 linux/ui/theme.c 取得實際色彩。 */
 bool wallpaper_video_owns_dma(void){return false;}
 void wallpaper_video_fallback(void){}
 bool graphics_supports_video_effects(void){return false;}

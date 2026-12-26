@@ -1,7 +1,7 @@
 #pragma once
-#include "../controls.h"
-#include "../font.h"
-#include "../surface.h"
+#include "../ui/controls.h"
+#include "../ui/font.h"
+#include "../ui/surface.h"
 #include "strings.h"
 
 enum { SETUP_HEADER_END = 116, SETUP_FOOTER_HEIGHT = 54 };

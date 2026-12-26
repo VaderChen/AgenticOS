@@ -1,7 +1,7 @@
 /* 以桌面實際的子程序、按鍵、滑鼠與繪圖路徑驗證推論建議。 */
 #undef NDEBUG
 #include "../linux/installer/provider-view.c"
-#include "../linux/font.h"
+#include "../linux/ui/font.h"
 #include <assert.h>
 #include <time.h>
 

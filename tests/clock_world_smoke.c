@@ -3,9 +3,9 @@
 #include <time.h>
 /* 使用原生桌面、實際子程序與使用者帳號驗證世界時鐘。 */
 #include "window_occlusion_raster.c"
-#include "../linux/clock-timer.h"
-#include "../linux/clock-world.h"
-#include "../linux/desktop-open.h"
+#include "../linux/clock/clock-timer.h"
+#include "../linux/clock/clock-world.h"
+#include "../linux/shell/desktop-open.h"
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>

@@ -1,9 +1,9 @@
 /* 在 Linux 測試容器以同一帳號查詢自己的檔案與本機通訊端。 */
 #undef NDEBUG
-#include "../linux/process-view.c"
-#include "../linux/clipboard.h"
-#include "../linux/font.h"
-#include "../linux/shell-menu.h"
+#include "../linux/monitor/process-view.c"
+#include "../linux/input/clipboard.h"
+#include "../linux/ui/font.h"
+#include "../linux/shell/shell-menu.h"
 #include <assert.h>
 #include <netinet/in.h>
 #include <poll.h>

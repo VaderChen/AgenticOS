@@ -5,7 +5,7 @@ RUN apk add --no-cache gcc musl-dev && mkdir /mpv && cd /mpv && \
     tar -xzf mpv-libs-*.apk usr/lib
 WORKDIR /src
 COPY linux/media/android-codec.c linux/media/engine.c linux/media/protocol.h linux/media/audio-route.h linux/media/video-decode.c linux/media/video-frame.h linux/media/yourdesk-video.c linux/media/yourdesk-encode.h linux/media/yourdesk-benchmark.h linux/media/yourdesk-vpp.h ./media/
-COPY linux/audio-spatial.h ./
+COPY linux/audio/audio-spatial.h ./audio/
 COPY linux/graphics/pixels.h ./graphics/
 COPY linux/webview/dma-frame.h ./webview/
 RUN apk add --no-cache ffmpeg-dev libva-dev linux-headers && \

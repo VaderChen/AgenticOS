@@ -1,11 +1,11 @@
 #undef NDEBUG
 #define YOURDESK_SETTINGS_DIR "/tmp"
-#include "../linux/remote-viewer.c"
+#include "../linux/sharing/remote-viewer.c"
 #include "../kernel/hal.h"
-#include "../linux/font.h"
-#include "../linux/desktop-open.h"
+#include "../linux/ui/font.h"
+#include "../linux/shell/desktop-open.h"
 #include <assert.h>
-#include "../linux/screen-share.h"
+#include "../linux/sharing/screen-share.h"
 
 void occlusion_begin(uint32_t *panel,int w,int h);
 void occlusion_draw_scene(void);

@@ -1,8 +1,8 @@
 #ifndef AGENTICOS_LINUX
 #define AGENTICOS_LINUX
 #endif
-#include "../linux/audio-devices-view.c"
-#include "../linux/volume-layout.h"
+#include "../linux/audio/audio-devices-view.c"
+#include "../linux/audio/volume-layout.h"
 #undef NDEBUG
 #include <assert.h>
 

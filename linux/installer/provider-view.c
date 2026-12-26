@@ -1,14 +1,14 @@
 #define _POSIX_C_SOURCE 200809L
 #include "provider-view.h"
-#include "../terminal.h"
+#include "../terminal/terminal.h"
 #include "setup-style.h"
 #include "local-ai-progress.h"
-#include "../clipboard.h"
-#include "../collection.h"
-#include "../input-text.h"
-#include "../monitor-view.h"
-#include "../shell-menu.h"
-#include "../surface.h"
+#include "../input/clipboard.h"
+#include "../ui/collection.h"
+#include "../ui/input-text.h"
+#include "../monitor/monitor-view.h"
+#include "../shell/shell-menu.h"
+#include "../ui/surface.h"
 #include "strings.h"
 #include <errno.h>
 #include <fcntl.h>

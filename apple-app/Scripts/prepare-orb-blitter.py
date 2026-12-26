@@ -820,8 +820,8 @@ def main():
         subprocess.run([*command, root / "linux/graphics/orb-raster.c", "-o", orb], check=True)
         subprocess.run([*command, root / "kernel/runtime.c", "-iquote", root / "build", "-o", runtime], check=True)
         subprocess.run([*command, root / "linux/graphics/damage.c", "-o", damage], check=True)
-        subprocess.run([*command, "-std=c11", "-DAGENTICOS_LINUX", root / "linux/font.c", "-o", font], check=True)
-        subprocess.run([*command, "-std=c11", "-DAGENTICOS_LINUX", root / "linux/icons.c", "-o", icons], check=True)
+        subprocess.run([*command, "-std=c11", "-DAGENTICOS_LINUX", root / "linux/ui/font.c", "-o", font], check=True)
+        subprocess.run([*command, "-std=c11", "-DAGENTICOS_LINUX", root / "linux/ui/icons.c", "-o", icons], check=True)
         subprocess.run([*command, "-std=c11", "-iquote", root / "linux/graphics", reference, "-o", image_routines], check=True)
         memory = {name: symbol(runtime, name) for name in ("memcpy", "memset")}
         templates = drawing_templates(damage, font, icons, image_routines, memory, fonts)

@@ -24,15 +24,15 @@ cp assets/boot/agenticos.gif "$stage/agenticos-boot.gif"
 cp "$src"/fonts/* "$stage/fonts/"
 cp kernel/third_party/md4c/LICENSE.md "$stage/licenses/MD4C-LICENSE.md"
 cp assets/NOTICE.txt assets/GPL-2.0.txt assets/OFL.txt assets/Apache-2.0.txt assets/McBopomofo-MIT.txt assets/RustyDroid-MIT.txt assets/androidrecomp-MIT.txt assets/IronCalc-MIT.txt assets/IronCalc-THIRD-PARTY-NOTICES.md linux/third_party/STB-LICENSE linux/third_party/LUCIDE-LICENSE "$stage/licenses/"
-cp linux/install-desktop linux/install-toolchain linux/install-webview linux/agenticos-dev linux/60-agenticos.conf "$stage/"
-cp linux/xdg-open linux/agenticos-media linux/terminal-profile "$stage/"
+cp linux/system/install-desktop linux/system/install-toolchain linux/system/install-webview linux/system/agenticos-dev linux/system/60-agenticos.conf "$stage/"
+cp linux/system/xdg-open linux/system/agenticos-media linux/terminal/terminal-profile "$stage/"
 cp linux/installer/bmc.openrc linux/installer/firewall.openrc "$stage/"
 mkdir -p "$stage/matter"
 cp linux/matter/agenticos-matter.openrc linux/matter/enable linux/matter/service.mjs linux/matter/package*.json "$stage/matter/"
-cp linux/agenticos-wifi linux/agenticos-dhcp linux/agenticos-time linux/agenticos-kernel "$stage/"
+cp linux/system/agenticos-wifi linux/system/agenticos-dhcp linux/system/agenticos-time linux/system/agenticos-kernel "$stage/"
 if [ "$arch" = ARM64 ]; then
     mkdir -p "$stage/TB-X705F"
-    cp linux/tablet-* linux/tablet.inittab "$stage/TB-X705F/"
+    cp linux/tablet/tablet-* linux/tablet/tablet.inittab "$stage/TB-X705F/"
     radio=dist/AgenticOS-Bluetooth-TB-X705F.tar.gz
     for input in "$src/agenticos-bluetooth" scripts/package-p10-bluetooth.sh linux/bluetooth/guest/*; do
         if [ ! -s "$radio" ] || [ "$input" -nt "$radio" ]; then
@@ -48,7 +48,7 @@ if [ ! -s "$network" ] || [ linux/network/Containerfile -nt "$network" ] || [ li
     ./scripts/package-linux-network.sh "$arch"
 fi
 cp "dist/AgenticOS-Network-$arch.tar.gz" "$stage/"
-cp linux/install-utilities linux/share-network-tools "$stage/"
+cp linux/system/install-utilities linux/system/share-network-tools "$stage/"
 cp linux/installer/update "$stage/agenticos-package-update"
 cp linux/installer/source "$stage/agenticos-source"
 cp linux/installer/release-url "$stage/"
@@ -57,7 +57,7 @@ cp build/host/installer/trust/package.rsa.pub "$stage/"
 tar -xzf "dist/AgenticOS-AdminTools-$arch.tar.gz" -C "$stage"
 openssl rsa -pubin -in "$stage/package.rsa.pub" -RSAPublicKey_out -outform DER -out "$stage/ota-public.der"
 if [ "$arch" = ARM64 ]; then cp dist/recovery-update-ARM64 "$stage/board-update"; fi
-cp "$src/sparse-image" linux/compact-system-images "$stage/"
+cp "$src/sparse-image" linux/system/compact-system-images "$stage/"
 voice="dist/AgenticOS-Voice-$arch.tar.gz"
 for input in scripts/package-linux-voice.sh scripts/package-linux-narrator.sh src/bin/voice-phones.rs linux/voice/play linux/voice/narrate.c linux/voice/Containerfile linux/voice/alsa.conf linux/voice/capture linux/voice/speak linux/voice/mandarin.awk linux/voice/decode src/bin/dictate.rs src/device/voice.rs; do
     if [ ! -f "$voice" ] || [ "$input" -nt "$voice" ]; then

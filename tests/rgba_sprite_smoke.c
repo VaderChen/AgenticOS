@@ -23,7 +23,7 @@ static uint32_t blend_surface(uint32_t old,uint32_t fg,unsigned a) {
         pixel |= ((((old>>shift)&255)*(255-a)+((fg>>shift)&255)*a+127)/255)<<shift;
     return pixel;
 }
-#include "../linux/rgba-sprite.inc"
+#include "../linux/ui/rgba-sprite.inc"
 
 int main(void) {
     uint8_t pixels[96*96*4];

@@ -1,19 +1,19 @@
 /* 透過正式桌面繪圖、實體按鍵與指標事件核對訊息分支。 */
 #define _GNU_SOURCE
 #include "window_occlusion_raster.c"
-#include "../linux/app-document.h"
-#include "../linux/desktop-open.h"
-#include "../linux/quick-launch.h"
+#include "../linux/apps/app-document.h"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/shell/quick-launch.h"
 #include <stdio.h>
 #include <unistd.h>
 #include <poll.h>
 #include <errno.h>
 #include <signal.h>
 #include "../linux/webview/client.h"
-#include "../linux/gpu-clients.h"
+#include "../linux/monitor/gpu-clients.h"
 #include <sys/stat.h>
 #include <sys/socket.h>
-#include "../linux/screen-share.h"
+#include "../linux/sharing/screen-share.h"
 
 enum { WIDTH = 960, HEIGHT = 600 };
 static uint32_t panel[WIDTH*HEIGHT], pixels[WIDTH*HEIGHT];

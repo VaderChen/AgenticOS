@@ -1,8 +1,8 @@
 /* 以正式桌面繪圖、指標事件及串列封包檢查尚未完成的回覆。 */
 #define _GNU_SOURCE
 #include "window_occlusion_raster.c"
-#include "../linux/desktop-open.h"
-#include "../linux/monitor-view.h"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/monitor/monitor-view.h"
 #include <errno.h>
 #include <stdio.h>
 #include <sys/socket.h>

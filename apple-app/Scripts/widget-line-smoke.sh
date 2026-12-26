@@ -34,7 +34,7 @@ static bool linux_try_blend_single_pass_bitmap(int x,int y,unsigned rgb,const ui
   return true;
 }
 C
-sed -n '/^struct AaMask {/,/^void ds_hud_corners/{ /^void ds_hud_corners/!p; }' linux/desktop-design.c
+sed -n '/^struct AaMask {/,/^void ds_hud_corners/{ /^void ds_hud_corners/!p; }' linux/shell/desktop-design.c
 cat <<'C'
 static void check(float x0,float y0,float x1,float y1,float width,uint8_t alpha,bool grip) {
   static struct LineCache line;

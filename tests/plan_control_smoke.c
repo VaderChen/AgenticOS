@@ -1,7 +1,7 @@
 /* 以正式桌面 socket 和訊框驗證命令列控制，不要求 framebuffer。 */
 #undef NDEBUG
 #define main agenticos_desktop_main
-#include "../linux/platform.c"
+#include "../linux/shell/platform.c"
 #undef main
 #include <assert.h>
 

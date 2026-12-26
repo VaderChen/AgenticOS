@@ -1,7 +1,7 @@
 /* 透過正式桌面事件與畫布驗證計畫的工具證據。 */
 #undef NDEBUG
-#include "../linux/plan-view.c"
-#include "../linux/font.h"
+#include "../linux/agent/plan-view.c"
+#include "../linux/ui/font.h"
 #include <assert.h>
 
 enum { WIDTH = 960, HEIGHT = 600 };

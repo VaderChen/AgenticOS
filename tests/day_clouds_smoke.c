@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "day-clouds.h"
+#include "../linux/wallpaper/day-clouds.h"
 
 static struct DayClouds clouds;
 static uint32_t pixels[DAY_PIXELS],base[DAY_PIXELS];

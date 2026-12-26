@@ -1,9 +1,9 @@
 /* 隔離桌面測試。只使用測試容器內產生的剪貼簿內容。 */
 #undef NDEBUG
-#include "../linux/clipboard-view.c"
-#include "../linux/desktop-open.h"
-#include "../linux/desktop-design.h"
-#include "../linux/font.h"
+#include "../linux/input/clipboard-view.c"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/shell/desktop-design.h"
+#include "../linux/ui/font.h"
 #include <assert.h>
 
 void occlusion_begin(uint32_t *,int,int);

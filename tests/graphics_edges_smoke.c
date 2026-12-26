@@ -1,7 +1,7 @@
 /* 以面板像素反推邏輯座標，核對局部裁切、四象限與不同面板的像素位元數。 */
 #undef NDEBUG
 #define main qa_platform_entry
-#include "../linux/platform.c"
+#include "../linux/shell/platform.c"
 #undef main
 #include <assert.h>
 

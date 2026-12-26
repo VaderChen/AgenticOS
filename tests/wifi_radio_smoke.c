@@ -1,7 +1,7 @@
 /* 在隔離的 Linux 容器驗證原生桌面讀取與呈現無線診斷資料。 */
 #undef NDEBUG
-#include "../linux/touch-ui.c"
-#include "../linux/font.h"
+#include "../linux/shell/touch-ui.c"
+#include "../linux/ui/font.h"
 #include <assert.h>
 
 enum { WIDTH=960, HEIGHT=600 };

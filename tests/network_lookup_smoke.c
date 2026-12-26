@@ -1,7 +1,7 @@
 /* 經原生桌面及系統指令驗證 DNS、連通測試與取消。 */
 #undef NDEBUG
-#include "../linux/network-lookup.c"
-#include "../linux/font.h"
+#include "../linux/connectivity/network-lookup.c"
+#include "../linux/ui/font.h"
 #include <assert.h>
 #include <netinet/in.h>
 #include <stdio.h>

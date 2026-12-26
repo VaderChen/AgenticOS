@@ -15,7 +15,7 @@ static bool submit(const uint64_t request[8]){
   return true;
 }
 #define AQ_SUBMIT submit
-#include "../../linux/aquarium.inc"
+#include "../../linux/wallpaper/aquarium.inc"
 int main(int argc,char **argv){
   fb=open("/dev/fb0",O_RDWR);
   if(fb<0 || argc!=2)return 1;

@@ -8,7 +8,7 @@
 #undef terminal_agent_key
 #undef terminal_agent_cursor
 #include <stdio.h>
-#include "../linux/keyboard.h"
+#include "../linux/input/keyboard.h"
 static char written[128];
 static unsigned raw_enters;
 static int terminal_row;

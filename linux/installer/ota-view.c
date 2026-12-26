@@ -1,13 +1,13 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ota-view.h"
 #include "view.h"
-#include "../collection.h"
-#include "../host-display.h"
+#include "../ui/collection.h"
+#include "../display/host-display.h"
 #include "../../kernel/kernel.h"
-#include "../controls.h"
-#include "../monitor-view.h"
-#include "../power.h"
-#include "../surface.h"
+#include "../ui/controls.h"
+#include "../monitor/monitor-view.h"
+#include "../shell/power.h"
+#include "../ui/surface.h"
 #include "strings.h"
 #include <errno.h>
 #include <fcntl.h>

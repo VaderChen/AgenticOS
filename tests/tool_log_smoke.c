@@ -1,8 +1,8 @@
 /* 正式桌面視窗和畫布以模擬的 UART 封包驗證工具紀錄。 */
 #undef NDEBUG
-#include "../linux/tool-log.c"
-#include "../linux/font.h"
-#include "../linux/keyboard.h"
+#include "../linux/agent/tool-log.c"
+#include "../linux/ui/font.h"
+#include "../linux/input/keyboard.h"
 #include <assert.h>
 #include <stdlib.h>
 

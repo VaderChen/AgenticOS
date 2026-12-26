@@ -92,13 +92,13 @@ MT7925 的雙頻設定範例在 `scripts/airdrop/mt7925-concurrent.toml`，只�
 Linux 傳送端可用下列指令測試。測試程式以記憶體內的資料驗證分段、私人文字與檔案清單，不依賴目前桌面的剪貼簿。
 
 ```sh
-cc -DAGENTICOS_LINUX -ffunction-sections -Wl,--gc-sections tests/guest_share_smoke.c linux/clipboard.c -o build/guest-share-smoke
+cc -DAGENTICOS_LINUX -ffunction-sections -Wl,--gc-sections tests/guest_share_smoke.c linux/input/clipboard.c -o build/guest-share-smoke
 build/guest-share-smoke
 ```
 
 ## 操作與驗收
 
-沿用 [桌面拖放](desktop-share.md) 與 linux/share-event.h 的資料型別。先做檔案總管的「分享」選單及可接收拖放的視窗。CLI 和 MCP 共用狀態查詢、短時探索、傳送草稿、進度與取消。傳送前列出接收裝置、檔名、數量及總大小，由使用者確認。接收預設關閉，開啟後限時可見，拒絕逾時請求。不得把裝置名稱當成已驗證身分。
+沿用 [桌面拖放](desktop-share.md) 與 linux/sharing/share-event.h 的資料型別。先做檔案總管的「分享」選單及可接收拖放的視窗。CLI 和 MCP 共用狀態查詢、短時探索、傳送草稿、進度與取消。傳送前列出接收裝置、檔名、數量及總大小，由使用者確認。接收預設關閉，開啟後限時可見，拒絕逾時請求。不得把裝置名稱當成已驗證身分。
 
 依 [Apple 安全說明](https://support.apple.com/en-ie/guide/security-pdf/sec2261183f4/web)，AirDrop 涉及 BLE、點對點 Wi-Fi、TLS 及聯絡人識別。依 [Apple 操作說明](https://support.apple.com/zh-tw/119857)，新版系統與非聯絡人分享可能涉及代碼。先測「開放所有人 10 分鐘」與代碼相容性，另行驗證「只限聯絡人」。
 

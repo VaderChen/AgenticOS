@@ -1,7 +1,7 @@
 /* 檢查日曆匯出的選檔範圍與輔助程式參數，測試不接觸實際使用者行程。 */
 #undef NDEBUG
 #define webview_editor_reply capture_reply
-#include "../linux/app-document.c"
+#include "../linux/apps/app-document.c"
 #undef webview_editor_reply
 #include <assert.h>
 

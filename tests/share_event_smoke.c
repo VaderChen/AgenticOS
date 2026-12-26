@@ -4,9 +4,9 @@
 #include <stdio.h>
 #include <limits.h>
 #include <string.h>
-#include "../linux/windows.h"
-#include "../linux/file-picker.h"
-#include "../linux/clipboard.h"
+#include "../linux/shell/windows.h"
+#include "../linux/files/file-picker.h"
+#include "../linux/input/clipboard.h"
 static enum WinId focus=WIN_FILES, target;
 static enum CursorShape cursor;
 static bool official,blocked;
@@ -51,7 +51,7 @@ static void terminal_agent_text(const char *s,bool paste) { assert(paste);termin
 static bool media_share_receive(const char *const *paths,size_t n,bool drop) {
   assert(paths[0][0]=='/');if (drop) queued+=(int)n;return true;
 }
-#include "../linux/archive-drop.h"
+#include "../linux/files/archive-drop.h"
 static struct ArchiveDrop batch;
 static bool app_view_share_text(enum WinId id,int x,int y,const char *text,bool drop) {
   assert(id==WIN_CONTENT_2 && x==88 && y==44);
@@ -73,7 +73,7 @@ static bool notification_banner_contains(int x,int y,int w) { (void)x;(void)y;(v
 #define keyboard_visible() false
 #define keyboard_frame(w,h) (h)
 #define control_contains(r,x,y) ((r)<0)
-#include "../linux/share-router.h"
+#include "../linux/sharing/share-router.h"
 static void drag(enum WinId id,bool accept) {
   target=id;
   int n=opened+queued;

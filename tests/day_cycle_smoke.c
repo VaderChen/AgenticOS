@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
 #include "window_occlusion_raster.c"
-#include "../linux/screen-idle.c"
+#include "../linux/shell/screen-idle.c"
 #include <assert.h>
 static uint32_t panel[1280*720];
 int main(void) {

@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
-#include "../linux/ram-cache.h"
+#include "../linux/monitor/ram-cache.h"
 
 // 僅用於隔離掛載命名空間，測試目錄由 ram_cache_resize_smoke.sh 建立。
 int main(void) {

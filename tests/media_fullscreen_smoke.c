@@ -1,7 +1,7 @@
 /* 驗證原生播放器在完整面板、一般視窗及最大化視窗之間切換。 */
 #undef NDEBUG
-#include "../linux/media-view.c"
-#include "../linux/screenshot.h"
+#include "../linux/apps/media-view.c"
+#include "../linux/display/screenshot.h"
 #include <assert.h>
 
 enum { WIDTH=1280, HEIGHT=720 };

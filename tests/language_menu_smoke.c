@@ -1,8 +1,8 @@
 /* 使用實際狀態列與設定視窗測試語系、輸入法切換及偏好還原。 */
 #undef NDEBUG
-#include "../linux/touch-ui.c"
+#include "../linux/shell/touch-ui.c"
 #include <assert.h>
-#include "../linux/desktop-open.h"
+#include "../linux/shell/desktop-open.h"
 #include <poll.h>
 
 void occlusion_begin(uint32_t *,int,int);

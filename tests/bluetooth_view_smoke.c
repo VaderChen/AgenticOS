@@ -2,7 +2,7 @@
 #ifndef AGENTICOS_LINUX
 #define AGENTICOS_LINUX
 #endif
-#include "../linux/bluetooth-view.c"
+#include "../linux/connectivity/bluetooth-view.c"
 #undef NDEBUG
 #include <assert.h>
 

@@ -19,7 +19,7 @@ static DIR *power_directory(const char *path) {
   return opendir(".");
 }
 #define opendir power_directory
-#include "../linux/hardware-status.c"
+#include "../linux/monitor/hardware-status.c"
 #undef opendir
 
 static unsigned requests;

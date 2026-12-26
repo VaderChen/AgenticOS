@@ -1,7 +1,7 @@
 /* 驗證原生選檔範圍、重新讀取及鎖屏，不接觸使用者的日誌。 */
 #undef NDEBUG
 #define webview_editor_reply capture_reply
-#include "../linux/app-document.c"
+#include "../linux/apps/app-document.c"
 #undef webview_editor_reply
 #include <assert.h>
 

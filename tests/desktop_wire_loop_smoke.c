@@ -1,5 +1,5 @@
 #define main desktop_main
-#include "../linux/platform.c"
+#include "../linux/shell/platform.c"
 #undef main
 #undef NDEBUG
 #include <assert.h>

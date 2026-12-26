@@ -1,6 +1,6 @@
 /* 單調時間跨過 32 位元，再檢查各階段的開始、最後一毫秒與跨日暫停。 */
 #undef NDEBUG
-#include "../linux/focus-timer.h"
+#include "../linux/clock/focus-timer.h"
 #include <assert.h>
 #include <stdio.h>
 

@@ -1,12 +1,12 @@
 /* 以實際桌面視窗和 IPC 驗證。應在一次性 Linux 客體中執行。 */
 #undef NDEBUG
-#include "../linux/startup-apps.h"
-#include "../linux/desktop-open.h"
-#include "../linux/font.h"
-#include "../linux/keyboard.h"
-#include "../linux/power.h"
-#include "../linux/shell-menu.h"
-#include "../linux/surface.h"
+#include "../linux/shell/startup-apps.h"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/ui/font.h"
+#include "../linux/input/keyboard.h"
+#include "../linux/shell/power.h"
+#include "../linux/shell/shell-menu.h"
+#include "../linux/ui/surface.h"
 #include "strings.h"
 #include <assert.h>
 #include <poll.h>

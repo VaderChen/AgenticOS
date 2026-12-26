@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 arch=${1:-ARM64}
 case "$arch" in ARM64) platform=arm64;; X64) platform=amd64;; *) exit 2;; esac
 docker run --rm --platform "linux/$platform" \
-    -v "$PWD/linux/share-network-tools:/opt/agenticos/share-network-tools:ro" \
+    -v "$PWD/linux/system/share-network-tools:/opt/agenticos/share-network-tools:ro" \
     -v "$PWD/dist/linux-$arch/sparse-image:/opt/agenticos/sparse-image:ro" \
     alpine:3.24.4 sh -eu -c '
     root=/var/lib/agenticos-dev/network-tools

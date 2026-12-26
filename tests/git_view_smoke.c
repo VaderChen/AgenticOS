@@ -1,8 +1,8 @@
 #undef NDEBUG
-#include "../linux/git-view.c"
+#include "../linux/apps/git-view.c"
 #include "../kernel/hal.h"
-#include "../linux/activity.h"
-#include "../linux/font.h"
+#include "../linux/ui/activity.h"
+#include "../linux/ui/font.h"
 #include <assert.h>
 #include <poll.h>
 

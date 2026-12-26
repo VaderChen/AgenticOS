@@ -1,6 +1,7 @@
 **
 !linux/
-!linux/audio-spatial.h
+!linux/audio/
+!linux/audio/audio-spatial.h
 !linux/media/
 !linux/media/engine.c
 !linux/media/android-codec.c

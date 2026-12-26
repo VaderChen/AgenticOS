@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -f "$work/agenticos-ota"; rmdir "$work"' EXIT
 case "$(uname -m)" in arm64|aarch64) cpu=aarch64;; x86_64) cpu=x86_64;; *) exit 2;; esac
-zig cc -target "$cpu-linux-musl" -static -Os -Wall -Wextra -Werror linux/tablet-ota.c -o "$work/agenticos-ota"
+zig cc -target "$cpu-linux-musl" -static -Os -Wall -Wextra -Werror linux/tablet/tablet-ota.c -o "$work/agenticos-ota"
 docker run --network none --rm -i -v "$work/agenticos-ota:/usr/local/bin/agenticos-ota:ro" \
     alpine:3.24.4 /bin/sh -eu <<'TEST'
 mkdir -m700 /etc/agenticos

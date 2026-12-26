@@ -1,7 +1,7 @@
 /* 由桌面按鍵進入實際金庫流程。測試帳號的家目錄由容器提供。 */
 #undef NDEBUG
-#include "../linux/vault-view.c"
-#include "../linux/font.h"
+#include "../linux/apps/vault-view.c"
+#include "../linux/ui/font.h"
 #include <assert.h>
 #include <poll.h>
 

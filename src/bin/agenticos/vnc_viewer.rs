@@ -14,7 +14,7 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-// 與 linux/vnc-viewer.h 共用的桌面通道。多位元組欄位採小端序。
+// 與 linux/sharing/vnc-viewer.h 共用的桌面通道。多位元組欄位採小端序。
 const ADDRESS_BYTES: usize = 256;
 const PASSWORD_BYTES: usize = 64;
 const MAX_WIDTH: u16 = 4096;

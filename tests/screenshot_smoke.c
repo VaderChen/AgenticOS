@@ -1,13 +1,13 @@
 /* 使用正式桌面事件、實際 framebuffer 轉換與非特權 PNG 工作程序。 */
 #undef NDEBUG
 #define main agenticos_platform_main
-#include "../linux/platform.c"
+#include "../linux/shell/platform.c"
 #undef main
-#include "../linux/clipboard.h"
-#include "../linux/app-view.h"
-#include "../linux/file-picker.h"
-#include "../linux/keyboard.h"
-#include "../linux/shell-menu.h"
+#include "../linux/input/clipboard.h"
+#include "../linux/apps/app-view.h"
+#include "../linux/files/file-picker.h"
+#include "../linux/input/keyboard.h"
+#include "../linux/shell/shell-menu.h"
 #include "strings.h"
 #include <assert.h>
 #include <sys/wait.h>

@@ -1,7 +1,7 @@
 #include "window_occlusion_raster.c"
-#include "../linux/desktop-open.h"
+#include "../linux/shell/desktop-open.h"
 #include <stdio.h>
-#include "../linux/aquarium-clock.h"
+#include "../linux/wallpaper/aquarium-clock.h"
 #include <unistd.h>
 #include <poll.h>
 enum { W=1280,H=720 };

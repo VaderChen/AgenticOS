@@ -1,10 +1,10 @@
 /* 測試版 clock-alarm.c 以 alarm_smoke_time 和 alarm_smoke_clock_gettime 模擬系統時間。 */
 #define _GNU_SOURCE
 #include "window_occlusion_raster.c"
-#include "../linux/clock-alarm.h"
-#include "../linux/clock-timer.h"
-#include "../linux/desktop-open.h"
-#include "../linux/notification-view.h"
+#include "../linux/clock/clock-alarm.h"
+#include "../linux/clock/clock-timer.h"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/shell/notification-view.h"
 #include <inttypes.h>
 #include <poll.h>
 #include <time.h>

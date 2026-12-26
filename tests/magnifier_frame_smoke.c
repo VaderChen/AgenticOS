@@ -1,7 +1,7 @@
 /* 在有間距的記憶體面板上執行正式輸出程式。可選用 Vulkan 工作者。 */
 #undef NDEBUG
 #define main desktop_platform_main
-#include "../linux/platform.c"
+#include "../linux/shell/platform.c"
 #undef main
 #include <assert.h>
 

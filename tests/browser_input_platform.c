@@ -1,7 +1,7 @@
 /* 取代測試建置中的 platform.c，透過管線將 Linux 輸入事件送進正式事件迴圈。 */
 #undef NDEBUG
 #define main browser_smoke_platform_main
-#include "../linux/platform.c"
+#include "../linux/shell/platform.c"
 #undef main
 #include <assert.h>
 

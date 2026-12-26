@@ -1,6 +1,6 @@
 /* 使用獨立的父子程序核對類別、常駐頁數、快取及程序退出。 */
 #undef NDEBUG
-#include "../linux/gpu-clients.c"
+#include "../linux/monitor/gpu-clients.c"
 #include <assert.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>

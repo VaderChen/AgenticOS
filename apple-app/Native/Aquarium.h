@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 #define AQ_BORROWED
-#include "../../linux/aquarium.inc"
+#include "../../linux/wallpaper/aquarium.inc"
 #undef AQ_BORROWED
 
 static bool render_aquarium(unsigned scene,uint64_t ms,bool initialize,

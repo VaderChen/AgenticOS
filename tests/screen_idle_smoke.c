@@ -1,9 +1,9 @@
 /* 操作原生螢幕設定，並提供實際桌面 socket 給 CLI 查詢。 */
 #include "window_occlusion_raster.c"
-#include "../linux/desktop-open.h"
-#include "../linux/display-color.h"
-#include "../linux/display-motion.h"
-#include "../linux/magnifier.h"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/display/display-color.h"
+#include "../linux/display/display-motion.h"
+#include "../linux/display/magnifier.h"
 #include <poll.h>
 #include <stdio.h>
 #include <unistd.h>

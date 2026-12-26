@@ -2183,7 +2183,7 @@ agenticos --focus-timer status --json
 
 在專案根目錄可直接執行 `cc -std=c11 -O2 tests/focus_cycle_smoke.c -o build/focus-cycle-smoke && build/focus-cycle-smoke`，核對五種時長、每段交界和跨日暫停。
 
-整合測試時單獨將 `linux/desktop-design.c` 以 `-Dhal=controls_test_clock` 編譯，連結 `tests/desktop_controls_smoke.c` 的時鐘與 `tests/window_occlusion_raster.c` 的畫布。在隔離容器中執行 `python3 tests/desktop_controls_smoke.py --cycle-clock` 可逐毫秒推進各階段。正式桌面不接受調整計時時鐘的請求。
+整合測試時單獨將 `linux/shell/desktop-design.c` 以 `-Dhal=controls_test_clock` 編譯，連結 `tests/desktop_controls_smoke.c` 的時鐘與 `tests/window_occlusion_raster.c` 的畫布。在隔離容器中執行 `python3 tests/desktop_controls_smoke.py --cycle-clock` 可逐毫秒推進各階段。正式桌面不接受調整計時時鐘的請求。
 
 ### 倒數計時器
 
@@ -3935,6 +3935,27 @@ flowchart TB
 | `games/` | 內建遊戲的規則與提示 |
 
 新增模組時放進對應領域，在該領域的 `.rs` 檔宣告，並以 `crate::領域::模組` 引用。`desktop/` 的 `single_line`、`terminal_draft`、`workspace_name` 和 `media_speed/time` 也由 `linux/desktop_policy` 以 `no_std` 編譯，這四個檔案只能使用 `core`，彼此以 `super::` 引用。
+
+### Linux 桌面原始碼的分組
+
+`linux/` 的桌面程式與系統檔案依用途分組。引擎與服務（`webview/`、`browser/`、`graphics/`、`media/`、`installer/` 等）各自維持獨立目錄。
+
+| 目錄 | 內容 |
+| --- | --- |
+| `shell/` | 桌面主程式、視窗管理、系統選單、快速搜尋、Widget、解鎖與電源 |
+| `ui/` | 畫布、字型、圖示、主題與共用控制項 |
+| `display/` | 顯示輸出、色彩、放大鏡與截圖 |
+| `input/` | 鍵盤、滑鼠、觸控板、輸入法與剪貼簿 |
+| `files/` | 檔案管理員與選檔器 |
+| `apps/` | 計算機、文字編輯器、媒體播放、Git 等內建視窗與宣告式 App |
+| `agent/` | 計畫、工具紀錄、記憶與對話草稿 |
+| `terminal/`、`clock/`、`monitor/` | 終端機、時鐘與活動監視器 |
+| `connectivity/` | Wi-Fi、藍牙、AirDrop、防火牆與網路查詢 |
+| `sharing/` | 螢幕分享、VNC 與 YourDesk |
+| `audio/`、`wallpaper/` | 音訊控制、桌布與水族箱場景 |
+| `system/`、`tablet/` | 安裝到系統的指令與服務、TB-X705F 專用檔案 |
+
+`theme.h`、`theme.def`、`theme-presets.def` 和 `theme-widgets.def` 留在 `linux/` 根部，由原生桌面、WebView 容器、Rust 服務與測試共同讀取。標頭以相對於該檔案的路徑引用，例如 `#include "../ui/surface.h"`。新增 `.c` 檔時，也要加入 `scripts/build-linux-desktop.sh` 的連結清單。
 
 ## App 與系統套件
 

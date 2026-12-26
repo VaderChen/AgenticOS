@@ -1,10 +1,10 @@
 /* 用正式桌面輸入、剪貼簿、終端機開啟指令及 Rust 運算程序驗證原生計算機。 */
 #undef NDEBUG
-#include "../linux/calculator-view.c"
-#include "../linux/desktop-open.h"
-#include "../linux/font.h"
-#include "../linux/keyboard.h"
-#include "../linux/quick-launch.h"
+#include "../linux/apps/calculator-view.c"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/ui/font.h"
+#include "../linux/input/keyboard.h"
+#include "../linux/shell/quick-launch.h"
 #include <assert.h>
 #include <poll.h>
 #include <stdlib.h>

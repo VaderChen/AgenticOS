@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 
 
-s=Path('linux/airdrop-settings.inc').read_text().split('static struct ControlRect drop_button')[0].replace('/etc/owly/desktop-always','marker')
+s=Path('linux/connectivity/airdrop-settings.inc').read_text().split('static struct ControlRect drop_button')[0].replace('/etc/owly/desktop-always','marker')
 source = ('''
 #include <fcntl.h>
 #include <errno.h>
@@ -48,6 +48,6 @@ int main(){
 
 with tempfile.TemporaryDirectory() as tmp:
     binary = Path(tmp) / "dialog"
-    subprocess.run(["cc", "-Ilinux", "-x", "c", "-", "-o", binary],
+    subprocess.run(["cc", "-Ilinux/connectivity", "-x", "c", "-", "-o", binary],
                    input=source, text=True, check=True)
     subprocess.run([binary], cwd=tmp, check=True)

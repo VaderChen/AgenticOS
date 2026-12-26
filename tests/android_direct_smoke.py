@@ -75,7 +75,7 @@ def run(path, *events):
 
 
 def desktop(path, scenario, *options):
-    # 和 linux/remote-viewer.c 相同的雙向 socket，確認 BGR 像素和完整畫格標記。
+    # 和 linux/sharing/remote-viewer.c 相同的雙向 socket，確認 BGR 像素和完整畫格標記。
     def receive(n):
         data = bytearray()
         while len(data) < n:

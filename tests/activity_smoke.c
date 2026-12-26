@@ -1,5 +1,5 @@
-#include "../linux/activity.h"
-#include "../linux/display-timing.h"
+#include "../linux/ui/activity.h"
+#include "../linux/display/display-timing.h"
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>

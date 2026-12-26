@@ -25,12 +25,12 @@ command.remove("kernel/drivers/serial.c")
 command[command.index("-o") + 1] = args.output
 with tempfile.TemporaryDirectory() as work:
     platform = str(Path(work) / "platform.o")
-    flags = command[:command.index("linux/font.c")]
+    flags = command[:command.index("linux/ui/font.c")]
     subprocess.run(flags + [
         "-Dmain=aos_launch_platform",
         "-Dlinux_shared_frame_size=physical_shared_frame_size",
         "-Dlinux_read_shared_panel=physical_read_shared_panel",
-        "-c", "linux/platform.c", "-o", platform,
+        "-c", "linux/shell/platform.c", "-o", platform,
     ], check=True)
-    command[command.index("linux/platform.c")] = platform
+    command[command.index("linux/shell/platform.c")] = platform
     subprocess.run(command, check=True)

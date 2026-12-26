@@ -28,7 +28,7 @@ cp "$app/Userland/arm64-font-bitmap.h" "$engine/agenticos-font-bitmap.h"
 cp "$app/Userland/arm64-icon-stroke.h" "$engine/agenticos-icon-stroke.h"
 cp "$app/Userland/arm64-edge-slot.h" "$engine/agenticos-edge-slot.h"
 cp "$app/Userland/arm64-coverage-tail.h" "$engine/agenticos-coverage-tail.h"
-cp "$app/../linux/icon-stroke.h" "$engine/agenticos-linux-icon-stroke.h"
+cp "$app/../linux/ui/icon-stroke.h" "$engine/agenticos-linux-icon-stroke.h"
 (
     stb="$app/../linux/third_party"
     digest=428cfe93520f2aed5e413a220b0db5bba5b17e2ebe5a64e4a8efa9eeeb67ec5f

@@ -3,7 +3,7 @@
 #include "ui.h"
 #include "md-parser.h"
 #ifdef AGENTICOS_LINUX
-#include "../linux/font.h"
+#include "../linux/ui/font.h"
 #include <string.h>
 #endif
 extern const uint8_t font_width[], font_bitmap[];

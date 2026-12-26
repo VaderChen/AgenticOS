@@ -1,8 +1,8 @@
 /* 透過實際桌面事件、查詢程序及剪貼簿驗證字元工具。 */
 #undef NDEBUG
-#include "../linux/character-view.c"
-#include "../linux/desktop-open.h"
-#include "../linux/font.h"
+#include "../linux/input/character-view.c"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/ui/font.h"
 #include <assert.h>
 #include <poll.h>
 #include <time.h>

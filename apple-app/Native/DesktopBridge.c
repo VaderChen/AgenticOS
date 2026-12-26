@@ -1,7 +1,7 @@
 #include "DesktopBridge.h"
 #include "DesktopPixels.h"
 #include "../../kernel/system.h"
-#include "../../linux/input-text.h"
+#include "../../linux/ui/input-text.h"
 #include "DesktopSnapshot.h"
 #include <errno.h>
 #include <fcntl.h>

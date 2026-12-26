@@ -1,7 +1,7 @@
 /* 使用原生桌面、Rust 檔案選擇器與 libmpv 核對播放佇列。 */
 #undef NDEBUG
-#include "../linux/file-picker.c"
-#include "../linux/media-view.c"
+#include "../linux/files/file-picker.c"
+#include "../linux/apps/media-view.c"
 #include <assert.h>
 
 enum { WIDTH=960, HEIGHT=600, DESKTOP_HEIGHT=HEIGHT-LINUX_STATUS_HEIGHT };

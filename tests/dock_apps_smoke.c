@@ -1,13 +1,13 @@
 /* 模擬主機的 Dock 封包，從正式的桌面輸入與畫布操作捷徑。 */
 #define _POSIX_C_SOURCE 200809L
 #undef NDEBUG
-#include "../linux/font.h"
-#include "../linux/collection.h"
-#include "../linux/desktop-open.h"
-#include "../linux/monitor-view.h"
-#include "../linux/screenshot.h"
-#include "../linux/shell-menu.h"
-#include "../linux/surface.h"
+#include "../linux/ui/font.h"
+#include "../linux/ui/collection.h"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/monitor/monitor-view.h"
+#include "../linux/display/screenshot.h"
+#include "../linux/shell/shell-menu.h"
+#include "../linux/ui/surface.h"
 #include "../kernel/ui.h"
 #include "strings.h"
 #include <assert.h>

@@ -22,7 +22,7 @@ static int test_affinity(pid_t pid, size_t size, cpu_set_t *set);
 #define sched_getaffinity test_affinity
 #define screenshot_recording_capturing mock_recording_capturing
 #define main linux_desktop_main
-#include "../linux/platform.c"
+#include "../linux/shell/platform.c"
 #undef main
 #undef fopen
 #undef ioctl

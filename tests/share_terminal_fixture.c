@@ -1,6 +1,6 @@
 // 與 share_pointer_smoke.c 連結，直接提供選取範圍，不啟動 shell。
 #undef NDEBUG
-#include "../linux/terminal.c"
+#include "../linux/terminal/terminal.c"
 #include <assert.h>
 
 void share_terminal_fixture(void) {

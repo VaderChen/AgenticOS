@@ -3,8 +3,8 @@
 #define send_frame capture_app_frame
 #include "../kernel/apps.c"
 #undef send_frame
-#include "../linux/font.h"
-#include "../linux/keyboard.h"
+#include "../linux/ui/font.h"
+#include "../linux/input/keyboard.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>

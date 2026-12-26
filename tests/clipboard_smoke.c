@@ -1,5 +1,5 @@
 #undef NDEBUG
-#include "../linux/clipboard.h"
+#include "../linux/input/clipboard.h"
 #include "../kernel/messages.h"
 #include <assert.h>
 #include <stdio.h>

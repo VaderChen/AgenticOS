@@ -1,7 +1,7 @@
 #include "system.h"
 #ifdef AGENTICOS_LINUX
-#include "../linux/surface.h"
-#include "../linux/monitor-view.h"
+#include "../linux/ui/surface.h"
+#include "../linux/monitor/monitor-view.h"
 #endif
 typedef struct {
     const char *name, *args, *description;

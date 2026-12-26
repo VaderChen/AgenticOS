@@ -1,16 +1,16 @@
 /* 用正式畫布和非特權子程序測試檔案視窗。測試容器需有自己的 agenticos 帳號及示範目錄。 */
 #undef NDEBUG
 #define FILES_VIEW_PATH "/tmp/files-view-smoke.conf"
-#include "../linux/files-view.c"
-#include "../linux/app-view.h"
-#include "../linux/app-document.h"
-#include "../linux/clipboard.h"
+#include "../linux/files/files-view.c"
+#include "../linux/apps/app-view.h"
+#include "../linux/apps/app-document.h"
+#include "../linux/input/clipboard.h"
 #include "../linux/browser/client.h"
-#include "../linux/desktop-open.h"
-#include "../linux/font.h"
+#include "../linux/shell/desktop-open.h"
+#include "../linux/ui/font.h"
 #include "../linux/installer/development.h"
-#include "../linux/quick-launch.h"
-#include "../linux/shell-menu.h"
+#include "../linux/shell/quick-launch.h"
+#include "../linux/shell/shell-menu.h"
 #include <assert.h>
 #include <dirent.h>
 #include <poll.h>

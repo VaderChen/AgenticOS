@@ -1,7 +1,7 @@
 /* 以普通檔案模擬背光，跨程序驗證保存與還原。 */
 #undef NDEBUG
 #define main agenticos_desktop_main
-#include "../linux/platform.c"
+#include "../linux/shell/platform.c"
 #undef main
 #include <assert.h>
 

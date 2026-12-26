@@ -2,8 +2,8 @@
 #include "ui.h"
 #include "strings.h"
 #ifdef AGENTICOS_LINUX
-#include "../linux/collection.h"
-#include "../linux/surface.h"
+#include "../linux/ui/collection.h"
+#include "../linux/ui/surface.h"
 static struct ControlRect run_button(int width,int height) {
     return (struct ControlRect){width-64,height-49,40,36};
 }

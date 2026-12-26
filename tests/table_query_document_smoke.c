@@ -1,7 +1,7 @@
 /* 驗證設定檔讀取不會將報表匯出路徑改成設定檔所在目錄。 */
 #undef NDEBUG
 #define webview_editor_reply capture_editor_reply
-#include "../linux/app-document.c"
+#include "../linux/apps/app-document.c"
 #undef webview_editor_reply
 #include <assert.h>
 

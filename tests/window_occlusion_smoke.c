@@ -2,11 +2,11 @@
    --before 保留與尚無遮擋判定的舊版比對的選項。 */
 #undef NDEBUG
 #include "../linux/browser/client.c"
-#include "../linux/app-view.h"
+#include "../linux/apps/app-view.h"
 #include "../linux/graphics/client.h"
-#include "../linux/shell-menu.h"
-#include "../linux/terminal.h"
-#include "../linux/tool-log.h"
+#include "../linux/shell/shell-menu.h"
+#include "../linux/terminal/terminal.h"
+#include "../linux/agent/tool-log.h"
 #include "../linux/webview/protocol.h"
 #include <assert.h>
 #include <time.h>

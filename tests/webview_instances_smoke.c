@@ -1,10 +1,10 @@
 // 使用真實的視窗管理器與獨立通道，模擬各 WebView 引擎回覆。
 #undef NDEBUG
 #include "../linux/webview/client.c"
-#include "../linux/app-view.c"
-#include "../linux/font.h"
+#include "../linux/apps/app-view.c"
+#include "../linux/ui/font.h"
 #include <assert.h>
-#include "../linux/desktop-open.h"
+#include "../linux/shell/desktop-open.h"
 #include <poll.h>
 void occlusion_begin(uint32_t *,int,int);
 static uint32_t canvas[960*600];

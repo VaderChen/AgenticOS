@@ -2,22 +2,22 @@
 #include "client.h"
 #include "clipboard-wire.h"
 #include "image-clipboard.h"
-#include "../activity.h"
-#include "../app-view.h"
-#include "../audio-spatial.h"
-#include "../file-picker.h"
-#include "../files-view.h"
+#include "../ui/activity.h"
+#include "../apps/app-view.h"
+#include "../audio/audio-spatial.h"
+#include "../files/file-picker.h"
+#include "../files/files-view.h"
 #include "../graphics/damage.h"
 #include "../graphics/idle-canvas.h"
 #include "../graphics/pixels.h"
-#include "../controls.h"
-#include "../keyboard.h"
-#include "../navigation-keys.h"
-#include "../monitor-view.h"
-#include "../power.h"
-#include "../surface.h"
+#include "../ui/controls.h"
+#include "../input/keyboard.h"
+#include "../input/navigation-keys.h"
+#include "../monitor/monitor-view.h"
+#include "../shell/power.h"
+#include "../ui/surface.h"
 #include "../webview/client.h"
-#include "../windows.h"
+#include "../shell/windows.h"
 #include "strings.h"
 #include "tiles.h"
 #include <errno.h>
@@ -1803,7 +1803,7 @@ unsigned browser_performance(unsigned char *payload,unsigned version) {
   return length;
 }
 
-#include "../gpu-clients.h"
+#include "../monitor/gpu-clients.h"
 void browser_gpu_root(struct GpuRoots *roots) {
   if (child>0 && !closing) {
     roots->browser=child;

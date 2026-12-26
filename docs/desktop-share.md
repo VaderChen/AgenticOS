@@ -33,10 +33,10 @@
 
 ## 接入方式
 
-桌面沿用指標按下、移動與放開事件，在 `linux/share-router.h` 集中處理可見視窗與圖層。`linux/share-event.h` 的 ShareEvent 攜帶來源視窗、階段與本機路徑陣列或選取文字快照。SHARE_OFFER 階段只判斷是否接收，SHARE_DROP 階段才執行操作。字串僅在同步呼叫期間有效，非同步接收端須複製。新增來源時提供目前檔案的絕對路徑或選取文字，新增接收端時在 share_dispatch 依類型分派。未登記的應用程式不會收到資料。測試見 `tests/share_event_smoke.c`。
+桌面沿用指標按下、移動與放開事件，在 `linux/sharing/share-router.h` 集中處理可見視窗與圖層。`linux/sharing/share-event.h` 的 ShareEvent 攜帶來源視窗、階段與本機路徑陣列或選取文字快照。SHARE_OFFER 階段只判斷是否接收，SHARE_DROP 階段才執行操作。字串僅在同步呼叫期間有效，非同步接收端須複製。新增來源時提供目前檔案的絕對路徑或選取文字，新增接收端時在 share_dispatch 依類型分派。未登記的應用程式不會收到資料。測試見 `tests/share_event_smoke.c`。
 
 ## 指標事件回歸測試
 
 `tests/share_pointer_smoke.c` 使用獨立畫布，涵蓋第一筆移動就跨窗、按 Esc 取消，以及逐步拖曳含空格與中文檔名的文件到文字編輯器。測試保留真實視窗圖層與檔案讀取流程。
 
-建置時沿用 `scripts/build-linux-desktop.sh` 的桌面連結參數，將 `linux/files-view.c` 換成 `tests/share_pointer_smoke.c`、`kernel/desktop.c` 換成 `tests/window_occlusion_raster.c`，將 `linux/terminal.c` 換成 `tests/share_terminal_fixture.c` 以模擬終端機選取並驗證隱藏字元遮蔽，僅對 `linux/platform.c` 用 `-Dmain=desktop_platform_main` 編譯。輸出到獨立測試檔，在已安裝 AgenticOS CLI 的 Linux 以一般帳號執行，並將 HOME 指向空白測試目錄。
+建置時沿用 `scripts/build-linux-desktop.sh` 的桌面連結參數，將 `linux/files/files-view.c` 換成 `tests/share_pointer_smoke.c`、`kernel/desktop.c` 換成 `tests/window_occlusion_raster.c`，將 `linux/terminal/terminal.c` 換成 `tests/share_terminal_fixture.c` 以模擬終端機選取並驗證隱藏字元遮蔽，僅對 `linux/shell/platform.c` 用 `-Dmain=desktop_platform_main` 編譯。輸出到獨立測試檔，在已安裝 AgenticOS CLI 的 Linux 以一般帳號執行，並將 HOME 指向空白測試目錄。

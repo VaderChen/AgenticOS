@@ -1,8 +1,8 @@
 #ifndef AGENTICOS_LINUX
 #define AGENTICOS_LINUX
 #endif
-#include "../linux/monitor-view.c"
-#include "../linux/process-view.c"
+#include "../linux/monitor/monitor-view.c"
+#include "../linux/monitor/process-view.c"
 #undef NDEBUG
 #include <assert.h>
 #include <netinet/in.h>

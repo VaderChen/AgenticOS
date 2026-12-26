@@ -1,8 +1,8 @@
 /* 核對每一個反鋸齒取樣，包含四角鏡射、純色內部與被裁切的圖形。 */
 #undef NDEBUG
-#include "../linux/windows.h"
-#include "../linux/host-display.h"
-#include "../linux/controls.h"
+#include "../linux/shell/windows.h"
+#include "../linux/display/host-display.h"
+#include "../linux/ui/controls.h"
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>

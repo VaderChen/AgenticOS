@@ -1,10 +1,10 @@
 /* 在 Linux 以原生桌面畫布、一般帳號的 Rust 程序與正式桌面通道驗證。 */
 #undef NDEBUG
 #define main agenticos_platform_main
-#include "../linux/platform.c"
+#include "../linux/shell/platform.c"
 #undef main
-#include "../linux/controls.h"
-#include "../linux/monitor-view.h"
+#include "../linux/ui/controls.h"
+#include "../linux/monitor/monitor-view.h"
 #include "strings.h"
 #include <assert.h>
 #include <pwd.h>

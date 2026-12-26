@@ -1,6 +1,6 @@
 /* 以 Linux evdev 的單點與多點報告驗證觸控板手勢與按鍵。 */
 #undef NDEBUG
-#include "../linux/touchpad.h"
+#include "../linux/input/touchpad.h"
 #include <assert.h>
 #include <linux/input.h>
 #include <stdio.h>

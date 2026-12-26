@@ -1,10 +1,10 @@
 /* 核對逐點與整列陰影，包含拖曳放開和後端切換後的遮罩快取。 */
 #undef NDEBUG
-#include "../linux/theme-runtime.h"
+#include "../linux/ui/theme-runtime.h"
 #include "../linux/graphics/client.h"
-#include "../linux/host-display.h"
-#include "../linux/font.h"
-#include "../linux/surface.h"
+#include "../linux/display/host-display.h"
+#include "../linux/ui/font.h"
+#include "../linux/ui/surface.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
