@@ -10,6 +10,12 @@ AgenticOS is a Linux operating system with an AI assistant on its home screen. T
 
 **[Download the installation ISOs](#choose-installation-media)** · [Quick installation](#quick-installation) · [Online updates](#online-updates) · [Desktop and apps](https://vaderchen.github.io/AgenticOS/en/desktop.html) · [Apple app](#apple-app) · [Technical manual (繁體中文)](TECHNICAL.md)
 
+## OTA 0.26.1226 build 0804 · New source layout for the desktop and core services
+
+When building AgenticOS from source, start with `src/lib.rs` to find Rust services. Linux window management now lives in `linux/shell/`, shared controls in `linux/ui/`, and input methods and clipboard support in `linux/input/`.
+
+If your build scripts use the old file paths, check the [technical guide](TECHNICAL.md#linux-桌面原始碼的分組) for the new locations. OTA users can keep their existing settings.
+
 ## OTA 0.26.1224 build 0800 · Meal prep and decision matrices
 
 Open Meal Prep in the everyday calculators and adjust the servings for each dish. Shared ingredients are combined, stock is subtracted once, and package sizes determine how many packs to buy. Copy the shopping list when you’re ready.

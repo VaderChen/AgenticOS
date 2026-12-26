@@ -10,6 +10,12 @@ AgenticOS 是以 AI 助理為主畫面的 Linux 作業系統。你可以按下�
 
 **[下載安裝 ISO](#選擇安裝媒體)** · [快速安裝](#快速安裝) · [線上更新](#線上更新) · [桌面與應用程式](https://vaderchen.github.io/AgenticOS/desktop.html) · [Apple App](#apple-app) · [技術手冊](TECHNICAL.md)
 
+## OTA 0.26.1226 build 0804 · 桌面與核心原始碼重整
+
+自行編譯 AgenticOS 時，可從 `src/lib.rs` 找到各項 Rust 服務。Linux 的視窗管理程式已移到 `linux/shell/`，共用控制項在 `linux/ui/`，輸入法與剪貼簿在 `linux/input/`。
+
+若自訂腳本直接引用舊檔案路徑，請參閱[技術手冊](TECHNICAL.md#linux-桌面原始碼的分組)更新路徑。透過 OTA 更新的使用者無須調整設定。
+
 ## OTA 0.26.1224 build 0800 · 多餐備料與方案評比
 
 在「生活試算」開啟「多餐備料」，分別調整每道菜的份數。系統會合併相同食材、扣除共用庫存，再依包裝大小算出要買幾包。按「複製採買清單」即可帶走結果。
